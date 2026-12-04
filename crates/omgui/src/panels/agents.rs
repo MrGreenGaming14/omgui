@@ -2,14 +2,14 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, container, row, scrollable, space, tooltip};
+use iced::widget::{Column, Row, button, container, row, scrollable, space, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
-use crate::kit::text::format_duration;
+use crate::kit::text::{format_count, format_duration};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
 use crate::kit::widgets::{badge, code, label, plain, text_button, tip};
 use crate::sessions::{self, Change};
@@ -119,11 +119,30 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
     let none = jobs(dom, kind).next().is_none().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions.get(id).is_some_and(|s| s.is_local())))));
+    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions.get(id).is_some_and(|s| s.is_local())))));
     Some(scrollable(list.spacing(sp(Sp::Xs)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 
-fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool, open_local: bool) -> Element<'a, Message> {
+/// One muted caption line of subagent usage: model, tokens, context fill, cost and the running tool. `None` when nothing is known.
+fn agent_details<'a>(dom: &'a Dom, job: &'a Node) -> Option<Element<'a, Message>> {
+    if job_kind(job) != Some(JobKind::Subagent) { return None }
+    let usage = dom.children_of_kind(job.id, ElementKind::Usage).next();
+    let model = job.str_attr(attr::MODEL).filter(|m| !m.is_empty()).map(|full| {
+        let name = full.rsplit_once('/').map_or(full, |(_, id)| id);
+        tip(label(name, T::Caption, Tone::Muted), full, tooltip::Position::Bottom)
+    });
+    let tokens = usage.and_then(|u| u.int_attr(attr::TOTAL_TOKENS)).map(|n| label(format!("{} tokens", format_count(n)), T::Caption, Tone::Muted).into());
+    let context = job.int_attr(attr::CONTEXT_TOKENS).zip(job.int_attr(attr::CONTEXT_WINDOW).filter(|&w| w > 0)).map(|(used, window)| {
+        let pct = used * 100 / window;
+        label(format!("{} / {} ({pct}%)", format_count(used), format_count(window)), T::Caption, if pct >= 80 { Tone::Warn } else { Tone::Muted }).into()
+    });
+    let cost = usage.and_then(|u| u.attr(attr::COST)?.as_float()).filter(|&c| c > 0.0).map(|c| label(format!("${c:.3}"), T::Caption, Tone::Muted).into());
+    let tool = (job_status(job) == JobStatus::Running).then(|| job.str_attr(attr::CURRENT_TOOL)).flatten().map(|t| label(t, T::Caption, Tone::Muted).into());
+    let parts: Vec<Element<'a, Message>> = [model, tokens, context, cost, tool].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| row![space().width(sp(Sp::Xl)), Row::from_vec(parts).spacing(sp(Sp::M)).wrap()].into())
+}
+
+fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, wait: bool, open_local: bool) -> Element<'a, Message> {
     let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
     let running = !detached(job) && status == JobStatus::Running;
     let waiting = running && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true);
@@ -165,5 +184,5 @@ fn job_view<'a>(state: &'a State, job: &'a Node, wait: bool, open_local: bool) -
     } else {
         output.rsplit('\n').map(str::trim).find(|l| !l.is_empty()).map(|l| row![space().width(sp(Sp::Xl)), label(l, T::Caption, Tone::Muted).wrapping(Wrapping::None)].into())
     };
-    Column::new().push(head.spacing(sp(Sp::S)).align_y(Center)).push(below).into()
+    Column::new().push(head.spacing(sp(Sp::S)).align_y(Center)).push(agent_details(dom, job)).push(below).into()
 }

@@ -23,6 +23,15 @@ pub fn format_duration(ms: i64) -> String {
     }
 }
 
+/// Compact count for token totals: `950`, `12.3k`, `1.2M`.
+pub fn format_count(n: i64) -> String {
+    match n.unsigned_abs() {
+        ..1_000 => n.to_string(),
+        1_000..999_950 => format!("{:.1}k", n as f64 / 1e3).replace(".0k", "k"),
+        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+    }
+}
+
 pub fn format_bytes(bytes: u64) -> String {
     let mut v = bytes as f64;
     for unit in ["B", "KB", "MB", "GB"] {

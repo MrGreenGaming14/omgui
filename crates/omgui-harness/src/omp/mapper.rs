@@ -51,6 +51,10 @@ struct Open {
 struct SubagentJob {
     node: NodeId,
     status: JobStatus,
+    /// Last progress values written to the job and its single `<usage>` child, so ticks only patch changes.
+    shown: Vec<(&'static str, Value)>,
+    usage: Option<NodeId>,
+    usage_shown: Vec<(&'static str, Value)>,
 }
 
 #[derive(Debug)]
@@ -466,17 +470,37 @@ impl Mapper {
         attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
         attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
         let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
-        self.subagents.insert(l.id.clone(), SubagentJob { node, status });
+        self.subagents.insert(l.id.clone(), SubagentJob { node, status, shown: Vec::new(), usage: None, usage_shown: Vec::new() });
         Ok(())
     }
 
-    fn subagent_progress(&self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
-        let Some(id) = update.progress["id"].as_str() else { return Ok(()) };
-        let Some(job) = self.subagents.get(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
-        match update.progress["currentTool"].as_str() {
-            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool),
-            None => w.clear(job.node, attr::CURRENT_TOOL),
+    fn subagent_progress(&mut self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
+        let p = &update.progress;
+        let Some(id) = p["id"].as_str() else { return Ok(()) };
+        let Some(job) = self.subagents.get_mut(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
+        match p["currentTool"].as_str() {
+            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool)?,
+            None => w.clear(job.node, attr::CURRENT_TOOL)?,
         }
+        let int = |key: &str| p[key].as_i64().map(Value::from);
+        let attrs = [(attr::MODEL, p["resolvedModel"].as_str().filter(|m| !m.is_empty()).map(Value::from)), (attr::CONTEXT_TOKENS, int("contextTokens")), (attr::CONTEXT_WINDOW, int("contextWindow"))];
+        for (name, value) in attrs.into_iter().filter_map(|(name, value)| Some((name, value?))) {
+            if job.shown.iter().any(|(n, v)| *n == name && *v == value) { continue }
+            w.set(job.node, name, value.clone())?;
+            job.shown.retain(|(n, _)| *n != name);
+            job.shown.push((name, value));
+        }
+        let usage: Vec<(&'static str, Value)> = [(attr::TOTAL_TOKENS, int("tokens")), (attr::COST, p["cost"].as_f64().map(Value::from)), (attr::DURATION_MS, int("durationMs"))].into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
+        match job.usage {
+            None if !usage.is_empty() => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
+            Some(node) => for (name, value) in usage.iter().filter(|a| !job.usage_shown.contains(a)) { w.set(node, name, value.clone())?; },
+            None => {}
+        }
+        for (name, value) in usage {
+            job.usage_shown.retain(|(n, _)| *n != name);
+            job.usage_shown.push((name, value));
+        }
+        Ok(())
     }
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {

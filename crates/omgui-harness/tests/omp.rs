@@ -106,6 +106,29 @@ fn background_subagent_progress_updates_the_original_job() {
 }
 
 #[test]
+fn subagent_progress_records_model_tokens_and_context_once_per_change() {
+    let lifecycle = |status| json!({"type": "subagent_lifecycle", "payload": {"id": "sub-a", "agent": "builder", "status": status}});
+    let progress = |tokens: i64, ctx: i64| json!({"type": "subagent_progress", "payload": {"index": 0, "progress": {"id": "sub-a", "resolvedModel": "anthropic/claude-sonnet-4-5:high", "tokens": tokens, "contextTokens": ctx, "contextWindow": 200000, "cost": 0.042, "durationMs": 1500}}});
+    let snapshot = |dom: &Dom| {
+        let job = dom.iter().find(|n| n.kind == ElementKind::Job).unwrap();
+        let usage: Vec<_> = dom.children_of_kind(job.id, ElementKind::Usage).collect();
+        assert_eq!(usage.len(), 1, "exactly one usage child");
+        (job.str_attr(attr::MODEL).map(str::to_owned), job.int_attr(attr::CONTEXT_TOKENS), job.int_attr(attr::CONTEXT_WINDOW), usage[0].int_attr(attr::TOTAL_TOKENS), usage[0].attr(attr::COST).and_then(|c| c.as_float()), usage[0].int_attr(attr::DURATION_MS))
+    };
+    let mut frames = vec![json!({"$": "send", "id": "p1", "text": "go"}), json!({"type": "agent_start"}), lifecycle("started"), progress(1200, 900)];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(snapshot(&dom), (Some("anthropic/claude-sonnet-4-5:high".into()), Some(900), Some(200000), Some(1200), Some(0.042), Some(1500)));
+    let nodes = dom.iter().count();
+    frames.push(progress(1200, 900));
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().count(), nodes, "an identical tick adds nothing");
+    frames.extend([progress(5000, 170000), lifecycle("completed"), json!({"type": "session_settled"}), progress(9999, 1)]);
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().count(), nodes, "later ticks update in place");
+    assert_eq!(snapshot(&dom), (Some("anthropic/claude-sonnet-4-5:high".into()), Some(170000), Some(200000), Some(5000), Some(0.042), Some(1500)), "values persist after completion");
+}
+
+#[test]
 fn a_steered_message_lands_in_the_running_turn() {
     let said = |id: &str, text: &str| json!({"type": "message_start", "messageId": id, "message": {"role": "user", "content": text}});
     let lines = vec![
