@@ -18,6 +18,8 @@ pub struct Seen {
     pub interrupts: usize,
     pub promoted: Vec<String>,
     pub removed: Vec<(QueueKind, String)>,
+    /// Model and effort switches in the order the session received them.
+    pub calls: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -183,6 +185,7 @@ impl HarnessSession for ScriptedSession {
         if !self.adapter.models.iter().any(|model| model.id == selection.model) {
             return fail(Errc::Protocol, format!("unknown model {}", selection.model));
         }
+        self.adapter.seen.locked().calls.push(format!("model:{}", selection.model));
         self.set(attr::MODEL, selection.model)
     }
 
@@ -201,6 +204,7 @@ impl HarnessSession for ScriptedSession {
         if !self.adapter.effort {
             return Err(unsupported(self.adapter.id, "set_effort"));
         }
+        self.adapter.seen.locked().calls.push(format!("effort:{effort}"));
         self.set(attr::EFFORT, effort)
     }
 

@@ -15,12 +15,16 @@ use omgui_ui_session::sessions::{Session, Spawn, SpawnStart};
 use omgui_ui_session::sessions::branch::Branching;
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("sessions.compact", "", "", compact).hidden().slash("compact", "Summarize the session and continue with the summary"),
+    Command::new("sessions.compact", "Compact session", "Session", compact)
+        .shown(omgui_ui_session::sessions::has_active)
+        .native()
+        .slash("compact", "Summarize the session and continue with the summary"),
     Command::new("sessions.fork", "Fork session", "Session", |app, _| fork_active(app)).shown(omgui_ui_session::sessions::has_active).slash("fork", "Fork the session into a new one"),
-    Command::new("sessions.compact", "Compact session", "Session", compact).shown(omgui_ui_session::sessions::has_active),
     Command::new("sessions.goal", "Goal mode", "Session", |app, arg| {
-        let op = if arg.trim().is_empty() { GoalOp::Get } else { GoalOp::Create { objective: arg.trim().to_owned(), token_budget: None } };
-        goal_cmd(app, op)
+        match goal_request(arg) {
+            Ok(op) => goal_cmd(app, op),
+            Err(problem) => notice(app, problem),
+        }
     }).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal", "Goal mode: /goal <objective> or /goal to inspect"),
     Command::new("sessions.goal.pause", "Pause goal", "Session", |app, _| goal_cmd(app, GoalOp::Pause)).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal-pause", "Pause the active goal"),
     Command::new("sessions.goal.resume", "Resume goal", "Session", |app, _| goal_cmd(app, GoalOp::Resume)).shown(|app| has_feature(app, Feature::SessionExtras)).slash("goal-resume", "Resume the paused goal"),
@@ -173,18 +177,28 @@ pub(super) fn refresh_stats(app: &App, id: &SessionId) -> Task<Message> {
     )
 }
 
+/// omp's `/goal` grammar: a recognised subcommand word, else the whole argument is the objective.
+fn goal_request(arg: &str) -> Result<GoalOp, String> {
+    let arg = arg.trim();
+    let (word, rest) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(word, rest)| (word, rest.trim()));
+    match word.to_ascii_lowercase().as_str() {
+        "" | "show" => Ok(GoalOp::Get),
+        "pause" => Ok(GoalOp::Pause),
+        "resume" => Ok(GoalOp::Resume),
+        "drop" => Ok(GoalOp::Drop),
+        "set" if rest.is_empty() => Err("Name the goal: /goal set <objective>".to_owned()),
+        "set" => Ok(GoalOp::Create { objective: rest.to_owned(), token_budget: None }),
+        "budget" => Err("omp's /goal budget isn't available from omgui; use /goal budget in omp".to_owned()),
+        _ => Ok(GoalOp::Create { objective: arg.to_owned(), token_budget: None }),
+    }
+}
+
 fn goal_cmd(app: &mut App, op: GoalOp) -> Task<Message> {
     let Some(session) = app.sessions().active() else { return notice(app, "Open a session first".to_owned()) };
     let Some(running) = session.harness.clone() else { return notice(app, "Goal mode needs the session running".to_owned()) };
-    Task::perform(
-        async move {
-            running.goal(op).await.map(|goal| match goal {
-                Some(g) => format!("Goal ({}): {}", g.status, g.objective),
-                None => "No active goal".to_owned(),
-            }).map_err(|e| format!("Goal failed: {}", e.msg))
-        },
-        |result| Message::from(super::Msg::Notify(result)),
-    )
+    let Some(id) = app.sessions().active.clone() else { return Task::none() };
+    let announce = matches!(op, GoalOp::Get);
+    Task::perform(async move { running.goal(op).await.map_err(|error| error.msg) }, move |result| Message::from(super::Msg::GoalLoaded { session: id.clone(), announce, result }))
 }
 
 fn handoff(app: &mut App, instructions: &str) -> Task<Message> {
@@ -201,11 +215,23 @@ fn handoff(app: &mut App, instructions: &str) -> Task<Message> {
 }
 
 fn compact(app: &mut App, instructions: &str) -> Task<Message> {
-    let instructions = (!instructions.is_empty()).then(|| instructions.to_owned());
+    let arg = instructions.trim();
+    let (word, focus) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(word, rest)| (word, rest.trim()));
+    let mode = word.to_ascii_lowercase();
     let Some(session) = app.sessions().active() else { return notice(app, "Open a session to compact it".to_owned()) };
     let Some(running) = session.harness.clone() else { return notice(app, "Compaction needs the session running: send a message to resume it first".to_owned()) };
     if let Some(reason) = session.rewind_block() { return notice(app, reason.to_owned()) }
     if session.turn_busy() { return notice(app, "Wait for the turn to end before compacting".to_owned()) }
+    if matches!(mode.as_str(), "handoff" | "soft" | "remote" | "snapcompact") {
+        if !app.services.harnesses.has(running.harness(), Feature::SessionExtras) {
+            return notice(app, format!("omp's /compact {mode} mode isn't available for this session"));
+        }
+        if mode != "handoff" {
+            return notice(app, format!("omp's /compact {mode} mode isn't available from omgui; update omp so it advertises /compact"));
+        }
+        return handoff(app, focus);
+    }
+    let instructions = (!arg.is_empty()).then(|| arg.to_owned());
     if app.services.harnesses.has(running.harness(), Feature::Compaction) {
         app.notify("Compacting…");
         return fallible(async move { running.compact(instructions).await });
@@ -218,4 +244,22 @@ fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let id = app.sessions().active.as_ref().map(ToString::to_string).unwrap_or_default();
     let small = Arc::clone(&app.services.summarizer);
     spawn(app, &id, Branch::Compact { running, source, writer, small, instructions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goal_slash_parses_omps_subcommands_and_bare_objectives() {
+        assert_eq!(goal_request(""), Ok(GoalOp::Get));
+        assert_eq!(goal_request("  show  "), Ok(GoalOp::Get));
+        assert_eq!(goal_request("pause"), Ok(GoalOp::Pause));
+        assert_eq!(goal_request("resume now"), Ok(GoalOp::Resume));
+        assert_eq!(goal_request("drop"), Ok(GoalOp::Drop));
+        assert_eq!(goal_request("set ship it"), Ok(GoalOp::Create { objective: "ship it".into(), token_budget: None }));
+        assert!(goal_request("set").is_err());
+        assert!(goal_request("budget 5000").is_err(), "a budget subcommand is not an objective");
+        assert_eq!(goal_request("ship the release"), Ok(GoalOp::Create { objective: "ship the release".into(), token_budget: None }));
+    }
 }

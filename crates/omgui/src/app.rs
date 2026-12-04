@@ -126,6 +126,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         context_changed: script::context_changed,
         installation: settings::updates::installation,
         set_model: settings::models::set_model,
+        model_completions: settings::models::completions,
         model_chip: settings::models::model_chip,
         effort_chip: settings::models::effort_chip,
         workflow_chip: settings::workflows::chip,

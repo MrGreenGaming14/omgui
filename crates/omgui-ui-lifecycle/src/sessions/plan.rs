@@ -24,8 +24,8 @@ pub const COMMANDS: &[Command] = &[
         Some(s) => vec![(String::new(), (if in_plan(app) || s.mode() == SessionMode::Plan { "Leave plan mode" } else { "Enter plan mode" }).to_owned())],
         None => Vec::new(),
     }),
-    Command::new("sessions.mode.plan", "", "", |app, _| pick_mode(app, SessionMode::Plan)).hidden().slash("plan", "Plan mode: read only until you approve a plan"),
-    Command::new("sessions.mode.normal", "", "", |app, _| pick_mode(app, SessionMode::Normal)).hidden().slash("normal", "Leave plan mode"),
+    Command::new("sessions.mode.plan", "", "", |app, _| pick_mode(app, SessionMode::Plan)).slash_only().slash("plan", "Plan mode: read only until you approve a plan"),
+    Command::new("sessions.mode.normal", "", "", |app, _| pick_mode(app, SessionMode::Normal)).slash_only().slash("normal", "Leave plan mode"),
     Command::new("composer.mode.", "", "Composer", |app, mode| match SessionMode::parse(mode) {
         Some(mode) => pick_mode(app, mode),
         None => omgui_ui_core::commands::unknown(app, "composer.mode.", mode),

@@ -2,7 +2,7 @@ use super::HARNESS;
 use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
-use omgui_core::schema::TEXT;
+use omgui_core::schema::{TEXT, native_attr};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
@@ -265,13 +265,16 @@ impl Mapper {
             }
             Event::AdvisorCostChanged => w.set(session, "x-advisor-cost", w.now()),
             Event::GoalUpdated { goal } => {
-                let (obj, status, tokens, budget) = goal.as_ref().map_or(("", "", 0, 0), |g| {
+                // omp clears its goal state after `drop` without emitting a second update, so the
+                // terminal event still carries the dropped goal; it must not leave a live chip.
+                let goal = goal.as_ref().filter(|goal| goal.status != "dropped");
+                let (obj, status, tokens, budget) = goal.map_or(("", "dropped", 0, 0), |g| {
                     (g.objective.as_str(), g.status.as_str(), g.tokens_used as i64, g.token_budget.unwrap_or(0) as i64)
                 });
-                w.set(session, "x-goal-objective", obj)?;
-                w.set(session, "x-goal-status", status)?;
-                w.set(session, "x-goal-tokens", tokens)?;
-                w.set(session, "x-goal-budget", budget)
+                w.set(session, native_attr::OMP_GOAL_OBJECTIVE, obj)?;
+                w.set(session, native_attr::OMP_GOAL_STATUS, status)?;
+                w.set(session, native_attr::OMP_GOAL_TOKENS, tokens)?;
+                w.set(session, native_attr::OMP_GOAL_BUDGET, budget)
             }
             Event::Unknown(raw) => self.unknown(w, raw),
             _ => Ok(()),
@@ -918,6 +921,23 @@ mod tests {
         let call = dom.iter().find(|node| node.kind == K::Call).unwrap();
         let job = dom.iter().find(|node| node.kind == K::Job).unwrap();
         assert_eq!(job.attr(attr::CALL), Some(&Value::from(call.id)));
+    }
+
+    #[test]
+    fn a_dropped_goal_clears_the_projection() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        for event in [
+            json!({"type": "goal_updated", "goal": {"id": "g1", "objective": "ship it", "status": "active", "tokensUsed": 12, "tokenBudget": 100}}),
+            json!({"type": "goal_updated", "goal": {"id": "g1", "objective": "ship it", "status": "dropped", "tokensUsed": 12, "tokenBudget": 100}}),
+        ] {
+            mapper.apply(Input::Frame(Incoming::from_json(event)), &w).unwrap();
+        }
+        let dom = sink.dom();
+        let root = dom.root().unwrap();
+        assert_eq!(root.str_attr(native_attr::OMP_GOAL_OBJECTIVE), Some(""));
+        assert_eq!(root.str_attr(native_attr::OMP_GOAL_STATUS), Some("dropped"));
+        assert_eq!(root.int_attr(native_attr::OMP_GOAL_TOKENS), Some(0));
     }
 
     #[test]
