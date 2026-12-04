@@ -15,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -311,11 +312,16 @@ pub(crate) struct Net {
     conns: Arc<Mutex<BTreeMap<u64, Link>>>,
     closed_ids: Arc<Mutex<BTreeMap<u64, String>>>,
     events: JoinHandle<()>,
+    /// Set by `close`, so dropping this handle later can't stop the epoch a restart bound since.
+    closed: AtomicBool,
 }
 
 impl Drop for Net {
     fn drop(&mut self) {
         self.events.abort();
+        if *self.closed.get_mut() {
+            return;
+        }
         let netd = self.netd.clone();
         spawn_best_effort(async move {
             if let Err(error) = netd.call::<_, Value>("p2p.stop", &json!({})).await {
@@ -356,7 +362,7 @@ impl Net {
         let conns = Arc::new(Mutex::new(BTreeMap::new()));
         let closed_ids = Arc::new(Mutex::new(BTreeMap::new()));
         let events = tokio::spawn(run_events(netd.clone(), events, router, on_discovery, conns.clone(), closed_ids.clone()));
-        Ok((Self { netd, conns, closed_ids, events }, Bound { udp, tcp, mdns }))
+        Ok((Self { netd, conns, closed_ids, events, closed: AtomicBool::new(false) }, Bound { udp, tcp, mdns }))
     }
 
     pub async fn dial(&self, peer: NodeId, hints: &[SocketAddr], alpn: &[u8]) -> Result<Connection> {
@@ -410,6 +416,7 @@ impl Net {
     }
 
     pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         if let Err(error) = self.netd.call::<_, Value>("p2p.stop", &json!({})).await {
             tracing::debug!(%error, "stopping p2p failed");
         }
