@@ -4,7 +4,6 @@ use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignm
 use omgui_ui_core::app::Message;
 use omgui_ui_settings::settings::models::{Msg, completions, refresh_models};
 use crate::app::Lifecycle as _;
-use omgui_contracts::harness::HarnessModel;
 
 #[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {

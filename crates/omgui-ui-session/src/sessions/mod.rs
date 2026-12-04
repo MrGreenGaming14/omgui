@@ -570,7 +570,7 @@ pub fn mcp_app_results(session: &Session) -> Vec<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_core::{DomWriter, MemorySink};
+    use omgui_core::{DomWriter, MemorySink, Value};
 
     fn advertised(harness: &str) -> Dom {
         let sink = MemorySink::new();
