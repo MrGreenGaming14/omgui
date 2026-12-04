@@ -72,6 +72,11 @@ pub enum Msg {
     HistoryDeleted(String, Answer<()>),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Clone, Debug)]
 pub enum SavedIdeas {
     Stored(Option<Ideas>),
@@ -99,7 +104,7 @@ pub struct State {
     busy: HashSet<String>,
 }
 
-fn own(msg: Msg) -> Message { Message::Projects(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |app, arg| {
     if let Some(project) = arg.strip_prefix(PIN_COMMAND) {

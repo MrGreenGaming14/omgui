@@ -260,7 +260,7 @@ pub(super) fn answer(app: &mut App, request: &Request, args: &Args, access: Acce
     let task = decisions::answer(app, SessionId::from(args.id.as_str()), decision_id, answer);
     let (request, id) = (request.clone(), args.id.clone());
     Ok(task.map(move |message| {
-        if let Message::Decisions(decisions::Msg::Answered { result, .. }) = &message {
+        if let Some(decisions::Msg::Answered { result, .. }) = message.feature::<decisions::Msg>() {
             request.reply(Reply::Answer(result.as_ref()
                 .map(|_| json!({"id": id, "decision": decision_id, "status": "answered"})).map_err(|_| "answer_failed")));
         }

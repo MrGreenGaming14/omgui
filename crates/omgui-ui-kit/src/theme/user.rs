@@ -7,9 +7,9 @@ use omgui_util::error::{Context, Errc, Error, Result};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::cell::RefCell;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 use std::sync::{LazyLock, RwLock};
 
 /// Override kinds `save_as_theme` always moves into the new theme.
@@ -36,27 +36,27 @@ pub struct UserTheme {
     pub extends: Option<String>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static USERS: RefCell<Option<Vec<UserTheme>>> = RefCell::new(None);
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static USERS: LazyLock<RwLock<Option<Vec<UserTheme>>>> = LazyLock::new(|| RwLock::new(None));
 
 fn with_users<R>(f: impl FnOnce(&[UserTheme]) -> R) -> R {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     { USERS.with(|u| f(u.borrow().as_deref().unwrap_or_default())) }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { f(USERS.read().unwrap_or_else(|e| e.into_inner()).as_deref().unwrap_or_default()) }
 }
 
 fn set_users(v: Option<Vec<UserTheme>>) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         USERS.with(|u| *u.borrow_mut() = v)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     {
         *USERS.write().unwrap_or_else(|e| e.into_inner()) = v
     }

@@ -50,7 +50,12 @@ pub enum Msg {
     Link(String, markdown::Uri),
 }
 
-fn own(msg: Msg) -> Message { Message::Editor(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Default)]
 pub struct State {
@@ -431,7 +436,7 @@ mod tests {
     }
 
     fn banner(test: &TestApp, id: &str) -> Option<Banner> { test.app.editor.docs[id].banner }
-    fn send(test: &mut TestApp, msg: Msg) { test.send(Message::Editor(msg)) }
+    fn send(test: &mut TestApp, msg: Msg) { test.send(Message::from(msg)) }
     fn type_x(test: &mut TestApp, id: &str) { send(test, Msg::Edit(id.into(), Action::Edit(Edit::Insert('x')))) }
     fn tick(test: &mut TestApp) { test.send(Message::Shell(crate::shell::Msg::CheckProfile)) }
     fn tile_close(test: &mut TestApp, id: &str) {

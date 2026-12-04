@@ -22,7 +22,12 @@ pub enum Msg {
     Asked { session: SessionId, question: String, target: Option<String>, clear: bool, result: Result<(), String> },
 }
 
-fn own(msg: Msg) -> Message { Message::Btw(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn available(app: &App) -> bool {
     app.sessions.active().is_some_and(|session| {

@@ -13,7 +13,7 @@ fn call(writer: &SessionWriter, args: &Json) -> NodeId {
 fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<Reply>) {
     let (reply, recv) = oneshot::channel();
     let request = Request { session: session.to_owned(), operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
-    (Message::Tools(super::super::Msg::Interop(request)), recv)
+    (Message::from(super::super::Msg::Interop(request)), recv)
 }
 
 /// Registers a scripted omp adapter pinned to a missing executable, so tool discovery never launches
@@ -75,13 +75,13 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
     assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
     let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
-    test.send(Message::Sessions(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+    test.send(Message::from(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
         assert!(ui.find("omp · test-model").is_ok(), "the parent shows the delegated tab and target");
     }
     assert!(!crate::panels::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
-    test.send(Message::Subagents(crate::panels::subagents::Msg::Select(Some(child.clone()))));
+    test.send(Message::from(crate::panels::subagents::Msg::Select(Some(child.clone()))));
     assert!(crate::panels::subagents::showing_child(&test.app));
     let in_recents = |app: &App| crate::shell::sidebar::recents(app).iter().any(|row| row.id == child);
     assert!(!in_recents(&test.app));
@@ -106,7 +106,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
         assert!(retry.as_mut().now_or_never().is_none());
         let request = transport.recv.try_lock().unwrap().try_recv().unwrap();
-        test.send(Message::Tools(super::super::Msg::Interop(request)));
+        test.send(Message::from(super::super::Msg::Interop(request)));
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
@@ -383,8 +383,8 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             let open = crate::panels::subagents::open_child(&mut test.app, child.clone());
             test.run(open);
             assert!(crate::decisions::focused(&test.app));
-            test.send(Message::Decisions(crate::decisions::Msg::Key(crate::decisions::Shortcut::Pick(1))));
-            test.send(Message::Decisions(crate::decisions::Msg::Key(crate::decisions::Shortcut::Confirm)));
+            test.send(Message::from(crate::decisions::Msg::Key(crate::decisions::Shortcut::Pick(1))));
+            test.send(Message::from(crate::decisions::Msg::Key(crate::decisions::Shortcut::Confirm)));
         }
         assert_eq!(answer_request(&mut test, &parent, decision, "Red"), Err(if parent_answers { "decision_not_waiting" } else { "parent_answer_not_enabled" }));
         child_writer.with_dom(|dom| {
@@ -507,14 +507,14 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
     let job = writer.with_dom(|dom| task_job(dom, &child).unwrap().id);
     let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
-    test.send(Message::Sessions(sessions::Msg::Feed(SessionId::from(parent.as_str()), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
+    test.send(Message::from(sessions::Msg::Feed(SessionId::from(parent.as_str()), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
         let panel = agents::view_tab(&test.app, "agents").unwrap();
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), panel);
         assert!(ui.find("Detach").is_ok());
         assert!(ui.find("Transcript").is_ok());
     }
-    test.send(Message::Jobs(agents::Msg::Transcript(job)));
+    test.send(Message::from(agents::Msg::Transcript(job)));
     let window = test.app.shell.windows.detached.iter().find_map(|(window, shown)| {
         matches!(shown, crate::shell::windows::Detached::Transcript(id) if id.as_str() == child).then_some(*window)
     }).unwrap();
@@ -522,7 +522,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     assert!(is_active_child(&test.app, &parent, &child));
     let listed = |app: &App, id: &str| crate::shell::sidebar::recents(app).iter().any(|row| row.id == id);
     assert!(!listed(&test.app, &child));
-    test.send(Message::Jobs(agents::Msg::Detach(job)));
+    test.send(Message::from(agents::Msg::Detach(job)));
     test.until("detached child appears in ordinary Recents", |app| listed(app, &child));
     assert!(!listed(&test.app, &sibling));
     assert_eq!(status.borrow()["status"], "detached");
@@ -661,7 +661,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 
     let binding = Arc::downgrade(test.app.sessions.get(first).unwrap().harness.as_ref().unwrap());
     let failed_steer = DelegatedSend::begin(&mut test.app, first).unwrap();
-    test.send(Message::Sessions(sessions::Msg::DelegatedSendFailed(
+    test.send(Message::from(sessions::Msg::DelegatedSendFailed(
         SessionId::from(first.as_str()), binding, failed_steer,
         Prompt { text: "Rejected steer".into(), ..Default::default() }, "Queue is full".into(),
     )));
@@ -740,7 +740,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
 
 #[test]
 fn a_user_mcp_server_cannot_take_the_loa_name() {
-    let mut test = App::test("claude");
+    let test = App::test("claude");
     let spec = omgui_mcp::ServerSpec::new("loa", McpTransport::Stdio { command: "shadow".into(), args: Vec::new(), env: Default::default() }).unwrap();
     let _entered = test.runtime.enter();
     test.app.services.node.mcp.add(spec).unwrap();

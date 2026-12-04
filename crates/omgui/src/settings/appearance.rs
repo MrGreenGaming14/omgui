@@ -56,7 +56,12 @@ pub enum Msg {
     ToggleColors,
 }
 
-fn own(msg: Msg) -> Message { Message::Appearance(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn float_value(v: f32) -> toml::Value {
     toml::Value::Float((f64::from(v) * 100.0).round() / 100.0)
@@ -401,7 +406,7 @@ mod tests {
     use crate::settings::appearance::Msg;
 
     fn send(test: &mut TestApp, msg: Msg) {
-        test.send(Message::Appearance(msg));
+        test.send(Message::from(msg));
     }
 
     #[test]

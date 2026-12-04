@@ -24,10 +24,15 @@ const PREVIEW_LINES: u16 = 2;
 #[derive(Clone, Debug)]
 pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Default)]
 pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
 
-fn own(msg: Msg) -> Message { Message::Jobs(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn boot(app: &mut App) -> Task<Message> {
     app.jobs.now = omgui_util::time::now_ms();
@@ -77,7 +82,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if job_kind(job) == Some(JobKind::Subagent)
                 && let Some(id) = attr_of(job, attr::ID)
             {
-                return Task::done(Message::Subagents(super::subagents::Msg::Cancel(id.to_owned())));
+                return Task::done(Message::from(super::subagents::Msg::Cancel(id.to_owned())));
             }
             if app.sessions.active().is_some_and(|s| s.harness.is_some()) {
                 app.notify("Interrupting the turn that runs this job");

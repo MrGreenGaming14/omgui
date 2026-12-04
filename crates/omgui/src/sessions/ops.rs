@@ -24,7 +24,7 @@ pub struct Spawn {
     pub delegated: Option<(SessionConfig, String)>,
 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn new_session_id() -> String { omgui_util::text::unique("omgui") }
 

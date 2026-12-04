@@ -68,7 +68,7 @@ pub(super) fn rename(app: &mut App, id: SessionId, harness: Arc<dyn HarnessSessi
             None => harness.rename(title).await,
         }.map_err(|error| error.msg)?;
         pending.acknowledge()
-    }, move |result| Message::Sessions(Msg::Renamed(id.clone(), operation.clone(), result)))
+    }, move |result| Message::from(Msg::Renamed(id.clone(), operation.clone(), result)))
 }
 
 #[derive(Clone)]

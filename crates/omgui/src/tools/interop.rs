@@ -278,7 +278,7 @@ impl Interop {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let recv = Arc::clone(&self.recv);
-        crate::watch::watch(PtrKey(&self.recv), move || Requests(recv), |request| Some(Message::Tools(super::Msg::Interop(request))))
+        crate::watch::watch(PtrKey(&self.recv), move || Requests(recv), |request| Some(Message::from(super::Msg::Interop(request))))
     }
 }
 
@@ -360,7 +360,7 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
         Ok((reply, task)) => { request.reply(reply); task }
         Err("parent_call_pending") if request.retries < 80 => {
             request.retries += 1;
-            Task::perform(tokio::time::sleep(Duration::from_millis(25)), move |()| Message::Tools(super::Msg::Interop(request.clone())))
+            Task::perform(tokio::time::sleep(Duration::from_millis(25)), move |()| Message::from(super::Msg::Interop(request.clone())))
         }
         Err(code) => {
             request.reply(match &request.operation {

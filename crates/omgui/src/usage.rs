@@ -73,12 +73,17 @@ fn until(ms: i64) -> String {
 pub struct State { usage: Option<Result<Usage, String>>, loading: bool, open: BTreeSet<String>, spending: Option<String> }
 #[derive(Clone, Debug)]
 pub enum Msg { Refresh, Loaded(Result<Usage, String>), Toggle(String), Spend(String), Spent(Result<(), String>), Close }
+
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
-pub fn subscription(_app: &App) -> Subscription<Message> { iced::time::every(REFRESH).map(|_| Message::Usage(Msg::Refresh)) }
+pub fn subscription(_app: &App) -> Subscription<Message> { iced::time::every(REFRESH).map(|_| Message::from(Msg::Refresh)) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     app.usage.loading = true;
     let program = app.services.harnesses.program(omgui_harness::omp::HARNESS);
-    Task::perform(async move { parse(&omp(program, vec!["usage".into(), "--json".into()]).await?) }, |r| Message::Usage(Msg::Loaded(r)))
+    Task::perform(async move { parse(&omp(program, vec!["usage".into(), "--json".into()]).await?) }, |r| Message::from(Msg::Loaded(r)))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -91,7 +96,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.spending = Some(target.clone());
             let program = app.services.harnesses.program(omgui_harness::omp::HARNESS);
             let args = vec!["usage".into(), "reset".into(), target];
-            return Task::perform(async move { omp(program, args).await.map(drop) }, |r| Message::Usage(Msg::Spent(r)));
+            return Task::perform(async move { omp(program, args).await.map(drop) }, |r| Message::from(Msg::Spent(r)));
         }
         Msg::Spent(result) => return { (s.spending, s.usage) = (None, result.err().map(Err).or(s.usage.take())); refresh(app) },
         Msg::Close => crate::shell::windows::close_overlay(app),
@@ -112,7 +117,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 pub fn page(app: &App) -> Element<'_, Message> {
     let (s, now) = (&app.usage, now_ms());
     let updated = match &s.usage { _ if s.loading => "Updating…".to_owned(), Some(Ok(usage)) => format!("Updated {}", ago(now, usage.generated_at)), _ => String::new() };
-    let actions = [label(updated, T::Caption, Tone::Faint).into(), text_button("Refresh", ButtonKind::Ghost, Some(Message::Usage(Msg::Refresh))), icon_button(Icon::X, "Close", Some(Message::Usage(Msg::Close)))];
+    let actions = [label(updated, T::Caption, Tone::Faint).into(), text_button("Refresh", ButtonKind::Ghost, Some(Message::from(Msg::Refresh))), icon_button(Icon::X, "Close", Some(Message::from(Msg::Close)))];
     let note = |t: &str| -> Element<'_, Message> { label(t.to_owned(), T::Body, Tone::Muted).into() };
     let mut body: Vec<Element<'_, Message>> = Vec::new();
     if let Some(session) = app.sessions.active() {
@@ -156,14 +161,14 @@ fn provider<'a>(s: &'a State, p: &'a Provider, now: i64) -> Element<'a, Message>
         let capacity = p.capacity.as_deref().map(|c| label(c, T::Caption, Tone::Faint));
         column(p.accounts.iter().map(|a| account(s, a, now))).push(capacity).spacing(sp(Sp::S)).into()
     };
-    let head = collapsible(title, s.open.contains(&p.id), Message::Usage(Msg::Toggle(p.id.clone())), body);
+    let head = collapsible(title, s.open.contains(&p.id), Message::from(Msg::Toggle(p.id.clone())), body);
     column![summary.spacing(sp(Sp::S)).align_y(Alignment::Center), head].spacing(sp(Sp::Xs)).into()
 }
 fn account<'a>(s: &'a State, a: &'a Account, now: i64) -> Element<'a, Message> {
     let resets = match a.resets { (0, _) => "No saved resets".to_owned(), (1, 0) => "1 saved reset".to_owned(), (n, 0) => format!("{n} saved resets"), (n, usable) => format!("{n} saved resets, {usable} usable now") };
     let spend = a.reset_target.as_ref().filter(|_| a.resets.1 > 0).map(|target| {
         let busy = s.spending.as_deref() == Some(target.as_str());
-        text_button(if busy { "Using…" } else { "Use a reset" }, ButtonKind::Secondary, (!busy).then(|| Message::Usage(Msg::Spend(target.clone()))))
+        text_button(if busy { "Using…" } else { "Use a reset" }, ButtonKind::Secondary, (!busy).then(|| Message::from(Msg::Spend(target.clone()))))
     });
     let head = row![label(a.label.as_str(), T::Body, Tone::Normal).width(Fill), label(resets, T::Caption, Tone::Muted)].push(spend);
     let limits = a.limits.iter().map(|l| {

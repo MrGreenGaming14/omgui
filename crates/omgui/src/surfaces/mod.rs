@@ -62,6 +62,11 @@ pub enum Msg {
     Encoders(Arc<omgui_surfaces::proto::video::LiveVideo>),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
 struct OpenTab { server: String, label: String, owner: Option<String>, path: Option<PathBuf>, stamp: Option<crate::editor::Stamp>, state: tab::State }
@@ -92,7 +97,7 @@ pub struct State {
     shows: Vec<(String, PathBuf)>,
 }
 
-fn m(msg: Msg) -> Message { Message::Surfaces(msg) }
+fn m(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("surfaces.browser", "Open browser surface", "Surfaces", |app, _| launcher(app)),
@@ -841,7 +846,7 @@ mod tests {
         let keys = |test: &crate::app::tests::TestApp| {
             let mut ui = rendered(test);
             ui.tap_key(iced::keyboard::key::Named::PageDown);
-            ui.into_messages().filter(|msg| matches!(msg, Message::Surfaces(Msg::Tab(_, tab::Message::Deck(deck::Message::Key(_)))))).count()
+            ui.into_messages().filter(|msg| matches!(msg.feature::<Msg>(), Some(Msg::Tab(_, tab::Message::Deck(deck::Message::Key(_)))))).count()
         };
         assert_eq!(keys(&test), 1);
         drop(test.app.shell.palette.update(crate::shell::palette::Message::Open));
@@ -862,7 +867,7 @@ mod tests {
         png(&now, 4);
         png(&later, 4);
         let [now, later] = [now, later].map(|path| omgui_util::fs::canonicalize(path).unwrap());
-        let show = |path: &Path, owner: &str| Message::Surfaces(Msg::Hub(HubEvent::Show { path: path.to_owned(), owner: Some(owner.to_owned()) }));
+        let show = |path: &Path, owner: &str| Message::from(Msg::Hub(HubEvent::Show { path: path.to_owned(), owner: Some(owner.to_owned()) }));
         let shown = |app: &App, path: &Path| app.surfaces.tabs.iter().find(|t| t.path.as_deref() == Some(path)).map(|t| t.state.uri().clone());
 
         test.send(show(&later, &s1));

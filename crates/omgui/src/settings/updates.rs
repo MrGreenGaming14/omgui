@@ -38,6 +38,11 @@ pub enum Msg {
     Channel(UpdateChannel),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 pub struct State {
     updater: std::result::Result<Updater, String>,
     turns: Arc<TurnGate>,
@@ -55,7 +60,7 @@ impl Default for State {
     }
 }
 
-fn own(msg: Msg) -> Message { Message::Updates(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("updater.open", "Updates", "Commands", |app, _| open(app)),

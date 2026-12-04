@@ -12,23 +12,23 @@ struct State {
 
 const FRESH: State = State { preference: None, system: None };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static STATE: std::cell::Cell<State> = const { std::cell::Cell::new(FRESH) };
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static STATE: std::sync::Mutex<State> = std::sync::Mutex::new(FRESH);
 
 fn load() -> State {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     { STATE.with(std::cell::Cell::get) }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { *STATE.lock().unwrap_or_else(|e| e.into_inner()) }
 }
 
 fn update(change: impl FnOnce(&mut State)) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         STATE.with(|state| {
             let mut next = state.get();
@@ -36,7 +36,7 @@ fn update(change: impl FnOnce(&mut State)) {
             state.set(next);
         });
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { change(&mut STATE.lock().unwrap_or_else(|e| e.into_inner())) }
 }
 
@@ -61,10 +61,10 @@ pub fn reduced() -> bool {
     load().system.unwrap_or(false)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn query_system() -> bool { false }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(windows, not(any(test, feature = "testing"))))]
 fn query_system() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
     let mut enabled: i32 = 1;
@@ -73,7 +73,7 @@ fn query_system() -> bool {
     read != 0 && enabled == 0
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(all(not(windows), not(any(test, feature = "testing"))))]
 fn query_system() -> bool {
     let (program, args, reduced): (&str, &[&str], &str) = if cfg!(target_os = "macos") {
         ("defaults", &["read", "com.apple.universalaccess", "reduceMotion"], "1")

@@ -34,7 +34,12 @@ pub enum Msg {
     CopyFrom(String), Text(text_editor::Action), Save, Delete, ConfirmDelete, CancelDelete,
 }
 
-fn own(msg: Msg) -> Message { Message::Workflows(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Clone, Debug)]
 pub enum Load { Refresh, Open, New, Edit(String) }

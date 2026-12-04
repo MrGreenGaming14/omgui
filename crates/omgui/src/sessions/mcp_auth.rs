@@ -55,7 +55,7 @@ pub enum Completion {
     Reconnected,
 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::McpAuth(msg)) }
+fn own(msg: Msg) -> Message { Message::from(super::Msg::McpAuth(msg)) }
 
 fn harness<'a>(app: &App, session: &'a Session) -> Option<&'a Arc<dyn HarnessSession>> {
     session.harness.as_ref().filter(|h| session.is_local() && h.state() != SessionState::Closed

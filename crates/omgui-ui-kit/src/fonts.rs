@@ -4,19 +4,19 @@ use std::sync::{LazyLock, Mutex};
 static FAMILIES: LazyLock<Mutex<Option<Vec<String>>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Font load batches still in flight.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static LOADING: AtomicUsize = AtomicUsize::new(0);
 
 // Tests run in parallel threads, each with its own app; keep their counters apart.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static LOADING: AtomicUsize = const { AtomicUsize::new(0) };
 }
 
 fn with_loading<R>(f: impl FnOnce(&AtomicUsize) -> R) -> R {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { f(&LOADING) }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     { LOADING.with(f) }
 }
 

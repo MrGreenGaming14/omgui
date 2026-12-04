@@ -85,6 +85,11 @@ pub enum Msg {
     Notify(Result<String, String>),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 impl std::fmt::Debug for Msg { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("sessions::Msg") } }
 
 pub struct Target<'a> {
@@ -655,7 +660,7 @@ fn ask_stop_subagents(app: &mut App, id: &SessionId) {
         return;
     }
     let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
-    app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::Sessions(Msg::StopSubagents(id.clone())));
+    app.ask(id.clone(), format!("{running} {agent} {are} still running. Stop them too?"), Message::from(Msg::StopSubagents(id.clone())));
 }
 
 fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {

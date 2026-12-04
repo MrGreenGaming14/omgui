@@ -58,6 +58,11 @@ pub enum Msg {
     Output(u64, Result<ShellRead, String>),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[cfg_attr(test, derive(Debug, PartialEq))]
 enum Input { Bytes(Bytes), Resize(GridSize) }
 pub struct Tab {
@@ -89,9 +94,9 @@ impl Tab {
             Msg::Opened(_, channel) => {
                 let (Some(PtyChannel { reader, writer }), Some(pending)) = (channel.locked().take(), self.pending.take()) else { return Task::none() };
                 self.status = Status::Running;
-                let (read, handle) = Task::run(pty::read_stream(reader), move |o| Message::Terminal(Msg::Output(id, o))).abortable();
+                let (read, handle) = Task::run(pty::read_stream(reader), move |o| Message::from(Msg::Output(id, o))).abortable();
                 self._reader = Some(handle.abort_on_drop());
-                let closed = move |r: omgui_util::error::Result<()>| Message::Terminal(Msg::Output(id, r.map(|()| ShellRead::Closed { exit_status: None }).map_err(|e| e.to_string())));
+                let closed = move |r: omgui_util::error::Result<()>| Message::from(Msg::Output(id, r.map(|()| ShellRead::Closed { exit_status: None }).map_err(|e| e.to_string())));
                 return Task::batch([read, Task::perform(write_loop(writer, pending), closed)]);
             }
             Msg::Output(_, Ok(ShellRead::Data(bytes))) => return self.output(&bytes),
@@ -137,7 +142,7 @@ impl Tab {
                     self.term.scroll_display(Scroll::Bottom);
                 }
                 Some(KeyAction::Copy) => return self.selection_text().map_or_else(Task::none, clipboard::write),
-                Some(KeyAction::Paste) => return clipboard::read().map(move |t| Message::Terminal(Msg::Paste(id, t))),
+                Some(KeyAction::Paste) => return clipboard::read().map(move |t| Message::from(Msg::Paste(id, t))),
                 Some(KeyAction::Scroll(scroll)) => self.term.scroll_display(scroll),
                 None => {}
             },
@@ -209,7 +214,7 @@ fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
         cache: iced::widget::canvas::Cache::new(), drawn_with: Cell::new(None), input, pending: Some(pending), _reader: None,
     });
     pane.active = Some(id);
-    Task::perform(opening, move |r| Message::Terminal(match r {
+    Task::perform(opening, move |r| Message::from(match r {
         Ok(channel) => Msg::Opened(id, Arc::new(Mutex::new(Some(channel)))),
         Err(e) => Msg::Output(id, Err(e.to_string())),
     }))
@@ -262,17 +267,17 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 
 fn view<'a>(pane: &'a Pane, cwd: &Path, remote: bool) -> Element<'a, Message> {
     let pad = [sp(Sp::Xs), sp(Sp::S)];
-    let ghost = |icon, on| button(tinted(icon, T::Caption, Tone::Muted)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(Message::Terminal(on));
+    let ghost = |icon, on| button(tinted(icon, T::Caption, Tone::Muted)).padding(sp(Sp::Xs)).style(kit::button(ButtonKind::Ghost)).on_press(Message::from(on));
     let tabs = pane.tabs.iter().map(|tab| {
         let title = container(label(tab.title.as_str(), T::Label, Tone::Normal).wrapping(text::Wrapping::None)).max_width(width(LayoutRole::LabelColumn)).clip(true);
         let style = kit::button(ButtonKind::Tab { active: pane.active == Some(tab.id) });
-        button(row![title, ghost(Icon::X, Msg::Close(tab.id))].spacing(sp(Sp::Xs)).align_y(iced::Center)).padding(pad).style(style).on_press(Message::Terminal(Msg::Select(tab.id))).into()
+        button(row![title, ghost(Icon::X, Msg::Close(tab.id))].spacing(sp(Sp::Xs)).align_y(iced::Center)).padding(pad).style(style).on_press(Message::from(Msg::Select(tab.id))).into()
     });
     let bar = row(tabs).push(ghost(Icon::Plus, Msg::NewTab(remote))).spacing(sp(Sp::Xs)).align_y(iced::Center);
     let body: Element<'a, Message> = match pane.active.and_then(|id| pane.tabs.iter().find(|t| t.id == id)) {
         None => {
             let open = button(label(format!("Open a terminal in {}", Target::Local(cwd.to_path_buf()).title()), T::Label, Tone::Normal)).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(ButtonKind::Secondary));
-            center(column![label("No terminal open", T::Label, Tone::Muted), open.on_press(Message::Terminal(Msg::NewTab(remote)))].spacing(sp(Sp::S)).align_x(iced::Center)).into()
+            center(column![label("No terminal open", T::Label, Tone::Muted), open.on_press(Message::from(Msg::NewTab(remote)))].spacing(sp(Sp::S)).align_x(iced::Center)).into()
         }
         Some(tab) => {
             let screen = iced::widget::canvas(canvas::TerminalCanvas { tab, metrics: pane.metrics }).width(Fill).height(Fill);

@@ -28,7 +28,12 @@ pub enum Msg {
     Save, Toggle, Delete, Confirm, Cancel, Close,
 }
 
-fn own(msg: Msg) -> Message { Message::Agents(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Load { Refresh, New, Edit(String) }

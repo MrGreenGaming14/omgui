@@ -50,7 +50,7 @@ struct Painted<'a> { row: usize, col: usize, width: usize, fg: Color, bg: Color,
 fn adjacent(a: &Painted, b: &Painted) -> bool { a.row == b.row && a.col + a.width == b.col }
 
 impl<'a> TerminalCanvas<'a> {
-    fn publish(&self, e: CanvasEvent) -> Action<Message> { Action::publish(Message::Terminal(Msg::Canvas(self.tab.id, e))) }
+    fn publish(&self, e: CanvasEvent) -> Action<Message> { Action::publish(Message::from(Msg::Canvas(self.tab.id, e))) }
     fn cells(&self, palette: &TermPalette) -> Vec<Painted<'a>> {
         let content = self.tab.term.renderable_content();
         let (offset, colors, selection) = (content.display_offset as i32, content.colors, content.selection);

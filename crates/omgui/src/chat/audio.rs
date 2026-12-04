@@ -69,7 +69,7 @@ struct LiveTurn {
     is_final: bool,
 }
 
-fn own(msg: Msg) -> Message { Message::Chat(super::Msg::Audio(msg)) }
+fn own(msg: Msg) -> Message { Message::from(super::Msg::Audio(msg)) }
 
 fn available(app: &App, key: Option<&SessionId>) -> bool {
     let harness = match key {
@@ -115,7 +115,7 @@ pub(crate) fn owns(app: &App, harness: &Arc<dyn HarnessSession>) -> bool {
 }
 
 pub(crate) fn released(harness: usize, error: Option<String>) -> Message {
-    Message::Chat(super::Msg::Audio(Msg::Released { harness, error }))
+    Message::from(super::Msg::Audio(Msg::Released { harness, error }))
 }
 
 fn start(app: &mut App, key: Key) -> Task<Message> {

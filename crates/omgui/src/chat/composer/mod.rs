@@ -498,7 +498,7 @@ impl State {
     pub(super) fn keyword(&self) -> bool { self.content.lines().any(|line| highlight::has_keyword(&line.text)) }
 }
 
-fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::Chat(super::Msg::Composer(key.clone(), msg)) }
+fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::from(super::Msg::Composer(key.clone(), msg)) }
 
 fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions.get(id.as_str()).is_none_or(sessions::Session::is_local)) }
 
@@ -1036,7 +1036,7 @@ pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
     let keyword = app.chat.convs.values().any(|c| c.composer.keyword());
     let working = app.chat.convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
     let tick = working::tick_every(!crate::shell::windows::main_blurred(app), keyword, working);
-    Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::Chat(super::Msg::Shimmer(now)))))
+    Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::from(super::Msg::Shimmer(now)))))
 }
 
 pub(super) fn phase_at(now: i64) -> u8 { working::phase_at(now) }

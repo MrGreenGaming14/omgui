@@ -41,7 +41,7 @@ pub(crate) fn refresh(app: &mut App) -> Task<Message> {
         slot.loading = true;
         slot.inventory = None;
         let (generation, cwd) = (slot.generation, cwd.clone());
-        Task::perform(async move { catalog::list(id, &program, &cwd).await }, move |inventory| Message::Tools(Msg::PluginsListed(id, generation, inventory)))
+        Task::perform(async move { catalog::list(id, &program, &cwd).await }, move |inventory| Message::from(Msg::PluginsListed(id, generation, inventory)))
     });
     Task::batch(tasks)
 }

@@ -70,6 +70,11 @@ pub enum Msg {
     CloseFolder,
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Done,
@@ -109,7 +114,7 @@ struct Browser {
     loading: bool,
 }
 
-fn own(msg: Msg) -> Message { Message::Peers(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("peers.copy_key", "Copy this node's key", "Peers", |app, _| {

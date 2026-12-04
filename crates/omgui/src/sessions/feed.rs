@@ -72,7 +72,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         // freed. A reopened journal may receive the same allocation address.
         let generation = session.feed_generation;
         let open = move || WriterFeed { writer, subscription: None, ended: false };
-        Some(watch(generation, open, Some).with((id.clone(), generation)).map(|((id, generation), feed)| Message::Sessions(Msg::Feed(id, generation, feed))))
+        Some(watch(generation, open, Some).with((id.clone(), generation)).map(|((id, generation), feed)| Message::from(Msg::Feed(id, generation, feed))))
     }))
 }
 
@@ -111,7 +111,7 @@ pub fn events(app: &App) -> Subscription<Message> {
         let rx = Arc::clone(events);
         let key = PtrKey(events);
         let open = move || Events { rx, ended: false };
-        Some(watch(key, open, Some).with((id.clone(), token)).map(|((id, token), event)| Message::Sessions(match event {
+        Some(watch(key, open, Some).with((id.clone(), token)).map(|((id, token), event)| Message::from(match event {
             QueueEvent::Event(event) => Msg::Event(token, id, event),
             QueueEvent::Ended => Msg::QueueEnded(token, id),
         })))

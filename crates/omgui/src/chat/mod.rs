@@ -32,6 +32,11 @@ pub enum Msg {
     Composing(bool),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Default)]
 struct Conv {
     transcript: transcript::State,
@@ -91,7 +96,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     if let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) {
                         session.scroll = conv.transcript.saved_scroll();
                     }
-                    task.map(move |m| Message::Chat(Msg::Transcript(key.clone(), m)))
+                    task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
                 }
                 None => Task::none(),
             },
@@ -115,8 +120,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn subscription(app: &App) -> Subscription<Message> {
     let ime = iced::event::listen_with(|event, _, _| match event {
-        iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(Message::Chat(Msg::Composing(!content.is_empty()))),
-        iced::Event::InputMethod(input_method::Event::Closed) => Some(Message::Chat(Msg::Composing(false))),
+        iced::Event::InputMethod(input_method::Event::Preedit(content, _)) => Some(Message::from(Msg::Composing(!content.is_empty()))),
+        iced::Event::InputMethod(input_method::Event::Closed) => Some(Message::from(Msg::Composing(false))),
         _ => None,
     });
     Subscription::batch([ime, composer::subscription(app)])
@@ -147,7 +152,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let apps = crate::surfaces::mcp_app::results(session);
     // File links resolve on this machine, so only local sessions get a root.
     let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
-    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::Chat(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { crate::decisions::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);
@@ -194,7 +199,7 @@ pub fn restore_scroll(app: &mut App) -> Task<Message> {
     let key = app.sessions.active.clone();
     let Some(saved) = app.sessions.active().map(|s| s.scroll) else { return Task::none() };
     let Some(conv) = app.chat.convs.get_mut(&key) else { return Task::none() };
-    conv.transcript.restore(saved).map(move |m| Message::Chat(Msg::Transcript(key.clone(), m)))
+    conv.transcript.restore(saved).map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
 }
 
 #[cfg(test)]

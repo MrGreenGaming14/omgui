@@ -186,7 +186,7 @@ pub(super) fn refresh_stats(app: &App, id: &SessionId) -> Task<Message> {
     let session = id.clone();
     Task::perform(
         async move { running.stats().await.map_err(|e| e.msg) },
-        move |result| Message::Sessions(super::Msg::StatsLoaded { session: session.clone(), result }),
+        move |result| Message::from(super::Msg::StatsLoaded { session: session.clone(), result }),
     )
 }
 
@@ -200,7 +200,7 @@ fn goal_cmd(app: &mut App, op: GoalOp) -> Task<Message> {
                 None => "No active goal".to_owned(),
             }).map_err(|e| format!("Goal failed: {}", e.msg))
         },
-        |result| Message::Sessions(super::Msg::Notify(result)),
+        |result| Message::from(super::Msg::Notify(result)),
     )
 }
 
@@ -213,7 +213,7 @@ fn handoff(app: &mut App, instructions: &str) -> Task<Message> {
     app.notify("Handing off session…");
     Task::perform(
         async move { running.handoff(instructions).await.map(|()| "Handoff complete".to_owned()).map_err(|e| format!("Handoff failed: {}", e.msg)) },
-        |result| Message::Sessions(super::Msg::Notify(result)),
+        |result| Message::from(super::Msg::Notify(result)),
     )
 }
 

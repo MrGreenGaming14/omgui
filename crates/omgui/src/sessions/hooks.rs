@@ -39,7 +39,7 @@ pub(super) fn advise(app: &App, id: &SessionId, turn: NodeId) -> Task<Message> {
     let rules = session.hooks.as_ref().and_then(|hooks| hooks.rules().map(str::to_owned));
     let (dom, id, small) = (session.dom.clone(), id.clone(), Arc::clone(&app.services.summarizer));
     Task::perform(async move { Advisor::new(small(Some(super::SMALL_MODEL)).0).review(&dom, turn, rules.as_deref()).await.map_err(|e| e.msg) }, move |result| {
-        Message::Sessions(Msg::Advised { session: id.clone(), turn, result })
+        Message::from(Msg::Advised { session: id.clone(), turn, result })
     })
 }
 

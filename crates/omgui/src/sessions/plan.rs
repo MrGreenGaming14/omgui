@@ -18,7 +18,7 @@ pub enum Msg {
 
 pub struct Plan { step: Option<NodeId> }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Plan(msg)) }
+fn own(msg: Msg) -> Message { Message::from(super::Msg::Plan(msg)) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.plan", "", "Session", |app, _| {

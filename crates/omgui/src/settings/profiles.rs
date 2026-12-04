@@ -48,7 +48,12 @@ pub enum Msg {
     CancelDelete,
 }
 
-fn own(msg: Msg) -> Message { Message::Profiles(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("profiles.open", "Profiles settings", "Commands", |app, _| open(app)),
@@ -410,7 +415,7 @@ mod tests {
         assert!(!notice.contains(FAMILY), "{notice}");
         assert_eq!(notice.matches(UNKNOWN).count(), 1, "{notice}");
 
-        test.send(Message::Appearance(crate::settings::appearance::Msg::RescanFonts));
+        test.send(Message::from(crate::settings::appearance::Msg::RescanFonts));
         assert_eq!(count_faces(), before + 1, "rescan does not reload unchanged fonts");
         assert_eq!(test.app.shell.font_notice.as_deref().unwrap_or_default().matches(UNKNOWN).count(), 1);
     }

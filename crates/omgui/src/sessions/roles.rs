@@ -23,7 +23,7 @@ pub struct Cache { config: Option<Result<PathBuf, String>>, roles: RefCell<Optio
 
 pub(super) fn locate(app: &App) -> Task<Message> {
     let backend = app.services.models.clone();
-    Task::perform(async move { backend.files().await.map(|files| files.config()).map_err(|e| e.msg) }, |r| Message::Sessions(Msg::ConfigLocated(r)))
+    Task::perform(async move { backend.files().await.map(|files| files.config()).map_err(|e| e.msg) }, |r| Message::from(Msg::ConfigLocated(r)))
 }
 
 pub(crate) fn locate_if_missing(app: &App) -> Task<Message> { if matches!(app.sessions.roles.config, Some(Ok(_))) { Task::none() } else { locate(app) } }
@@ -117,7 +117,7 @@ fn switch(app: &mut App, id: SessionId, role: String) -> Task<Message> {
         };
         omgui_session::select_role(harness.as_ref(), &capabilities, writer.as_ref(), root, &role, candidates).await.map(|selected| (role, selected))
     };
-    Task::perform(switch, move |result| Message::Sessions(Msg::RoleSet { session: id.clone(), result: result.map_err(|e| e.msg) }))
+    Task::perform(switch, move |result| Message::from(Msg::RoleSet { session: id.clone(), result: result.map_err(|e| e.msg) }))
 }
 
 pub(super) fn set(app: &mut App, id: SessionId, result: Result<(String, omgui_session::RoleSelected), String>) -> Task<Message> {

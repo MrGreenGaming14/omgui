@@ -905,7 +905,7 @@ fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
     })).spacing(sp(SpaceRole::M));
     let listing = scrollable(listing).height(Fill).style(style::scrollbar)
         .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
-    let confirm = |trust| Some(Message::Script(script::Msg::Confirm { run, trust }));
+    let confirm = |trust| Some(Message::from(script::Msg::Confirm { run, trust }));
     let choices = row![
         text_button("Run once", ButtonKind::Primary, confirm(false)),
         text_button("Trust this code", ButtonKind::Secondary, confirm(true)),

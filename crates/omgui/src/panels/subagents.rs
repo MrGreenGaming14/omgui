@@ -25,6 +25,11 @@ pub enum Msg {
     Cancelled { parent: String, child: String, result: Result<bool, String> },
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 struct Child {
     id: String, generation: u64, job: Option<NodeId>, title: String, tab_label: String, status: Option<JobStatus>,
     harness: Option<String>, model: Option<String>, waiting: bool,
@@ -71,7 +76,7 @@ pub struct Tabs { tabs: Vec<Child>, selected: Option<String>, dismissed: HashSet
 #[derive(Default)]
 pub struct State { next_generation: u64 }
 
-fn own(msg: Msg) -> Message { Message::Subagents(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn active(app: &App) -> Option<String> { app.sessions.active.as_ref().map(ToString::to_string) }
 

@@ -70,7 +70,12 @@ pub enum Msg {
     Saved(Result<ModelSettings, Vec<ValidationError>>),
 }
 
-fn own(msg: Msg) -> Message { Message::Models(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Default)]
 enum Load<T> {
@@ -797,7 +802,7 @@ mod tests {
         let models = vec![info("sonnet", "Claude Sonnet"), info("opus", "Claude Opus")];
         let cases = [("sonnet", "Sonnet", 4), ("opus", "Opus", 4)];
         for (default, chip, levels) in cases {
-            drop(test.app.update(Message::Models(Msg::Catalog(Ok(Catalog { models: models.clone(), roles: vec![role(default)] })))));
+            drop(test.app.update(Message::from(Msg::Catalog(Ok(Catalog { models: models.clone(), roles: vec![role(default)] })))));
             assert_eq!((model_label(&test.app), efforts(&test.app).len()), (chip.to_owned(), levels), "{default}");
         }
         drop(pick_model(&mut test.app, 0));

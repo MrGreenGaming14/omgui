@@ -42,7 +42,7 @@ impl Remote {
     }
 }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Remote(msg)) }
+fn own(msg: Msg) -> Message { Message::from(super::Msg::Remote(msg)) }
 
 pub fn is_remote(id: &str) -> bool { id.starts_with(PREFIX) }
 

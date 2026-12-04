@@ -12,40 +12,72 @@ use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
 use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
 
+/// A feature's own message: carried by [`Message::Feature`] and routed back to that feature's `update`.
+pub trait FeatureMsg: Clone + std::fmt::Debug + Send + Sync + 'static {
+    fn update(self, app: &mut App) -> Task<Message>;
+}
+
+type Payload = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+
+/// A [`FeatureMsg`] with its type erased, so `Message` needs no variant per feature.
+#[derive(Clone)]
+pub struct Routed {
+    payload: Payload,
+    route: fn(Payload, &mut App) -> Task<Message>,
+    debug: fn(&Payload, &mut std::fmt::Formatter<'_>) -> std::fmt::Result,
+}
+
+impl Routed {
+    fn new<M: FeatureMsg>(msg: M) -> Self {
+        fn route<M: FeatureMsg>(payload: Payload, app: &mut App) -> Task<Message> {
+            let msg = payload.downcast::<M>().unwrap_or_else(|_| unreachable!("a Routed payload keeps the type it was made with"));
+            std::sync::Arc::try_unwrap(msg).unwrap_or_else(|shared| (*shared).clone()).update(app)
+        }
+        fn debug<M: FeatureMsg>(payload: &Payload, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            payload.downcast_ref::<M>().map_or(Ok(()), |msg| msg.fmt(f))
+        }
+        Self { payload: std::sync::Arc::new(msg), route: route::<M>, debug: debug::<M> }
+    }
+}
+
+impl std::fmt::Debug for Routed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { (self.debug)(&self.payload, f) }
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Shell(shell::Msg),
-    Sessions(sessions::Msg),
-    Chat(chat::Msg),
-    Jobs(panels::agents::Msg),
-    Subagents(panels::subagents::Msg),
-    Tree(panels::tree::Msg),
-    Decisions(decisions::Msg),
-    Harness(settings::harness::Msg),
-    Models(settings::models::Msg),
-    Agents(settings::agents::Msg),
-    Workflows(settings::workflows::Msg),
-    Projects(settings::projects::Msg),
-    Peers(settings::peers::Msg),
-    Updates(settings::updates::Msg),
-    Appearance(settings::appearance::Msg),
-    Profiles(settings::profiles::Msg),
-    Buttons(settings::buttons::Msg),
-    Script(script::Msg),
-    Tools(tools::Msg),
-    Sandbox(sandbox::Msg),
-    Surfaces(surfaces::Msg),
-    Terminal(terminal::Msg),
-    Files(panels::files::Msg),
-    Editor(crate::editor::Msg),
-    Btw(panels::btw::Msg),
-    Diff(panels::diff::Msg),
-    Usage(usage::Msg),
+    Feature(Routed),
     Key(keyboard::Event),
     Window(window::Id, window::Event),
     Tick,
     Run(String),
     Notice(String),
+}
+
+impl<M: FeatureMsg> From<M> for Message {
+    fn from(msg: M) -> Self { Self::Feature(Routed::new(msg)) }
+}
+
+impl Message {
+    /// The feature message inside, when it is an `M`.
+    pub fn feature<M: FeatureMsg>(&self) -> Option<&M> {
+        match self {
+            Self::Feature(routed) => routed.payload.downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// The feature message inside when it is an `M`; otherwise the message itself.
+    pub fn into_feature<M: FeatureMsg>(self) -> Result<M, Self> {
+        match self {
+            Self::Feature(Routed { payload, route, debug }) => match payload.downcast::<M>() {
+                Ok(msg) => Ok(std::sync::Arc::try_unwrap(msg).unwrap_or_else(|shared| (*shared).clone())),
+                Err(payload) => Err(Self::Feature(Routed { payload, route, debug })),
+            },
+            other => Err(other),
+        }
+    }
 }
 
 pub struct App {
@@ -235,32 +267,7 @@ impl App {
         let was_hidden = shell::chat_hidden(self);
         let task = match message {
             Message::Shell(msg) => shell::update(self, msg),
-            Message::Sessions(msg) => sessions::update(self, msg),
-            Message::Chat(msg) => chat::update(self, msg),
-            Message::Jobs(msg) => panels::agents::update(self, msg),
-            Message::Subagents(msg) => panels::subagents::update(self, msg),
-            Message::Tree(msg) => panels::tree::update(self, msg),
-            Message::Decisions(msg) => decisions::update(self, msg),
-            Message::Harness(msg) => settings::harness::update(self, msg),
-            Message::Models(msg) => settings::models::update(self, msg),
-            Message::Agents(msg) => settings::agents::update(self, msg),
-            Message::Workflows(msg) => settings::workflows::update(self, msg),
-            Message::Projects(msg) => settings::projects::update(self, msg),
-            Message::Peers(msg) => settings::peers::update(self, msg),
-            Message::Updates(msg) => settings::updates::update(self, msg),
-            Message::Appearance(msg) => settings::appearance::update(self, msg),
-            Message::Profiles(msg) => settings::profiles::update(self, msg),
-            Message::Buttons(msg) => settings::buttons::update(self, msg),
-            Message::Script(msg) => script::update(self, msg),
-            Message::Tools(msg) => tools::update(self, msg),
-            Message::Sandbox(msg) => sandbox::update(self, msg),
-            Message::Surfaces(msg) => surfaces::update(self, msg),
-            Message::Terminal(msg) => terminal::update(self, msg),
-            Message::Files(msg) => panels::files::update(self, msg),
-            Message::Editor(msg) => crate::editor::update(self, msg),
-            Message::Btw(msg) => panels::btw::update(self, msg),
-            Message::Diff(msg) => panels::diff::update(self, msg),
-            Message::Usage(msg) => usage::update(self, msg),
+            Message::Feature(Routed { payload, route, .. }) => route(payload, self),
             Message::Key(event) => shell::key(self, event),
             Message::Window(id, event) => shell::windows::event(self, id, event),
             Message::Tick => Task::none(),

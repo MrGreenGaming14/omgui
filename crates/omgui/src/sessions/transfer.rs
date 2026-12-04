@@ -22,7 +22,7 @@ pub enum Msg { Path(String), ImportPath, Import(PathBuf), Refresh, ExportPath(St
 #[derive(Default)]
 pub struct State { found: Vec<NativeSession>, path: String, export_path: String, status: Option<String> }
 
-fn own(msg: Msg) -> Message { Message::Sessions(super::Msg::Transfer(msg)) }
+fn own(msg: Msg) -> Message { Message::from(super::Msg::Transfer(msg)) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)),
@@ -119,7 +119,7 @@ fn export_html(app: &mut App) -> Task<Message> {
     let output = Some(path.to_string_lossy().into_owned());
     Task::perform(
         async move { running.export_html(output).await.map(|p| format!("Exported HTML to {p}")).map_err(|e| format!("Can't export HTML: {}", e.msg)) },
-        |result| Message::Sessions(super::Msg::Notify(result)),
+        |result| Message::from(super::Msg::Notify(result)),
     )
 }
 

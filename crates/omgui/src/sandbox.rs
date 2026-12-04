@@ -47,6 +47,11 @@ pub enum Msg {
     PeerFailed(String, String),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 struct Setting { kind: SandboxKind, field: Field, read: fn(&SandboxSettings) -> String, write: fn(&mut SandboxSettings, &str) }
 
 const fn setting(kind: SandboxKind, key: &'static str, label: &'static str, placeholder: &'static str, read: fn(&SandboxSettings) -> String, write: fn(&mut SandboxSettings, &str)) -> Setting {
@@ -175,7 +180,7 @@ fn import_legacy(app: &mut App) {
 
 fn probe(app: &mut App) -> Task<Message> {
     app.sandbox.probing = true;
-    Task::perform(app.sandbox.service.probe(), |statuses| Message::Sandbox(Msg::Probed(statuses)))
+    Task::perform(app.sandbox.service.probe(), |statuses| Message::from(Msg::Probed(statuses)))
 }
 
 fn show_settings(app: &mut App) -> Task<Message> {
@@ -219,7 +224,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let (workspace, patch) = (entry.run.workspace.clone(), patch.as_bytes().to_vec());
             state.applying = Some(run);
             let apply = async move { tokio::task::spawn_blocking(move || apply_patch(&workspace, &patch)).await.map_err(Error::from).and_then(|r| r).map_err(|e| e.to_string()) };
-            return Task::perform(apply, move |result| Message::Sandbox(Msg::Applied(run, result)));
+            return Task::perform(apply, move |result| Message::from(Msg::Applied(run, result)));
         }
         Msg::Applied(run, result) => {
             state.applying = None;
@@ -260,15 +265,15 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
 pub fn subscription(app: &App) -> Subscription<Message> {
     let (events, served) = (Arc::clone(&app.sandbox.events), Arc::clone(&app.sandbox.served));
     Subscription::batch([
-        watch(PtrKey(&app.sandbox.events), move || events.resubscribe(), |event| event.ok().map(|e| Message::Sandbox(Msg::Event(e)))),
-        watch(PtrKey(&app.sandbox.served), move || served.resubscribe(), |failure| failure.ok().map(|(peer, error)| Message::Sandbox(Msg::PeerFailed(peer, error)))),
+        watch(PtrKey(&app.sandbox.events), move || events.resubscribe(), |event| event.ok().map(|e| Message::from(Msg::Event(e)))),
+        watch(PtrKey(&app.sandbox.served), move || served.resubscribe(), |failure| failure.ok().map(|(peer, error)| Message::from(Msg::PeerFailed(peer, error)))),
     ])
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
     let s = &app.sandbox;
-    let tab = |label, settings: bool| Tab { label, icon: None, active: s.settings_shown == settings, on: Message::Sandbox(Msg::Settings(settings)), id: None, trailing: None };
+    let tab = |label, settings: bool| Tab { label, icon: None, active: s.settings_shown == settings, on: Message::from(Msg::Settings(settings)), id: None, trailing: None };
     let running = s.runs.running();
     let running = (running > 0).then(|| badge(format!("{running} running"), Tone::Normal));
     let header = row![tab_strip([tab("Runs", false), tab("Settings", true)])].push(running).spacing(sp(Sp::Xs)).align_y(Alignment::Center);
@@ -322,7 +327,7 @@ fn run_row<'a>(app: &'a App, entry: &'a RunEntry) -> Element<'a, Message> {
     let title = row![tinted(icon, T::Body, tone), badge(kind_label(run.kind), Tone::Normal), label(omgui_util::text::first_line(&run.task, 72), T::Label, Tone::Normal)];
     let content = column![title.spacing(sp(Sp::S)).align_y(Alignment::Center), label(format!("{summary} · {session}"), T::Caption, Tone::Muted)];
     let selected = app.sandbox.selected == Some(run.run);
-    button(content).width(Fill).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Row { selected })).on_press(Message::Sandbox(Msg::Select(run.run))).into()
+    button(content).width(Fill).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Row { selected })).on_press(Message::from(Msg::Select(run.run))).into()
 }
 
 fn detail<'a>(s: &'a State, entry: &'a RunEntry) -> Element<'a, Message> {
@@ -337,10 +342,10 @@ fn detail<'a>(s: &'a State, entry: &'a RunEntry) -> Element<'a, Message> {
     let applying = s.applying == Some(run.run);
     let patch = match &entry.state {
         RunState::Finished { applied: true, .. } => Some(label("Patch applied", T::Label, Tone::Ok).into()),
-        _ if entry.pending_patch().is_some() => Some(text_button(if applying { "Applying…" } else { "Apply patch" }, ButtonKind::Secondary, (!applying).then_some(Message::Sandbox(Msg::Apply(run.run))))),
+        _ if entry.pending_patch().is_some() => Some(text_button(if applying { "Applying…" } else { "Apply patch" }, ButtonKind::Secondary, (!applying).then_some(Message::from(Msg::Apply(run.run))))),
         _ => None,
     };
-    let actions = row![].push(patch).push(text_button("Open worker session", ButtonKind::Secondary, Some(Message::Sandbox(Msg::OpenWorker(run.worker.clone())))));
+    let actions = row![].push(patch).push(text_button("Open worker session", ButtonKind::Secondary, Some(Message::from(Msg::OpenWorker(run.worker.clone())))));
     let body = column![label(run.task.as_str(), T::Label, Tone::Normal), place].push(outcome).push(actions.spacing(sp(Sp::Xs)).align_y(Alignment::Center));
     card(body.spacing(sp(Sp::Xs))).width(Fill).into()
 }
@@ -350,15 +355,15 @@ fn settings_view(s: &State) -> Element<'_, Message> {
         let fields = SETTINGS.iter().filter(|setting| setting.kind == kind).map(|setting| {
             let Field { key, label: title, placeholder } = setting.field;
             let name = container(label(title, T::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
-            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::Sandbox(Msg::Edit(key, v))).on_submit(Message::Sandbox(Msg::Save)).font(tokens().font(T::Body)).style(style::input).padding(sp(Sp::S));
+            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::from(Msg::Edit(key, v))).on_submit(Message::from(Msg::Save)).font(tokens().font(T::Body)).style(style::input).padding(sp(Sp::S));
             row![name, input].spacing(sp(Sp::M)).align_y(Alignment::Center).into()
         });
-        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).font(tokens().font(T::Label)).on_toggle(|on| Message::Sandbox(Msg::Network(on))));
+        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).font(tokens().font(T::Label)).on_toggle(|on| Message::from(Msg::Network(on))));
         provider(s, kind, column(fields).push(network).spacing(sp(Sp::S)))
     });
     let changed = s.draft.config() != *s.service.config();
-    let recheck = text_button(if s.probing { "Checking…" } else { "Recheck" }, ButtonKind::Secondary, (!s.probing).then_some(Message::Sandbox(Msg::Refresh)));
-    let actions = row![space::horizontal(), recheck, text_button("Save", ButtonKind::Secondary, changed.then_some(Message::Sandbox(Msg::Save)))].spacing(sp(Sp::Xs));
+    let recheck = text_button(if s.probing { "Checking…" } else { "Recheck" }, ButtonKind::Secondary, (!s.probing).then_some(Message::from(Msg::Refresh)));
+    let actions = row![space::horizontal(), recheck, text_button("Save", ButtonKind::Secondary, changed.then_some(Message::from(Msg::Save)))].spacing(sp(Sp::Xs));
     scrollable(column(sections).push(actions).spacing(sp(Sp::S)).padding(pad_x(Sp::M))).height(Fill).into()
 }
 

@@ -65,7 +65,12 @@ pub enum Msg {
     BarId(String), BarPlace(Placement), AddBar, RemoveBar(String), MoveBar(String, Placement),
 }
 
-fn own(msg: Msg) -> Message { Message::Buttons(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn derive_id(label: &str) -> String {
     let mut id = String::new();

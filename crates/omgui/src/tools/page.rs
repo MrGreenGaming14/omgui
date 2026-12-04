@@ -33,7 +33,7 @@ const HOST_FIELDS: &[Field] = &[
 const EMPTY: &str = "required";
 const WHITESPACE: &str = "must not contain spaces";
 const BAD_PORT: &str = "port must be a number from 1 to 65535";
-fn m(msg: Msg) -> Message { Message::Tools(msg) }
+fn m(msg: Msg) -> Message { Message::from(msg) }
 #[derive(Clone, Debug)]
 pub struct Draft { server: bool, pub http: bool, pub values: BTreeMap<&'static str, String>, pub errors: Errors }
 

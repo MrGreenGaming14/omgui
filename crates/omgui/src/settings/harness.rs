@@ -42,7 +42,12 @@ pub enum Msg {
     SaveExecutable(String),
 }
 
-fn own(msg: Msg) -> Message { Message::Harness(msg) }
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 #[derive(Default)]
 pub struct State {

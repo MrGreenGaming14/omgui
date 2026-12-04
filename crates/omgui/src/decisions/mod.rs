@@ -57,6 +57,11 @@ pub enum Msg {
     Close,
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Default)]
 pub struct Cards { cards: BTreeMap<NodeId, Card> }
 
@@ -78,7 +83,7 @@ pub const COMMANDS: &[Command] = &[
         .each(|app| if enabled(&app.decisions.policy) { vec![(String::new(), "Unattended prompts: wait for someone".to_owned())] } else { vec![] }),
 ];
 
-fn own(msg: Msg) -> Message { Message::Decisions(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 fn enabled(policy: &UnattendedSettings) -> bool { KINDS.into_iter().any(|k| policy.for_kind(k).is_some()) }
 

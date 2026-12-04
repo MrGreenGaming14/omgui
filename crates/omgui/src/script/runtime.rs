@@ -18,6 +18,11 @@ pub enum Msg {
     Resume { run: u64, result: Result<Option<String>, String> },
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Default)]
 pub struct State {
     next: u64,
@@ -312,7 +317,7 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
         if let Action::Shell(command) = action {
             let cwd = app.shell.workspace.cwd.clone();
             tasks.push(Task::perform(process::run(cwd, command), move |result| {
-                Message::Script(Msg::Resume { run, result })
+                Message::from(Msg::Resume { run, result })
             }));
             app.script.runs.get_mut(&run).expect("the run exists").shell = true;
             return Task::batch(tasks);

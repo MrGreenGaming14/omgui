@@ -132,9 +132,14 @@ impl Default for State {
 }
 #[derive(Clone, Debug)]
 pub enum Msg { Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
+
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
 fn row_height() -> f32 { ts(T::Mono) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
 fn file_row_height() -> f32 { ts(T::Label) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
-fn on(m: Msg) -> Message { Message::Diff(m) }
+fn on(m: Msg) -> Message { Message::from(m) }
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();

@@ -80,7 +80,7 @@ impl TestApp {
         drop((startup, entered));
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
         let (rows, problems, empty) = crate::sessions::scan(&test.app.services.library);
-        test.send(Message::Sessions(sessions::Msg::Stored { rows, problems, empty }));
+        test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
         test
     }
 
@@ -137,13 +137,13 @@ impl TestApp {
 
     fn type_text(&mut self, text: &str) {
         for c in text.chars() {
-            self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
+            self.send(Message::from(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
         }
     }
 
     pub(crate) fn prompt(&mut self, text: &str) {
         self.type_text(text);
-        self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Submit)));
+        self.send(Message::from(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Submit)));
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
@@ -304,10 +304,10 @@ fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
     assert_eq!(test.harness.seen().configs.len(), 2);
     assert_eq!(test.harness.seen().prompts, ["before timeout", "after timeout"]);
 
-    test.send(Message::Sessions(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
+    test.send(Message::from(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
         steering: vec!["stale".into()], follow_up: Vec::new(),
     })));
-    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), Prompt { text: "old draft".into(), ..Default::default() }, Err("old send failed".into()))));
+    test.send(Message::from(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), Prompt { text: "old draft".into(), ..Default::default() }, Err("old send failed".into()))));
     assert!(test.app.sessions.get(id.as_str()).unwrap().queue.is_empty());
     assert!(test.composer().is_empty());
     assert_ne!(test.notice(), "old send failed");
@@ -325,7 +325,7 @@ fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
     let session = test.app.sessions.get(id.as_str()).unwrap();
     let binding = Arc::downgrade(session.harness.as_ref().unwrap());
     let decision = session.dom.iter().find(|node| node.is_waiting_decision()).unwrap().id;
-    test.send(Message::Sessions(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
+    test.send(Message::from(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
     assert_eq!(test.notice(), "Stop was rejected");
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
 
@@ -415,7 +415,7 @@ fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
     test.prompt("ask");
     test.until("the turn waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::busy));
     test.type_text("/btw why");
-    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
+    test.send(Message::from(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
     assert!(test.notice().contains("side questions"), "the command ran instead of queueing: {}", test.notice());
     assert!(tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
     assert_eq!(test.composer(), "");
@@ -463,7 +463,7 @@ fn composer_attachment_picker_routes_rendered_clicks() {
     ui.click("Upload File").unwrap();
     let mut messages = ui.into_messages();
     assert!(messages.any(|message| matches!(message, Message::Shell(shell::Msg::Picked(action))
-        if matches!(*action, Message::Chat(chat::Msg::Composer(ref key, composer::Message::UploadFile)) if key == &test.app.sessions.active))));
+        if matches!(action.feature::<chat::Msg>(), Some(chat::Msg::Composer(key, composer::Message::UploadFile)) if key == &test.app.sessions.active))));
 }
 
 fn predicting_test() -> TestApp {
@@ -480,11 +480,11 @@ fn ghost_text_is_never_sent_and_tab_accepts_it() {
     let key = test.app.sessions.active.clone();
     test.type_text("hello");
     assert_eq!(test.composer(), "hello", "the prediction is painted, not part of the draft");
-    test.send(Message::Chat(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
+    test.send(Message::from(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
     assert_eq!(test.harness.seen().prompts, ["hi", "hello"], "Submit never sends the ghost");
     test.type_text("well");
     assert_eq!(test.composer(), "well");
-    test.send(Message::Chat(chat::Msg::Composer(key, composer::Message::GhostAccept)));
+    test.send(Message::from(chat::Msg::Composer(key, composer::Message::GhostAccept)));
     assert_eq!(test.composer(), "well there", "Tab turns the ghost into text");
 }
 
@@ -524,7 +524,7 @@ fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
 fn prompts_queued_during_center_start_are_sent_in_order() {
     let mut test = App::test("fake");
     test.type_text("first");
-    let submit = Message::Chat(chat::Msg::Composer(None, composer::Message::Submit));
+    let submit = Message::from(chat::Msg::Composer(None, composer::Message::Submit));
     let start = test.app.update(submit.clone());
     test.type_text("second");
     test.send(submit);
@@ -544,7 +544,7 @@ fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
     let key = test.app.sessions.active.clone();
     test.type_text("resume");
-    let submit = Message::Chat(chat::Msg::Composer(key, composer::Message::Submit));
+    let submit = Message::from(chat::Msg::Composer(key, composer::Message::Submit));
     let resume = test.app.update(submit.clone());
     test.type_text("queued");
     test.send(submit);
@@ -646,7 +646,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     }));
 
     let old = test.app.sessions.active().unwrap();
-    let stale = Message::Sessions(sessions::Msg::Feed(id.clone(), old.feed_generation, sessions::Feed::Synced(Arc::new(old.dom.clone()))));
+    let stale = Message::from(sessions::Msg::Feed(id.clone(), old.feed_generation, sessions::Feed::Synced(Arc::new(old.dom.clone()))));
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
     test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
@@ -700,7 +700,7 @@ fn settled_rewind_target(test: &mut TestApp) -> (omgui_bus::SessionId, omgui_cor
 #[test]
 fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_draft() {
     let mut test = claude_rewind_fixture("declined");
-    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
+    test.send(Message::from(crate::settings::harness::Msg::Access("plan".into())));
     let (id, target) = settled_rewind_target(&mut test);
     let rewind = sessions::rewind(&mut test.app, &id, target);
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
@@ -713,7 +713,7 @@ fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_dra
     test.until("the original accepts another prompt", |app| app.sessions.active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 3 && !session.busy()
     }));
-    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
+    test.send(Message::from(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
     test.until("the verified fork is active", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
     let fork = test.app.sessions.active().unwrap();
@@ -737,7 +737,7 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
     test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
 
-    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: false }));
+    test.send(Message::from(sessions::Msg::RecoverRewind { session: id.clone(), fork: false }));
     test.until("a fresh session starts", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
     assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 0);
@@ -749,7 +749,7 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
     assert_eq!(restarted.active(), Some(destination.as_str()));
     assert_eq!(restarted.composer(), "rollback fixture target");
     install_claude_fixture(&mut restarted);
-    restarted.send(Message::Chat(chat::Msg::Composer(Some(destination.as_str().into()), composer::Message::Submit)));
+    restarted.send(Message::from(chat::Msg::Composer(Some(destination.as_str().into()), composer::Message::Submit)));
     restarted.until("the recovered prompt completes in the destination", |app| app.sessions.active().is_some_and(|s| {
         sessions::turns(&s.dom).count() == 1 && !s.busy()
     }));
@@ -1120,7 +1120,7 @@ fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui
 
 fn submit_recovered_draft(test: &mut TestApp) -> Task<Message> {
     let _entered = test.runtime.enter();
-    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit));
+    let message = Message::from(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit));
     let send = test.app.update(message);
     assert!(test.composer().is_empty(), "{}", test.notice());
     send
@@ -1129,7 +1129,7 @@ fn submit_recovered_draft(test: &mut TestApp) -> Task<Message> {
 fn edit_draft_during_send(test: &mut TestApp) {
     let _entered = test.runtime.enter();
     let edit = composer::Message::Edit(Action::Edit(Edit::Paste(Arc::new("newer draft".into()))));
-    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), edit));
+    let message = Message::from(chat::Msg::Composer(test.app.sessions.active.clone(), edit));
     // Keep the editor edit but do not ask the fixture for an autocomplete prediction.
     drop(test.app.update(message));
 }
@@ -1140,10 +1140,10 @@ fn draft_send_result(test: &TestApp, send: Task<Message>) -> Message {
         tokio::time::timeout(PATIENCE, async {
             while let Some(action) = messages.next().await {
                 if let RuntimeAction::Output(message) = action {
-                    match message {
-                        Message::Sessions(sessions::Msg::DraftSent { .. }) => return message,
-                        Message::Sessions(sessions::Msg::Started { result, .. }) => {
-                            panic!("the open harness did not receive the draft: {:?}", result.err());
+                    match message.feature::<sessions::Msg>() {
+                        Some(sessions::Msg::DraftSent { .. }) => return message,
+                        Some(sessions::Msg::Started { result, .. }) => {
+                            panic!("the open harness did not receive the draft: {:?}", result.as_ref().err());
                         }
                         _ => {}
                     }
@@ -1163,7 +1163,7 @@ fn rejected_recovered_prompt_and_newer_draft_survive_closing_the_tab() {
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("Rejected test prompt")));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("Rejected test prompt")));
     test.send(completion);
     let restored = "recovered prompt\n\nnewer draft";
     assert_eq!(test.composer(), restored);
@@ -1184,7 +1184,7 @@ fn accepted_recovered_prompt_stays_sent_if_desktop_exits_before_processing_the_r
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Ok(()), .. })));
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
     drop(completion);
 
@@ -1202,7 +1202,7 @@ fn lost_prompt_reply_keeps_uncertain_text_separate_until_the_user_resolves_it() 
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(_), .. })));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(_), .. })));
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
     drop(completion);
 
@@ -1211,7 +1211,7 @@ fn lost_prompt_reply_keeps_uncertain_text_separate_until_the_user_resolves_it() 
     assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
     assert_eq!(restarted.composer(), "newer draft");
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_err());
-    restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore: true }));
+    restarted.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore: true }));
     assert_eq!(restarted.composer(), "recovered prompt\n\nnewer draft");
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
@@ -1236,7 +1236,7 @@ fn claude_recovered_delivery_requires_a_native_receipt_for_this_prompt_and_desti
         edit_draft_during_send(&mut test);
         let completion = draft_send_result(&test, send);
         let accepted = matches!(evidence, "replay" | "wrong session then correct");
-        assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { ref result, .. }) if result.is_ok() == accepted), "{evidence}");
+        assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result, .. }) if result.is_ok() == accepted), "{evidence}");
         drop(completion);
         let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
         assert_eq!(frames.lines().filter(|line| line.contains(&submitted)).count(), 1);
@@ -1245,7 +1245,7 @@ fn claude_recovered_delivery_requires_a_native_receipt_for_this_prompt_and_desti
         assert_eq!(restarted.composer(), "newer draft");
         assert_eq!(sessions::can_send(&restarted.app, Some(&id)).is_ok(), accepted);
         if !accepted {
-            restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+            restarted.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
             assert_eq!(restarted.composer(), format!("{submitted}\n\nnewer draft"));
         }
     }
@@ -1275,7 +1275,7 @@ fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_
     let draft = test.composer();
     assert!(draft.contains("newer draft") && draft.contains("[Image #2]"));
     let completion = draft_send_result(&test, send);
-    assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(ref error), .. }) if error.contains("20 MB")));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("20 MB")));
     drop(completion);
     let mut restarted = test.reopen();
     restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
@@ -1321,7 +1321,7 @@ fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
     assert_eq!(test.active(), Some(id.as_str()));
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
     assert_eq!(test.composer(), "");
-    test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+    test.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
     assert_eq!(test.composer(), text);
 }
 
@@ -1353,7 +1353,7 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
         let rewind = sessions::rewind(&mut test.app, &source, target);
         test.run(rewind);
         if !ack.is_empty() {
-            test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: source.clone(), fork }));
+            test.send(Message::from(sessions::Msg::RecoverRewind { session: source.clone(), fork }));
             test.until("the recovery destination opens", |app| app.sessions.active.as_ref().is_some_and(|id| id != &source));
         }
         assert_eq!(test.composer(), original, "ack={ack}");
@@ -1411,7 +1411,7 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
         let mut test = test.reopen();
         test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
         assert!(test.composer().is_empty());
-        test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
+        test.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
         if restore {
             assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.images, [(1, file)].into());
         } else {
@@ -1453,14 +1453,14 @@ fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen()
     let rewind = sessions::rewind(&mut test.app, &id, target);
     test.run(rewind);
     let text = test.composer();
-    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(id.clone()), msg));
+    let ui = |msg| Message::from(chat::Msg::Composer(Some(id.clone()), msg));
     test.send(ui(composer::Message::Undo));
     assert!(test.composer().is_empty());
     {
         let live = test.app.services.library.live(id.as_str()).unwrap();
         let remaining = live.writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
         let revision = live.writer.seq();
-        test.send(Message::Chat(chat::Msg::Transcript(Some(id.clone()), chat::transcript::Message::Rewind(remaining))));
+        test.send(Message::from(chat::Msg::Transcript(Some(id.clone()), chat::transcript::Message::Rewind(remaining))));
         assert_eq!(live.writer.seq(), revision, "a second rewind changed the live draft journal");
         assert!(test.notice().contains("previous rewind draft"), "{}", test.notice());
     }
@@ -1504,7 +1504,7 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
     test.type_text("unsent");
     let drop_image = chat::file_dropped(&mut test.app, edited.clone());
     test.run(drop_image);
-    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(source.clone()), msg));
+    let ui = |msg| Message::from(chat::Msg::Composer(Some(source.clone()), msg));
     test.send(ui(composer::Message::RemoveImage(1)));
     assert!(!test.composer().contains("[Image #1]"));
     let rewind = sessions::rewind(&mut test.app, &source, target);
@@ -1541,7 +1541,7 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     let omp = ScriptedAdapter::new("omp");
     test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, Some(test.dir.path().join("no-omp")));
 
-    test.send(Message::Harness(Msg::Access("auto".into())));
+    test.send(Message::from(Msg::Access("auto".into())));
     let id = test.session("rollback fixture first");
     assert_eq!(access_options(&test.app).1, "default");
     let mut retiring = Vec::with_capacity(2);
@@ -1550,7 +1550,7 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
         // child use its shutdown grace while the resumed turn proceeds.
         let stream = {
             let _entered = test.runtime.enter();
-            iced_runtime::task::into_stream(test.app.update(Message::Harness(Msg::Access(mode.into())))).expect("the old binding is retiring")
+            iced_runtime::task::into_stream(test.app.update(Message::from(Msg::Access(mode.into())))).expect("the old binding is retiring")
         };
         retiring.push(test.runtime.spawn(stream.collect::<Vec<_>>()));
         test.prompt("rollback fixture next");
@@ -1561,11 +1561,11 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     pick_and_resume(&mut test, "plan", 2);
     pick_and_resume(&mut test, "acceptEdits", 3);
     let binding = test.app.sessions.active().unwrap().harness.clone().unwrap();
-    test.send(Message::Harness(Msg::Pick("omp".into())));
+    test.send(Message::from(Msg::Pick("omp".into())));
     assert_eq!(access_options(&test.app).1, "always-ask");
     assert_eq!(omp.seen().configs.len(), 1);
     assert_eq!(omp.seen().configs[0].approval_mode, None);
-    test.send(Message::Harness(Msg::Access("write".into())));
+    test.send(Message::from(Msg::Access("write".into())));
     let claude = test.app.sessions.get(&id).unwrap();
     assert!(Arc::ptr_eq(claude.harness.as_ref().unwrap(), &binding));
     assert!(!claude.restart_for_access);
@@ -1586,7 +1586,7 @@ fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
     use omgui_core::{DomWriter, SessionMode, attr};
 
     let mut test = claude_rewind_fixture("");
-    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.send(Message::from(Msg::Access("plan".into())));
     let source = test.session("rollback fixture first");
     let session = test.app.sessions.active().unwrap();
     let writer = session.writer.clone().unwrap();
@@ -1613,7 +1613,7 @@ fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
     test.send(Message::Shell(shell::Msg::OpenRecent(source)));
     assert!(test.app.sessions.active().unwrap().harness.is_none());
     assert_eq!(access_options(&test.app).1, "default");
-    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.send(Message::from(Msg::Access("plan".into())));
     test.prompt("rollback fixture next");
     test.until("the reopened session runs in Plan", |app| app.sessions.active().is_some_and(|s|
         s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("plan") && !s.busy()));
@@ -1788,7 +1788,7 @@ fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
     let mut messages = iced_runtime::task::into_stream(send).unwrap();
     let completion = async move {
         while let Some(action) = messages.next().await {
-            if let RuntimeAction::Output(message @ Message::Sessions(sessions::Msg::DraftSent { .. })) = action { return message }
+            if let RuntimeAction::Output(message) = action && matches!(message.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { .. })) { return message }
         }
         panic!("the recovered rename must produce a receipt");
     };
@@ -1806,11 +1806,11 @@ fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
     });
     let dispatched = test.app.sessions.active().unwrap().writer.as_ref().unwrap().seq();
     test.until("the idle journal feed observes the dispatched rename", |app| app.sessions.active().unwrap().dom.seq() >= dispatched);
-    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
+    test.send(Message::from(crate::settings::harness::Msg::Access("plan".into())));
     assert!(test.app.sessions.active().unwrap().harness.is_some());
     std::fs::write(&gate, "").unwrap();
     let receipt = test.runtime.block_on(completion);
-    assert!(matches!(&receipt, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    assert!(matches!(receipt.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Ok(()), .. })));
     test.send(receipt);
     let session = test.app.sessions.active().unwrap();
     assert!(session.harness.is_none());
@@ -1938,7 +1938,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     let mut test = App::test("first");
     let other = ScriptedAdapter::new("second");
     test.app.services.harnesses.add_adapter(Arc::new(other.clone()), "Second", true, None, None);
-    test.send(Message::Harness(Pick("first".into())));
+    test.send(Message::from(Pick("first".into())));
     test.until("first session is open", |app| app.sessions.active().is_some_and(|s| s.dom.root().is_some()));
     let image = test.dir.path().join("submitted.png");
     let outside = tempfile::tempdir().unwrap();
@@ -1956,7 +1956,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     std::fs::write(&blocked, "block session creation").unwrap();
     let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
     let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
-    test.send(Message::Harness(Pick("second".into())));
+    test.send(Message::from(Pick("second".into())));
     assert!(test.app.sessions.active.is_none());
     assert_eq!(test.composer(), draft);
     test.prompt("");
@@ -1971,7 +1971,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     let close = sessions::close(&mut test.app, unrelated.as_str(), false);
     test.run(close);
     assert!(test.app.sessions.active.is_none());
-    test.send(Message::Harness(Pick("second".into())));
+    test.send(Message::from(Pick("second".into())));
     let id = test.app.sessions.active.clone().unwrap();
     let (restored, bindings) = chat::recovered_editor(&test.app, &id).unwrap();
     assert_eq!(restored.trim(), draft.trim());
@@ -1994,18 +1994,21 @@ fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
     test.run(task);
     let launch = {
         let _entered = test.runtime.enter();
-        test.app.update(Message::Chat(chat::Msg::Composer(None, composer::Message::Submit)))
+        test.app.update(Message::from(chat::Msg::Composer(None, composer::Message::Submit)))
     };
     assert!(test.app.sessions.starting.is_some());
     let task = chat::file_dropped(&mut test.app, queued.clone());
     test.run(task);
     test.prompt("");
     test.type_text("still editing");
-    test.run(launch.map(|mut message| {
-        if let Message::Sessions(sessions::Msg::Started { result, .. }) = &mut message {
-            *result = fail(Errc::Io, "launch failed");
+    test.run(launch.map(|message| {
+        match message.into_feature::<sessions::Msg>() {
+            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: _ }) => {
+                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: fail(Errc::Io, "launch failed") })
+            }
+            Ok(other) => Message::from(other),
+            Err(message) => message,
         }
-        message
     }));
     assert_eq!(test.composer().split_whitespace().collect::<Vec<_>>().join(" "), "[Image #1] [Image #2] still editing");
     test.prompt("");

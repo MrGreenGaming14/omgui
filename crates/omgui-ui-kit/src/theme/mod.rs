@@ -12,9 +12,9 @@ use omgui_settings::app::Appearance;
 use omgui_util::error::{Errc, Error};
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 use std::sync::{LazyLock, RwLock};
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::cell::RefCell;
 
 macro_rules! roles {
@@ -125,20 +125,20 @@ pub fn resolve(a: &Appearance, preferred: Variant) -> (TokenSet, Vec<Error>) {
     (set, errors)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     static ACTIVE: RefCell<(u64, Arc<TokenSet>)> = RefCell::new((0, builtin::tokens(Variant::Dark)));
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 static ACTIVE: LazyLock<RwLock<(u64, Arc<TokenSet>)>> = LazyLock::new(|| RwLock::new((0, builtin::tokens(Variant::Dark))));
 
 pub fn builtin_tokens(v: Variant) -> Arc<TokenSet> { builtin::tokens(v) }
 
 pub fn tokens() -> Arc<TokenSet> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     { ACTIVE.with(|a| a.borrow().1.clone()) }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { ACTIVE.read().unwrap_or_else(|e| e.into_inner()).1.clone() }
 }
 
@@ -156,14 +156,14 @@ pub fn width(r: LayoutRole) -> f32 { tokens().layout(r) }
 pub fn line(r: LineRole) -> f32 { tokens().line(r) }
 
 pub fn generation() -> u64 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     { ACTIVE.with(|a| a.borrow().0) }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     { ACTIVE.read().unwrap_or_else(|e| e.into_inner()).0 }
 }
 
 pub fn set_active(t: TokenSet) -> u64 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     {
         ACTIVE.with(|a| {
             let mut a = a.borrow_mut();
@@ -172,7 +172,7 @@ pub fn set_active(t: TokenSet) -> u64 {
             a.0
         })
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     {
         let mut active = ACTIVE.write().unwrap_or_else(|e| e.into_inner());
         *active = (active.0 + 1, Arc::new(t));

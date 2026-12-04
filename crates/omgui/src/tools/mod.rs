@@ -105,6 +105,11 @@ pub enum Msg {
     Done(Result<Option<String>, String>),
 }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 pub struct State {
     section: Section,
     filter: String,
@@ -185,7 +190,7 @@ pub(crate) fn load_omp_tools(app: &mut App) -> Task<Message> {
     let mut config = OmpBridgeConfig::new(app.shell.workspace.cwd.clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
     config.program = program;
     let list = async move { bridge::list_omp_tools(&config).await.map(|tools| tools.into_iter().map(|(name, about)| ToolInfo::new(name, first_line(&about, ROW_CHARS))).collect()) };
-    Task::perform(list, |result| Message::Tools(Msg::HarnessTools(result.map_err(|e| e.to_string()))))
+    Task::perform(list, |result| Message::from(Msg::HarnessTools(result.map_err(|e| e.to_string()))))
 }
 
 fn refresh_servers(app: &mut App) {
@@ -314,7 +319,7 @@ fn scan(app: &mut App) -> Task<Message> {
         notes.extend(found.iter().filter_map(|entry| entry.spec.as_ref().err().map(|reason| format!("{} in {}: {reason}", entry.name, entry.file.display()))));
         (found, notes)
     };
-    Task::perform(scan, |(found, errors)| Message::Tools(Msg::Scanned(found, errors)))
+    Task::perform(scan, |(found, errors)| Message::from(Msg::Scanned(found, errors)))
 }
 
 fn import_ssh_hosts(app: &mut App) {
@@ -381,13 +386,13 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let harness = load_omp_tools(app);
     refresh_servers(app);
     let (store, manager) = (app.services.config.clone(), app.services.node.mcp.clone());
-    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::Tools(Msg::ServersOpened(registry)));
+    let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::from(Msg::ServersOpened(registry)));
     let tools = app.tools.remote.tools.clone();
-    let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::Tools(Msg::RemoteServing(result)));
+    let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::from(Msg::RemoteServing(result)));
     let interop = app.tools.interop.server(app.services.config.clone());
     let bind = Task::perform(async move {
         omgui_mcp::HttpHost::start(vec![("loa".into(), interop)]).await.map(Arc::new).map_err(|error| error.to_string())
-    }, |result| Message::Tools(Msg::InteropServing(result)));
+    }, |result| Message::from(Msg::InteropServing(result)));
     Task::batch([open, serve, bind, harness])
 }
 
@@ -425,7 +430,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 };
                 result.map(|()| None).map_err(|error| format!("{name}: {error}"))
             };
-            return Task::perform(run, |result| Message::Tools(Msg::Done(result)));
+            return Task::perform(run, |result| Message::from(Msg::Done(result)));
         }
         Msg::FormOpen(server) => { tools.form(server).get_or_insert_with(|| Draft::new(server)); }
         Msg::FormKind(http) => tools.server_form.iter_mut().for_each(|form| form.http = http),
@@ -445,7 +450,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 let name = spec.name.clone();
                 registry.add(spec).await.map(|tools| Some(format!("Added {name} with {} tools", tools.len()))).map_err(|error| format!("Can't add {name}: {error}"))
             };
-            return Task::perform(add, |result| Message::Tools(Msg::Done(result)));
+            return Task::perform(add, |result| Message::from(Msg::Done(result)));
         }
         Msg::FormSubmit(false) => {
             let Some((alias, host)) = tools.host_form.as_mut().and_then(|form| form.submit(page::host(form, &tools.hosts))) else { return Task::none() };
@@ -459,7 +464,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let picked: Vec<Found> = tools.imports.iter().flatten().filter(|import| import.selected).map(|import| import.found.clone()).collect();
             let Some(registry) = registry(app).filter(|_| !picked.is_empty()) else { return Task::none() };
             let import = async move { registry.import_found(picked).await.context("Can't import the servers") };
-            return task(import, |report| Message::Tools(Msg::Imported(report)));
+            return task(import, |report| Message::from(Msg::Imported(report)));
         }
         Msg::ImportClose => (tools.imports, tools.scanning) = (None, false),
         Msg::ImportSshHosts => import_ssh_hosts(app),
@@ -496,7 +501,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let read = tools.remote.audit(host.clone());
             let what = format!("Can't read the audit log of {host}");
             return Task::perform(read, move |result| match result {
-                Ok(rows) => Message::Tools(Msg::Audit(host.clone(), rows)),
+                Ok(rows) => Message::from(Msg::Audit(host.clone(), rows)),
                 Err(error) => Message::Notice(format!("{what}: {error}")),
             });
         }
@@ -676,8 +681,8 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools.remote.queue));
     Subscription::batch([
         app.tools.interop.subscription(),
-        watch("tools.mcp", move || mcp.events(), |_| Some(Message::Tools(Msg::ServersChanged))),
-        watch(PtrKey(&app.tools.remote.queue), move || queue.subscribe(), |()| Some(Message::Tools(Msg::PromptsChanged))),
+        watch("tools.mcp", move || mcp.events(), |_| Some(Message::from(Msg::ServersChanged))),
+        watch(PtrKey(&app.tools.remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
     ])
 }
 

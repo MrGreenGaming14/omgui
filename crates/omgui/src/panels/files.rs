@@ -24,6 +24,11 @@ fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
 }
 #[derive(Clone, Debug)]
 pub enum Msg { Click(usize) }
+
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
 #[derive(Default)]
 struct Node { depth: usize, name: String, rel: PathBuf, is_dir: bool, expanded: bool, children: Option<Range<usize>>, error: Option<String> }
 fn root_node() -> Node { Node { is_dir: true, expanded: true, ..Node::default() } }
@@ -127,7 +132,7 @@ fn node_row(s: &State, i: usize) -> Element<'_, Message> {
     let name = plain(n.name.as_str(), T::Body).wrapping(text::Wrapping::None).width(Fill);
     let content = row![Space::new().width((n.depth - 1) as f32 * indent()), chevron, icon(if n.is_dir { Icon::Folder } else { Icon::FileText }, ts(T::Body)), name];
     let style = kit::button(ButtonKind::Row { selected: s.selected == Some(i) });
-    button(content.spacing(sp(Sp::S)).align_y(Alignment::Center).height(Fill)).width(Fill).height(row_height()).padding(pad_x(Sp::S)).style(style).on_press(Message::Files(Msg::Click(i))).into()
+    button(content.spacing(sp(Sp::S)).align_y(Alignment::Center).height(Fill)).width(Fill).height(row_height()).padding(pad_x(Sp::S)).style(style).on_press(Message::from(Msg::Click(i))).into()
 }
 
 #[cfg(test)]

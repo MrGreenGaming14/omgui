@@ -35,7 +35,7 @@ fn notice(app: &App) -> &str { app.shell.notice.as_deref().unwrap_or_default() }
 fn draft(app: &App) -> String { chat::draft_text(app, app.sessions.active.as_ref()) }
 
 fn edit(app: &App, action: Action) -> Message {
-    Message::Chat(chat::Msg::Composer(app.sessions.active.clone(), composer::Message::Edit(action)))
+    Message::from(chat::Msg::Composer(app.sessions.active.clone(), composer::Message::Edit(action)))
 }
 
 fn paste(app: &App, text: &str) -> Message { edit(app, Action::Edit(Edit::Paste(Arc::new(text.into())))) }
@@ -91,7 +91,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     test.send(edit(&test.app, Action::Select(Motion::DocumentStart)));
     test.command("button.append");
     assert_eq!(draft(&test.app), "Hello World");
-    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Undo)));
+    test.send(Message::from(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Undo)));
     assert_eq!(draft(&test.app), "Hello ");
 
     test.command("button.send");
@@ -254,7 +254,7 @@ fn request_confirmation(test: &mut TestApp, id: &str) -> u64 {
 }
 
 fn confirm(test: &mut TestApp, run: u64, trust: bool) {
-    test.send(Message::Script(script::Msg::Confirm { run, trust }));
+    test.send(Message::from(script::Msg::Confirm { run, trust }));
 }
 
 #[test]

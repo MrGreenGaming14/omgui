@@ -16,6 +16,11 @@ use crate::sessions::{self, Change};
 #[derive(Clone, Debug)]
 pub enum Msg { Toggle(usize), Rewind(usize), Fork(usize), Open(usize), Select(usize) }
 
+impl crate::app::FeatureMsg for Msg {
+    fn update(self, app: &mut crate::app::App) -> iced::Task<crate::app::Message> { update(app, self) }
+}
+
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Info {
     id: String, parent: Option<String>, forked_at: Option<u64>, title: String,
@@ -31,7 +36,7 @@ pub struct State {
     layout: Vec<(u16, Slot)>, visible: Vec<usize>, collapsed: HashSet<String>, selected: Option<usize>,
 }
 
-fn own(msg: Msg) -> Message { Message::Tree(msg) }
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let t = &mut app.tree;

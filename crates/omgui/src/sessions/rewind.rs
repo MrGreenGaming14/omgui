@@ -143,7 +143,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
             }
             RewindOutcome::Unknown(error) => Finished::Recover { retire, reason: Some(error.msg) },
         }
-    }, move |result| Message::Sessions(Msg::Rewound { session: session.clone(), writer: Arc::clone(&writer), result }))
+    }, move |result| Message::from(Msg::Rewound { session: session.clone(), writer: Arc::clone(&writer), result }))
 }
 
 pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>, result: Finished) -> Task<Message> {
@@ -430,7 +430,7 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
 pub fn view<'a>(session: &'a super::Session, id: &SessionId) -> Option<Element<'a, Message>> {
     let recovery = session.rewind_recovery.as_ref()?;
     if let Some(delivery) = &recovery.delivery {
-        let action = |restore| Some(Message::Sessions(Msg::ResolveDraftDelivery { session: id.clone(), restore }));
+        let action = |restore| Some(Message::from(Msg::ResolveDraftDelivery { session: id.clone(), restore }));
         return Some(container(column![
             label("Recovered prompt delivery is uncertain", T::Body, Tone::Danger),
             label(&recovery.reason, T::Caption, Tone::Muted),
@@ -441,7 +441,7 @@ pub fn view<'a>(session: &'a super::Session, id: &SessionId) -> Option<Element<'
             ].spacing(sp(Sp::S)),
         ].spacing(sp(Sp::Xs))).padding(sp(Sp::M)).width(Fill).into());
     }
-    let action = |fork| Message::Sessions(Msg::RecoverRewind { session: id.clone(), fork });
+    let action = |fork| Message::from(Msg::RecoverRewind { session: id.clone(), fork });
     let actions = row![
         recovery.fork.as_ref().map(|fork| text_button(format!("Fork from turn {}", fork.turn), ButtonKind::Ghost, Some(action(true)))),
         (recovery.blocked && recovery.draft.is_some()).then(|| text_button("Start fresh with draft", ButtonKind::Ghost, Some(action(false)))),
