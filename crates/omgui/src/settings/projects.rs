@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -104,6 +105,18 @@ pub struct State {
     busy: HashSet<String>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn projects(&self) -> &State;
+    fn projects_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn projects(&self) -> &State { self.state() }
+    fn projects_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |app, arg| {
@@ -129,7 +142,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let sessions = LiveSessions::new(Arc::clone(library));
     let settings = FileSettingsStore::new(app.services.dirs.data.join("projects"));
     let (service, outcomes) = ProjectService::start(sessions.clone(), settings, app.services.summarizer.clone());
-    let s = &mut app.projects;
+    let s = app.projects_mut();
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
     *s.outcomes.locked() = Some(outcomes);
     let context = app.shell.workspace.project.clone().map_or_else(Task::none, |project| refresh_context(app, project));
@@ -137,7 +150,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 }
 
 fn call<T: Send + 'static>(app: &App, work: impl FnOnce(&ProjectService) -> Result<T> + Send + 'static, done: impl FnOnce(Answer<T>) -> Msg + Send + 'static) -> Task<Message> {
-    let Some(service) = app.projects.service.clone() else { return Task::none() };
+    let Some(service) = app.projects().service.clone() else { return Task::none() };
     Task::perform(async move { service.run(work).await.map_err(|e| e.to_string()) }, move |result| own(done(result)))
 }
 
@@ -148,8 +161,8 @@ fn perform<T: Send + 'static>(work: impl Future<Output = Result<T>> + Send + 'st
 fn list(app: &App) -> Task<Message> { call(app, |s| s.projects(), Msg::Listed) }
 
 fn load_overview(app: &mut App, project: String) -> Task<Message> {
-    app.projects.overview_request += 1;
-    let (request, name) = (app.projects.overview_request, project.clone());
+    app.projects_mut().overview_request += 1;
+    let (request, name) = (app.projects().overview_request, project.clone());
     call(app, move |s| s.overview(&name), move |result| Msg::Overview(request, project, result))
 }
 
@@ -159,28 +172,28 @@ fn refresh_context(app: &App, project: String) -> Task<Message> {
 }
 
 fn reload_page(app: &mut App) -> Task<Message> {
-    match app.projects.page.as_ref().map(|page| page.project.clone()) {
+    match app.projects().page.as_ref().map(|page| page.project.clone()) {
         Some(project) => load_overview(app, project),
         None => Task::none(),
     }
 }
 
 fn folder(app: &App, project: &str) -> Option<PathBuf> {
-    app.projects.projects.iter().find(|summary| summary.name == project).and_then(|summary| summary.cwd.as_deref()).map(PathBuf::from).filter(|folder| folder.is_dir())
+    app.projects().projects.iter().find(|summary| summary.name == project).and_then(|summary| summary.cwd.as_deref()).map(PathBuf::from).filter(|folder| folder.is_dir())
 }
 
 fn on_screen(app: &App) -> bool { shell::screen_is(app, "projects") }
 
-pub fn names(app: &App) -> Vec<String> { app.projects.projects.iter().map(|project| project.name.clone()).collect() }
+pub fn names(app: &App) -> Vec<String> { app.projects().projects.iter().map(|project| project.name.clone()).collect() }
 
 pub fn shown(app: &App) -> Option<&str> {
-    let s = &app.projects;
+    let s = &app.projects();
     s.page.as_ref().filter(|_| s.creating.is_none() && on_screen(app)).map(|page| page.project.as_str())
 }
 
 pub fn open(app: &mut App, project: String) -> Task<Message> {
     if crate::script::in_transition(app) {
-        let problem = match app.projects.projects.iter().find(|summary| summary.name == project) {
+        let problem = match app.projects().projects.iter().find(|summary| summary.name == project) {
             None => Some(format!("No project named `{project}`")),
             Some(row) => row.cwd.as_deref().filter(|cwd| !std::path::Path::new(cwd).is_dir())
                 .map(|cwd| format!("Project `{project}` folder `{cwd}` is missing")),
@@ -200,7 +213,7 @@ fn open_in(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message
 }
 
 fn show(app: &mut App, project: String) -> Task<Message> {
-    let s = &mut app.projects;
+    let s = app.projects_mut();
     s.creating = None;
     if s.page.as_ref().is_none_or(|page| page.project != project) {
         s.page = Some(Page::new(project.clone()));
@@ -211,22 +224,22 @@ fn show(app: &mut App, project: String) -> Task<Message> {
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
-    app.projects.creating = Some(NewProject::new(app.shell.workspace.cwd.display().to_string()));
+    app.projects_mut().creating = Some(NewProject::new(app.shell.workspace.cwd.display().to_string()));
     let screen = shell::show_screen(app, "projects");
     Task::batch([screen, iced::widget::operation::focus(NAME_ID)])
 }
 
 pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
     let cwd = folder(app, &project);
-    app.projects.new_chat = Some((project, cwd));
+    app.projects_mut().new_chat = Some((project, cwd));
     let started = sessions::start(app, None);
-    app.projects.new_chat = None;
+    app.projects_mut().new_chat = None;
     started
 }
 
 pub fn ask_delete(app: &mut App, project: String) -> Task<Message> {
     let task = show(app, project);
-    if let Some(page) = &mut app.projects.page {
+    if let Some(page) = &mut app.projects_mut().page {
         page.confirm_delete = true;
     }
     task
@@ -241,10 +254,11 @@ fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
 }
 
 fn save(app: &mut App) -> Task<Message> {
-    let Some(page) = app.projects.page.as_mut() else { return Task::none() };
+    let s = app.projects_mut();
+    let Some(page) = s.page.as_mut() else { return Task::none() };
     let Some((settings, ideas)) = page.save() else { return Task::none() };
-    app.projects.save_request += 1;
-    let request = app.projects.save_request;
+    s.save_request += 1;
+    let request = s.save_request;
     let (project, name) = (page.project.clone(), page.project.clone());
     call(app, move |s| {
         let (text, seen) = ideas.map_or((None, None), |(text, file)| (Some(text), Some(file)));
@@ -263,7 +277,7 @@ fn save(app: &mut App) -> Task<Message> {
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
 
 fn set_history(app: &mut App, folder: Option<PathBuf>, listing: Option<Listing>) {
-    let s = &mut app.projects;
+    let s = app.projects_mut();
     s.history_scan += 1;
     (s.history_folder, s.history) = (folder, listing);
     let loading = matches!(s.history, Some(Ok(None)));
@@ -275,8 +289,8 @@ fn set_history(app: &mut App, folder: Option<PathBuf>, listing: Option<Listing>)
 
 fn scan_history(app: &mut App, folder: Option<PathBuf>) -> Task<Message> {
     set_history(app, folder.clone(), folder.as_ref().map(|_| Ok(None)));
-    let (Some(folder), Some(sessions)) = (folder, app.projects.sessions.clone()) else { return Task::none() };
-    let (scan, backend) = (app.projects.history_scan, app.services.models.clone());
+    let (Some(folder), Some(sessions)) = (folder, app.projects().sessions.clone()) else { return Task::none() };
+    let (scan, backend) = (app.projects().history_scan, app.services.models.clone());
     perform(async move {
         let files = backend.files().await?;
         let mut rows = tokio::task::spawn_blocking(move || project_history(&files.agent_dir, &folder)).await??;
@@ -289,11 +303,11 @@ fn scan_history(app: &mut App, folder: Option<PathBuf>) -> Task<Message> {
 }
 
 fn rescan_history(app: &mut App) -> Task<Message> {
-    if app.projects.page.is_some() && on_screen(app) { scan_history(app, app.projects.history_folder.clone()) } else { Task::none() }
+    if app.projects().page.is_some() && on_screen(app) { scan_history(app, app.projects().history_folder.clone()) } else { Task::none() }
 }
 
 fn claim(app: &mut App, project: &str) -> bool {
-    let free = app.projects.busy.insert(project.to_owned());
+    let free = app.projects_mut().busy.insert(project.to_owned());
     if !free {
         app.notify("Wait for the current project operation to finish");
     }
@@ -302,14 +316,14 @@ fn claim(app: &mut App, project: &str) -> bool {
 
 fn claim_row(app: &mut App, id: &str) -> Option<(String, PathBuf, ProjectSession)> {
     let project = shown(app)?.to_owned();
-    let (folder, row) = (app.projects.history_folder.clone()?, history_row(&app.projects, id)?.clone());
+    let (folder, row) = (app.projects().history_folder.clone()?, history_row(&app.projects(), id)?.clone());
     claim(app, &project).then_some((project, folder, row))
 }
 
 fn open_history(app: &mut App, id: &str) -> Task<Message> {
     let Some((project, folder, row)) = claim_row(app, id) else { return Task::none() };
-    let Some(sessions) = app.projects.sessions.clone() else { return Task::none() };
-    let (scan, library, owner, done) = (app.projects.history_scan, Arc::clone(&app.services.library), app.services.node.key.clone(), project.clone());
+    let Some(sessions) = app.projects().sessions.clone() else { return Task::none() };
+    let (scan, library, owner, done) = (app.projects().history_scan, Arc::clone(&app.services.library), app.services.node.key.clone(), project.clone());
     perform(async move {
         if let Some(id) = sessions.native_sessions(HARNESS).await?.remove(&row.id) {
             return Ok(id);
@@ -336,7 +350,7 @@ fn open_history(app: &mut App, id: &str) -> Task<Message> {
 }
 
 fn current(app: &App) -> Option<String> {
-    match app.sessions.active() {
+    match app.sessions().active() {
         Some(session) => session.summary().and_then(|summary| summary.project.clone()),
         None => app.shell.workspace.project.clone(),
     }
@@ -347,51 +361,52 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Open(project) => return open(app, project),
         Listed(result) => if let Some(projects) = app.report("Can't list projects", result) {
-            app.projects.projects = projects;
-            let uncached: Vec<String> = app.projects.projects.iter().filter(|p| !app.projects.contexts.contains_key(&p.name)).map(|p| p.name.clone()).collect();
+            app.projects_mut().projects = projects;
+            let uncached: Vec<String> = app.projects().projects.iter().filter(|p| !app.projects().contexts.contains_key(&p.name)).map(|p| p.name.clone()).collect();
             return Task::batch(uncached.into_iter().map(|p| refresh_context(app, p)));
         },
-        Overview(request, project, result) if request == app.projects.overview_request => {
-            let Some(page) = app.projects.page.as_mut().filter(|p| p.project == project) else { return Task::none() };
+        Overview(request, project, result) if request == app.projects().overview_request => {
+            let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project) else { return Task::none() };
             let Some(overview) = result.inspect_err(|e| page.set_error(format!("Can't load project {project}: {e}"))).ok() else { return Task::none() };
             let folder = overview.settings.folder.clone().filter(|f| f.is_dir());
             page.set_overview(overview, omgui_util::time::now_ms());
-            if app.projects.history_folder != folder {
+            if app.projects().history_folder != folder {
                 return scan_history(app, folder);
             }
         }
-        Edit(edit) => if let Some(page) = &mut app.projects.page { page.edit(edit) },
+        Edit(edit) => if let Some(page) = &mut app.projects_mut().page { page.edit(edit) },
         Save => return save(app),
         Saved(request, project, result) => {
-            if let Some(page) = app.projects.page.as_mut().filter(|p| p.project == project && p.saving && request == app.projects.save_request) {
+            let latest = app.projects().save_request;
+            if let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project && p.saving && request == latest) {
                 page.saved(result);
                 return Task::batch([reload_page(app), refresh_context(app, project)]);
             }
             return refresh_context(app, project);
         }
-        ReloadIdeas if app.projects.page.as_mut().is_some_and(Page::reload_ideas) => return reload_page(app),
+        ReloadIdeas if app.projects_mut().page.as_mut().is_some_and(Page::reload_ideas) => return reload_page(app),
         SetIncluded { session, included } => {
-            let Some(page) = &mut app.projects.page else { return Task::none() };
+            let Some(page) = &mut app.projects_mut().page else { return Task::none() };
             if page.set_included(&session, included) {
                 let project = page.project.clone();
                 return call(app, move |s| s.set_excluded(&session, !included), move |r| Excluded(project, r));
             }
         }
         Excluded(project, result) => {
-            if let (Err(error), Some(page)) = (result, app.projects.page.as_mut()) {
+            if let (Err(error), Some(page)) = (result, app.projects_mut().page.as_mut()) {
                 page.set_error(format!("Can't change the session's context toggle: {error}"));
             }
             return Task::batch([reload_page(app), refresh_context(app, project)]);
         }
-        OpenSession(id) if app.projects.page.as_ref().and_then(|p| p.overview.as_ref()).is_some_and(|o| o.sessions.iter().any(|s| s.id == id)) => {
+        OpenSession(id) if app.projects().page.as_ref().and_then(|p| p.overview.as_ref()).is_some_and(|o| o.sessions.iter().any(|s| s.id == id)) => {
             let closed = shell::close_screen(app, "projects");
             return Task::batch([closed, sidebar::open_session(app, id)]);
         }
         Context(project, result) => if let Some(context) = app.report(&format!("Can't build the context of project {project}"), result) {
-            app.projects.contexts.insert(project, context);
+            app.projects_mut().contexts.insert(project, context);
         },
         Rebuild(RebuildOutcome::Rebuilt { .. }) => {
-            let projects: Vec<String> = app.projects.contexts.keys().cloned().collect();
+            let projects: Vec<String> = app.projects().contexts.keys().cloned().collect();
             let contexts: Vec<_> = projects.into_iter().map(|p| refresh_context(app, p)).collect();
             return Task::batch(contexts.into_iter().chain([reload_page(app)]));
         }
@@ -404,7 +419,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return workspace::activate_project(app, project, cwd);
         }
         Picked(project) => {
-            if let Some(session) = app.sessions.active.clone() {
+            if let Some(session) = app.sessions().active.clone() {
                 return move_session(app, session.to_string(), project);
             }
             match project {
@@ -412,12 +427,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 None => workspace::clear_project(app),
             }
         }
-        ChangeFolder => if let Some(page) = &app.projects.page {
+        ChangeFolder => if let Some(page) = &app.projects().page {
             let start = page.overview.as_ref().and_then(|o| o.cwd.as_deref()).map_or_else(|| app.shell.workspace.cwd.clone(), PathBuf::from);
             return choose_folder(start, Some(page.project.clone()));
         },
         ConfirmDelete => {
-            let Some(page) = app.projects.page.as_mut().filter(|p| p.confirm_delete) else { return Task::none() };
+            let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.confirm_delete) else { return Task::none() };
             page.confirm_delete = false;
             let project = page.project.clone();
             if !claim(app, &project) {
@@ -427,26 +442,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return call(app, move |s| s.delete(&name), move |r| Deleted(project, r));
         }
         Deleted(project, result) => {
-            app.projects.busy.remove(&project);
+            app.projects_mut().busy.remove(&project);
             if app.report(&format!("Can't delete project {project}"), result).is_none() {
                 return Task::none();
             }
-            app.projects.contexts.remove(&project);
+            app.projects_mut().contexts.remove(&project);
             let mut tasks = Vec::new();
-            if app.projects.page.as_ref().is_some_and(|p| p.project == project) {
-                app.projects.page = None;
+            if app.projects().page.as_ref().is_some_and(|p| p.project == project) {
+                app.projects_mut().page = None;
                 tasks.push(shell::close_screen(app, "projects"));
             }
             workspace::forget_project(app, &project);
             tasks.push(list(app));
             return Task::batch(tasks);
         }
-        Form(edit) => if let Some(form) = &mut app.projects.creating { form.edit(edit) },
-        ChooseFormFolder => if let Some(form) = &app.projects.creating {
+        Form(edit) => if let Some(form) = &mut app.projects_mut().creating { form.edit(edit) },
+        ChooseFormFolder => if let Some(form) = &app.projects().creating {
             return choose_folder(PathBuf::from(form.folder.trim()), None);
         },
         Create => {
-            let Some(form) = &mut app.projects.creating else { return Task::none() };
+            let Some(form) = &mut app.projects_mut().creating else { return Task::none() };
             let Some((name, settings)) = form.create() else { return Task::none() };
             if let Some(folder) = settings.folder.as_ref().filter(|f| !f.is_dir()) {
                 form.failed(format!("{} isn't a folder", folder.display()));
@@ -456,8 +471,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return call(app, move |s| s.create(&project, &settings), move |r| Created(name, r));
         }
         CancelForm => {
-            app.projects.creating = None;
-            if app.projects.page.is_none() {
+            app.projects_mut().creating = None;
+            if app.projects().page.is_none() {
                 return shell::close_screen(app, "projects");
             }
         }
@@ -465,11 +480,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let opened = open_in(app, name, folder);
             return Task::batch([list(app), opened]);
         }
-        Created(name, Err(error)) => match &mut app.projects.creating {
+        Created(name, Err(error)) => match &mut app.projects_mut().creating {
             Some(form) => form.failed(error),
             None => app.notify(format!("Can't create project {name}: {error}")),
         },
-        FolderChosen(None, Some(folder)) => if let Some(form) = &mut app.projects.creating { form.edit(FormEdit::Folder(folder.display().to_string())) },
+        FolderChosen(None, Some(folder)) => if let Some(form) = &mut app.projects_mut().creating { form.edit(FormEdit::Folder(folder.display().to_string())) },
         FolderChosen(Some(project), Some(folder)) => {
             if !claim(app, &project) {
                 return Task::none();
@@ -478,7 +493,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return call(app, move |s| s.set_folder(&name, folder), move |r| FolderSet(project, r));
         }
         FolderSet(project, result) => {
-            app.projects.busy.remove(&project);
+            app.projects_mut().busy.remove(&project);
             let Some(folder) = app.report(&format!("Can't change the folder of {project}"), result) else { return Task::none() };
             let activated = if app.shell.workspace.project.as_deref() == Some(project.as_str()) { workspace::activate_project(app, project.clone(), Some(folder)) } else { Task::none() };
             if shown(app) == Some(project.as_str()) {
@@ -487,16 +502,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::batch([activated, list(app), reload_page(app)]);
         }
         Moved(result) => if app.report("Can't move the session", result).is_some() { return list(app) },
-        HistoryLoaded(scan, result) if scan == app.projects.history_scan && app.projects.page.is_some() => {
-            let folder = app.projects.history_folder.take();
+        HistoryLoaded(scan, result) if scan == app.projects().history_scan && app.projects().page.is_some() => {
+            let folder = app.projects_mut().history_folder.take();
             set_history(app, folder, Some(result.map(Some)));
         }
         OpenHistory(id) => return open_history(app, &id),
         HistoryOpened(scan, project, result) => {
-            app.projects.busy.remove(&project);
+            app.projects_mut().busy.remove(&project);
             let Some(id) = app.report("Can't open OMP terminal session", result) else { return Task::none() };
             let mut tasks = Vec::new();
-            if scan == app.projects.history_scan && shown(app).is_some() {
+            if scan == app.projects().history_scan && shown(app).is_some() {
                 tasks.push(shell::close_screen(app, "projects"));
                 tasks.push(sidebar::open_session(app, id));
             }
@@ -504,7 +519,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::batch(tasks);
         }
         ConfirmDeleteHistory => {
-            let Some(id) = app.projects.page.as_mut().and_then(|p| p.confirm_delete_history.take()) else { return Task::none() };
+            let Some(id) = app.projects_mut().page.as_mut().and_then(|p| p.confirm_delete_history.take()) else { return Task::none() };
             let Some((project, folder, row)) = claim_row(app, &id) else { return Task::none() };
             let backend = app.services.models.clone();
             return perform(async move {
@@ -513,7 +528,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }, move |result| HistoryDeleted(project, result));
         }
         HistoryDeleted(project, result) => {
-            app.projects.busy.remove(&project);
+            app.projects_mut().busy.remove(&project);
             let _ = app.report("Can't delete OMP terminal session", result);
             return rescan_history(app);
         }
@@ -524,7 +539,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let notify = |app: &App, session: &SessionId| {
-        if let Some(s) = &app.projects.service {
+        if let Some(s) = &app.projects().service {
             s.notify(session.as_str());
         }
     };
@@ -547,13 +562,13 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     if target.resume {
         return;
     }
-    if let Some((project, cwd)) = &app.projects.new_chat {
+    if let Some((project, cwd)) = &app.projects().new_chat {
         config.project = Some(project.clone());
         if let Some(cwd) = cwd {
             config.cwd.clone_from(cwd);
         }
     }
-    let Some(context) = config.project.as_deref().and_then(|project| app.projects.contexts.get(project)).and_then(Option::as_deref) else { return };
+    let Some(context) = config.project.as_deref().and_then(|project| app.projects().contexts.get(project)).and_then(Option::as_deref) else { return };
     config.context = Some(match config.context.take() {
         Some(other) => format!("{other}\n\n{context}"),
         None => context.to_owned(),
@@ -561,20 +576,20 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn host_tools(app: &App, _base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {
-    if target.capabilities.host_tools { app.projects.tools.clone() } else { Vec::new() }
+    if target.capabilities.host_tools { app.projects().tools.clone() } else { Vec::new() }
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    if app.projects.service.is_none() {
+    if app.projects().service.is_none() {
         return Subscription::none();
     }
-    let outcomes = Arc::clone(&app.projects.outcomes);
+    let outcomes = Arc::clone(&app.projects().outcomes);
     let open = move || outcomes.locked().take().unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
-    watch(PtrKey(&app.projects.outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))))
+    watch(PtrKey(&app.projects().outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))))
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    let s = &app.projects;
+    let s = &app.projects();
     match (&s.creating, &s.page) {
         (Some(form), _) => form.view(),
         (None, Some(page)) => page.view(s.history.as_ref(), s.busy.contains(&page.project)),
@@ -1103,7 +1118,7 @@ mod tests {
         assert_eq!(test.app.shell.workspace.project.as_deref(), Some("demo"));
         assert!(test.app.shell.workspace.open_projects.iter().any(|p| p == "demo"), "the project gets a tab");
         test.send(Message::Run("session.new".into()));
-        test.until("the session started", |app| app.sessions.active.is_some());
+        test.until("the session started", |app| app.sessions().active.is_some());
         let config = test.harness.seen().configs.remove(0);
         assert_eq!(config.project.as_deref(), Some("demo"));
         for tool in [omgui_projects::PROJECT_SEARCH, omgui_projects::PROJECT_READ] {

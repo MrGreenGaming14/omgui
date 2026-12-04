@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::BTreeSet;
 
 use iced::widget::{Column, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
@@ -64,7 +65,7 @@ pub enum Msg {
     AskDeleteProject(String),
 }
 
-fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions.summary(id)) }
+fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions().summary(id)) }
 
 pub fn recents(app: &App) -> Vec<&SessionSummary> { listed(app, &app.shell.sidebar.recent_order).collect() }
 
@@ -90,8 +91,8 @@ pub fn reorder(app: &mut App) {
     let s = &shared.shell.sidebar;
     let query = s.query.to_lowercase();
     let (mut pinned, mut recent) = (Vec::new(), Vec::new());
-    for summary in shared.sessions.rows() {
-        if !s.show_delegated && shared.sessions.is_attached_delegation(&summary.id) { continue }
+    for summary in shared.sessions().rows() {
+        if !s.show_delegated && shared.sessions().is_attached_delegation(&summary.id) { continue }
         let hay = [Some(summary.title.as_str()), summary.project.as_deref(), Some(&settings::peers::name(shared, &summary.node))].into_iter().flatten().collect::<Vec<_>>().join("\n").to_lowercase();
         if s.filter.matches(&summary.node) && has_terms(&hay, &query) {
             if s.pins.contains(&summary.id) { pinned.push(summary) } else { recent.push(summary) }
@@ -117,7 +118,7 @@ pub fn step(app: &mut App, forward: bool) -> Task<Message> {
         app.notify("No sessions yet");
         return Task::none();
     }
-    let current = app.sessions.active.as_ref().and_then(|active| order.iter().position(|id| id == active.as_str()));
+    let current = app.sessions().active.as_ref().and_then(|active| order.iter().position(|id| id == active.as_str()));
     let len = order.len();
     let index = match (current, forward) {
         (Some(i), true) => (i + 1) % len,
@@ -198,7 +199,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
-    let active_session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
+    let active_session = app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str()));
     let shown = settings::projects::shown(app).map(str::to_owned);
     let highlighted = shown.clone().or_else(|| app.shell.workspace.project.clone()).or_else(|| active_session.and_then(|a| a.project.clone()));
     let query = s.query.to_lowercase();
@@ -208,7 +209,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-        let running = app.sessions.rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
+        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
         let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
@@ -218,7 +219,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let row = |summary| session_row(app, summary, &projects, shown.is_some());
     if !s.pinned_order.is_empty() { lists = lists.push(header_row("Pinned")).extend(listed(app, &s.pinned_order).map(row)) }
-    let delegated = app.sessions.rows().any(|session| s.filter.matches(&session.node) && app.sessions.is_attached_delegation(&session.id));
+    let delegated = app.sessions().rows().any(|session| s.filter.matches(&session.node) && app.sessions().is_attached_delegation(&session.id));
     lists = lists.push(header_row("Recents")).push((delegated || s.show_delegated).then(|| {
         container(iced::widget::checkbox(s.show_delegated).label("Show delegated sessions").font(tokens().font(T::Body))
             .on_toggle(|show| own(Msg::ShowDelegated(show)))).padding(Padding::from([sp(Sp::Xs), row_pad().left]))
@@ -281,8 +282,8 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
     let filters = std::iter::once(NodeFilter::All).chain(nodes.iter().map(|n| NodeFilter::Node(n.key.clone())));
     let rows = filters.map(|filter| {
         let (name, sub, online) = describe(app, nodes, &filter);
-        let (count, waiting) = app.sessions.rows()
-            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions.is_attached_delegation(&each.id)))
+        let (count, waiting) = app.sessions().rows()
+            .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions().is_attached_delegation(&each.id)))
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
         let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
@@ -311,7 +312,7 @@ fn footer(app: &App) -> Element<'_, Message> {
 
 fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
-    let shown = app.sessions.is_active(&s.id) || (crate::shell::screen_is(app, "peers") && app.sessions.get(&s.id).is_some_and(|open| open.remote().is_some()));
+    let shown = app.sessions().is_active(&s.id) || (crate::shell::screen_is(app, "peers") && app.sessions().get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));

@@ -294,6 +294,18 @@ pub struct State {
     roles: roles::Cache,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn sessions(&self) -> &State;
+    fn sessions_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn sessions(&self) -> &State { self.state() }
+    fn sessions_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl Default for State {
     fn default() -> Self {
         let (open, stored) = (HashMap::new(), HashMap::new());
@@ -405,7 +417,7 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
         Change::TurnStarted { session, .. } | Change::TurnEnded { session, .. } | Change::DecisionWaiting { session, .. } | Change::DecisionAnswered { session, .. } | Change::Compaction { session, .. } => Some(session),
     };
     if let Change::Loaded(id) | Change::Patch(id, _) | Change::Activated(Some(id)) = change { sync_summary(app, id) }
-    if id.and_then(|id| app.sessions.get(id.as_str())).is_some_and(|s| !s.is_local()) {
+    if id.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|s| !s.is_local()) {
         return Task::batch([chat::changed(app, change), decisions::changed(app, change)]);
     }
     if let Change::Activated(Some(_)) = change { app.shell.screen = None }
@@ -428,7 +440,7 @@ pub fn react(app: &mut App, change: &Change) -> Task<Message> {
     ])
 }
 
-fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions.get_mut(id.as_str()).is_some_and(Session::resummarize) { crate::shell::sidebar::reorder(app) } }
+fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions_mut().get_mut(id.as_str()).is_some_and(Session::resummarize) { crate::shell::sidebar::reorder(app) } }
 
 fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
@@ -437,7 +449,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             Task::batch([maybe_restart(app, id), roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
         }
         Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
-        Change::Loaded(id) if app.sessions.is_active(id.as_str()) => {
+        Change::Loaded(id) if app.sessions().is_active(id.as_str()) => {
             plan::restore(app);
             follow_active(app)
         }
@@ -446,7 +458,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
                 app.shell.ask = None;
             }
             if let Op::Insert { parent, kind: ElementKind::Turn, .. } = &patch.op
-                && let Some(session) = app.sessions.get_mut(id.as_str())
+                && let Some(session) = app.sessions_mut().get_mut(id.as_str())
                 && session.dom.root().is_some_and(|root| root.id == *parent)
                 && let Some(turns) = session.turns.as_mut().filter(|t| !t.iter().any(|(n, _)| *n == patch.node))
             {
@@ -465,7 +477,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             Task::none()
         }
         Change::TurnEnded { session, turn, status } => {
-            let stopped = app.sessions.get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
+            let stopped = app.sessions_mut().get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
             let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
             let role = roles::turn_ended(app, session);
             let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
@@ -477,17 +489,17 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn folder(app: &App, id: Option<&str>) -> PathBuf {
-    id.and_then(|id| app.sessions.get(id)).and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone())
+    id.and_then(|id| app.sessions().get(id)).and_then(Session::cwd).unwrap_or_else(|| app.shell.workspace.cwd.clone())
 }
 
 fn follow_active(app: &mut App) -> Task<Message> {
-    let cwd = folder(app, app.sessions.active.as_ref().map(SessionId::as_str));
+    let cwd = folder(app, app.sessions().active.as_ref().map(SessionId::as_str));
     crate::shell::workspace::sync_project_tabs(app);
     crate::terminal::follow(app, cwd)
 }
 
 pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
-    match app.sessions.get(id.as_str()).map(|s| &s.source) {
+    match app.sessions().get(id.as_str()).map(|s| &s.source) {
         None | Some(Source::Local) => ops::send(app, id, prompt),
         Some(Source::Remote(_)) => remote::send(app, &id, prompt),
         Some(Source::Child { .. }) => panels::subagents::send(app, &id, prompt),
@@ -499,7 +511,7 @@ pub fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
 }
 
 pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
-    let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return Ok(()) };
+    let Some(session) = key.and_then(|id| app.sessions().get(id.as_str())) else { return Ok(()) };
     match &session.source {
         Source::Local => session.rewind_block().map_or(Ok(()), |reason| Err(reason.to_owned())),
         Source::Remote(remote) => remote.can_send(),
@@ -509,16 +521,16 @@ pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
 }
 
 pub fn busy(app: &App, key: Option<&SessionId>) -> bool {
-    let Some(id) = key else { return app.sessions.starting().is_some_and(|s| s.sent) };
-    app.sessions.get(id.as_str()).is_some_and(Session::busy)
+    let Some(id) = key else { return app.sessions().starting().is_some_and(|s| s.sent) };
+    app.sessions().get(id.as_str()).is_some_and(Session::busy)
 }
 
 pub fn running(app: &App, key: Option<&SessionId>) -> bool {
-    key.and_then(|id| app.sessions.get(id.as_str())).is_some_and(Session::running)
+    key.and_then(|id| app.sessions().get(id.as_str())).is_some_and(Session::running)
 }
 
 pub fn steerable(app: &App, key: Option<&SessionId>) -> bool {
-    let harness = key.and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.restart_for_access).and_then(Session::live_harness).map(|h| h.harness());
+    let harness = key.and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.restart_for_access).and_then(Session::live_harness).map(|h| h.harness());
     harness.is_some_and(|id| app.services.harnesses.get(id).is_some_and(|h| h.adapter.capabilities().queue_mid_turn))
 }
 
@@ -530,7 +542,7 @@ pub fn rewindable(app: &App, session: &Session) -> impl Fn(NodeId) -> bool {
 }
 
 pub fn rewind(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
-    match app.sessions.get(id.as_str()).map(|s| &s.source) {
+    match app.sessions().get(id.as_str()).map(|s| &s.source) {
         Some(Source::Local) => rewind::start(app, id, node),
         Some(Source::Remote(_)) => {
             app.notify("Only the owner rewinds this session; fork it to rewind a copy on this node");
@@ -605,7 +617,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::RecoverRewind { session, fork } => rewind::recover_to_new(app, session, fork),
         Msg::ResolveDraftDelivery { session, restore } => rewind::resolve_delivery(app, &session, restore),
         Msg::StatsLoaded { session, result } => {
-            if let (Ok(stats), Some(open)) = (result, app.sessions.get_mut(session.as_str())) {
+            if let (Ok(stats), Some(open)) = (result, app.sessions_mut().get_mut(session.as_str())) {
                 open.stats = Some(stats);
             }
             Task::none()
@@ -641,7 +653,7 @@ enum StopTarget<'a> {
 }
 
 fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterator<Item = StopTarget<'a>> {
-    let session = app.sessions.get(parent.as_str());
+    let session = app.sessions().get(parent.as_str());
     let native = session.and_then(Session::live_harness).filter(|h| app.services.harnesses.has(h.harness(), Feature::CancelSubagent));
     session.into_iter().flat_map(|session| running_jobs(&session.dom, JobKind::Subagent)).filter(|job| allows_cancel(job)).filter_map(move |job| {
         if job.attr(attr::DELEGATED_ACCESS).is_some() {
@@ -656,7 +668,7 @@ fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterat
 
 fn ask_stop_subagents(app: &mut App, id: &SessionId) {
     let running = cancellable_subagents(app, id).count();
-    if running == 0 || !app.sessions.is_active(id.as_str()) {
+    if running == 0 || !app.sessions().is_active(id.as_str()) {
         return;
     }
     let (agent, are) = if running == 1 { ("agent", "is") } else { ("agents", "are") };
@@ -664,10 +676,10 @@ fn ask_stop_subagents(app: &mut App, id: &SessionId) {
 }
 
 fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
-    if app.sessions.get(id.as_str()).is_some_and(|session| session.restart_for_access) {
+    if app.sessions().get(id.as_str()).is_some_and(|session| session.restart_for_access) {
         return maybe_restart(app, id);
     }
-    if app.sessions.is_active(id.as_str()) && roles::hold(app) { return Task::none() }
+    if app.sessions().is_active(id.as_str()) && roles::hold(app) { return Task::none() }
     let queued = chat::release(app, id);
     Task::batch([queued, tools::release_delegation_results(app, id)])
 }
@@ -678,7 +690,7 @@ fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
-    if let Some(session) = app.sessions.get_mut(id.as_str()) { session.sent = false }
+    if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = false }
     app.notify(notice);
     let restored = chat::unsent_prompt(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
@@ -707,7 +719,7 @@ pub const COMMANDS: &[Command] = &[
         .shown(|app| ops::active_has(app, Feature::ClearContext))
         .slash("clear", "Clear the conversation context in place"),
     Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
-    Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions.active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).session(),
+    Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).session(),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
     Command::new("sessions.btw.", "", "", |app, question| panels::btw::ask(app, question))
         .hidden()

@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use iced::widget::{button, column, container, radio, row, scrollable, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts::harness::SessionConfig;
@@ -53,6 +54,18 @@ pub struct State {
     text: (text_editor::Content, bool), blocks: Vec<(text_editor::Content, bool)>, error: Option<Error>, confirming_delete: bool,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn workflows(&self) -> &State;
+    fn workflows_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn workflows(&self) -> &State { self.state() }
+    fn workflows_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl Default for State {
     fn default() -> Self {
         let text = (text_editor::Content::new(), false);
@@ -66,9 +79,9 @@ fn joined(models: &[Selector]) -> String { models.iter().map(ToString::to_string
 pub const COMMANDS: &[Command] = &[
     Command::new("workflows.new", "New workflow", "Workflows", |app, _| open_for(app, Load::New)),
     Command::new("workflows.edit.", "", "Workflows", |app, role| open_for(app, Load::Edit(role.to_owned())))
-        .each(|app| app.workflows.workflows.iter().map(|w| (w.role.clone(), format!("Edit workflow: {}", w.role))).collect()),
+        .each(|app| app.workflows().workflows.iter().map(|w| (w.role.clone(), format!("Edit workflow: {}", w.role))).collect()),
     Command::new("workflows.use.", "", "Workflows", |app, role| pick(app, role.to_owned()))
-        .each(|app| app.workflows.workflows.iter().map(|w| (w.role.clone(), format!("Use workflow: {}", w.role))).collect()),
+        .each(|app| app.workflows().workflows.iter().map(|w| (w.role.clone(), format!("Use workflow: {}", w.role))).collect()),
 ];
 
 pub fn boot(app: &mut App) -> Task<Message> { read(app, Load::Refresh) }
@@ -87,18 +100,18 @@ pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::Open) }
 
 fn open_for(app: &mut App, load: Load) -> Task<Message> {
     let screen = crate::shell::show_screen(app, "workflows");
-    if app.workflows.busy.is_some() {
+    if app.workflows().busy.is_some() {
         return screen;
     }
     Task::batch([screen, reload(app, load)])
 }
 
 fn reload(app: &mut App, load: Load) -> Task<Message> {
-    let load = match (load, &app.workflows.previous_role) {
+    let load = match (load, &app.workflows().previous_role) {
         (Load::Open, Some(role)) => Load::Edit(role.clone()),
         (load, _) => load,
     };
-    app.workflows.busy = Some("Reading workflows…");
+    app.workflows_mut().busy = Some("Reading workflows…");
     read(app, load)
 }
 
@@ -112,12 +125,12 @@ fn pick(app: &mut App, role: String) -> Task<Message> {
 
 pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     let current = models::current(app).role;
-    let shown = app.workflows.workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
+    let shown = app.workflows().workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
     if !is_omp(app) {
         let content = row![crate::kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), plain(shown, TextRole::Label)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY, tooltip::Position::Top));
     }
-    let choices = app.workflows.workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
+    let choices = app.workflows().workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
     let edit = Choice { label: "Edit workflows…".to_owned(), detail: None, current: false, on: Some(own(Msg::Open)) };
     Some(picker(app, "workflow", Icon::GitFork, shown, false, false, choices.chain([edit]).collect()))
 }
@@ -139,7 +152,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     if target.harness != omgui_harness::omp::HARNESS {
         return;
     }
-    let recorded = || models::recorded(&app.sessions.get(&config.session_id)?.dom).and_then(|(_, current)| current.role);
+    let recorded = || models::recorded(&app.sessions().get(&config.session_id)?.dom).and_then(|(_, current)| current.role);
     if let Some(role) = config.model_role.clone().or_else(|| if target.resume { recorded() } else { None }) {
         config.instructions = Some(format!("The active model role is `{role}`. Follow the RULES.md section for that role."));
     }
@@ -147,7 +160,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let new_screen = matches!(&msg, Msg::New) && crate::shell::screen_is(app, "workflows");
-    let s = &mut app.workflows;
+    let s = app.workflows_mut();
     match msg {
         Msg::Open => open_for(app, Load::Open),
         Msg::New if s.busy.is_none() && new_screen => {
@@ -200,7 +213,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn save(app: &mut App) -> Task<Message> {
-    let s = &mut app.workflows;
+    let (s, services) = app.state_with_services::<State>();
     let Some(snapshot) = s.snapshot.clone() else { return Task::none() };
     let workflow = match s.draft() {
         Ok(workflow) => workflow,
@@ -209,15 +222,15 @@ fn save(app: &mut App) -> Task<Message> {
             return Task::none();
         }
     };
-    let (backend, previous, role) = (app.services.models.clone(), s.previous_role.clone(), workflow.role.clone());
+    let (backend, previous, role) = (services.models.clone(), s.previous_role.clone(), workflow.role.clone());
     s.busy = Some("Saving workflow…");
     Task::perform(async move { backend.save_workflow(&workflow, previous.as_deref(), &snapshot).await }, move |result| own(Msg::Saved { role: Some(role.clone()), result }))
 }
 
 fn delete(app: &mut App) -> Task<Message> {
-    let s = &mut app.workflows;
+    let (s, services) = app.state_with_services::<State>();
     let (Some(snapshot), Some(role)) = (s.snapshot.clone(), s.previous_role.clone()) else { return Task::none() };
-    let backend = app.services.models.clone();
+    let backend = services.models.clone();
     s.busy = Some("Deleting workflow…");
     Task::perform(async move { backend.delete_workflow(&role, &snapshot).await }, |result| own(Msg::Saved { role: None, result }))
 }
@@ -456,7 +469,7 @@ impl State {
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    let s = &app.workflows;
+    let s = &app.workflows();
     let agents: Vec<(&str, bool)> = crate::settings::agents::listed(app).collect();
     frame(Page::Workflows, s.busy.map_or_else(|| s.body(&agents), status))
 }

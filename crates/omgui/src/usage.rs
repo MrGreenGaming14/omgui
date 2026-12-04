@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -71,6 +72,18 @@ fn until(ms: i64) -> String {
 
 #[derive(Default)]
 pub struct State { usage: Option<Result<Usage, String>>, loading: bool, open: BTreeSet<String>, spending: Option<String> }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn usage(&self) -> &State;
+    fn usage_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn usage(&self) -> &State { self.state() }
+    fn usage_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 #[derive(Clone, Debug)]
 pub enum Msg { Refresh, Loaded(Result<Usage, String>), Toggle(String), Spend(String), Spent(Result<(), String>), Close }
 
@@ -81,13 +94,13 @@ impl crate::app::FeatureMsg for Msg {
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn subscription(_app: &App) -> Subscription<Message> { iced::time::every(REFRESH).map(|_| Message::from(Msg::Refresh)) }
 pub fn refresh(app: &mut App) -> Task<Message> {
-    app.usage.loading = true;
+    app.usage_mut().loading = true;
     let program = app.services.harnesses.program(omgui_harness::omp::HARNESS);
     Task::perform(async move { parse(&omp(program, vec!["usage".into(), "--json".into()]).await?) }, |r| Message::from(Msg::Loaded(r)))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let s = &mut app.usage;
+    let s = app.usage_mut();
     match msg {
         Msg::Refresh => return refresh(app),
         Msg::Loaded(result) => (s.loading, s.usage) = (false, Some(result)),
@@ -104,7 +117,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 pub fn meter(app: &App) -> Option<UsageMeter> {
-    let usage = app.usage.usage.as_ref()?.as_ref().ok()?;
+    let usage = app.usage().usage.as_ref()?.as_ref().ok()?;
     fractions(usage.providers.iter().flat_map(|p| &p.accounts)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(fraction, l)| UsageMeter { fraction, label: l.window.clone() })
 }
 
@@ -115,12 +128,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// Usage for the active session and every signed-in provider, unframed.
 pub fn page(app: &App) -> Element<'_, Message> {
-    let (s, now) = (&app.usage, now_ms());
+    let (s, now) = (&app.usage(), now_ms());
     let updated = match &s.usage { _ if s.loading => "Updating…".to_owned(), Some(Ok(usage)) => format!("Updated {}", ago(now, usage.generated_at)), _ => String::new() };
     let actions = [label(updated, T::Caption, Tone::Faint).into(), text_button("Refresh", ButtonKind::Ghost, Some(Message::from(Msg::Refresh))), icon_button(Icon::X, "Close", Some(Message::from(Msg::Close)))];
     let note = |t: &str| -> Element<'_, Message> { label(t.to_owned(), T::Body, Tone::Muted).into() };
     let mut body: Vec<Element<'_, Message>> = Vec::new();
-    if let Some(session) = app.sessions.active() {
+    if let Some(session) = app.sessions().active() {
         if let Some(stats) = &session.stats {
             let t = &stats.tokens;
             let line = format!("Session: ${:.4} · {} tokens (in {}, out {}, cache r/w {}/{})", stats.cost, t.total, t.input, t.output, t.cache_read, t.cache_write);

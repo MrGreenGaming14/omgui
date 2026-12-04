@@ -2,6 +2,8 @@ mod highlight;
 mod input;
 mod working;
 
+use crate::chat::StateAccess as _;
+use crate::sessions::StateAccess as _;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -500,16 +502,16 @@ impl State {
 
 fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::from(super::Msg::Composer(key.clone(), msg)) }
 
-fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions.get(id.as_str()).is_none_or(sessions::Session::is_local)) }
+fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions().get(id.as_str()).is_none_or(sessions::Session::is_local)) }
 
-fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat.convs.get_mut(key).map(|c| &mut c.composer) }
+fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat_mut().convs.get_mut(key).map(|c| &mut c.composer) }
 
 fn harness(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
-    key.as_ref().and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.harness.clone())
+    key.as_ref().and_then(|id| app.sessions().get(id.as_str())).and_then(|session| session.harness.clone())
 }
 
 fn dictation_live(app: &App, key: Option<&SessionId>) -> bool {
-    let Some(session) = key.and_then(|id| app.sessions.get(id.as_str())) else { return false };
+    let Some(session) = key.and_then(|id| app.sessions().get(id.as_str())) else { return false };
     session.events.is_some() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
 }
 
@@ -524,7 +526,7 @@ fn start_dictation(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     let Some(id) = key.clone() else { return Task::none() };
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     let Some(harness) = session.harness.clone().filter(|_| session.dictation.is_none()) else { return Task::none() };
     let capture = omgui_util::text::unique("dictation");
     session.dictation = Some(sessions::Dictation { capture: capture.clone(), state: "starting".into(), ..Default::default() });
@@ -538,7 +540,7 @@ fn stop_dictation(app: &mut App, key: &Key, capture: String) -> Task<AppMessage>
         return Task::none();
     }
     let Some(id) = key.clone() else { return Task::none() };
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     let Some(harness) = session.harness.clone() else { return Task::none() };
     let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture && d.confirmed && !d.stopping) else { return Task::none() };
     dictation.stopping = true;
@@ -548,7 +550,7 @@ fn stop_dictation(app: &mut App, key: &Key, capture: String) -> Task<AppMessage>
 }
 
 fn dictation_started(app: &mut App, key: &Key, capture: &str, result: Result<(), Error>) {
-    let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) else { return };
+    let Some(session) = key.as_ref().and_then(|id| app.sessions_mut().get_mut(id.as_str())) else { return };
     let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture) else { return };
     match result {
         Ok(()) => {
@@ -569,7 +571,7 @@ fn dictation_started(app: &mut App, key: &Key, capture: &str, result: Result<(),
 }
 
 fn dictation_stopped(app: &mut App, key: &Key, capture: &str, result: Result<String, Error>) {
-    let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) else { return };
+    let Some(session) = key.as_ref().and_then(|id| app.sessions_mut().get_mut(id.as_str())) else { return };
     let Some(dictation) = session.dictation.as_mut().filter(|d| d.capture == capture) else { return };
     // the terminal dictation_end frame, not this reply, retires the capture
     if let Err(error) = result {
@@ -594,7 +596,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
     let rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
             let mut rows: Vec<(String, String)> = crate::commands::slash_rows(app).map(|(name, about)| (name.to_owned(), about.to_owned())).collect();
-            let dom = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).map(|s| &s.dom);
+            let dom = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).map(|s| &s.dom);
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
                 if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
             }
@@ -616,7 +618,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
 
 pub(super) fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
     if sessions::busy(app, key.as_ref()) { return Task::none() }
-    let active = key == &app.sessions.active;
+    let active = key == &app.sessions().active;
     let Some(state) = composer(app, key) else { return Task::none() };
     if !active && state.queue.items.iter().find(|item| !item.text.trim().is_empty())
         .is_some_and(|item| crate::commands::is_slash(&item.text))
@@ -632,7 +634,7 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     if let Some(state) = composer(app, key) { state.unqueue() }
-    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) { session.stop = true }
+    if let Some(session) = key.as_ref().and_then(|id| app.sessions_mut().get_mut(id.as_str())) { session.stop = true }
     key.as_ref().map_or_else(Task::none, |id| sessions::interrupt(app, id))
 }
 
@@ -648,7 +650,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
     if !local(app, key) && let Some(id) = key.clone() {
         return sessions::send(app, id, Prompt { text: text.to_owned(), ..Prompt::default() });
     }
-    let native_title = recovered && key.as_ref().and_then(|id| app.sessions.get(id.as_str()))
+    let native_title = recovered && key.as_ref().and_then(|id| app.sessions().get(id.as_str()))
         .and_then(|session| session.harness_id()).is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
     if let Some((command, args)) = crate::commands::find_slash(app, text)
         && !(native_title && command.id == "sessions.rename")
@@ -716,7 +718,7 @@ pub(crate) fn script_insert(app: &mut App, key: &Key, text: &str) -> Task<AppMes
 
 /// Drops the ghost and invalidates pending predictions, e.g. when IME composing starts.
 pub(super) fn drop_ghost(app: &mut App) {
-    let key = app.sessions.active.clone();
+    let key = app.sessions().active.clone();
     let Some(state) = composer(app, &key) else { return };
     state.clear_ghost();
 }
@@ -727,7 +729,7 @@ pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppM
 }
 
 fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
-    let Some(editor) = editor.filter(|_| key == &app.sessions.active) else { return Task::none() };
+    let Some(editor) = editor.filter(|_| key == &app.sessions().active) else { return Task::none() };
     crate::shell::picker::close(app);
     w::operation::focus(editor)
 }
@@ -798,7 +800,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
         | Message::RemoveImage(_));
     let is_local = local(app, &key);
-    let composing = app.chat.composing;
+    let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
     let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
@@ -937,7 +939,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             })
         }
         Message::PromoteQueued(binding, text) => {
-            let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) else { return Task::none() };
+            let Some(session) = key.as_ref().and_then(|id| app.sessions().get(id.as_str())) else { return Task::none() };
             let Some(harness) = promotion_binding(session).filter(|current| binding.ptr_eq(&Arc::downgrade(current))).cloned() else {
                 return Task::none();
             };
@@ -978,12 +980,12 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
 
 fn settled(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
     let id = key.as_ref()?;
-    let harness = app.sessions.get(id.as_str())?.harness.clone()?;
+    let harness = app.sessions().get(id.as_str())?.harness.clone()?;
     app.services.harnesses.has(harness.harness(), Feature::SessionExtras).then_some(harness)
 }
 
 fn schedule(app: &mut App, key: &Key) -> Task<AppMessage> {
-    if app.chat.composing || settled(app, key).is_none() {
+    if app.chat().composing || settled(app, key).is_none() {
         return Task::none();
     }
     let Some(state) = composer(app, key) else { return Task::none() };
@@ -1003,7 +1005,7 @@ fn schedule(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 fn predict(app: &mut App, key: &Key, generation: u64) -> Task<AppMessage> {
-    if app.chat.composing {
+    if app.chat().composing {
         return Task::none();
     }
     let Some(harness) = settled(app, key) else { return Task::none() };
@@ -1033,8 +1035,8 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
-    let keyword = app.chat.convs.values().any(|c| c.composer.keyword());
-    let working = app.chat.convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
+    let keyword = app.chat().convs.values().any(|c| c.composer.keyword());
+    let working = app.chat().convs.keys().any(|key| indicator(app, key.as_ref()).is_some());
     let tick = working::tick_every(!crate::shell::windows::main_blurred(app), keyword, working);
     Subscription::batch(tick.map(|every| working::ticks(every).map(|now| AppMessage::from(super::Msg::Shimmer(now)))))
 }
@@ -1042,14 +1044,14 @@ pub(super) fn subscription(app: &App) -> Subscription<AppMessage> {
 pub(super) fn phase_at(now: i64) -> u8 { working::phase_at(now) }
 
 fn activity(app: &App, key: Option<&SessionId>) -> Activity {
-    key.and_then(|id| app.sessions.get(id.as_str())).filter(|_| sessions::running(app, key)).map_or(Activity::Idle, |s| Activity::of(&s.dom))
+    key.and_then(|id| app.sessions().get(id.as_str())).filter(|_| sessions::running(app, key)).map_or(Activity::Idle, |s| Activity::of(&s.dom))
 }
 
 fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
-    let status = || key.and_then(|id| app.sessions.get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let status = || key.and_then(|id| app.sessions().get(id.as_str())).and_then(|s| s.dom.root()).and_then(|r| r.str_attr(omgui_core::attr::STATUS)).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let background = || {
         use omgui_core::{JobKind, attr};
-        let session = key.and_then(|id| app.sessions.get(id.as_str()))?;
+        let session = key.and_then(|id| app.sessions().get(id.as_str()))?;
         session.harness.as_ref()?;
         let job = sessions::running_jobs(&session.dom, JobKind::Subagent).next()?;
         let name = crate::panels::agents::job_label(job);
@@ -1073,7 +1075,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let owned: Key = key.cloned();
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
-    let chat = &app.chat;
+    let chat = &app.chat();
     let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some() };
     let placeholder = match harness::current(app) {
         _ if is_busy => "Queue a message…".to_owned(),
@@ -1092,7 +1094,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
     let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
     let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
-    let dictation = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.dictation.as_ref());
+    let dictation = key.and_then(|id| app.sessions().get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
     let mic = dictation_ready.then(|| {
         let (glyph, hint, tone, press) = match dictation {
@@ -1146,11 +1148,11 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
     let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
-    let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.queue.is_empty());
+    let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
-        app.chat.bar_width.set(available);
+        app.chat().bar_width.set(available);
         row![].push(settings::projects::chip(app)).push(sessions::plan::chip(app)).push(crate::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
@@ -1264,17 +1266,17 @@ mod tests {
         use omgui_core::{Draft, ElementKind, PatchSink, attr};
         let mut test = App::test("omp");
         let parent = SessionId::from(test.session("Parent"));
-        let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
         let turn = writer.with_dom(|dom| sessions::turns(dom).last().unwrap().id);
         let baseline = indicator(&test.app, Some(&parent));
         let job = writer.commit(Draft::insert(turn, ElementKind::Job, [(attr::ID, "worker"), (attr::TITLE, "Worker"),
             (attr::KIND, "subagent"), (attr::STATUS, "running"), (attr::DELEGATED_ACCESS, "read-only")], "")).unwrap().node;
-        test.app.sessions.get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
+        test.app.sessions_mut().get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
         assert_eq!(indicator(&test.app, Some(&parent)).as_deref(), Some("Worker working…"));
         #[cfg(windows)]
         assert_eq!(crate::shell::tray::active_work(&test.app).1, 1);
         writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)).unwrap();
-        test.app.sessions.get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
+        test.app.sessions_mut().get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
         assert_eq!(indicator(&test.app, Some(&parent)), baseline);
         #[cfg(windows)]
         assert_eq!(crate::shell::tray::active_work(&test.app).1, 0);
@@ -1484,11 +1486,11 @@ mod tests {
         test.run(access);
         let id = SessionId::from(test.session("first"));
         test.prompt("ask");
-        test.until("the turn is waiting", |app| app.sessions.active().unwrap().dom.iter().any(|n| n.is_waiting_decision()));
-        let session = test.app.sessions.active().unwrap();
+        test.until("the turn is waiting", |app| app.sessions().active().unwrap().dom.iter().any(|n| n.is_waiting_decision()));
+        let session = test.app.sessions().active().unwrap();
         let old = Arc::downgrade(promotion_binding(session).unwrap());
         let decision = session.dom.iter().find(|n| n.is_waiting_decision()).unwrap().id;
-        let queue = |app: &mut App| app.sessions.get_mut(id.as_str()).unwrap().queue.follow_up.push("follow-up".into());
+        let queue = |app: &mut App| app.sessions_mut().get_mut(id.as_str()).unwrap().queue.follow_up.push("follow-up".into());
         queue(&mut test.app);
         let action = |binding| own(&Some(id.clone()), Message::PromoteQueued(binding, "follow-up".into()));
         let stale = action(old.clone());
@@ -1497,7 +1499,7 @@ mod tests {
 
         let access = harness::set_access(&mut test.app, "always-ask".into());
         test.run(access);
-        let session = test.app.sessions.active().unwrap();
+        let session = test.app.sessions().active().unwrap();
         assert!(session.busy() && session.restart_for_access);
         assert!(promotion_binding(session).is_none());
         test.send(stale.clone());
@@ -1508,11 +1510,11 @@ mod tests {
         let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
         let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
         test.run(complete);
-        test.until("the old process detaches", |app| app.sessions.active().unwrap().harness.is_none());
+        test.until("the old process detaches", |app| app.sessions().active().unwrap().harness.is_none());
         test.prompt("resume");
-        test.until("the resumed turn settles", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && !s.busy()));
+        test.until("the resumed turn settles", |app| app.sessions().active().is_some_and(|s| s.harness.is_some() && !s.busy()));
         queue(&mut test.app);
-        let current = Arc::downgrade(promotion_binding(test.app.sessions.active().unwrap()).unwrap());
+        let current = Arc::downgrade(promotion_binding(test.app.sessions().active().unwrap()).unwrap());
         assert!(!old.ptr_eq(&current));
         test.send(stale);
         assert_eq!(test.harness.seen().promoted, ["follow-up"]);

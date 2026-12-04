@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::sync::{Arc, Weak};
 
 use iced::Task;
@@ -39,7 +40,7 @@ pub(super) fn store_offline(writer: &SessionWriter, name: &str) -> Result<()> {
 }
 
 pub(super) fn restore(app: &mut App, id: &SessionId) -> Task<Message> {
-    let Some(session) = app.sessions.get(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions().get(id.as_str()) else { return Task::none() };
     let Some(harness) = session.live_harness().cloned() else { return Task::none() };
     let pending = session.with_journal(|dom| {
         let root = dom.root()?;
@@ -60,7 +61,7 @@ pub(super) fn restore(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 pub(super) fn rename(app: &mut App, id: SessionId, harness: Arc<dyn HarnessSession>, title: String, destination: Option<String>) -> Task<Message> {
-    let operation = Operation::begin(app.sessions.get_mut(id.as_str()).expect("the open session"), &harness);
+    let operation = Operation::begin(app.sessions_mut().get_mut(id.as_str()).expect("the open session"), &harness);
     let pending = operation.clone();
     Task::perform(async move {
         match destination {
@@ -94,7 +95,7 @@ impl Operation {
     }
 
     pub(super) fn finish(&self, app: &mut App, id: &SessionId) -> bool {
-        let Some(session) = app.sessions.get_mut(id.as_str()) else { return false };
+        let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return false };
         if !session.harness.as_ref().is_some_and(|h| Weak::ptr_eq(&self.binding, &Arc::downgrade(h))) { return false }
         session.pending_renames -= 1;
         true

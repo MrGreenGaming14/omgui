@@ -1,3 +1,5 @@
+use crate::settings::appearance::StateAccess as _;
+use crate::settings::buttons::StateAccess as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,6 +32,18 @@ pub(crate) struct State {
     requested_slug: Option<String>,
     assets: assets::State,
 }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub(crate) trait StateAccess {
+    fn profiles(&self) -> &State;
+    fn profiles_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn profiles(&self) -> &State { self.state() }
+    fn profiles_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 
 impl State {
     pub(crate) fn load(data: &Path, saved: &Config) -> (Self, Option<String>) {
@@ -85,7 +99,7 @@ fn read(store: &ProfileStore, slug: &str) -> Result<(Profile, Vec<String>), Stri
 }
 
 pub(crate) fn refresh_rows(app: &mut App) {
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     state.rows = state.store.list();
     match state.rows.binary_search_by(|(slug, _)| slug.cmp(&state.slug)) {
         Ok(i) => state.rows[i].1.clone_from(&state.profile.name),
@@ -95,7 +109,7 @@ pub(crate) fn refresh_rows(app: &mut App) {
 }
 
 pub(crate) fn boot(app: &mut App) -> Task<Message> {
-    let profile = std::mem::take(&mut app.profiles.profile);
+    let profile = std::mem::take(&mut app.profiles_mut().profile);
     apply(app, profile, Vec::new())
 }
 
@@ -103,25 +117,25 @@ pub(crate) fn apply(app: &mut App, profile: Profile, structural: Vec<String>) ->
     let mut profile = profile;
     let mut notices = structural;
     notices.extend(profile.validate_controls());
-    if profile.buttons != app.profiles.profile.buttons || profile.bars != app.profiles.profile.bars {
-        app.buttons = Default::default();
+    if profile.buttons != app.profiles().profile.buttons || profile.bars != app.profiles().profile.bars {
+        *app.buttons_mut() = Default::default();
     }
     app.shell.appearance.clone_from(&profile.appearance);
-    app.appearance = Default::default();
+    *app.appearance_mut() = Default::default();
     app.shell.screen = None;
     let layout = windows::apply_layout(app, &profile.layout);
     let duplicates = app.shell.tiles.take_duplicates();
     if !duplicates.is_empty() { notices.push(format!("Duplicate tiles removed: {}", duplicates.join(", "))); }
-    app.profiles.layout_revision = app.shell.tiles.layout_revision();
-    app.profiles.dirty = None;
-    app.profiles.discard_target = None;
+    app.profiles_mut().layout_revision = app.shell.tiles.layout_revision();
+    app.profiles_mut().dirty = None;
+    app.profiles_mut().discard_target = None;
     let (keymap, key_errors) = commands::keymap(Platform::current(), &profile.buttons);
     app.shell.keymap = keymap;
     notices.extend(key_errors);
-    app.profiles.profile = profile;
+    app.profiles_mut().profile = profile;
     script::program_replaced(app, None);
     refresh_rows(app);
-    let state = &app.profiles;
+    let state = &app.profiles();
     let fonts = assets::refresh(app, state.store.stamps(&state.slug), true, &mut notices);
     // After `assets::refresh` starts its font loads, so the profile's own fonts aren't reported missing.
     notices.extend(theme_errors(app));
@@ -154,18 +168,18 @@ pub(crate) fn fonts_loaded(app: &mut App, warning: Option<String>) -> Task<Messa
 
 pub(crate) fn observe_layout(app: &mut App) {
     let revision = app.shell.tiles.layout_revision();
-    if app.profiles.layout_revision != revision {
-        app.profiles.layout_revision = revision;
+    if app.profiles().layout_revision != revision {
+        app.profiles_mut().layout_revision = revision;
         mark_dirty(app);
     }
 }
 
 pub(crate) fn mark_dirty(app: &mut App) {
-    app.profiles.dirty = Some(Instant::now());
+    app.profiles_mut().dirty = Some(Instant::now());
 }
 
 fn sync_keymap(app: &mut App) {
-    let (keymap, mut notices) = commands::keymap(Platform::current(), &app.profiles.profile.buttons);
+    let (keymap, mut notices) = commands::keymap(Platform::current(), &app.profiles().profile.buttons);
     app.shell.keymap = keymap;
     mark_dirty(app);
     notify(app, &mut notices);
@@ -176,20 +190,20 @@ fn sync_keymap(app: &mut App) {
 pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button, bars: &[String]) -> Result<(), String> {
     button.validate()?;
     let index = match previous {
-        Some(prev) => app.profiles.profile.buttons.iter().position(|existing| existing.id == prev)
+        Some(prev) => app.profiles().profile.buttons.iter().position(|existing| existing.id == prev)
             .ok_or_else(|| format!("Button `{prev}` does not exist"))?,
-        None => app.profiles.profile.buttons.len(),
+        None => app.profiles().profile.buttons.len(),
     };
-    if app.profiles.profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
+    if app.profiles().profile.buttons.iter().enumerate().any(|(i, existing)| i != index && existing.id == button.id) {
         return Err(format!("duplicate button id `{}`", button.id));
     }
     for bar in bars {
-        if !app.profiles.profile.bars.iter().any(|existing| &existing.id == bar) {
+        if !app.profiles().profile.bars.iter().any(|existing| &existing.id == bar) {
             return Err(format!("no such bar `{bar}`"));
         }
     }
     if let Some(prev) = previous { script::program_replaced(app, Some(prev)); }
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     let dir = state.store.dir(&state.slug);
     if let Some(prev) = previous {
         for bar in &mut state.profile.bars {
@@ -227,9 +241,9 @@ pub(crate) fn edit_button(app: &mut App, previous: Option<&str>, button: Button,
 /// Removes a button from the profile, bars, compiled programs and keymap; a missing id is a no-op and any
 /// pending trust approval for it is dropped.
 pub(crate) fn remove_button(app: &mut App, id: &str) {
-    if app.profiles.profile.buttons.iter().all(|button| button.id != id) { return }
+    if app.profiles().profile.buttons.iter().all(|button| button.id != id) { return }
     script::program_replaced(app, Some(id));
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     state.profile.buttons.retain(|button| button.id != id);
     for bar in &mut state.profile.bars {
         bar.buttons.retain(|button| button != id);
@@ -238,14 +252,14 @@ pub(crate) fn remove_button(app: &mut App, id: &str) {
     sync_keymap(app);
 }
 pub(crate) fn rename_active(app: &mut App, name: &str) {
-    if app.profiles.profile.name == name { return }
-    app.profiles.profile.name = name.to_owned();
+    if app.profiles().profile.name == name { return }
+    app.profiles_mut().profile.name = name.to_owned();
     refresh_rows(app);
     mark_dirty(app);
 }
 
 pub(crate) fn snapshot(app: &App) -> Profile {
-    let profile = &app.profiles.profile;
+    let profile = &app.profiles().profile;
     Profile {
         version: profile.version,
         name: profile.name.clone(),
@@ -259,7 +273,7 @@ pub(crate) fn snapshot(app: &App) -> Profile {
 
 // Only the tick consumes config switches; unrelated edits must not retry a failed one.
 pub(crate) fn configured(app: &mut App, slug: &str) {
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     if state.configured_slug == slug { return }
     state.configured_slug = slug.to_owned();
     state.requested_slug = (state.slug != slug).then(|| slug.to_owned());
@@ -268,8 +282,8 @@ pub(crate) fn configured(app: &mut App, slug: &str) {
 pub(crate) fn check(app: &mut App) -> Task<Message> {
     observe_layout(app);
     sync_config(app);
-    if let Some(slug) = app.profiles.requested_slug.take() { return switch(app, &slug, false); }
-    let state = &app.profiles;
+    if let Some(slug) = app.profiles_mut().requested_slug.take() { return switch(app, &slug, false); }
+    let state = &app.profiles();
     let due = state.dirty.is_some_and(|at| at.elapsed() >= DEBOUNCE);
     let mut flushed = None;
     if due && !state.broken {
@@ -278,7 +292,7 @@ pub(crate) fn check(app: &mut App) -> Task<Message> {
             result => flushed = Some(result),
         }
     }
-    let mut stamps = app.profiles.store.stamps(&app.profiles.slug);
+    let mut stamps = app.profiles().store.stamps(&app.profiles().slug);
     let result = match flushed {
         Some(result) => result,
         None => external(app, stamps.profile.take()),
@@ -303,13 +317,13 @@ struct External {
 type Reconcile = Result<Option<External>, String>;
 
 fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
-    let state = &app.profiles;
+    let state = &app.profiles();
     if stamp == state.stamp { return Ok(None) }
     let (profile, warnings) = match read(&state.store, &state.slug) {
         Ok(profile) => profile,
         Err(error) => {
-            app.profiles.stamp = stamp;
-            app.profiles.broken = true;
+            app.profiles_mut().stamp = stamp;
+            app.profiles_mut().broken = true;
             return Err(error);
         }
     };
@@ -319,8 +333,8 @@ fn external(app: &mut App, stamp: Option<ProfileStamp>) -> Reconcile {
     } else {
         None
     };
-    app.profiles.stamp = stamp;
-    app.profiles.broken = false;
+    app.profiles_mut().stamp = stamp;
+    app.profiles_mut().broken = false;
     Ok(Some(External { profile, recovered, warnings }))
 }
 
@@ -344,12 +358,12 @@ fn apply_recovered(app: &mut App, profile: Profile, warnings: Vec<String>, recov
 
 fn flush(app: &mut App) -> Reconcile {
     observe_layout(app);
-    let state = &app.profiles;
+    let state = &app.profiles();
     if state.dirty.is_none() { return Ok(None) }
     let profile = snapshot(app);
     let stamp = state.store.profile_stamp(&state.slug);
     if let Some(update) = external(app, stamp)? { return Ok(Some(update)) }
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     if state.broken {
         return Err(format!("{} is broken. Repair it, save as a new profile, or discard your edits to switch", state.store.path(&state.slug).display()));
     }
@@ -365,10 +379,10 @@ fn flush(app: &mut App) -> Reconcile {
 }
 
 pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> {
-    if slug == app.profiles.slug { return Task::none() }
-    app.profiles.discard_target = None;
-    let stamp = app.profiles.store.profile_stamp(slug);
-    let (incoming, warnings) = match read(&app.profiles.store, slug) {
+    if slug == app.profiles().slug { return Task::none() }
+    app.profiles_mut().discard_target = None;
+    let stamp = app.profiles().store.profile_stamp(slug);
+    let (incoming, warnings) = match read(&app.profiles().store, slug) {
         Ok(profile) => profile,
         Err(error) => {
             app.notify(error);
@@ -382,7 +396,7 @@ pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> 
             Ok(update) => update,
             Err(error) => {
                 app.notify(error);
-                app.profiles.discard_target = Some(slug.to_owned());
+                app.profiles_mut().discard_target = Some(slug.to_owned());
                 return Task::none();
             }
         }
@@ -393,13 +407,13 @@ pub(crate) fn switch(app: &mut App, slug: &str, discard: bool) -> Task<Message> 
         if let Some(failure) = failure { prepend_notice(app, failure) }
         return task;
     }
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     state.slug = slug.to_owned();
     state.configured_slug.clone_from(&state.slug);
     state.requested_slug = None;
     state.broken = false;
     state.stamp = stamp;
-    app.buttons = Default::default();
+    *app.buttons_mut() = Default::default();
     script::context_changed(app);
     let recovered = displaced.and_then(|update| update.recovered);
     apply_recovered(app, incoming, warnings, recovered)

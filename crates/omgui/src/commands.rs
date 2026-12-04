@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iced::Task;
@@ -33,7 +34,7 @@ impl Command {
     pub const fn when(self, when: fn(&App) -> bool) -> Self { Self { when: Some(when), ..self } }
     pub const fn shown(self, shown: fn(&App) -> bool) -> Self { Self { shown, ..self } }
     pub const fn hidden(self) -> Self { Self { shown: |_| false, ..self } }
-    pub const fn session(self) -> Self { Self { shown: |app| app.sessions.active.is_some(), ..self } }
+    pub const fn session(self) -> Self { Self { shown: |app| app.sessions().active.is_some(), ..self } }
     pub const fn each(self, each: fn(&App) -> Vec<(String, String)>) -> Self { Self { each: Some(each), ..self } }
 
     fn matches<'a>(&self, id: &'a str) -> Option<&'a str> {

@@ -1,6 +1,8 @@
 pub(super) mod child_decisions;
 mod session_tools;
 
+use crate::sessions::StateAccess as _;
+use crate::tools::StateAccess as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -307,8 +309,8 @@ fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
 }
 
 fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::Config>) -> Result<AccessLevel, &'static str> {
-    let caller = app.tools.interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
-    let session = app.sessions.get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
+    let caller = app.tools().interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
+    let session = app.sessions().get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
     let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
     if !config.is_some_and(|config| config.interop.inject(harness)) { return Err("interop_disabled"); }
     Ok(session.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom)))
@@ -377,10 +379,10 @@ pub(super) fn handle(app: &mut App, mut request: Request) -> Task<Message> {
 }
 
 fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
-    let parent = app.sessions.get(parent_id).ok_or("parent_not_active")?;
+    let parent = app.sessions().get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
     if let Some(session) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
-        let (updates, delivery) = match app.tools.interop.live.get(&session).filter(|child| !child.follow_up && child.parent == parent_id) {
+        let (updates, delivery) = match app.tools().interop.live.get(&session).filter(|child| !child.follow_up && child.parent == parent_id) {
             Some(child) => (child.status.subscribe(), child.delivery.clone()),
             None => {
                 let status = acknowledge_opening_result(app, &writer, parent_id, &session)?;
@@ -402,7 +404,7 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
         Ok((call, PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
     })?;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
-    if app.sessions.starting.is_some() { return Err("session_starting"); }
+    if app.sessions().starting.is_some() { return Err("session_starting"); }
     let id = sessions::new_session_id();
     check_capacity(app, parent_id, &id, policy)?;
     let role = args.role.as_deref().unwrap_or("general");
@@ -424,20 +426,20 @@ fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_setting
     let job = writer.commit(Draft::insert(call, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
+    app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
     let start = start_child(app, args, parent_id, call, title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
     Ok((Reply::Delegate(Ok((id, updates, delivery))), task))
 }
 
 fn running_counts(app: &App, parent_id: &str, id: &str) -> (usize, usize) {
-    let live = &app.tools.interop.live;
+    let live = &app.tools().interop.live;
     let mut total = live.len();
     let mut siblings = live.values().filter(|child| child.parent == parent_id).count();
     // Reopened and user-detached sessions can run without an owner in this process.
-    for (session_id, session) in &app.sessions.open {
+    for (session_id, session) in &app.sessions().open {
         if session_id.as_str() == id || live.contains_key(session_id.as_str()) || !session.is_local()
-            || (app.tools.interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some()) { continue; }
+            || (app.tools().interop.idle.contains_key(session_id.as_str()) && session.live_harness().is_some()) { continue; }
         if session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())
             && (session.busy() || (session.live_harness().is_some() && sessions::dom_busy(dom)))) {
             total += 1;
@@ -463,13 +465,13 @@ fn check_capacity(app: &App, parent_id: &str, id: &str, policy: &omgui_settings:
 // The app update loop serializes the capacity check and the move into the running set.
 // The opening delegation owns its result and wake. Explicit later sends own separate turns.
 pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> {
-    let Some(session) = app.sessions.get(id) else { return Ok(()) };
+    let Some(session) = app.sessions().get(id) else { return Ok(()) };
     if let Some(reason) = session.binding_send_block() { return Err(reason); }
-    if app.tools.interop.live.contains_key(id) { return Ok(()) }
+    if app.tools().interop.live.contains_key(id) { return Ok(()) }
     if !session.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some())) { return Ok(()) }
-    if !app.tools.interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
+    if !app.tools().interop.idle.contains_key(id) && (session.sent || session.with_journal(sessions::dom_busy)) { return Ok(()) }
     let config = app.services.config.load().map_err(|_| "interop_disabled")?;
-    let Some(child) = app.tools.interop.idle.get(id) else {
+    let Some(child) = app.tools().interop.idle.get(id) else {
         // A reopened child still belongs to the parent recorded in its journal, unless detached.
         let parent = session.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
         if let Some(parent) = parent.filter(|parent| is_active_child(app, parent, id)) {
@@ -480,13 +482,13 @@ pub(super) fn reserve_turn(app: &mut App, id: &str) -> Result<(), &'static str> 
     check_capacity(app, &child.parent, id, &config.interop)?;
     if session.live_harness().is_none() { return Ok(()) }
     let previous = session.with_journal(|dom| sessions::turns(dom).filter(|turn| !turn.is_open_turn()).last().map(|turn| turn.id));
-    let Some(mut child) = app.tools.interop.idle.remove(id) else { return Ok(()) };
+    let Some(mut child) = app.tools_mut().interop.idle.remove(id) else { return Ok(()) };
     child.opening_send = true;
     child.follow_up = true;
     child.previous_turn = previous;
     child.status = watch::channel(working(id)).0;
     child.delivery = Arc::new(Mutex::new(Delivery::Acknowledged));
-    app.tools.interop.live.insert(id.to_owned(), child);
+    app.tools_mut().interop.live.insert(id.to_owned(), child);
     Ok(())
 }
 
@@ -495,12 +497,12 @@ pub struct DelegatedSend(Option<Arc<Mutex<Delivery>>>);
 
 impl DelegatedSend {
     pub(crate) fn begin(app: &mut App, id: &str) -> Option<Self> {
-        let child = app.tools.interop.live.get_mut(id)?;
+        let child = app.tools_mut().interop.live.get_mut(id)?;
         Some(Self(std::mem::take(&mut child.opening_send).then(|| child.delivery.clone())))
     }
 
     pub(crate) fn opens_current_turn(&self, app: &App, id: &str) -> bool {
-        app.tools.interop.live.get(id).is_some_and(|child|
+        app.tools().interop.live.get(id).is_some_and(|child|
             self.0.as_ref().is_some_and(|delivery| Arc::ptr_eq(delivery, &child.delivery)))
     }
 }
@@ -578,7 +580,7 @@ fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     while let Some(id) = current {
         if ancestors.contains(&id) { return Err("ancestor_loop"); }
         let read = |dom: &Dom| dom.root().filter(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).and_then(|r| r.int_attr(attr::PARENT_CALL).and_then(|_| r.str_attr(attr::PARENT_SESSION))).map(str::to_owned);
-        current = match app.sessions.get(&id) {
+        current = match app.sessions().get(&id) {
             Some(session) => session.with_journal(read),
             None => read(app.services.library.load(&id).map_err(|_| "parent_not_active")?.as_ref()),
         };
@@ -671,7 +673,7 @@ impl Drop for Worktree {
 const MAX_RESULT_CHARS: usize = 16_384;
 
 pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: String) -> Task<Message> {
-    let Some(mut child) = app.tools.interop.live.remove(id) else { return Task::none() };
+    let Some(mut child) = app.tools_mut().interop.live.remove(id) else { return Task::none() };
     let cut = text.char_indices().nth(MAX_RESULT_CHARS).map(|(index, _)| index);
     if let Some(cut) = cut {
         text.truncate(cut);
@@ -686,19 +688,19 @@ pub(super) fn finish(app: &mut App, id: &str, status: JobStatus, mut text: Strin
         let _ = child.writer.commit(Draft::set(child.job, attr::STATUS, status));
     }
     child.status.send_replace(result(id, status, text, cut.is_some()));
-    app.tools.interop.session_tools.notify();
+    app.tools().interop.session_tools.notify();
     let wake = queue_result(app, &child.parent, id, child.delivery.clone());
-    if app.sessions.get(id).is_some() { app.tools.interop.idle.insert(id.to_owned(), child); }
+    if app.sessions().get(id).is_some() { app.tools_mut().interop.idle.insert(id.to_owned(), child); }
     wake
 }
 
 fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Delivery>>) -> Task<Message> {
-    if *delivery.locked() != Delivery::Wake || app.tools.interop.live.get(id).is_some_and(|child| !child.follow_up)
-        || app.sessions.get(parent).is_none()
+    if *delivery.locked() != Delivery::Wake || app.tools().interop.live.get(id).is_some_and(|child| !child.follow_up)
+        || app.sessions().get(parent).is_none()
     {
         return Task::none();
     }
-    let pending = app.tools.interop.pending.entry(parent.to_owned()).or_default();
+    let pending = app.tools_mut().interop.pending.entry(parent.to_owned()).or_default();
     if !pending.iter().any(|result| result.id == id) {
         pending.push_back(PendingResult { id: id.to_owned(), delivery });
     }
@@ -707,10 +709,10 @@ fn queue_result(app: &mut App, parent: &str, id: &str, delivery: Arc<Mutex<Deliv
 
 pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
     if let Some(task) = child_decisions::release(app, parent) { return task; }
-    let Some(session) = app.sessions.get(parent.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions().get(parent.as_str()) else { return Task::none() };
     let Some(writer) = session.writer.clone().filter(|_| session.live_harness().is_some()) else { return Task::none() };
     if session.busy() || session.with_journal(sessions::dom_busy) { return Task::none(); }
-    let Some(mut pending) = app.tools.interop.pending.remove(parent.as_str()) else { return Task::none() };
+    let Some(mut pending) = app.tools_mut().interop.pending.remove(parent.as_str()) else { return Task::none() };
     while let Some(PendingResult { id, delivery }) = pending.pop_front() {
         let mut state = delivery.locked();
         if *state != Delivery::Wake { continue; }
@@ -725,13 +727,13 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
             Err(wait) => {
                 drop(state);
                 pending.push_front(PendingResult { id, delivery });
-                app.tools.interop.pending.insert(parent.as_str().to_owned(), pending);
+                app.tools_mut().interop.pending.insert(parent.as_str().to_owned(), pending);
                 return wait;
             }
         };
         if writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).is_err() { continue; }
         *state = Delivery::Acknowledged;
-        if !pending.is_empty() { app.tools.interop.pending.insert(parent.as_str().to_owned(), pending); }
+        if !pending.is_empty() { app.tools_mut().interop.pending.insert(parent.as_str().to_owned(), pending); }
         let text = format!("Delegated task result from the app. The `text` field contains the child's output.\n\n{value}");
         return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
     }
@@ -740,22 +742,22 @@ pub(super) fn release_results(app: &mut App, parent: &SessionId) -> Task<Message
 
 pub(super) fn release_ready(app: &mut App, id: &SessionId) -> Task<Message> {
     let mut parents = HashSet::from([id.as_str().to_owned()]);
-    parents.extend(app.tools.interop.pending.keys().cloned());
-    parents.extend(app.tools.interop.live.values().filter(|child| child.answer_by == child_decisions::AnswerBy::Parent).map(|child| child.parent.clone()));
+    parents.extend(app.tools().interop.pending.keys().cloned());
+    parents.extend(app.tools().interop.live.values().filter(|child| child.answer_by == child_decisions::AnswerBy::Parent).map(|child| child.parent.clone()));
     let mut tasks: Vec<_> = parents.into_iter().map(|parent| release_results(app, &SessionId::from(parent.as_str()))).collect();
-    let queued: Vec<_> = app.tools.interop.session_tools.queued_sessions().cloned().collect();
+    let queued: Vec<_> = app.tools().interop.session_tools.queued_sessions().cloned().collect();
     tasks.extend(queued.into_iter().map(|id| session_tools::release(app, &SessionId::from(id.as_str()))));
     Task::batch(tasks)
 }
 
 fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -> Result<Json, &'static str> {
-    let writer = app.sessions.get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
-    if app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent) {
+    let writer = app.sessions().get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
+    if app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent) {
         if !writer.with_dom(|dom| task_job(dom, id).is_some()) { return Err("task_not_found"); }
         return Ok(child_decisions::status(app, id, Some(access)));
     }
     let status = acknowledge_opening_result(app, &writer, parent, id)?;
-    Ok(app.tools.interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
+    Ok(app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
 }
 
 fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {
@@ -765,7 +767,7 @@ fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &st
     if !acknowledged {
         writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true)).map_err(|_| "parent_journal_unavailable")?;
     }
-    if let Some(pending) = app.tools.interop.pending.get_mut(parent) {
+    if let Some(pending) = app.tools_mut().interop.pending.get_mut(parent) {
         pending.retain(|result| {
             if result.id != id { return true; }
             *result.delivery.locked() = Delivery::Acknowledged;
@@ -779,15 +781,15 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let decisions = child_decisions::changed(app, change);
     if matches!(change, Change::Loaded(_) | Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_)
         | Change::DecisionWaiting { .. } | Change::DecisionAnswered { .. }) {
-        app.tools.interop.session_tools.notify();
+        app.tools().interop.session_tools.notify();
     }
     if let Change::Closed(id) = change { return Task::batch([decisions, release_ready(app, id)]); }
     let id = match change {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,
     };
-    let Some(child) = app.tools.interop.live.get(id) else { return decisions };
-    let terminal = app.sessions.get(id).and_then(|session| session.with_journal(|dom| {
+    let Some(child) = app.tools().interop.live.get(id) else { return decisions };
+    let terminal = app.sessions().get(id).and_then(|session| session.with_journal(|dom| {
         let turn = match change {
             Change::TurnEnded { turn, .. } => dom.get(*turn)?,
             _ => sessions::turns(dom).last()?,
@@ -810,12 +812,12 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    if !app.sessions.get(id).is_some_and(|session| session.is_local()) || !is_active_child(app, parent, id) {
+    if !app.sessions().get(id).is_some_and(|session| session.is_local()) || !is_active_child(app, parent, id) {
         return Task::none();
     }
-    let Some(writer) = app.sessions.get(parent).and_then(|s| s.writer.clone()) else { return Task::none() };
+    let Some(writer) = app.sessions().get(parent).and_then(|s| s.writer.clone()) else { return Task::none() };
     let Some(job) = writer.with_dom(|dom| task_job(dom, id).map(|job| job.id)) else { return Task::none() };
-    let Some(child_writer) = app.sessions.get(id).and_then(|s| s.writer.clone()) else { return Task::none() };
+    let Some(child_writer) = app.sessions().get(id).and_then(|s| s.writer.clone()) else { return Task::none() };
     let Some(root) = child_writer.with_dom(|dom| dom.root().map(|root| root.id)) else { return Task::none() };
     if let Err(error) = child_writer.commit(Draft::set(root, attr::DELEGATION_DETACHED, true)) {
         app.notify(format!("Can't detach this session: {error}"));
@@ -826,31 +828,31 @@ pub(super) fn detach(app: &mut App, parent: &str, id: &str) -> Task<Message> {
         app.notify(format!("Can't detach this session: {error}"));
         return Task::none();
     }
-    if let Some(child) = app.tools.interop.live.remove(id).or_else(|| app.tools.interop.idle.remove(id)) {
+    if let Some(child) = app.tools_mut().interop.live.remove(id).or_else(|| app.tools_mut().interop.idle.remove(id)) {
         *child.delivery.locked() = Delivery::Acknowledged;
         child_decisions::cancel_question(app, id, child.question.as_ref());
         child_decisions::set_notice(&child, false);
         child.status.send_replace(json!({"id":id, "status":"detached"}));
     }
-    if let Some(pending) = app.tools.interop.pending.get_mut(parent) {
+    if let Some(pending) = app.tools_mut().interop.pending.get_mut(parent) {
         pending.retain(|result| {
             if result.id != id { return true; }
             *result.delivery.locked() = Delivery::Acknowledged;
             false
         });
     }
-    app.tools.interop.session_tools.notify();
+    app.tools().interop.session_tools.notify();
     sessions::open(app, SessionId::from(id))
 }
 
 pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
-    app.tools.interop.pending.remove(id);
-    app.tools.interop.session_tools.close(id);
+    app.tools_mut().interop.pending.remove(id);
+    app.tools_mut().interop.session_tools.close(id);
     let children = active_children(app, id);
     let mut tasks = vec![finish(app, id, JobStatus::Cancelled, String::new())];
-    app.tools.interop.idle.remove(id);
+    app.tools_mut().interop.idle.remove(id);
     for child in children {
-        if let Some(child) = app.tools.interop.live.get(&child) { *child.delivery.locked() = Delivery::Acknowledged; }
+        if let Some(child) = app.tools().interop.live.get(&child) { *child.delivery.locked() = Delivery::Acknowledged; }
         tasks.push(cancel(app, id, &child));
     }
     Task::batch(tasks)
@@ -858,8 +860,8 @@ pub(super) fn closing(app: &mut App, id: &str) -> Task<Message> {
 
 pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     if !is_active_child(app, parent, id) { return Task::none(); }
-    if app.sessions.starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
-        app.tools.interop.forget(id);
+    if app.sessions().starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
+        app.tools().interop.forget(id);
         finish(app, id, JobStatus::Cancelled, String::new())
     } else {
         sessions::interrupt_and_close(app, id)
@@ -867,17 +869,17 @@ pub(super) fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
 }
 
 pub(super) fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
-    if app.sessions.get(parent).is_some_and(|s| s.with_journal(|dom| task_job(dom, id)
+    if app.sessions().get(parent).is_some_and(|s| s.with_journal(|dom| task_job(dom, id)
         .is_some_and(|job| job.bool_attr(attr::DELEGATION_DETACHED) == Some(true)))) { return false; }
-    app.tools.interop.live.get(id).is_some_and(|child| child.parent == parent)
-        || app.sessions.get(id).is_some_and(|session| session.is_local() && session.with_journal(|dom| {
+    app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent)
+        || app.sessions().get(id).is_some_and(|session| session.is_local() && session.with_journal(|dom| {
             dom.root().is_some_and(|root| root.bool_attr(attr::DELEGATION_DETACHED) != Some(true) && root.str_attr(attr::PARENT_SESSION) == Some(parent)
                 && root.str_attr(attr::DELEGATED_ACCESS).is_some())
         }))
 }
 
 fn active_children(app: &App, parent: &str) -> Vec<String> {
-    app.sessions.get(parent).map_or_else(Vec::new, |session| {
+    app.sessions().get(parent).map_or_else(Vec::new, |session| {
         let ids = session.with_journal(|dom| delegations(dom).filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
         ids.into_iter().filter(|id| is_active_child(app, parent, id)).collect()
     })
@@ -888,7 +890,7 @@ fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel
     let mut seen = HashSet::from([parent.to_owned()]);
     while let Some((parent, child)) = tasks.pop() {
         if !seen.insert(child.clone()) { return Err("ancestor_loop"); }
-        let access = app.sessions.get(&parent).and_then(|session| session.with_journal(|dom| {
+        let access = app.sessions().get(&parent).and_then(|session| session.with_journal(|dom| {
             let job = task_job(dom, &child)?;
             if job.bool_attr(attr::DELEGATION_DETACHED) == Some(true) { return None; }
             AccessLevel::parse(job.str_attr(attr::DELEGATED_ACCESS)?).ok()
@@ -896,7 +898,7 @@ fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel
         if access > caller_access { return Err("access_escalation_denied"); }
         tasks.extend(active_children(app, &child).into_iter().map(|id| (child.clone(), id)));
     }
-    let status = if let Some(child) = app.tools.interop.live.get(id) {
+    let status = if let Some(child) = app.tools().interop.live.get(id) {
         child.writer.commit(Draft::set(child.job, attr::RESULT_ACKNOWLEDGED, true)).map_err(|_| "parent_journal_unavailable")?;
         *child.delivery.locked() = Delivery::Acknowledged;
         result(id, JobStatus::Cancelled, "", false)
@@ -907,7 +909,7 @@ fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel
     Ok((status, task))
 }
 
-pub(super) fn starting_child(app: &App, id: &str) -> bool { app.tools.interop.live.contains_key(id) }
+pub(super) fn starting_child(app: &App, id: &str) -> bool { app.tools().interop.live.contains_key(id) }
 
 #[cfg(test)]
 mod tests;

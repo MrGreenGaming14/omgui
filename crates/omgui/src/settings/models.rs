@@ -1,6 +1,7 @@
 mod settings;
 mod signin;
 
+use crate::sessions::StateAccess as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -111,6 +112,18 @@ pub struct State {
     effort_drag: Option<u8>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn models(&self) -> &State;
+    fn models_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn models(&self) -> &State { self.state() }
+    fn models_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 pub const COMMANDS: &[Command] = &[
     Command::new("models.model", "Switch model…", "Models", |app, _| show(app, Page::Model)),
     Command::new("models.settings", "Model settings", "Models", |app, _| show(app, Page::Settings)),
@@ -121,7 +134,7 @@ pub const COMMANDS: &[Command] = &[
         }
         pick_effort(app, effort)
     })
-    .each(|app| match app.sessions.active {
+    .each(|app| match app.sessions().active {
         Some(_) => efforts(app).into_iter().map(|effort| (effort.clone(), format!("Effort: {effort}"))).collect(),
         None => Vec::new(),
     }),
@@ -129,7 +142,7 @@ pub const COMMANDS: &[Command] = &[
         Ok(i) if i < models(app).len() => pick_model(app, i),
         _ => unknown(app, "composer.model.", index),
     })
-    .each(|app| match app.sessions.active {
+    .each(|app| match app.sessions().active {
         Some(_) => models(app).into_iter().enumerate().map(|(i, model)| (i.to_string(), format!("Model: {model}"))).collect(),
         None => Vec::new(),
     }),
@@ -142,11 +155,11 @@ fn read_catalog(app: &App) -> Task<Message> {
     Task::perform(async move { backend.catalog().await }, |r| own(Msg::Catalog(r)))
 }
 
-pub(crate) fn read_catalog_if_missing(app: &App) -> Task<Message> { if app.models.roles.is_some() { Task::none() } else { read_catalog(app) } }
+pub(crate) fn read_catalog_if_missing(app: &App) -> Task<Message> { if app.models().roles.is_some() { Task::none() } else { read_catalog(app) } }
 
 pub(crate) fn omp_selectors(app: &App) -> Vec<String> {
-    let mut roles: Vec<String> = app.models.roles.iter().flatten().map(|assignment| format!("@{}", assignment.role)).collect();
-    let mut ids: Vec<String> = app.models.listed.get(app.services.harnesses.roles_id()).into_iter().flatten().map(|model| model.id.clone()).collect();
+    let mut roles: Vec<String> = app.models().roles.iter().flatten().map(|assignment| format!("@{}", assignment.role)).collect();
+    let mut ids: Vec<String> = app.models().listed.get(app.services.harnesses.roles_id()).into_iter().flatten().map(|model| model.id.clone()).collect();
     for list in [&mut roles, &mut ids] {
         list.sort();
         list.dedup();
@@ -155,8 +168,8 @@ pub(crate) fn omp_selectors(app: &App) -> Vec<String> {
 }
 
 fn read_providers(app: &mut App) -> Task<Message> {
-    app.models.provider_request += 1;
-    let request = app.models.provider_request;
+    app.models_mut().provider_request += 1;
+    let request = app.models().provider_request;
     let backend = app.services.models.clone();
     Task::perform(async move { backend.providers().await }, move |r| own(Msg::Providers(request, r)))
 }
@@ -166,12 +179,12 @@ fn harness_id(app: &App) -> &str {
 }
 
 fn has_roles(app: &App, harness: &str) -> bool { app.services.harnesses.traits(harness).has_roles }
-fn active_key(app: &App) -> Option<String> { app.sessions.active().and(app.sessions.active.as_ref()).map(ToString::to_string) }
+fn active_key(app: &App) -> Option<String> { app.sessions().active().and(app.sessions().active.as_ref()).map(ToString::to_string) }
 
 fn pending<R>(app: &App, session: Option<&str>, f: impl FnOnce(&mut Option<Pending>) -> R) -> Option<R> {
     match session {
-        None => Some(f(&mut app.models.next.locked())),
-        Some(id) => app.sessions.get(id).map(|s| f(&mut s.model_pick.borrow_mut())),
+        None => Some(f(&mut app.models().next.locked())),
+        Some(id) => app.sessions().get(id).map(|s| f(&mut s.model_pick.borrow_mut())),
     }
 }
 fn model_ref(model: &HarnessModel) -> ModelRef { ModelRef::parse(&model.id).filter(|parsed| parsed.provider == model.provider).unwrap_or_else(|| ModelRef::new(&model.provider, &model.id)) }
@@ -187,10 +200,10 @@ pub fn current(app: &App) -> Current {
     if let Some((model, role)) = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.model.clone())).flatten() {
         return Current { model: Some(model), role };
     }
-    match app.sessions.active() {
+    match app.sessions().active() {
         Some(session) => recorded(&session.dom).map(|(_, current)| current).unwrap_or_default(),
         None if has_roles(app, harness_id(app)) => {
-            let default = app.models.roles.as_deref().unwrap_or_default().iter().find(|role| role.role == "default");
+            let default = app.models().roles.as_deref().unwrap_or_default().iter().find(|role| role.role == "default");
             default.map_or_else(Current::default, |role| Current { model: Some(role.model.selector()), role: None })
         }
         None => Current::default(),
@@ -201,14 +214,14 @@ struct ModelChoice { id: String, name: String, provider: String, role: Option<St
 
 fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, Option<String>) {
     let current = current(app);
-    let session = app.sessions.active();
+    let session = app.sessions().active();
     let harness = harness_id(app);
     let pending_effort = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.effort.clone())).flatten();
     let effort = pending_effort.or_else(|| session.and_then(|s| s.dom.root()?.str_attr(attr::EFFORT).map(str::to_owned)));
     let has_roles = has_roles(app, harness);
-    let roles = if has_roles { app.models.roles.as_deref().unwrap_or_default() } else { &[] };
+    let roles = if has_roles { app.models().roles.as_deref().unwrap_or_default() } else { &[] };
     let role_of = |id: &str| roles.iter().find(|role| role.model.selector() == id).map(|role| role.role.clone());
-    let listed = app.models.listed.get(harness).map_or(&[][..], Vec::as_slice);
+    let listed = app.models().listed.get(harness).map_or(&[][..], Vec::as_slice);
     let shown = |model: &&HarnessModel| listed.len() <= COMPOSER_MODELS || current.model.as_deref() == Some(model.id.as_str()) || role_of(&model.id).is_some();
     let mut options: Vec<ModelChoice> = listed.iter().filter(shown).map(|m| ModelChoice { id: m.id.clone(), name: m.name.clone(), provider: m.provider.clone(), role: role_of(&m.id) }).collect();
     if let Some(id) = &current.model {
@@ -231,11 +244,11 @@ fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, 
 }
 
 pub(crate) fn delegation_models(app: &App, harness: &str) -> Vec<String> {
-    if let Some(models) = app.models.listed.get(harness).filter(|models| !models.is_empty()) {
+    if let Some(models) = app.models().listed.get(harness).filter(|models| !models.is_empty()) {
         return models.iter().map(|model| model.id.clone()).collect();
     }
     if has_roles(app, harness) {
-        return app.models.roles.iter().flatten().map(|role| role.model.selector()).collect();
+        return app.models().roles.iter().flatten().map(|role| role.model.selector()).collect();
     }
     Vec::new()
 }
@@ -251,7 +264,7 @@ pub fn model_label(app: &App) -> String {
 
 pub fn model_chip(app: &App) -> Option<Element<'_, Message>> {
     let (options, current, ..) = composer_state(app);
-    let actions = if app.sessions.active().is_some() { &ACTIONS[..] } else { &[] };
+    let actions = if app.sessions().active().is_some() { &ACTIONS[..] } else { &[] };
     if options.is_empty() && actions.is_empty() {
         return None;
     }
@@ -269,7 +282,7 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
         return None;
     }
     let selected = effort.as_ref().and_then(|e| levels.iter().position(|l| l == e));
-    let shown = app.models.effort_drag.map(usize::from).or(selected);
+    let shown = app.models().effort_drag.map(usize::from).or(selected);
     let title = shown.and_then(|i| levels.get(i)).map_or_else(|| "Effort".to_owned(), |level| capitalized(level));
     let track = text_size(TextRole::Heading) + sp(SpaceRole::S);
     let knob = track / 2.0 + sp(SpaceRole::Xs) / 2.0;
@@ -316,9 +329,9 @@ pub fn set_model(app: &mut App, model: &str) -> Task<Message> { choose(app, mode
 
 fn choose(app: &mut App, model: String, role: Option<String>) -> Task<Message> {
     let harness = harness_id(app).to_owned();
-    let (Some(id), Some(session)) = (app.sessions.active.clone(), app.sessions.active()) else {
+    let (Some(id), Some(session)) = (app.sessions().active.clone(), app.sessions().active()) else {
         app.notify(format!("The next session starts on {model}"));
-        *app.models.next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
+        *app.models().next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
         return Task::none();
     };
     let Some(running) = session.harness.clone() else {
@@ -332,7 +345,7 @@ fn choose(app: &mut App, model: String, role: Option<String>) -> Task<Message> {
 
 pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
     let (harness, effort) = (harness_id(app).to_owned(), effort.to_owned());
-    let (Some(id), Some(session)) = (app.sessions.active.clone(), app.sessions.active()) else {
+    let (Some(id), Some(session)) = (app.sessions().active.clone(), app.sessions().active()) else {
         defer(app, None, harness, |p| p.effort = Some(effort));
         return Task::none();
     };
@@ -346,7 +359,7 @@ pub fn pick_effort(app: &mut App, effort: &str) -> Task<Message> {
 }
 
 pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
-    if app.sessions.active().is_some_and(|s| s.harness.is_some()) {
+    if app.sessions().active().is_some_and(|s| s.harness.is_some()) {
         return crate::commands::run(app, &format!("sessions.role.{role}"));
     }
     let candidates = match crate::sessions::roles_candidates(app, &role) {
@@ -365,23 +378,23 @@ pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
 
 fn request_models(app: &mut App, session: Arc<dyn HarnessSession>) -> Task<Message> {
     let harness = session.harness().to_owned();
-    if app.models.listing.contains_key(&harness) { return Task::none(); }
-    app.models.next_request += 1;
-    let request = app.models.next_request;
-    app.models.listing.insert(harness.clone(), request);
+    if app.models().listing.contains_key(&harness) { return Task::none(); }
+    app.models_mut().next_request += 1;
+    let request = app.models().next_request;
+    app.models_mut().listing.insert(harness.clone(), request);
     Task::perform(async move { session.models().await }, move |result| own(Msg::Listed { harness: harness.clone(), request, result }))
 }
 
 fn list_models(app: &mut App) -> Task<Message> {
-    let Some(session) = app.sessions.active().and_then(|session| session.harness.clone()) else { return Task::none() };
-    if app.models.listed.contains_key(session.harness()) { return Task::none(); }
+    let Some(session) = app.sessions().active().and_then(|session| session.harness.clone()) else { return Task::none() };
+    if app.models().listed.contains_key(session.harness()) { return Task::none(); }
     request_models(app, session)
 }
 
 fn refresh_models(app: &mut App) -> Task<Message> {
-    app.models.listed.clear();
-    app.models.listing.clear();
-    app.models.roles = None;
+    app.models_mut().listed.clear();
+    app.models_mut().listing.clear();
+    app.models_mut().roles = None;
     let listed = list_models(app);
     if has_roles(app, harness_id(app)) { Task::batch([listed, read_catalog(app)]) } else { listed }
 }
@@ -390,7 +403,7 @@ fn show(app: &mut App, page: Page) -> Task<Message> {
     if page == Page::Workflows {
         return if shell::screen_is(app, "workflows") { Task::none() } else { super::workflows::open(app) };
     }
-    app.models.page = page;
+    app.models_mut().page = page;
     Task::batch([shell::show_screen(app, "models"), load(app, page)])
 }
 
@@ -398,16 +411,16 @@ fn load(app: &mut App, page: Page) -> Task<Message> {
     let backend = app.services.models.clone();
     match page {
         Page::SignIn => {
-            if !matches!(app.models.signin, Load::Ready(_)) {
-                app.models.signin = Load::Loading;
+            if !matches!(app.models().signin, Load::Ready(_)) {
+                app.models_mut().signin = Load::Loading;
             }
             read_providers(app)
         }
         Page::Model => load_picker(app),
         Page::Workflows => Task::none(),
-        Page::Settings if matches!(&app.models.settings, Load::Ready(s) if s.is_dirty()) => Task::none(),
+        Page::Settings if matches!(&app.models().settings, Load::Ready(s) if s.is_dirty()) => Task::none(),
         Page::Settings => {
-            app.models.settings = Load::Loading;
+            app.models_mut().settings = Load::Loading;
             Task::perform(async move { backend.load_settings().await }, |r| own(Msg::SettingsLoaded(r)))
         }
     }
@@ -423,34 +436,34 @@ pub fn view_signin(app: &App) -> Element<'_, Message> { page_body(app, Page::Sig
 
 fn load_picker(app: &mut App) -> Task<Message> {
     let harness = harness_id(app).to_owned();
-    app.models.picker = (harness.clone(), Load::Loading);
+    app.models_mut().picker = (harness.clone(), Load::Loading);
     if has_roles(app, &harness) {
         return read_catalog(app);
     }
-    if app.models.listed.get(&harness).is_some_and(|models| !models.is_empty()) {
+    if app.models().listed.get(&harness).is_some_and(|models| !models.is_empty()) {
         open_picker(app);
         return Task::none();
     }
-    match app.sessions.active().and_then(|s| s.harness.clone()) {
+    match app.sessions().active().and_then(|s| s.harness.clone()) {
         Some(session) => request_models(app, session),
         None => {
             let label = app.services.harnesses.label(&harness).to_owned();
-            app.models.picker.1 = Load::Failed(format!("{label} lists its models once the session runs"));
+            app.models_mut().picker.1 = Load::Failed(format!("{label} lists its models once the session runs"));
             Task::none()
         }
     }
 }
 
 fn open_picker(app: &mut App) {
-    let harness = app.models.picker.0.clone();
+    let harness = app.models().picker.0.clone();
     let info = |model: &HarnessModel, reference: ModelRef| ModelInfo { model: reference, name: model.name.clone(), provider_name: String::new() };
     let (catalog, ids) = if has_roles(app, &harness) {
-        let Some(models) = app.models.listed.get(app.services.harnesses.roles_id()) else { return };
+        let Some(models) = app.models().listed.get(app.services.harnesses.roles_id()) else { return };
         let models: Vec<ModelInfo> = models.iter().map(|model| info(model, ModelRef::parse(&model.id).unwrap_or_else(|| model_ref(model)))).collect();
         let ids = models.iter().map(|info| (info.model.clone(), info.model.selector())).collect();
-        (Catalog { models, roles: app.models.roles.clone().unwrap_or_default() }, ids)
+        (Catalog { models, roles: app.models().roles.clone().unwrap_or_default() }, ids)
     } else {
-        let Some(models) = app.models.listed.get(&harness).filter(|models| !models.is_empty()) else { return };
+        let Some(models) = app.models().listed.get(&harness).filter(|models| !models.is_empty()) else { return };
         let ids: HashMap<ModelRef, String> = models.iter().map(|model| (model_ref(model), model.id.clone())).collect();
         (Catalog { models: models.iter().map(|model| info(model, model_ref(model))).collect(), roles: Vec::new() }, ids)
     };
@@ -467,7 +480,7 @@ fn open_picker(app: &mut App) {
     let mut picker = Picker { catalog, ids, current, hay, rank, query: String::new(), rows: Vec::new(), selected: 0 };
     picker.refilter();
     picker.selected = picker.current.as_ref().and_then(|c| picker.rows.iter().position(|r| matches!(r, Row::Model(m) if picker.catalog.models[*m].model == *c))).unwrap_or(0);
-    app.models.picker.1 = Load::Ready(picker);
+    app.models_mut().picker.1 = Load::Ready(picker);
 }
 
 impl Picker {
@@ -537,38 +550,38 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::EffortSlid(level) => {
-            app.models.effort_drag = Some(level);
+            app.models_mut().effort_drag = Some(level);
             Task::none()
         }
-        Msg::EffortReleased => match app.models.effort_drag.take().and_then(|level| efforts(app).into_iter().nth(usize::from(level))) {
+        Msg::EffortReleased => match app.models_mut().effort_drag.take().and_then(|level| efforts(app).into_iter().nth(usize::from(level))) {
             Some(effort) => pick_effort(app, &effort),
             None => Task::none(),
         },
         Msg::Listed { harness, request, result } => {
-            if app.models.listing.get(&harness) != Some(&request) { return Task::none(); }
-            app.models.listing.remove(&harness);
+            if app.models().listing.get(&harness) != Some(&request) { return Task::none(); }
+            app.models_mut().listing.remove(&harness);
             let models = result.unwrap_or_default();
-            let read_roles = has_roles(app, &harness) && !models.is_empty() && app.models.roles.is_none();
-            if !models.is_empty() || !app.models.listed.contains_key(&harness) {
-                app.models.listed.insert(harness.clone(), models);
+            let read_roles = has_roles(app, &harness) && !models.is_empty() && app.models().roles.is_none();
+            if !models.is_empty() || !app.models().listed.contains_key(&harness) {
+                app.models_mut().listed.insert(harness.clone(), models);
             }
-            if app.models.picker.0 == harness && matches!(app.models.picker.1, Load::Loading) {
-                if app.models.listed.get(&harness).is_some_and(|models| !models.is_empty()) {
+            if app.models().picker.0 == harness && matches!(app.models().picker.1, Load::Loading) {
+                if app.models().listed.get(&harness).is_some_and(|models| !models.is_empty()) {
                     open_picker(app);
                 } else {
                     let label = app.services.harnesses.label(&harness).to_owned();
-                    app.models.picker.1 = Load::Failed(format!("{label} doesn't list the models it can switch to"));
+                    app.models_mut().picker.1 = Load::Failed(format!("{label} doesn't list the models it can switch to"));
                 }
             }
             if read_roles { read_catalog(app) } else { Task::none() }
         }
         Msg::Catalog(result) => {
             let roles_id = app.services.harnesses.roles_id().to_owned();
-            let picking = app.models.picker.0 == roles_id && matches!(app.models.picker.1, Load::Loading);
+            let picking = app.models().picker.0 == roles_id && matches!(app.models().picker.1, Load::Loading);
             match result {
                 Ok(catalog) => {
-                    app.models.roles = Some(catalog.roles);
-                    let listed = app.models.listed.entry(roles_id).or_default();
+                    app.models_mut().roles = Some(catalog.roles);
+                    let listed = app.models_mut().listed.entry(roles_id).or_default();
                     if listed.is_empty() {
                         *listed = catalog.models.iter().map(|info| HarnessModel { id: info.model.selector(), name: info.display_name().to_owned(), provider: info.model.provider.clone(), efforts: Vec::new() }).collect();
                     }
@@ -576,7 +589,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                         open_picker(app);
                     }
                 }
-                Err(error) if picking => app.models.picker.1 = Load::Failed(format!("Can't read omp's models: {error}")),
+                Err(error) if picking => app.models_mut().picker.1 = Load::Failed(format!("Can't read omp's models: {error}")),
                 Err(_) => {}
             }
             Task::none()
@@ -584,7 +597,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ModelSet { session, model, role, result } => {
             match result {
                 Ok(()) => {
-                    if let Some(s) = app.sessions.get(session.as_str()) {
+                    if let Some(s) = app.sessions().get(session.as_str()) {
                         let draft = recorded(&s.dom).and_then(|(node, current)| (current.role != role).then(|| role.as_deref().map_or_else(|| Draft::clear(node, attr::MODEL_ROLE), |r| Draft::set(node, attr::MODEL_ROLE, r))));
                         if let Some(Err(error)) = draft.map(|draft| s.commit(draft)) {
                             app.notify(format!("Switched to {model}, but the role wasn't recorded: {error}"));
@@ -592,9 +605,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     }
                 }
                 Err(error) if error.code == Errc::Unsupported => {
-                    let harness = app.sessions.get(session.as_str()).and_then(|s| s.harness_id()).unwrap_or_else(|| app.services.harnesses.roles_id()).to_owned();
+                    let harness = app.sessions().get(session.as_str()).and_then(|s| s.harness_id()).unwrap_or_else(|| app.services.harnesses.roles_id()).to_owned();
                     app.notify(format!("{error}; new sessions start on {model}"));
-                    *app.models.next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
+                    *app.models().next.locked() = Some(Pending { harness, model: Some((model, role)), effort: None });
                 }
                 Err(error) => app.notify(format!("Can't switch to {model}: {error}")),
             }
@@ -612,8 +625,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::Providers(request, providers) => {
-            if request != app.models.provider_request { return Task::none() }
-            match &mut app.models.signin {
+            if request != app.models().provider_request { return Task::none() }
+            match &mut app.models_mut().signin {
                 Load::Ready(state) => state.set_providers(providers),
                 load => *load = Load::Ready(signin::State::new(providers)),
             }
@@ -622,26 +635,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::SignIn(msg) => signin::update(app, msg),
         Msg::Login(key, update) => {
             let succeeded = matches!(update, LoginUpdate::Succeeded { .. });
-            if let Load::Ready(state) = &mut app.models.signin {
+            if let Load::Ready(state) = &mut app.models_mut().signin {
                 state.login_update(&key, update);
             }
             if succeeded { Task::batch([read_providers(app), refresh_models(app)]) } else { Task::none() }
         }
         Msg::Credentials(key, request, result) => {
-            if let Load::Ready(state) = &mut app.models.signin {
+            if let Load::Ready(state) = &mut app.models_mut().signin {
                 state.credentials(&key, request, result);
             }
             Task::none()
         }
         Msg::SignedOut(key, request, result) => {
-            if let Load::Ready(state) = &mut app.models.signin {
+            if let Load::Ready(state) = &mut app.models_mut().signin {
                 state.signed_out(&key, request, &result);
             }
             let providers = read_providers(app);
             if result.is_ok() { Task::batch([providers, refresh_models(app)]) } else { providers }
         }
         Msg::Query(query) => {
-            if let Load::Ready(p) = &mut app.models.picker.1 {
+            if let Load::Ready(p) = &mut app.models_mut().picker.1 {
                 p.query = query;
                 p.refilter();
                 p.selected = 0;
@@ -649,13 +662,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::none()
         }
         Msg::Up | Msg::Down => {
-            let Load::Ready(p) = &mut app.models.picker.1 else { return Task::none() };
+            let Load::Ready(p) = &mut app.models_mut().picker.1 else { return Task::none() };
             p.selected = if matches!(msg, Msg::Up) { p.selected.saturating_sub(1) } else { (p.selected + 1).min(p.rows.len().saturating_sub(1)) };
             let y = if p.rows.len() < 2 { 0.0 } else { p.selected as f32 / (p.rows.len() - 1) as f32 };
             operation::snap_to(LIST_ID, RelativeOffset { x: None, y: Some(y) })
         }
         Msg::Submit | Msg::Pick(_) => {
-            let Load::Ready(p) = &app.models.picker.1 else { return Task::none() };
+            let Load::Ready(p) = &app.models().picker.1 else { return Task::none() };
             let Some(picked) = p.pick(if let Msg::Pick(i) = msg { i } else { p.selected }) else { return Task::none() };
             Task::batch([shell::close_screen(app, "models"), match picked {
                 Err(role) => pick_role(app, role),
@@ -663,20 +676,20 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }])
         }
         Msg::SettingsLoaded(result) => {
-            app.models.settings = match result {
+            app.models_mut().settings = match result {
                 Ok(load) => Load::Ready(settings::State::new(load.settings, load.known_models)),
                 Err(error) => Load::Failed(format!("Can't read omp's model settings: {error}")),
             };
             Task::none()
         }
         Msg::Settings(msg) => {
-            let Load::Ready(state) = &mut app.models.settings else { return Task::none() };
+            let Load::Ready(state) = &mut app.models_mut().settings else { return Task::none() };
             let Some(settings) = state.update(msg) else { return Task::none() };
             let backend = app.services.models.clone();
             Task::perform(async move { backend.save_settings(settings).await }, |r| own(Msg::Saved(r)))
         }
         Msg::Saved(result) => {
-            let Load::Ready(state) = &mut app.models.settings else { return Task::none() };
+            let Load::Ready(state) = &mut app.models_mut().settings else { return Task::none() };
             match result {
                 Ok(settings) => {
                     state.saved(settings);
@@ -694,24 +707,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if let Change::Loaded(id) = change
-        && let Some(child) = app.sessions.get(id.as_str())
+        && let Some(child) = app.sessions().get(id.as_str())
         && child.with_journal(|dom| dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()))
         && let Some(session) = child.harness.clone()
-        && app.models.listed.get(session.harness()).is_none_or(Vec::is_empty)
+        && app.models().listed.get(session.harness()).is_none_or(Vec::is_empty)
     {
         return request_models(app, session);
     }
-    let root_of = |id: &SessionId| app.sessions.get(id.as_str()).and_then(|s| s.dom.root()).map(|root| root.id);
+    let root_of = |id: &SessionId| app.sessions().get(id.as_str()).and_then(|s| s.dom.root()).map(|root| root.id);
     let list = match change {
         Change::Activated(_) => true,
-        Change::Loaded(id) => app.sessions.is_active(id.as_str()),
-        Change::Patch(id, patch) => app.sessions.is_active(id.as_str()) && !matches!(patch.op, Op::Append { .. }) && root_of(id) == Some(patch.node),
+        Change::Loaded(id) => app.sessions().is_active(id.as_str()),
+        Change::Patch(id, patch) => app.sessions().is_active(id.as_str()) && !matches!(patch.op, Op::Append { .. }) && root_of(id) == Some(patch.node),
         _ => false,
     };
     let stale = match change { Change::Patch(_, patch) => matches!(&patch.op, Op::Set { name, .. } if name == attr::MODEL), _ => true };
     if list && stale && !has_roles(app, harness_id(app)) {
         let harness = harness_id(app).to_owned();
-        app.models.listed.remove(&harness);
+        app.models_mut().listed.remove(&harness);
     }
     if list { list_models(app) } else { Task::none() }
 }
@@ -730,7 +743,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let picking = shell::screen_is(app, "models") && app.models.page == Page::Model && matches!(app.models.picker.1, Load::Ready(_));
+    let picking = shell::screen_is(app, "models") && app.models().page == Page::Model && matches!(app.models().picker.1, Load::Ready(_));
     if !picking {
         return Subscription::none();
     }
@@ -741,7 +754,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     })
 }
 
-pub fn view_screen(app: &App) -> Element<'_, Message> { frame(app.models.page, page_body(app, app.models.page)) }
+pub fn view_screen(app: &App) -> Element<'_, Message> { frame(app.models().page, page_body(app, app.models().page)) }
 
 pub(crate) fn frame(page: Page, body: Element<'_, Message>) -> Element<'_, Message> {
     let tabs = tab_strip(Page::ALL.iter().map(|&(p, name)| Tab { label: name, icon: None, active: p == page, on: own(Msg::Show(p)), id: None, trailing: None }));
@@ -758,7 +771,7 @@ fn page_body(app: &App, page: Page) -> Element<'_, Message> {
             Load::Failed(error) => status(error),
         }
     }
-    let m = &app.models;
+    let m = &app.models();
     match page {
         Page::SignIn => load_view(&m.signin, "Reading sign in status…", signin::State::view),
         Page::Model => load_view(&m.picker.1, "Reading models…", Picker::view),
@@ -775,18 +788,18 @@ mod tests {
     fn refreshing_models_discards_late_provider_results_for_delegation() {
         let mut test = App::test("omp");
         test.prompt("Start the provider session");
-        let session = test.app.sessions.active().unwrap().harness.clone().unwrap();
+        let session = test.app.sessions().active().unwrap().harness.clone().unwrap();
         let harness = session.harness().to_owned();
         drop(request_models(&mut test.app, session));
-        let old = test.app.models.listing[&harness];
+        let old = test.app.models().listing[&harness];
         drop(refresh_models(&mut test.app));
-        let current = test.app.models.listing[&harness];
+        let current = test.app.models().listing[&harness];
         assert_ne!(old, current);
         let listed = |request, id: &str| Msg::Listed { harness: harness.clone(), request, result: Ok(vec![HarnessModel {
             id: id.into(), name: id.into(), provider: harness.clone(), efforts: Vec::new(),
         }]) };
         drop(update(&mut test.app, listed(old, "obsolete")));
-        assert_eq!(test.app.models.listing.get(&harness), Some(&current));
+        assert_eq!(test.app.models().listing.get(&harness), Some(&current));
         drop(update(&mut test.app, listed(current, "available")));
         drop(update(&mut test.app, listed(old, "obsolete")));
         assert_eq!(delegation_models(&test.app, &harness), vec!["available"]);

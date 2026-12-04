@@ -1,3 +1,5 @@
+use crate::sessions::StateAccess as _;
+use crate::tools::StateAccess as _;
 use super::*;
 
 use omgui_contracts::harness::SessionState;
@@ -145,7 +147,7 @@ struct Descendant {
 }
 
 fn with_local_dom<T>(app: &App, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
-    match app.sessions.get(id) {
+    match app.sessions().get(id) {
         Some(session) => session.is_local().then(|| session.with_journal(read)),
         None => app.services.library.load(id).ok().map(|dom| read(&dom)),
     }
@@ -175,7 +177,7 @@ impl Descendant {
     }
 
     fn active(&self, app: &App) -> bool {
-        app.sessions.get(&self.id).is_some_and(|session| session.is_local()
+        app.sessions().get(&self.id).is_some_and(|session| session.is_local()
             && session.harness.as_ref().is_some_and(|harness| harness.state() != SessionState::Closed))
             && self.with_transcript(app, |_| ()).is_some()
     }
@@ -191,7 +193,7 @@ impl Descendant {
                     return "waiting_for_input";
                 }
                 if sessions::dom_busy(dom) || self.live(app)
-                    || app.sessions.get(&self.id).is_some_and(|session| session.sent)
+                    || app.sessions().get(&self.id).is_some_and(|session| session.sent)
                 {
                     "working"
                 } else {
@@ -209,7 +211,7 @@ impl Descendant {
     }
 
     fn live(&self, app: &App) -> bool {
-        app.tools.interop.live.get(&self.id).is_some_and(|child| child.parent == self.parent)
+        app.tools().interop.live.get(&self.id).is_some_and(|child| child.parent == self.parent)
     }
 
     fn info(&self, app: &App) -> Json {
@@ -262,7 +264,7 @@ pub(super) fn handle(app: &mut App, caller: &str, operation: &Operation, access:
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
-            Ok((Answer::Wait(states, app.tools.interop.session_tools.events.subscribe()), Task::none()))
+            Ok((Answer::Wait(states, app.tools().interop.session_tools.events.subscribe()), Task::none()))
         }
         Operation::Interrupt(id) => {
             let child = find(id)?;
@@ -270,7 +272,7 @@ pub(super) fn handle(app: &mut App, caller: &str, operation: &Operation, access:
             for target in std::iter::once(child).chain(descendants(app, id).iter()) {
                 target.check_access(app, access)?;
             }
-            app.tools.interop.session_tools.queues.remove(id);
+            app.tools_mut().interop.session_tools.queues.remove(id);
             let task = sessions::interrupt(app, &SessionId::from(id.as_str()));
             Ok((Answer::Output(response(json!({"id":id,"status":"interrupt_requested"}))), task))
         }
@@ -278,7 +280,7 @@ pub(super) fn handle(app: &mut App, caller: &str, operation: &Operation, access:
 }
 
 fn busy(app: &App, id: &str) -> bool {
-    app.sessions.get(id).is_some_and(|session| session.sent || session.with_journal(sessions::dom_busy))
+    app.sessions().get(id).is_some_and(|session| session.sent || session.with_journal(sessions::dom_busy))
 }
 
 fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
@@ -288,7 +290,7 @@ fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs,
     let id = SessionId::from(child.id.as_str());
     let (status, task) = match args.mode {
         SendMode::Queue if busy(app, id.as_str()) => {
-            let queue = app.tools.interop.session_tools.queues.entry(child.id.clone()).or_default();
+            let queue = app.tools_mut().interop.session_tools.queues.entry(child.id.clone()).or_default();
             if queue.len() >= MAX_QUEUE { return Err("session_queue_full"); }
             queue.push_back(QueuedPrompt { caller: caller.to_owned(), text: args.text.clone() });
             ("queued", Task::none())
@@ -308,7 +310,7 @@ fn prompt(text: String) -> Prompt { Prompt { text, by: "delegate".into(), ..Defa
 
 pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
     if busy(app, id.as_str()) { return Task::none(); }
-    let Some(mut queue) = app.tools.interop.session_tools.queues.remove(id.as_str()) else { return Task::none() };
+    let Some(mut queue) = app.tools_mut().interop.session_tools.queues.remove(id.as_str()) else { return Task::none() };
     while let Some(QueuedPrompt { caller, text }) = queue.pop_front() {
         let config = app.services.config.load().ok();
         let Ok(access) = super::caller_access(app, &caller, config.as_ref()) else { continue };
@@ -317,10 +319,10 @@ pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
         if !allowed { continue; }
         if super::reserve_turn(app, id.as_str()).is_err() {
             queue.push_front(QueuedPrompt { caller, text });
-            app.tools.interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
+            app.tools_mut().interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
             return Task::none();
         }
-        if !queue.is_empty() { app.tools.interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
+        if !queue.is_empty() { app.tools_mut().interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
         return sessions::send(app, id.clone(), prompt(text));
     }
     Task::none()

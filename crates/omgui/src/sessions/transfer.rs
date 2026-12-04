@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{column, container, row, scrollable, text, text_input};
@@ -28,22 +29,23 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)),
     Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).session().slash("export", "Export the session as a native file"),
     Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).session().slash("export-xml", "Export the session as XML for debugging"),
-    Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions.active().and_then(super::Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
+    Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions().active().and_then(super::Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
     Command::new("sessions.import", "", "", |app, _| show(app)).hidden().slash("import", "Import a native session"),
 ];
 
 fn show(app: &mut App) -> Task<Message> {
-    app.sessions.transfer.found = native::discover(&app.services.home);
-    app.sessions.transfer.status = None;
+    app.sessions_mut().transfer.found = native::discover(&app.services.home);
+    app.sessions_mut().transfer.status = None;
     crate::shell::show_screen(app, "sessions")
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let state = &mut app.sessions.transfer;
+    let (sessions, services) = app.state_with_services::<super::State>();
+    let state = &mut sessions.transfer;
     match msg {
         Msg::Path(path) => state.path = path,
         Msg::ExportPath(path) => state.export_path = path,
-        Msg::Refresh => state.found = native::discover(&app.services.home),
+        Msg::Refresh => state.found = native::discover(&services.home),
         Msg::Close => return crate::shell::close_screen(app, "sessions"),
         Msg::ImportPath => {
             let path = PathBuf::from(state.path.trim());
@@ -69,11 +71,11 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
         });
     match result {
         Ok(id) => {
-            app.sessions.transfer.status = Some(format!("Imported {}", path.display()));
+            app.sessions_mut().transfer.status = Some(format!("Imported {}", path.display()));
             super::open(app, SessionId::from(id))
         }
         Err(error) => {
-            app.sessions.transfer.status = Some(format!("Can't import: {error}"));
+            app.sessions_mut().transfer.status = Some(format!("Can't import: {error}"));
             app.notify(format!("Can't import: {error}"));
             Task::none()
         }
@@ -81,11 +83,11 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
 }
 
 fn export(app: &mut App, xml: bool, path: Option<PathBuf>) -> Task<Message> {
-    let Some(session) = app.sessions.active() else {
+    let Some(session) = app.sessions().active() else {
         app.notify("Open a session to export it");
         return Task::none();
     };
-    let (id, harness) = (app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default(), session.harness_id().unwrap_or_default().to_owned());
+    let (id, harness) = (app.sessions().active.as_ref().map(ToString::to_string).unwrap_or_default(), session.harness_id().unwrap_or_default().to_owned());
     let extension = if xml { "xml" } else if harness == native::OPENCODE { "json" } else { "jsonl" };
     let s = &app.services;
     let path = path.unwrap_or_else(|| s.dirs.data.join("exports").join(format!("{id}.{extension}")));
@@ -100,13 +102,13 @@ fn export(app: &mut App, xml: bool, path: Option<PathBuf>) -> Task<Message> {
         Ok(()) => format!("Exported to {}", path.display()),
         Err(error) => format!("Can't export: {error}"),
     };
-    app.sessions.transfer.status = Some(status.clone());
+    app.sessions_mut().transfer.status = Some(status.clone());
     app.notify(status);
     Task::none()
 }
 
 fn export_html(app: &mut App) -> Task<Message> {
-    let Some(session) = app.sessions.active() else {
+    let Some(session) = app.sessions().active() else {
         app.notify("Open a session to export it");
         return Task::none();
     };
@@ -114,7 +116,7 @@ fn export_html(app: &mut App) -> Task<Message> {
         app.notify("HTML export needs the session running");
         return Task::none();
     };
-    let id = app.sessions.active.as_ref().map(ToString::to_string).unwrap_or_default();
+    let id = app.sessions().active.as_ref().map(ToString::to_string).unwrap_or_default();
     let path = app.services.dirs.data.join("exports").join(format!("{id}.html"));
     let output = Some(path.to_string_lossy().into_owned());
     Task::perform(
@@ -124,7 +126,7 @@ fn export_html(app: &mut App) -> Task<Message> {
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    let state = &app.sessions.transfer;
+    let state = &app.sessions().transfer;
     let now = omgui_util::time::now_ms();
     let heading = |s| label(s, TextRole::Heading, Tone::Normal);
     let hint = |s: String| label(s, TextRole::Caption, Tone::Muted);
@@ -144,7 +146,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let more = state.found.len().saturating_sub(LISTED);
     let more = (more > 0).then(|| hint(format!("{more} older sessions are not listed; import them by path.")));
     let found = column![label(found_title, TextRole::Heading, Tone::Normal), scrollable(list).height(Length::Fixed(width(LayoutRole::ListWidth)))].push(more);
-    let active = app.sessions.active().map(|s| (app.sessions.active.as_ref().map_or("", SessionId::as_str), s.harness_id().unwrap_or("unknown")));
+    let active = app.sessions().active().map(|s| (app.sessions().active.as_ref().map_or("", SessionId::as_str), s.harness_id().unwrap_or("unknown")));
     let export: Element<'_, Message> = match active {
         Some((id, harness)) => {
             let buttons = [text_button(format!("Export {harness} file"), ButtonKind::Secondary, Some(own(Msg::Export { xml: false }))), text_button("Export XML (debug)", ButtonKind::Secondary, Some(own(Msg::Export { xml: true })))];

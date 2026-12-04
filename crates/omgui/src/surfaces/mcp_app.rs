@@ -1,3 +1,5 @@
+use crate::sessions::StateAccess as _;
+use crate::surfaces::StateAccess as _;
 use super::{Msg as SurfacesMsg, TAB, body, code, hint, m, tab, warning};
 use crate::app::{App, Message};
 use crate::kit::style::{ButtonKind, Tone};
@@ -67,7 +69,7 @@ pub(crate) fn results(session: &Session) -> Vec<NodeId> {
 }
 
 fn current(app: &App, open: &Open) -> bool {
-    app.sessions.active.as_ref() == Some(&open.owner) && app.sessions.get(open.owner.as_str()).and_then(harness)
+    app.sessions().active.as_ref() == Some(&open.owner) && app.sessions().get(open.owner.as_str()).and_then(harness)
         .is_some_and(|harness| Arc::ptr_eq(harness, &open.harness) && harness.mcp_apps().is_some_and(|apps| apps.borrow().iter().any(|app| app.result == open.result)))
 }
 
@@ -79,37 +81,37 @@ impl State {
 }
 
 pub(super) fn changed(app: &mut App) {
-    if app.surfaces.mcp_app.open.as_ref().is_some_and(|open| !current(app, open)) {
-        app.surfaces.mcp_app.close();
+    if app.surfaces().mcp_app.open.as_ref().is_some_and(|open| !current(app, open)) {
+        app.surfaces_mut().mcp_app.close();
     }
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<Message> {
-    let changes = app.sessions.active().and_then(harness).and_then(|h| {
+    let changes = app.sessions().active().and_then(harness).and_then(|h| {
         let mut apps = h.mcp_apps()?;
         apps.mark_changed();
         Some(watch(PtrKey(h), move || apps, |()| Some(msg(Msg::Changed))))
     });
-    let permissions = app.sessions.active().and_then(harness).and_then(|h| {
+    let permissions = app.sessions().active().and_then(harness).and_then(|h| {
         let mut permissions = h.mcp_app_permission()?;
         permissions.mark_changed();
         Some(watch((PtrKey(h), "MCP app permissions"), move || permissions, |()| Some(msg(Msg::Changed))))
     });
-    let poll = app.surfaces.mcp_app.open.as_ref().filter(|open| current(app, open) && open.browser.is_some())
+    let poll = app.surfaces().mcp_app.open.as_ref().filter(|open| current(app, open) && open.browser.is_some())
         .map(|_| iced::time::every(Duration::from_millis(200)).map(|_| msg(Msg::Tick)));
     Subscription::batch(changes.into_iter().chain(permissions).chain(poll))
 }
 
 fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
-    if app.sessions.active.as_ref() != Some(&owner) { return Task::none() }
-    let Some(harness) = app.sessions.get(owner.as_str()).and_then(harness).cloned() else { return Task::none() };
+    if app.sessions().active.as_ref() != Some(&owner) { return Task::none() }
+    let Some(harness) = app.sessions().get(owner.as_str()).and_then(harness).cloned() else { return Task::none() };
     let Some(apps) = harness.mcp_apps() else { return Task::none() };
     let Some(snapshot) = apps.borrow().iter().find(|app| app.result == result).cloned() else { return Task::none() };
-    let Some(config) = app.surfaces.hub.as_ref().and_then(|hub| hub.config().browser.clone()) else {
+    let Some(config) = app.surfaces().hub.as_ref().and_then(|hub| hub.config().browser.clone()) else {
         app.notify("Install Chrome or Chromium to view this MCP app");
         return Task::none();
     };
-    let state = &mut app.surfaces.mcp_app;
+    let state = &mut app.surfaces_mut().mcp_app;
     state.close();
     let generation = state.generation;
     state.open = Some(Open { generation, owner, harness, result, server: snapshot.server.clone(), html: Arc::from(snapshot.html.as_str()), browser: None, view: None, requested: None, running: false, call: None, error: None });
@@ -124,15 +126,16 @@ fn start(app: &mut App, owner: SessionId, result: NodeId) -> Task<Message> {
 pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
     match message {
         Msg::Open(owner, result) => return start(app, owner, result),
-        Msg::Close => app.surfaces.mcp_app.close(),
+        Msg::Close => app.surfaces_mut().mcp_app.close(),
         _ => changed(app),
     }
-    let state = &mut app.surfaces.mcp_app;
+    let surfaces = app.surfaces_mut();
+    let state = &mut surfaces.mcp_app;
     let Some(open) = &mut state.open else { return Task::none() };
     let generation = state.generation;
     match message {
         Msg::Opened(g, Ok(Shared(browser))) if g == generation => {
-            let Some(hub) = &app.surfaces.hub else { return Task::none() };
+            let Some(hub) = &surfaces.hub else { return Task::none() };
             let (mut view, task) = tab::State::open(browser.surface(), &hub.config().fonts);
             view.set_source(code::Origin::Html(Arc::clone(&open.html)));
             (open.view, open.browser) = (Some(view), Some(browser));
@@ -191,7 +194,7 @@ pub(super) fn update(app: &mut App, message: Msg) -> Task<Message> {
 }
 
 pub(super) fn view(app: &App) -> Option<Element<'_, Message>> {
-    let state = &app.surfaces.mcp_app;
+    let state = &app.surfaces().mcp_app;
     let open = state.open.as_ref().filter(|open| current(app, open))?;
     let generation = state.generation;
     let header = row![body("MCP app"), space::horizontal(), action("Close app", ButtonKind::Ghost, Some(msg(Msg::Close)))];

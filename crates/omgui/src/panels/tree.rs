@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::Wrapping;
@@ -36,10 +37,22 @@ pub struct State {
     layout: Vec<(u16, Slot)>, visible: Vec<usize>, collapsed: HashSet<String>, selected: Option<usize>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn tree(&self) -> &State;
+    fn tree_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn tree(&self) -> &State { self.state() }
+    fn tree_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let t = &mut app.tree;
+    let t = app.tree_mut();
     let turn = |t: &State, i: usize| match t.layout.get(i) {
         Some(&(_, Slot::Turn { session, turn })) if t.current == Some(session) => Some((t.family[session].id.clone(), t.family[session].turns[turn].0)),
         _ => None,
@@ -75,24 +88,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(_) | Change::Closed(_) => refresh(app),
-        Change::Loaded(id) if app.sessions.is_delegated(id.as_str()) => refresh(app),
-        Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions.is_active(id.as_str()) => refresh(app),
-        Change::Patch(id, patch) if app.sessions.is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove { .. }) => refresh(app),
+        Change::Loaded(id) if app.sessions().is_delegated(id.as_str()) => refresh(app),
+        Change::Loaded(id) | Change::TurnStarted { session: id, .. } if app.sessions().is_active(id.as_str()) => refresh(app),
+        Change::Patch(id, patch) if app.sessions().is_active(id.as_str()) && matches!(patch.op, omgui_core::Op::Remove { .. }) => refresh(app),
         _ => Task::none(),
     }
 }
 
 pub fn turns_read(app: &mut App) -> Task<Message> {
-    app.tree.loading = false;
+    app.tree_mut().loading = false;
     refresh(app)
 }
 
 pub fn refresh(app: &mut App) -> Task<Message> {
-    let Some(current) = app.sessions.active.as_ref().map(ToString::to_string) else {
-        app.tree.set_family(Vec::new(), "");
+    let Some(current) = app.sessions().active.as_ref().map(ToString::to_string) else {
+        app.tree_mut().set_family(Vec::new(), "");
         return Task::none();
     };
-    let s = &app.sessions;
+    let s = &app.sessions();
     let mut links: HashMap<&str, (Option<&str>, Option<u64>)> = s.stored.iter().map(|(id, row)| (id.as_str(), (row.parent.as_deref(), row.forked_at))).collect();
     for (id, session) in s.open.iter().filter(|(_, session)| session.is_local()) {
         let root = session.dom.root();
@@ -136,9 +149,9 @@ pub fn refresh(app: &mut App) -> Task<Message> {
         let delegated = s.is_delegated(id);
         Info { id: id.to_owned(), parent: parent.map(str::to_owned), forked_at, title, harness, delegated, turns }
     }).collect();
-    app.tree.set_family(infos, &current);
-    if missing.is_empty() || app.tree.loading { return Task::none() }
-    app.tree.loading = true;
+    app.tree_mut().set_family(infos, &current);
+    if missing.is_empty() || app.tree().loading { return Task::none() }
+    app.tree_mut().loading = true;
     sessions::read_turns(app, missing)
 }
 
@@ -214,7 +227,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != "session" {
         return None;
     }
-    let t = &app.tree;
+    let t = &app.tree();
     let indent = sp(Sp::Xl);
     let rows = t.visible.iter().map(|&i| -> Element<'a, Message> {
         let (depth, slot) = t.layout[i];

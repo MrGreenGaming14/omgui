@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,15 +27,15 @@ pub(super) fn locate(app: &App) -> Task<Message> {
     Task::perform(async move { backend.files().await.map(|files| files.config()).map_err(|e| e.msg) }, |r| Message::from(Msg::ConfigLocated(r)))
 }
 
-pub(crate) fn locate_if_missing(app: &App) -> Task<Message> { if matches!(app.sessions.roles.config, Some(Ok(_))) { Task::none() } else { locate(app) } }
+pub(crate) fn locate_if_missing(app: &App) -> Task<Message> { if matches!(app.sessions().roles.config, Some(Ok(_))) { Task::none() } else { locate(app) } }
 
 pub(super) fn located(app: &mut App, result: Result<PathBuf, String>) -> Task<Message> {
-    app.sessions.roles.config = Some(result);
+    app.sessions_mut().roles.config = Some(result);
     Task::none()
 }
 
 fn roles(app: &App) -> Option<Result<Roles, String>> {
-    let cache = &app.sessions.roles;
+    let cache = &app.sessions().roles;
     let path = match cache.config.as_ref()? {
         Ok(path) => path,
         Err(error) => return Some(Err(format!("Can't find omp's config: {error}"))),
@@ -61,7 +62,7 @@ fn model_roles(path: &Path) -> omgui_util::error::Result<Roles> {
 }
 
 pub(super) fn rows(app: &App) -> Vec<(String, String)> {
-    let roles = app.sessions.active.as_ref().and_then(|_| roles(app)?.ok()).unwrap_or_default();
+    let roles = app.sessions().active.as_ref().and_then(|_| roles(app)?.ok()).unwrap_or_default();
     roles.into_iter().map(|r| {
         let title = format!("Model role: {} ({})", r.role, r.candidates.first().map_or("no model".into(), ToString::to_string));
         (r.role, title)
@@ -69,7 +70,7 @@ pub(super) fn rows(app: &App) -> Vec<(String, String)> {
 }
 
 pub(super) fn role(app: &mut App, role: String) -> Task<Message> {
-    let Some((id, running, busy)) = app.sessions.active.clone().and_then(|id| app.sessions.get(id.as_str()).map(|s| (id.clone(), s.harness.is_some(), s.turn_busy()))) else {
+    let Some((id, running, busy)) = app.sessions().active.clone().and_then(|id| app.sessions().get(id.as_str()).map(|s| (id.clone(), s.harness.is_some(), s.turn_busy()))) else {
         app.notify("Open a session to switch its model role");
         return Task::none();
     };
@@ -87,7 +88,7 @@ pub(super) fn role(app: &mut App, role: String) -> Task<Message> {
         _ => None,
     };
     if let Some(problem) = problem { return Task::done(Message::Notice(problem)) }
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if session.role.switching || busy {
         session.role.pending = Some(role);
         return Task::none();
@@ -96,15 +97,15 @@ pub(super) fn role(app: &mut App, role: String) -> Task<Message> {
 }
 
 fn switch(app: &mut App, id: SessionId, role: String) -> Task<Message> {
-    let running = app.sessions.get(id.as_str()).and_then(|s| Some((s.harness.clone()?, s.dom.root()?.id, Arc::clone(s.writer.as_ref()?))));
+    let running = app.sessions().get(id.as_str()).and_then(|s| Some((s.harness.clone()?, s.dom.root()?.id, Arc::clone(s.writer.as_ref()?))));
     let Some((harness, root, writer)) = running else {
         app.notify(format!("Can't switch to model role {role}: the session no longer runs"));
         return release_held(app, &id);
     };
-    let hold = app.sessions.is_active(id.as_str()) && !super::busy(app, Some(&id));
+    let hold = app.sessions().is_active(id.as_str()) && !super::busy(app, Some(&id));
     let capabilities = app.services.harnesses.adapter(harness.harness()).map(|adapter| adapter.capabilities()).unwrap_or_default();
     let backend = app.services.models.clone();
-    if let Some(session) = app.sessions.get_mut(id.as_str()) {
+    if let Some(session) = app.sessions_mut().get_mut(id.as_str()) {
         session.role.switching = true;
         session.sent |= hold;
         session.role.held |= hold;
@@ -125,7 +126,7 @@ pub(super) fn set(app: &mut App, id: SessionId, result: Result<(String, omgui_se
     if let Some((role, selected)) = &selected {
         app.notify(format!("Model role {role}: {}{}", selected.model, selected.effort_error.as_ref().map(|error| format!("; {error}")).unwrap_or_default()));
     }
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     session.role.switching = false;
     session.role.note = selected.map(|(role, _)| role).or(session.role.note.take());
     match session.role.pending.take() {
@@ -135,26 +136,26 @@ pub(super) fn set(app: &mut App, id: SessionId, result: Result<(String, omgui_se
 }
 
 pub(super) fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
-    match app.sessions.get_mut(id.as_str()).and_then(|s| s.role.pending.take()) {
+    match app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.pending.take()) {
         Some(role) => switch(app, id.clone(), role),
         None => Task::none(),
     }
 }
 
 pub(super) fn hold(app: &mut App) -> bool {
-    let Some(session) = app.sessions.active_mut().filter(|s| s.role.pending.is_some() || s.role.switching) else { return false };
+    let Some(session) = app.sessions_mut().active_mut().filter(|s| s.role.pending.is_some() || s.role.switching) else { return false };
     (session.role.held, session.sent) = (true, false);
     true
 }
 
 fn release_held(app: &mut App, id: &SessionId) -> Task<Message> {
-    let active = app.sessions.is_active(id.as_str());
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let active = app.sessions().is_active(id.as_str());
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if !std::mem::take(&mut session.role.held) || !active || session.turn_busy() { return Task::none() }
     session.sent = false;
     crate::chat::release(app, id)
 }
 
 pub(super) fn before_send(app: &mut App, id: &SessionId, prompt: &mut Prompt) {
-    if let Some(role) = app.sessions.get_mut(id.as_str()).and_then(|s| s.role.note.take()) { prompt.text = format!("{}\n\n{}", omgui_contracts::session::role_note(&role), prompt.text) }
+    if let Some(role) = app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.note.take()) { prompt.text = format!("{}\n\n{}", omgui_contracts::session::role_note(&role), prompt.text) }
 }

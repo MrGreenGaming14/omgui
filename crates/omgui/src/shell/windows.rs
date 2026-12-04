@@ -1,3 +1,5 @@
+use crate::chat::StateAccess as _;
+use crate::sessions::StateAccess as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -446,10 +448,10 @@ fn can_reattach(app: &App, what: &Detached) -> bool {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     // Discard any draft based on a value replaced by an external config edit.
     if matches!(app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)))
-        && app.chat.line_length() != app.shell.windows.chat_line_synced
+        && app.chat().line_length() != app.shell.windows.chat_line_synced
     {
         app.shell.windows.chat_line_draft = None;
-        app.shell.windows.chat_line_synced = app.chat.line_length();
+        app.shell.windows.chat_line_synced = app.chat().line_length();
     }
     match msg {
         #[cfg(windows)]
@@ -539,7 +541,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 SettingsTab::General => {
                     app.shell.windows.chat_line_draft = None;
-                    app.shell.windows.chat_line_synced = app.chat.line_length();
+                    app.shell.windows.chat_line_synced = app.chat().line_length();
                     Task::none()
                 }
             };
@@ -759,7 +761,7 @@ fn forget(app: &mut App, id: window::Id) -> (Option<Detached>, Task<Message>) {
         app.shell.tiles.touch();
     }
     let closed = match &what {
-        Detached::Transcript(key) if !app.sessions.is_active(key.as_str()) && app.sessions.get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
+        Detached::Transcript(key) if !app.sessions().is_active(key.as_str()) && app.sessions().get(key.as_str()).is_some_and(|s| matches!(s.source, crate::sessions::Source::Copy { .. })) => crate::sessions::close(app, key.as_str(), false),
         _ => Task::none(),
     };
     (Some(what), closed)
@@ -815,7 +817,7 @@ fn detached_title(app: &App, what: &Detached) -> String {
     match what {
         Detached::Tab(tab) => crate::shell::tiles::title(app, tab).map(|title| title.to_owned()).unwrap_or_else(|| tab.clone()),
         Detached::Transcript(key) => {
-            let session = app.sessions.get(key.as_str());
+            let session = app.sessions().get(key.as_str());
             let named = session.and_then(|s| if let crate::sessions::Source::Copy { title: Some(title) } = &s.source { Some(title) } else { None });
             named.cloned().or_else(|| session.and_then(|s| Some(s.summary()?.title.clone()))).unwrap_or_else(|| "Subagent transcript".to_owned())
         }
@@ -840,7 +842,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
             crate::shell::tiles::unknown_kind(tab, on_remove, app.shell.layout_locked)
         }
         Detached::Tab(tab) => crate::shell::tiles::view_kind(app, tab),
-        Detached::Transcript(key) if app.sessions.get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
+        Detached::Transcript(key) if app.sessions().get(key.as_str()).is_some() => crate::chat::view(app, Some(key)),
         Detached::Transcript(_) => container(label("This transcript is no longer open", TextRole::Body, Tone::Muted)).center(Fill).into(),
     };
     let mut header = row![tinted(Icon::ExternalLink, TextRole::Body, Tone::Muted), label(detached_title(app, what), TextRole::Body, Tone::Normal).width(Fill)];
@@ -990,7 +992,7 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let chat_line = {
-        let current = app.chat.line_length();
+        let current = app.chat().line_length();
         let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
         let shown = draft.map_or_else(|| current.map_or_else(String::new, |n| n.to_string()), str::to_owned);
         let valid = draft.and_then(parse_chat_line_length).is_some();
@@ -1292,7 +1294,7 @@ mod tests {
         test.send(own(Msg::ChatLineTyped("100".into())));
         test.send(own(Msg::ChatLineApply));
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(100));
-        assert_eq!(test.app.chat.line_length(), Some(100));
+        assert_eq!(test.app.chat().line_length(), Some(100));
         assert!(test.app.shell.windows.chat_line_draft.is_none());
 
         for length in ["20", "240"] {
@@ -1303,7 +1305,7 @@ mod tests {
 
         test.send(own(Msg::ChatLineReset));
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, None);
-        assert_eq!(test.app.chat.line_length(), None);
+        assert_eq!(test.app.chat().line_length(), None);
         assert!(test.app.shell.windows.chat_line_draft.is_none());
     }
 
@@ -1324,6 +1326,6 @@ mod tests {
         assert!(test.app.shell.windows.chat_line_draft.is_none(), "outside edits drop the stale draft");
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(90), "the stale draft is not applied");
         assert_eq!(test.app.shell.windows.chat_line_synced, Some(90));
-        assert_eq!(test.app.chat.line_length(), Some(90));
+        assert_eq!(test.app.chat().line_length(), Some(90));
     }
 }

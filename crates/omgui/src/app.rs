@@ -1,3 +1,6 @@
+use crate::decisions::StateAccess as _;
+use crate::sessions::StateAccess as _;
+use crate::settings::harness::StateAccess as _;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
@@ -83,34 +86,37 @@ impl Message {
 pub struct App {
     pub services: Services,
     pub shell: Shell,
-    pub sessions: sessions::State,
-    pub chat: chat::State,
-    pub jobs: panels::agents::State,
-    pub subagents: panels::subagents::State,
-    pub tree: panels::tree::State,
-    pub decisions: decisions::State,
-    pub harness: settings::harness::State,
-    pub models: settings::models::State,
-    pub agents: settings::agents::State,
-    pub workflows: settings::workflows::State,
-    pub projects: settings::projects::State,
-    pub peers: settings::peers::State,
-    pub updates: settings::updates::State,
-    pub appearance: settings::appearance::State,
-    pub(crate) profiles: profiles::State,
-    pub(crate) profile_ui: settings::profiles::State,
-    pub buttons: settings::buttons::State,
-    pub(crate) script: script::State,
-    pub tools: tools::State,
-    pub sandbox: sandbox::State,
-    pub surfaces: surfaces::State,
-    pub terminal: terminal::State,
-    pub files: panels::files::State,
-    pub editor: crate::editor::State,
-    pub diff: panels::diff::State,
-    pub usage: usage::State,
     pub config_stamp: Option<omgui_settings::app::Stamp>,
+    /// Each feature's state, by type; features reach theirs through their `StateAccess` trait.
+    states: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
 }
+
+impl App {
+    /// The state a feature registered with [`App::insert_state`].
+    pub fn state<T: 'static>(&self) -> &T {
+        self.states.get(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_ref()).unwrap_or_else(|| missing::<T>())
+    }
+
+    pub fn state_mut<T: 'static>(&mut self) -> &mut T {
+        self.states.get_mut(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<T>())
+    }
+
+    pub fn insert_state<T: 'static>(&mut self, state: T) { self.states.insert(std::any::TypeId::of::<T>(), Box::new(state)); }
+
+    /// A feature's state together with the services, borrowed at once.
+    pub fn state_with_services<T: 'static>(&mut self) -> (&mut T, &Services) {
+        let state = self.states.get_mut(&std::any::TypeId::of::<T>()).and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<T>());
+        (state, &self.services)
+    }
+
+    /// Two different features' states, borrowed mutably at once.
+    pub fn states_mut<A: 'static, B: 'static>(&mut self) -> (&mut A, &mut B) {
+        let [a, b] = self.states.get_disjoint_mut([&std::any::TypeId::of::<A>(), &std::any::TypeId::of::<B>()]);
+        (a.and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<A>()), b.and_then(|s| s.downcast_mut()).unwrap_or_else(|| missing::<B>()))
+    }
+}
+
+fn missing<T>() -> ! { panic!("{} was never registered with App::insert_state", std::any::type_name::<T>()) }
 
 pub fn task<T: Send + 'static, E: std::fmt::Display + Send + 'static>(fut: impl Future<Output = Result<T, E>> + Send + 'static, ok: impl Fn(T) -> Message + Send + 'static) -> Task<Message> {
     Task::perform(fut, move |r| r.map_or_else(|e| Message::Notice(e.to_string()), &ok))
@@ -127,8 +133,8 @@ pub fn sync_config(app: &mut App) {
     let Some(config) = app.read_config("settings") else { return };
     app.shell.apply_config(&config);
     shell::sidebar::reorder(app);
-    app.harness.access = config.harness.approval_modes;
-    app.decisions.policy = config.unattended;
+    app.harness_mut().access = config.harness.approval_modes;
+    app.decisions_mut().policy = config.unattended;
     profiles::configured(app, &config.profile);
     chat::set_line_length(app, config.chat_line_length);
 }
@@ -162,39 +168,35 @@ impl App {
         shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
         let harness = settings::harness::State::new(services.harnesses.default_id());
-        let mut app = Self {
-            services,
-            shell,
-            profiles,
-            profile_ui: Default::default(),
-            buttons: Default::default(),
-            script: Default::default(),
-            sessions: sessions::State::default(),
-            chat: chat::State::default(),
-            jobs: Default::default(),
-            subagents: Default::default(),
-            tree: Default::default(),
-            decisions: decisions::State::default(),
-            harness,
-            models: Default::default(),
-            agents: Default::default(),
-            workflows: Default::default(),
-            projects: Default::default(),
-            peers: Default::default(),
-            updates: Default::default(),
-            tools: Default::default(),
-            sandbox: Default::default(),
-            surfaces: Default::default(),
-            terminal: Default::default(),
-            files: Default::default(),
-            editor: Default::default(),
-            diff: Default::default(),
-            usage: Default::default(),
-            appearance: Default::default(),
-            config_stamp,
-        };
-        app.harness.access = saved.harness.approval_modes;
-        app.decisions.policy = saved.unattended;
+        let mut app = Self { services, shell, config_stamp, states: Default::default() };
+        app.insert_state(profiles);
+        app.insert_state(settings::profiles::State::default());
+        app.insert_state(settings::buttons::State::default());
+        app.insert_state(script::State::default());
+        app.insert_state(sessions::State::default());
+        app.insert_state(chat::State::default());
+        app.insert_state(panels::agents::State::default());
+        app.insert_state(panels::subagents::State::default());
+        app.insert_state(panels::tree::State::default());
+        app.insert_state(decisions::State::default());
+        app.insert_state(harness);
+        app.insert_state(settings::models::State::default());
+        app.insert_state(settings::agents::State::default());
+        app.insert_state(settings::workflows::State::default());
+        app.insert_state(settings::projects::State::default());
+        app.insert_state(settings::peers::State::default());
+        app.insert_state(settings::updates::State::default());
+        app.insert_state(tools::State::default());
+        app.insert_state(sandbox::State::default());
+        app.insert_state(surfaces::State::default());
+        app.insert_state(terminal::State::default());
+        app.insert_state(panels::files::State::default());
+        app.insert_state(crate::editor::State::default());
+        app.insert_state(panels::diff::State::default());
+        app.insert_state(usage::State::default());
+        app.insert_state(settings::appearance::State::default());
+        app.harness_mut().access = saved.harness.approval_modes;
+        app.decisions_mut().policy = saved.unattended;
         chat::set_line_length(&mut app, saved.chat_line_length);
         if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
         chat::boot(&mut app);
@@ -385,10 +387,10 @@ pub const COMMANDS: &[Command] = &[
         Err(_) => unknown(app, "session.goto.", n),
     })
     .each(|app| {
-        let title = |id: &str| app.sessions.summary(id).map_or(id.to_owned(), |s| s.title.clone());
+        let title = |id: &str| app.sessions().summary(id).map_or(id.to_owned(), |s| s.title.clone());
         shell::sidebar::order(app).iter().enumerate().map(|(i, id)| ((i + 1).to_string(), format!("Go to session: {}", title(id)))).collect()
     }),
-    Command::new("sidebar.pin", "", "Session", |app, _| match app.sessions.active.clone() {
+    Command::new("sidebar.pin", "", "Session", |app, _| match app.sessions().active.clone() {
         Some(id) => shell::sidebar::update(app, shell::sidebar::Msg::TogglePin(id.to_string())),
         None => {
             app.notify("Open a session to pin it");
@@ -396,7 +398,7 @@ pub const COMMANDS: &[Command] = &[
         }
     })
     .each(|app| {
-        let pinned = app.sessions.active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
+        let pinned = app.sessions().active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
         pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
     }),
     Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {

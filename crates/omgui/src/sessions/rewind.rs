@@ -1,3 +1,5 @@
+use crate::sessions::StateAccess as _;
+use crate::settings::harness::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::{column, container, row};
@@ -61,7 +63,7 @@ fn notify(app: &mut App, message: impl Into<String>) -> Task<Message> {
 }
 
 pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message> {
-    let Some(open) = app.sessions.get(id.as_str()) else { return Task::none() };
+    let Some(open) = app.sessions().get(id.as_str()) else { return Task::none() };
     if let Some(reason) = open.rewind_block() { return notify(app, reason.to_owned()) }
     // Even an empty composer can still restore its recovered draft through Redo.
     if open.rewind_draft.is_some() {
@@ -69,7 +71,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
     }
     let running = open.live_harness().cloned();
     if open.busy() || open.dictation.is_some() || !open.queue.is_empty()
-        || app.sessions.starting.as_ref() == Some(id)
+        || app.sessions().starting.as_ref() == Some(id)
         || running.as_ref().is_some_and(|harness| harness.state() != SessionState::Idle)
     {
         return notify(app, "Wait for the current turn to finish before rewinding");
@@ -101,7 +103,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
             return ui;
         }
     };
-    if let Some(open) = app.sessions.get_mut(id.as_str()) {
+    if let Some(open) = app.sessions_mut().get_mut(id.as_str()) {
         open.rewinding = true;
         open.rewind_recovery = None;
     }
@@ -147,7 +149,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
 }
 
 pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>, result: Finished) -> Task<Message> {
-    let Some(open) = app.sessions.get_mut(id.as_str()).filter(|open| open.rewinding
+    let Some(open) = app.sessions_mut().get_mut(id.as_str()).filter(|open| open.rewinding
         && open.writer.as_ref().is_some_and(|current| Arc::ptr_eq(current, &writer))) else { return Task::none() };
     open.rewinding = false;
     let recovery = match result {
@@ -207,7 +209,7 @@ pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
 }
 
 fn verified_fork(app: &App, id: &SessionId, live: &Live, seq: u64) -> Option<Fork> {
-    let harness = app.sessions.get(id.as_str())?.harness_id()?;
+    let harness = app.sessions().get(id.as_str())?.harness_id()?;
     let adapter = app.services.harnesses.runnable(harness)?;
     let prefix = live.journal.load_at(seq).ok()?;
     let verified = adapter.verify_rewind_checkpoint(&prefix)?;
@@ -215,7 +217,7 @@ fn verified_fork(app: &App, id: &SessionId, live: &Live, seq: u64) -> Option<For
 }
 
 fn set_recovery(app: &mut App, id: &SessionId, recovery: Recovery) {
-    if let Some(open) = app.sessions.get_mut(id.as_str()) {
+    if let Some(open) = app.sessions_mut().get_mut(id.as_str()) {
         open.rewind_recovery = Some(recovery);
     }
 }
@@ -231,7 +233,7 @@ fn show_uncertain(app: &mut App, id: &SessionId, delivery: UncertainDelivery) {
 }
 
 fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, draft: &str, submitted: &str) -> Task<Message> {
-    let Some(open) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(open) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if open.rewind_draft.replace(operation) == Some(operation) { return Task::none() }
     let files = match journal::draft_attachments(live, operation) {
         Ok(files) => files,
@@ -243,18 +245,18 @@ fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, dra
 }
 
 pub(crate) fn has_draft(app: &App, id: &SessionId) -> bool {
-    app.sessions.get(id.as_str()).is_some_and(|session| session.rewind_draft.is_some())
+    app.sessions().get(id.as_str()).is_some_and(|session| session.rewind_draft.is_some())
 }
 
 pub(crate) fn remember_draft(app: &mut App, id: &SessionId) {
-    let Some(operation) = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
+    let Some(operation) = app.sessions().get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
     let Some((draft, files)) = crate::chat::recovered_editor(app, id) else { return };
     let keep_empty = draft.is_empty() && crate::chat::has_editor_history(app, id);
     match journal::save_editor(&live, operation, &draft, Some(files), keep_empty) {
         Ok(true) => {}
         Ok(false) => {
-            if let Some(open) = app.sessions.get_mut(id.as_str()) { open.rewind_draft = None; }
+            if let Some(open) = app.sessions_mut().get_mut(id.as_str()) { open.rewind_draft = None; }
         }
         Err(error) => app.notify(format!("Can't save the recovered draft: {error}")),
     }
@@ -262,7 +264,7 @@ pub(crate) fn remember_draft(app: &mut App, id: &SessionId) {
 
 pub(super) fn prepare_delivery(app: &App, id: &SessionId, text: &str) -> omgui_util::error::Result<Delivery> {
     use omgui_util::error::{Errc, Error};
-    let operation = app.sessions.get(id.as_str()).and_then(|session| session.rewind_draft)
+    let operation = app.sessions().get(id.as_str()).and_then(|session| session.rewind_draft)
         .ok_or_else(|| Error::new(Errc::Conflict, "The recovered draft is no longer current"))?;
     let live = app.services.library.live(id.as_str())
         .ok_or_else(|| Error::new(Errc::Closed, "The local draft journal is closed"))?;
@@ -293,7 +295,7 @@ impl Delivery {
     }
 
     pub(super) fn finished(self, app: &mut App, id: &SessionId, shell: bool, result: Result<(), String>) -> Task<Message> {
-        let current = app.sessions.get(id.as_str()).is_some_and(|open| {
+        let current = app.sessions().get(id.as_str()).is_some_and(|open| {
             open.rewind_draft == Some(self.operation)
                 && open.writer.as_ref().is_some_and(|writer| Arc::ptr_eq(writer, &self.live.writer))
         });
@@ -306,7 +308,7 @@ impl Delivery {
         if let Err(error) = &result { app.notify(error.clone()); }
         match outcome {
             journal::DeliveryResult::Finished { draft, rejected } => {
-                if let Some(open) = app.sessions.get_mut(id.as_str()) {
+                if let Some(open) = app.sessions_mut().get_mut(id.as_str()) {
                     open.rewind_draft = draft.as_ref().map(|_| self.operation);
                     if shell || rejected { open.sent = false; }
                 }
@@ -328,7 +330,7 @@ impl Delivery {
                 Task::batch([settle, next])
             }
             journal::DeliveryResult::Uncertain { submitted } => {
-                if let Some(open) = app.sessions.get_mut(id.as_str()) { open.sent = false; }
+                if let Some(open) = app.sessions_mut().get_mut(id.as_str()) { open.sent = false; }
                 show_uncertain(app, id, UncertainDelivery { operation: self.operation, id: self.id, text: submitted });
                 Task::none()
             }
@@ -346,14 +348,14 @@ fn restore_settled_editor(app: &mut App, id: &SessionId, live: &Live, operation:
 }
 
 pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> Task<Message> {
-    let Some(delivery) = app.sessions.get(id.as_str()).and_then(|open| open.rewind_recovery.as_ref()?.delivery.as_ref()) else {
+    let Some(delivery) = app.sessions().get(id.as_str()).and_then(|open| open.rewind_recovery.as_ref()?.delivery.as_ref()) else {
         return Task::none();
     };
     let Some(live) = app.services.library.live(id.as_str()) else { return Task::none() };
     let operation = delivery.operation;
     match journal::resolve_delivery(&live, operation, delivery.id, restore) {
         Ok(text) => {
-            if let Some(open) = app.sessions.get_mut(id.as_str()) {
+            if let Some(open) = app.sessions_mut().get_mut(id.as_str()) {
                 open.rewind_recovery = None;
                 open.rewind_draft = text.as_ref().map(|_| operation);
             }
@@ -366,7 +368,7 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
 }
 
 pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> Task<Message> {
-    let Some(open) = app.sessions.get(original.as_str()) else { return Task::none() };
+    let Some(open) = app.sessions().get(original.as_str()) else { return Task::none() };
     if open.is_delegated() { return notify(app, "A delegated session cannot recover into a new session"); }
     let Some(recovery) = &open.rewind_recovery else { return Task::none() };
     let Some(draft) = recovery.draft.clone() else { return Task::none() };
@@ -382,15 +384,15 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
         (Some(available), _) => available,
         (None, true) => return notify(app, "The session's harness is unavailable"),
         (None, false) => {
-            let Some(id) = app.harness.default.clone() else { return notify(app, "No harness is available") };
+            let Some(id) = app.harness().default.clone() else { return notify(app, "No harness is available") };
             let Some(adapter) = app.services.harnesses.runnable(&id) else { return notify(app, "No harness is available") };
             (id, adapter)
         }
     };
-    if app.sessions.starting.is_some() { return notify(app, "A session is already starting") }
+    if app.sessions().starting.is_some() { return notify(app, "A session is already starting") }
     let id = SessionId::from(super::new_session_id());
     let library = Arc::clone(&app.services.library);
-    if checkpoint.is_some() { app.sessions.branching = Some((id.clone(), branch::Branching::Tree)); }
+    if checkpoint.is_some() { app.sessions_mut().branching = Some((id.clone(), branch::Branching::Tree)); }
     let start: SpawnStart = Arc::new(move |config: SessionConfig| {
         let (adapter, library, original, checkpoint, draft) = (adapter.clone(), library.clone(), original.clone(), checkpoint.clone(), draft.clone());
         Box::pin(async move {

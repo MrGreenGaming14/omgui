@@ -91,6 +91,18 @@ pub struct State {
     folder: Option<Browser>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn peers(&self) -> &State;
+    fn peers_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn peers(&self) -> &State { self.state() }
+    fn peers_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 enum Preview {
     Text(text_editor::Content),
     Binary(usize),
@@ -138,13 +150,13 @@ fn node_config(app: &mut App) -> NodeConfig {
     config.netd = app.services.netd.clone();
     config.mdns = network.discovery.mdns;
     config.tailscale = network.effective_tailscale();
-    app.peers.panel.tailscale = TailscaleForm::new(config.tailscale.clone());
+    app.peers_mut().panel.tailscale = TailscaleForm::new(config.tailscale.clone());
     config
 }
 
 
 fn open_node(app: &mut App) -> Task<Message> {
-    app.peers.generation += 1;
+    app.peers_mut().generation += 1;
     let config = node_config(app);
     let s = &app.services;
     match Node::open(config, &s.node.identity, s.node.key_source.clone(), Arc::clone(&s.library), Arc::clone(&s.node.grants)) {
@@ -164,7 +176,7 @@ fn open_node(app: &mut App) -> Task<Message> {
 
 pub fn nodes(app: &App) -> Vec<NodeStatus> {
     let local = &app.services.node;
-    let data = &app.peers.panel.data;
+    let data = &app.peers().panel.data;
     let running = app.services.peer.get().is_some();
     let online = running && data.status.as_ref().is_some_and(|s| matches!(s.endpoint, Endpoint::Listening { .. }));
     let mut nodes = vec![NodeStatus { key: local.key.clone(), name: local.label.clone(), online, local: true }];
@@ -196,11 +208,11 @@ pub fn node(app: &App, key: &str) -> NodeStatus {
 
 fn sync(app: &mut App) {
     if let Some(node) = app.services.peer.get() {
-        app.peers.panel.refresh(&node, omgui_util::time::now_ms());
+        app.peers_mut().panel.refresh(&node, omgui_util::time::now_ms());
     }
-    let shared = std::mem::take(&mut app.peers.panel.data.remote);
+    let shared = std::mem::take(&mut app.peers_mut().panel.data.remote);
     sessions::remote::list(app, &shared);
-    app.peers.panel.data.remote = shared;
+    app.peers_mut().panel.data.remote = shared;
 }
 
 fn resources(app: &mut App) -> Task<Message> {
@@ -236,8 +248,8 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
         Outcome::Done => {}
         Outcome::Notice(notice) => app.notify(notice),
         Outcome::Opened(view) => {
-            let name = app.peers.panel.data.peer_name(view.peer());
-            app.peers.folder = None;
+            let name = app.peers().panel.data.peer_name(view.peer());
+            app.peers_mut().folder = None;
             task = sessions::remote::opened(app, view, name);
         }
         Outcome::Forked(id) => {
@@ -246,7 +258,7 @@ fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
         }
         Outcome::Folder { peer, folder, entries, can_write } => {
             let peer_name = name(app, &peer);
-            app.peers.folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
+            app.peers_mut().folder = Some(Browser { peer, peer_name, folder, path: String::new(), entries, can_write, file: None, loading: false });
             task = Task::batch([sessions::remote::close(app), shell::show_screen(app, SCREEN)]);
         }
     }
@@ -262,7 +274,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
         }
         NodeEvent::PromptRequested { peer, session, text } => {
             let opened = crate::shell::sidebar::open_session(app, session.clone());
-            let notice = format!("{} sent a prompt to this session", app.peers.panel.data.peer_name(peer));
+            let notice = format!("{} sent a prompt to this session", app.peers().panel.data.peer_name(peer));
             let sent = sessions::send(app, SessionId::from(session), Prompt { text, by: peer.to_string(), ..Default::default() });
             app.notify(notice);
             Task::batch([opened, sent])
@@ -274,7 +286,7 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 }
 
 fn restart(app: &mut App) -> Task<Message> {
-    app.peers.folder = None;
+    app.peers_mut().folder = None;
     let closed = sessions::remote::close(app);
     let stopped = match app.services.peer.get() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
@@ -291,7 +303,7 @@ fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
     let Some((peer, session)) = sessions::remote::split(&id) else { return Task::none() };
     if let Some(task) = sessions::remote::show(app, &id) {
-        app.peers.folder = None;
+        app.peers_mut().folder = None;
         return task;
     }
     open_remote(app, peer.to_owned(), session.to_owned())
@@ -308,7 +320,7 @@ pub fn refresh(app: &mut App) -> Task<Message> {
 }
 
 fn edit_tailscale(app: &mut App, change: impl FnOnce(&mut TailscaleSettings)) -> Task<Message> {
-    if app.peers.panel.tailscale.applying {
+    if app.peers().panel.tailscale.applying {
         return Task::none();
     }
     let result = app.edit_config("Tailscale settings", |config| {
@@ -324,11 +336,11 @@ fn edit_tailscale(app: &mut App, change: impl FnOnce(&mut TailscaleSettings)) ->
     });
     match result {
         Some(Ok(settings)) => {
-            app.peers.panel.tailscale.saved(settings.clone());
+            app.peers_mut().panel.tailscale.saved(settings.clone());
             apply_tailscale(app, move |node| async move { node.set_tailscale(settings, None).await })
         }
         Some(Err(error)) => {
-            app.peers.panel.tailscale.notice = Some(error.to_string());
+            app.peers_mut().panel.tailscale.notice = Some(error.to_string());
             Task::none()
         }
         None => Task::none(),
@@ -341,9 +353,9 @@ fn apply_tailscale<F: Future<Output = Result<()>> + Send + 'static>(
 ) -> Task<Message> {
     let Some(node) = app.services.peer.get() else { return Task::none() };
     let work = apply(node);
-    app.peers.panel.tailscale.applying = true;
-    app.peers.panel.tailscale.notice = None;
-    let generation = app.peers.generation;
+    app.peers_mut().panel.tailscale.applying = true;
+    app.peers_mut().panel.tailscale.notice = None;
+    let generation = app.peers().generation;
     Task::perform(async move { work.await.map_err(|error| error.to_string()) }, move |result| own(Msg::TailscaleApplied(generation, result)))
 }
 
@@ -361,13 +373,13 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             sync(app);
         }
         M::Resources(resources) => {
-            app.peers.panel.extra = resources;
+            app.peers_mut().panel.extra = resources;
             sync(app);
         }
         M::Stopped => return open_node(app),
-        M::Edit(edit) => app.peers.panel.edit(edit),
-        M::AddPeer if app.peers.panel.valid_key() => {
-            let panel = &mut app.peers.panel;
+        M::Edit(edit) => app.peers_mut().panel.edit(edit),
+        M::AddPeer if app.peers().panel.valid_key() => {
+            let panel = &mut app.peers_mut().panel;
             let (key, address) = (std::mem::take(&mut panel.add_key), std::mem::take(&mut panel.add_address));
             return call(app, |node| async move { node.add_peer(key.trim(), Some(address.trim()).filter(|a| !a.is_empty())).await.map(|()| Outcome::Done) });
         }
@@ -377,17 +389,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.notify("Key copied");
             return iced::clipboard::write(text);
         }
-        M::Confirm => match app.peers.panel.take_confirm() {
+        M::Confirm => match app.peers_mut().panel.take_confirm() {
             Some(Confirm::RemovePeer(key)) => return call(app, |node| async move { node.remove_peer(&key.to_string()).map(|()| Outcome::Done) }),
             Some(Confirm::RevokeGrant(id)) => return call(app, |node| async move { node.revoke_grant(&id).await.map(|()| Outcome::Notice("Grant revoked".into())) }),
             Some(Confirm::Ssh) | None => {}
         },
-        M::SaveRename => match app.peers.panel.rename.take() {
+        M::SaveRename => match app.peers_mut().panel.rename.take() {
             Some((key, name)) if !name.trim().is_empty() => return call(app, |node| async move { node.rename_peer(&key.to_string(), name.trim()).map(|()| Outcome::Done) }),
             _ => {}
         },
         M::SubmitGrant => {
-            let Some(grant) = app.services.peer.get().and_then(|node| app.peers.panel.grant(node)) else { return Task::none() };
+            let Some(grant) = app.services.peer.get().and_then(|node| app.peers().panel.grant(node)) else { return Task::none() };
             return Task::perform(async move { grant.await.map(|()| Outcome::Notice("Grant created".into())).map_err(|e| e.to_string()) }, |r| own(M::Done(r)));
         }
         M::RenewGrant(id) => return call(app, |node| async move {
@@ -406,7 +418,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }),
         M::TailscaleMode(mode) => return edit_tailscale(app, move |settings| settings.mode = mode),
         M::TailscaleSaveSettings => {
-            let draft = app.peers.panel.tailscale.draft.clone();
+            let draft = app.peers().panel.tailscale.draft.clone();
             return edit_tailscale(app, move |settings| {
                 settings.hostname = draft.hostname.trim().to_owned();
                 settings.ssh_routing = draft.ssh_routing;
@@ -419,21 +431,21 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         M::TailscaleCopyAuthUrl(url) => return iced::clipboard::write(url),
         M::TailscaleSubmitAuthKey => {
-            let form = &mut app.peers.panel.tailscale;
+            let form = &mut app.peers_mut().panel.tailscale;
             if form.settings.mode == TailscaleMode::Builtin && !form.applying && let Some(key) = form.take_auth_key() {
                 let settings = form.settings.clone();
                 return apply_tailscale(app, move |node| async move { node.set_tailscale(settings, Some(key)).await });
             }
         }
         M::TailscaleLogout => {
-            let form = &mut app.peers.panel.tailscale;
+            let form = &mut app.peers_mut().panel.tailscale;
             if std::mem::take(&mut form.confirm_logout) && form.settings.mode == TailscaleMode::Builtin && !form.applying {
                 form.clear_auth_key();
                 return apply_tailscale(app, |node| async move { node.tsnet_logout().await });
             }
         }
-        M::TailscaleApplied(generation, result) if generation == app.peers.generation => {
-            let form = &mut app.peers.panel.tailscale;
+        M::TailscaleApplied(generation, result) if generation == app.peers().generation => {
+            let form = &mut app.peers_mut().panel.tailscale;
             form.applying = false;
             form.notice = result.err();
             sync(app);
@@ -458,20 +470,20 @@ where
     T: Send + 'static,
     F: Future<Output = Result<T>> + Send + 'static,
 {
-    let (Some(node), Some(b)) = (app.services.peer.get(), &app.peers.folder) else { return Task::none() };
+    let (Some(node), Some(b)) = (app.services.peer.get(), &app.peers().folder) else { return Task::none() };
     let work = work(node, b.peer.clone(), b.folder.clone(), path.clone());
     Task::perform(async move { work.await.map_err(|e| e.to_string()) }, move |result| own(done(path, result)))
 }
 
 fn list(app: &mut App, path: String) -> Task<Message> {
-    if let Some(b) = &mut app.peers.folder {
+    if let Some(b) = &mut app.peers_mut().folder {
         b.loading = true;
     }
     ask(app, path, |node, peer, folder, path| async move { node.list_folder(&peer, &folder, &path).await }, Msg::Listed)
 }
 
 fn folder_update(app: &mut App, msg: Msg) -> Task<Message> {
-    let Some(b) = &mut app.peers.folder else { return Task::none() };
+    let Some(b) = &mut app.peers_mut().folder else { return Task::none() };
     let name = b.peer_name.clone();
     match msg {
         Msg::Enter(entry) => {
@@ -528,7 +540,7 @@ fn folder_update(app: &mut App, msg: Msg) -> Task<Message> {
             match result {
                 Ok(()) => {
                     app.notify(format!("Saved {path} on {name}"));
-                    let shown = app.peers.folder.as_ref().map(|b| b.path.clone()).unwrap_or_default();
+                    let shown = app.peers().folder.as_ref().map(|b| b.path.clone()).unwrap_or_default();
                     return list(app, shown);
                 }
                 Err(e) => app.notify(format!("{name} didn't save {path}: {e}")),
@@ -536,7 +548,7 @@ fn folder_update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::CloseFile => b.file = None,
         Msg::CloseFolder => {
-            app.peers.folder = None;
+            app.peers_mut().folder = None;
             return shell::close_screen(app, SCREEN);
         }
         _ => {}
@@ -554,14 +566,14 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 pub fn subscription(app: &App) -> Subscription<Message> {
     app.services.peer.get().map_or_else(Subscription::none, |node| {
         let opened = node.clone();
-        watch((node.key(), app.peers.generation), move || opened.events(), |event| Some(own(Msg::Node(event.unwrap_or(NodeEvent::Changed)))))
+        watch((node.key(), app.peers().generation), move || opened.events(), |event| Some(own(Msg::Node(event.unwrap_or(NodeEvent::Changed)))))
     })
 }
 
-pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (id == TAB).then(|| app.peers.panel.view().map(own)) }
+pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (id == TAB).then(|| app.peers().panel.view().map(own)) }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    match &app.peers.folder {
+    match &app.peers().folder {
         Some(browser) => browser_view(browser).map(own),
         None => sessions::remote::view(app).unwrap_or_else(|| iced::widget::Space::new().into()),
     }
@@ -646,7 +658,7 @@ mod tests {
             assert_eq!(config["network"]["tailscale"]["mode"].as_str(), Some(serialized));
             assert_eq!(config["network"]["tailscale"]["future_flag"].as_integer(), Some(42));
             assert_eq!(config["future"].as_bool(), Some(true));
-            assert_eq!(test.app.peers.panel.tailscale.settings.mode, mode);
+            assert_eq!(test.app.peers().panel.tailscale.settings.mode, mode);
         }
     }
 
@@ -667,7 +679,7 @@ mod tests {
         test.send(own(Msg::Edit(Edit::TailscaleHostname("-bad".into()))));
         test.send(own(Msg::TailscaleSaveSettings));
         assert_eq!(std::fs::read(store.path()).unwrap(), before);
-        let notice = test.app.peers.panel.tailscale.notice.as_deref().unwrap();
+        let notice = test.app.peers().panel.tailscale.notice.as_deref().unwrap();
         assert!(notice.contains("hostname") && notice.contains("DNS label"));
         let mut ui = peers_view(&test.app);
         assert!(ui.find(notice).is_ok());
@@ -684,7 +696,7 @@ mod tests {
         let before = std::fs::read(test.app.services.config.path()).unwrap();
 
         let submit = test.app.update(own(Msg::TailscaleSubmitAuthKey));
-        assert!(test.app.peers.panel.tailscale.take_auth_key().is_none());
+        assert!(test.app.peers_mut().panel.tailscale.take_auth_key().is_none());
         test.run(submit);
         assert_eq!(std::fs::read(test.app.services.config.path()).unwrap(), before);
     }
@@ -712,7 +724,7 @@ mod tests {
         let mut test = App::test_with_opener("omp", opened.clone());
         test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
         let url = "https://login.example.com/register/a-b?state=123";
-        let status = test.app.peers.panel.data.status.as_mut().unwrap();
+        let status = test.app.peers_mut().panel.data.status.as_mut().unwrap();
         status.endpoint = Endpoint::Listening { udp: Vec::new(), tcp: (Ipv4Addr::LOCALHOST, 12345).into() };
         status.builtin_tailscale = BuiltinTailscaleState::NeedsLogin { auth_url: Some(url.to_owned()) };
         let mut ui = peers_view(&test.app);

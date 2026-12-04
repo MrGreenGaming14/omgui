@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
@@ -30,20 +31,20 @@ impl crate::app::FeatureMsg for Msg {
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn available(app: &App) -> bool {
-    app.sessions.active().is_some_and(|session| {
+    app.sessions().active().is_some_and(|session| {
         session.is_local() && session.events.is_some() && session.harness.as_ref().is_some_and(|harness| app.services.harnesses.has(harness.harness(), Feature::SessionExtras))
     })
 }
 
 fn active_harness(app: &App) -> Option<Arc<dyn HarnessSession>> {
-    let session = app.sessions.active().filter(|_| available(app))?;
+    let session = app.sessions().active().filter(|_| available(app))?;
     session.harness.clone()
 }
 
 pub fn blocked_start(app: &mut App, session: Option<&SessionId>, text: &str) -> bool {
     let Some(rest) = text.trim().strip_prefix("/btw") else { return false };
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) { return false }
-    let Some(session) = session.and_then(|id| app.sessions.get(id.as_str())) else { return false };
+    let Some(session) = session.and_then(|id| app.sessions().get(id.as_str())) else { return false };
     let dormant = session.harness.is_none() && session.is_local() && session.harness_id().is_some_and(|harness| app.services.harnesses.has(harness, Feature::SessionExtras));
     if !dormant { return false }
     app.notify("Send a message first to start this session");
@@ -58,8 +59,8 @@ pub fn ask(app: &mut App, question: &str) -> Task<Message> {
 fn send(app: &mut App, question: &str, target: Option<String>, clear: bool) -> Task<Message> {
     let question = question.trim().to_owned();
     if question.is_empty() { return Task::none() }
-    let Some(id) = app.sessions.active.clone().filter(|_| available(app)) else { return Task::none() };
-    let session = app.sessions.active().unwrap();
+    let Some(id) = app.sessions().active.clone().filter(|_| available(app)) else { return Task::none() };
+    let session = app.sessions().active().unwrap();
     if let Some(reason) = session.binding_send_block() {
         app.notify(reason);
         return Task::none();
@@ -79,20 +80,20 @@ fn send(app: &mut App, question: &str, target: Option<String>, clear: bool) -> T
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Typed(text) => {
-            if let Some(session) = app.sessions.active_mut() { session.btw_draft = text }
+            if let Some(session) = app.sessions_mut().active_mut() { session.btw_draft = text }
             Task::none()
         }
         Msg::Ask => {
-            let Some(session) = app.sessions.active() else { return Task::none() };
+            let Some(session) = app.sessions().active() else { return Task::none() };
             let (question, target) = (session.btw_draft.clone(), session.btw_target.clone());
             send(app, &question, target, true)
         }
         Msg::FollowUp(id) => {
-            if let Some(session) = app.sessions.active_mut() { session.btw_target = Some(id) }
+            if let Some(session) = app.sessions_mut().active_mut() { session.btw_target = Some(id) }
             Task::none()
         }
         Msg::NewTopic => {
-            if let Some(session) = app.sessions.active_mut() { session.btw_target = None }
+            if let Some(session) = app.sessions_mut().active_mut() { session.btw_target = None }
             Task::none()
         }
         Msg::Cancel(id) => match active_harness(app) {
@@ -102,7 +103,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Asked { session, question, target, clear, result } => {
             match result {
                 Ok(()) => {
-                    if clear && let Some(session) = app.sessions.get_mut(session.as_str()) {
+                    if clear && let Some(session) = app.sessions_mut().get_mut(session.as_str()) {
                         if session.btw_draft.trim() == question { session.btw_draft.clear() }
                         if session.btw_target == target { session.btw_target = None }
                     }
@@ -150,7 +151,7 @@ fn record_card(record: &BtwRecord) -> Element<'_, Message> {
 
 pub fn view(app: &App) -> Element<'_, Message> {
     if !available(app) { return need_omp() }
-    let Some(session) = app.sessions.active() else { return need_omp() };
+    let Some(session) = app.sessions().active() else { return need_omp() };
     let can_ask = !session.btw_running();
     let mut head = column![row![
         text_input("Ask a side question about this session", &session.btw_draft).on_input(|text| own(Msg::Typed(text))).on_submit(own(Msg::Ask)).size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::input).padding([sp(Sp::S), sp(Sp::M)]).width(Fill),

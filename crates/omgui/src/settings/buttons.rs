@@ -1,3 +1,4 @@
+use crate::profiles::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::widget::{column, radio, row, text_editor};
@@ -19,6 +20,18 @@ pub struct State {
     bar_place: Placement,
     bar_error: Option<String>,
 }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn buttons(&self) -> &State;
+    fn buttons_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn buttons(&self) -> &State { self.state() }
+    fn buttons_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 
 struct Draft {
     saved: Option<String>,
@@ -149,8 +162,8 @@ impl Draft {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let profile = &mut app.profiles.profile;
-    let state = &mut app.buttons;
+    let (profiles, state) = app.states_mut::<crate::profiles::State, State>();
+    let profile = &mut profiles.profile;
     match msg {
         Msg::New => state.draft = Some(Draft::new(None, &profile.bars)),
         Msg::Select(id) => {
@@ -202,7 +215,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     let previous = draft.saved.take();
                     let bars = std::mem::take(&mut draft.bars);
                     let result = profiles::edit_button(app, previous.as_deref(), button, &bars);
-                    let draft = app.buttons.draft.as_mut().expect("editing keeps the active draft");
+                    let draft = app.buttons_mut().draft.as_mut().expect("editing keeps the active draft");
                     draft.bars = bars;
                     draft.error = result.err();
                     draft.saved = if draft.error.is_none() && previous.as_deref() != Some(draft.button.id.as_str()) {
@@ -217,8 +230,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let state = &app.buttons;
-    let profile = &app.profiles.profile;
+    let state = &app.buttons();
+    let profile = &app.profiles().profile;
     let buttons = column(profile.buttons.iter().map(|b| {
         let selected = state.draft.as_ref().and_then(|d| d.saved.as_deref()) == Some(b.id.as_str());
         two_line_row(b.label.as_str(), b.id.as_str(), selected, own(Msg::Select(b.id.clone())))
@@ -251,10 +264,10 @@ fn editor<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
             .height(width(LayoutRole::ListWidth)).padding(sp(SpaceRole::S)).style(style::editor).on_action(|a| own(Msg::Script(a))).into(),
         Source::File => field("File", "Relative to scripts/", &draft.file, Msg::File),
     };
-    let bars = column(app.profiles.profile.bars.iter().map(|bar| {
+    let bars = column(app.profiles().profile.bars.iter().map(|bar| {
         form::check(draft.bars.contains(&bar.id), bar.id.as_str(), |on| own(Msg::Member(bar.id.clone(), on)))
     })).spacing(sp(SpaceRole::Xs));
-    let program = draft.saved.as_ref().and_then(|id| app.profiles.programs.get(id));
+    let program = draft.saved.as_ref().and_then(|id| app.profiles().programs.get(id));
     let compile_error = program.and_then(|r| r.as_ref().err());
     let running = draft.saved.as_ref().is_some_and(|id| script::is_shell_running(app, id));
     let can_test = program.is_some_and(Result::is_ok) && draft.error.is_none() && !running;
@@ -271,8 +284,8 @@ fn editor<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
 }
 
 fn bars_view(app: &App) -> Element<'_, Message> {
-    let state = &app.buttons;
-    let bars = column(app.profiles.profile.bars.iter().map(|bar| {
+    let state = &app.buttons();
+    let bars = column(app.profiles().profile.bars.iter().map(|bar| {
         let pick = form::pick(Placement::ALL, Some(Placement::from_place(&bar.place)), "Placement", |v| own(Msg::MoveBar(bar.id.clone(), v)));
         row![label(bar.id.as_str(), TextRole::Body, Tone::Normal), pick,
             action("Remove bar", ButtonKind::Ghost, Some(own(Msg::RemoveBar(bar.id.clone()))))].spacing(sp(SpaceRole::S)).wrap().into()
@@ -311,21 +324,21 @@ mod tests {
         send(&mut test, Msg::Keys("ctrl+shift+r".into()));
         let command = CommandId::new("button.review-changes".to_owned());
         let chord = test.app.shell.keymap.chord_for(&command).expect("live shortcut");
-        assert_eq!(test.app.profiles.profile.bars[0].buttons, ["review-changes"]);
+        assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review-changes"]);
         assert!(crate::commands::palette(&test.app).iter().any(|row| row.id == command && row.title == "Button: Review Changes"));
 
         send(&mut test, Msg::Keys("ctrl+shift+".into()));
         assert_eq!(test.app.shell.keymap.chord_for(&command), Some(chord));
-        assert!(test.app.buttons.draft.as_ref().unwrap().error.as_deref().unwrap().contains("Invalid shortcut"));
+        assert!(test.app.buttons().draft.as_ref().unwrap().error.as_deref().unwrap().contains("Invalid shortcut"));
         send(&mut test, Msg::Keys("ctrl+shift+r".into()));
         send(&mut test, Msg::Id("review".into()));
-        assert_eq!(test.app.profiles.profile.bars[0].buttons, ["review"]);
+        assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review"]);
         assert!(test.app.shell.keymap.chord_for(&command).is_none());
         assert_eq!(test.app.shell.keymap.chord_for(&CommandId::new("button.review")), Some(chord));
         tap(&mut test, "Test run");
         assert_eq!(test.app.shell.notice.as_deref(), Some("Reviewed"));
         send(&mut test, Msg::Delete);
-        assert!(test.app.profiles.profile.bars[0].buttons.is_empty());
+        assert!(test.app.profiles().profile.bars[0].buttons.is_empty());
         assert!(test.app.shell.keymap.chord_for(&CommandId::new("button.review")).is_none());
     }
 
@@ -338,9 +351,9 @@ mod tests {
         send(&mut test, Msg::Label("Review".into()));
         send(&mut test, Msg::Source(Source::Script));
         send(&mut test, Msg::Script(Action::Edit(Edit::Paste(std::sync::Arc::new("notify(\"Reviewed\");".into())))));
-        test.app.profiles.dirty.take().expect("text edit dirtied the profile");
+        test.app.profiles_mut().dirty.take().expect("text edit dirtied the profile");
         send(&mut test, Msg::Script(Action::Move(Motion::DocumentEnd)));
-        assert!(test.app.profiles.dirty.is_none());
+        assert!(test.app.profiles().dirty.is_none());
     }
 
     #[test]
@@ -350,7 +363,7 @@ mod tests {
         use text_editor::{Action, Edit};
 
         let mut test = App::test("fake");
-        test.app.profiles.profile.origin = Origin::Imported;
+        test.app.profiles_mut().profile.origin = Origin::Imported;
         send(&mut test, Msg::New);
         send(&mut test, Msg::Label("Review".into()));
         send(&mut test, Msg::Keys("ctrl+shift+r".into()));

@@ -276,9 +276,10 @@ fn sign_out_view<'a>(key: &ProviderKey, sign_out: &'a SignOut) -> Element<'a, Me
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let Load::Ready(state) = &mut app.models.signin else { return Task::none() };
+    let (models, services) = app.state_with_services::<super::State>();
+    let Load::Ready(state) = &mut models.signin else { return Task::none() };
     let Some(intent) = state.reduce(msg) else { return Task::none() };
-    let backend = app.services.models.clone();
+    let backend = services.models.clone();
     match intent {
         Msg::SignIn(key) => {
             let login = key.clone();
@@ -322,6 +323,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
+    use crate::settings::models::StateAccess as _;
     use super::*;
     use omgui_util::error::{Errc, Error};
 
@@ -356,7 +358,7 @@ mod tests {
         dispatch(ModelsMsg::SignedOut(key(), 1, Ok(Some("ANTHROPIC_API_KEY".into()))));
         dispatch(ModelsMsg::Providers(1, vec![residual.clone()]));
         dispatch(ModelsMsg::Providers(0, Vec::new()));
-        let Load::Ready(state) = &test.app.models.signin else { panic!("missing sign in rows") };
+        let Load::Ready(state) = &test.app.models().signin else { panic!("missing sign in rows") };
         assert_eq!(state.providers, [residual]);
         assert_eq!(state.sign_outs.get(&key()), Some(&SignOut::Done {
             message: "Sign in removed; still signed in through ANTHROPIC_API_KEY".into(), tone: Tone::Warn,

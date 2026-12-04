@@ -1,4 +1,5 @@
 //! Orderly exit: stop child processes before iced drops its tokio runtime, whose shutdown waits for their pipe reads.
+use crate::sessions::StateAccess as _;
 use crate::app::{App, Message};
 use iced::Task;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ pub(crate) fn quit(app: &App) -> Task<Message> {
         std::thread::sleep(WATCHDOG);
         std::process::exit(0);
     });
-    let harnesses: Vec<_> = app.sessions.open.values().filter_map(|session| session.harness.clone()).collect();
+    let harnesses: Vec<_> = app.sessions().open.values().filter_map(|session| session.harness.clone()).collect();
     let (mcp, netd) = (app.services.node.mcp.clone(), app.services.netd.clone());
     Task::future(async move {
         let sessions = futures::future::join_all(harnesses.iter().map(|harness| tokio::time::timeout(GRACE, harness.shutdown())));

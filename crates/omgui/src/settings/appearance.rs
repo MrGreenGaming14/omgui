@@ -26,6 +26,18 @@ pub struct State {
     extend: bool,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn appearance(&self) -> &State;
+    fn appearance_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn appearance(&self) -> &State { self.state() }
+    fn appearance_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl State {
     pub(crate) fn clear_drafts(&mut self) {
         self.color_drafts.clear();
@@ -82,7 +94,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Ok(v) = draft.trim().parse::<f32>() {
                 shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(float_value(v))));
             }
-            app.appearance.advanced_drafts.insert(key, draft);
+            app.appearance_mut().advanced_drafts.insert(key, draft);
         }
         Msg::Color(role, draft) => {
             let key = format!("color.{}", role.as_str());
@@ -90,23 +102,23 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if matches!(theme::TokenValue::parse(&hex), theme::TokenValue::Color(_)) {
                 shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, Some(toml::Value::String(hex))));
             }
-            app.appearance.color_drafts.insert(role.as_str().to_owned(), draft);
+            app.appearance_mut().color_drafts.insert(role.as_str().to_owned(), draft);
         }
         Msg::Reset(key) => {
-            app.appearance.advanced_drafts.remove(&key);
-            app.appearance.color_drafts.remove(key.strip_prefix("color.").unwrap_or(&key));
+            app.appearance_mut().advanced_drafts.remove(&key);
+            app.appearance_mut().color_drafts.remove(key.strip_prefix("color.").unwrap_or(&key));
             shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, &key, None));
         }
-        Msg::SaveName(name) => app.appearance.save_name = name,
-        Msg::IncludeSizing(on) => app.appearance.skip_sizing = !on,
+        Msg::SaveName(name) => app.appearance_mut().save_name = name,
+        Msg::IncludeSizing(on) => app.appearance_mut().skip_sizing = !on,
         Msg::Save => {
-            let name = app.appearance.save_name.trim().to_owned();
+            let name = app.appearance().save_name.trim().to_owned();
             return save(app, name);
         }
         Msg::Export => return export(app),
-        Msg::AskDelete(id) => app.appearance.confirm_delete = Some(id),
+        Msg::AskDelete(id) => app.appearance_mut().confirm_delete = Some(id),
         Msg::DeleteTheme(id) => return delete_theme(app, id),
-        Msg::ExtendTheme(on) => app.appearance.extend = on,
+        Msg::ExtendTheme(on) => app.appearance_mut().extend = on,
         Msg::ReduceMotion(choice) => {
             if app.edit_config("settings", |config| config.reduce_motion = choice).is_some() {
                 crate::kit::motion::set_preference(choice);
@@ -117,9 +129,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let value = if on { Some(toml::Value::Boolean(true)) } else { themed.then_some(toml::Value::Boolean(false)) };
             shell::edit_appearance(app, |a| theme::set_override(&mut a.overrides, "window.plain", value));
         }
-        Msg::CancelDelete => app.appearance.confirm_delete = None,
-        Msg::ToggleAdvanced => app.appearance.advanced_open = !app.appearance.advanced_open,
-        Msg::ToggleColors => app.appearance.colors_open = !app.appearance.colors_open,
+        Msg::CancelDelete => app.appearance_mut().confirm_delete = None,
+        Msg::ToggleAdvanced => app.appearance_mut().advanced_open = !app.appearance_mut().advanced_open,
+        Msg::ToggleColors => app.appearance_mut().colors_open = !app.appearance_mut().colors_open,
     }
     Task::none()
 }
@@ -129,8 +141,8 @@ fn save(app: &mut App, name: String) -> Task<Message> {
     let dir = shell::themes_dir(app);
     let current = app.shell.appearance.clone();
     let variant = tokens().variant;
-    let include_sizing = !app.appearance.skip_sizing;
-    let extend = app.appearance.extend && extendable(app);
+    let include_sizing = !app.appearance().skip_sizing;
+    let extend = app.appearance().extend && extendable(app);
     match theme::save_as_theme(&dir, &name, &current, variant, include_sizing, extend) {
         Ok((_, new)) => {
             shell::edit_appearance(app, |a| *a = new);
@@ -143,7 +155,7 @@ fn save(app: &mut App, name: String) -> Task<Message> {
 
 /// The name an exported theme gets: the typed save name, else the active theme's name, plus "(full)".
 fn export_name(app: &App) -> String {
-    let typed = app.appearance.save_name.trim();
+    let typed = app.appearance().save_name.trim();
     let base = if typed.is_empty() {
         let active = app.shell.appearance.theme.as_str();
         theme::theme_choices().into_iter().find(|(id, _)| id == active).map_or_else(|| active.to_owned(), |(_, name)| name)
@@ -178,7 +190,7 @@ fn delete_theme(app: &mut App, id: String) -> Task<Message> {
         Err(error) => app.notify(format!("Could not delete theme: {error}")),
     }
     let fonts = shell::rescan_themes(app);
-    app.appearance.confirm_delete = None;
+    app.appearance_mut().confirm_delete = None;
     fonts
 }
 
@@ -229,7 +241,7 @@ fn from_theme_caption<'a>(app: &App, key: &str) -> Option<Element<'a, Message>> 
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let s = &app.appearance;
+    let s = &app.appearance();
     scroll(column![
         section(None, "Theme", theme_row(app)),
         section(None, "Background", check(tokens().window.plain, "Plain background", |on| own(Msg::PlainBackground(on)))),
@@ -292,7 +304,7 @@ fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, rang
 }
 
 fn advanced_body(app: &App) -> Element<'_, Message> {
-    let s = &app.appearance;
+    let s = &app.appearance();
     let texts = role_rows(s, "text", TextRole::ALL, TextRole::as_str, |r| tokens().text_base(r));
     let spaces = role_rows(s, "space", SpaceRole::ALL, SpaceRole::as_str, |r| tokens().space_base(r));
     column![label("Text sizes", TextRole::Label, Tone::Muted), texts, label("Spacing", TextRole::Label, Tone::Muted), spaces].spacing(sp(SpaceRole::S)).into()
@@ -334,7 +346,7 @@ fn swatch(role: ColorRole) -> Element<'static, Message> {
 }
 
 fn colors_body(app: &App) -> Element<'_, Message> {
-    let s = &app.appearance;
+    let s = &app.appearance();
     Column::with_children(ColorRole::ALL.iter().map(|role| {
         let draft = s.color_drafts.get(role.as_str()).map(String::as_str).unwrap_or("");
         let placeholder = theme::hex_string(tokens().color(*role));
@@ -349,7 +361,7 @@ fn colors_body(app: &App) -> Element<'_, Message> {
 }
 
 fn save_body(app: &App) -> Element<'_, Message> {
-    let s = &app.appearance;
+    let s = &app.appearance();
     let can_save = !s.save_name.trim().is_empty();
     let name = row![
         field("Theme name", &s.save_name, |v| own(Msg::SaveName(v))),
@@ -383,7 +395,7 @@ fn theme_name(id: &str) -> String {
 }
 
 fn themes_body(app: &App) -> Element<'_, Message> {
-    let s = &app.appearance;
+    let s = &app.appearance();
     let themes = theme::user_themes();
     if themes.is_empty() {
         return label("No user themes yet", TextRole::Caption, Tone::Faint).into();

@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +55,18 @@ pub struct State {
     channel: UpdateChannel,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn updates(&self) -> &State;
+    fn updates_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn updates(&self) -> &State { self.state() }
+    fn updates_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl Default for State {
     fn default() -> Self {
         Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new(), channel: UpdateChannel::Stable }
@@ -95,18 +108,18 @@ pub fn boot(app: &mut App) -> Task<Message> {
     if !problems.is_empty() {
         app.notify(problems.join("; "));
     }
-    (app.updates.updater, app.updates.interval, app.updates.channel) = (updater, settings.check_interval(), settings.channel);
+    (app.updates_mut().updater, app.updates_mut().interval, app.updates_mut().channel) = (updater, settings.check_interval(), settings.channel);
     refresh(app);
     check_all(app)
 }
 
 fn refresh(app: &mut App) {
-    let Ok(updater) = &app.updates.updater else { return };
+    let Ok(updater) = &app.updates().updater else { return };
     let overview = updater.overview();
     let known: Vec<PeerInfo> = app.services.peer.get().map(|node| node.peers()).unwrap_or_default().into_iter().filter(|p| !p.protocols.is_empty())
         .map(|p| PeerInfo { node: p.key.to_string(), app_version: p.app_version.as_deref().and_then(|v| peers::parse_version(v).ok()), name: p.name, alpns: p.protocols })
         .collect();
-    let s = &mut app.updates;
+    let s = app.updates_mut();
     s.peers = peers::classify(&version(), &omgui_p2p::local_protocols(), &known);
     s.selected = s.selected.take().filter(|id| overview.products.iter().any(|p| p.id == *id));
     s.overview = Some(overview);
@@ -117,7 +130,7 @@ fn idle(s: &State) -> impl Iterator<Item = &str> { s.overview.iter().flat_map(|o
 fn idle_updater(s: &State, id: &str) -> Option<Updater> { idle(s).any(|idle| idle == id).then(|| s.updater.clone().ok()).flatten() }
 
 fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
-    let s = &mut app.updates;
+    let s = app.updates_mut();
     let Some(updater) = idle_updater(s, &id) else { return Task::none() };
     s.busy.insert(id.clone(), step);
     let (turns, done) = (Arc::clone(&s.turns), id.clone());
@@ -139,7 +152,7 @@ fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
 }
 
 fn check_all(app: &mut App) -> Task<Message> {
-    let s = &mut app.updates;
+    let s = app.updates_mut();
     let idle: Vec<_> = idle(s).map(|id| (id.to_owned(), Step::Check)).collect();
     let Some(updater) = s.updater.clone().ok().filter(|_| !idle.is_empty()) else { return Task::none() };
     s.busy.extend(idle);
@@ -154,13 +167,13 @@ fn check_all(app: &mut App) -> Task<Message> {
 }
 
 fn instant(app: &mut App, id: String, change: impl FnOnce(&Updater, &str) -> Option<String>) -> Task<Message> {
-    let Some(updater) = idle_updater(&app.updates, &id) else { return Task::none() };
+    let Some(updater) = idle_updater(&app.updates(), &id) else { return Task::none() };
     let note = change(&updater, &id);
     Task::done(own(Msg::Done(Some(id), note)))
 }
 
 fn set_running(app: &mut App, running: usize) -> Task<Message> {
-    let s = &app.updates;
+    let s = &app.updates();
     if s.turns.set(running) == running {
         return Task::none();
     }
@@ -177,14 +190,14 @@ fn set_running(app: &mut App, running: usize) -> Task<Message> {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Toggle(id) => app.updates.selected = if app.updates.selected.as_ref() == Some(&id) { None } else { Some(id) },
+        Msg::Toggle(id) => app.updates_mut().selected = if app.updates().selected.as_ref() == Some(&id) { None } else { Some(id) },
         Msg::CheckAll => return check_all(app),
         Msg::Run(id, s) => return step(app, id, s),
         Msg::Choose(id, choice) => {
-            let Some(updater) = idle_updater(&app.updates, &id) else { return Task::none() };
-            let turns = Arc::clone(&app.updates.turns);
+            let Some(updater) = idle_updater(&app.updates(), &id) else { return Task::none() };
+            let turns = Arc::clone(&app.updates().turns);
             let done = id.clone();
-            app.updates.busy.insert(id.clone(), Step::Swap);
+            app.updates_mut().busy.insert(id.clone(), Step::Swap);
             return Task::perform(async move {
                 match updater.choose(&id, choice) {
                     Ok(Some(_)) => swap_note(&updater, &id, &updater.swap(&id, &turns).await),
@@ -201,8 +214,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Done(id, note) => {
             match id {
-                Some(id) => drop(app.updates.busy.remove(&id)),
-                None => app.updates.busy.clear(),
+                Some(id) => drop(app.updates_mut().busy.remove(&id)),
+                None => app.updates_mut().busy.clear(),
             }
             refresh(app);
             if let Some(note) = note {
@@ -211,7 +224,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return super::harness::probe_all(app);
         }
         Msg::Channel(channel) => {
-            if channel == app.updates.channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
+            if channel == app.updates().channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
                 return Task::none();
             }
             return boot(app);
@@ -222,24 +235,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if matches!(change, Change::TurnStarted { .. } | Change::TurnEnded { .. } | Change::Closed(_) | Change::Loaded(_)) {
-        let running = app.sessions.open.values().filter(|s| s.busy()).count();
+        let running = app.sessions().open.values().filter(|s| s.busy()).count();
         return set_running(app, running);
     }
     Task::none()
 }
 
 pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> {
-    let updater = app.updates.updater.as_ref().ok()?;
+    let updater = app.updates().updater.as_ref().ok()?;
     let product = updater.config().products.iter().find(|p| p.harness_id() == Some(harness))?;
     Some((updater.clone(), product.id.clone()))
 }
 
 
-pub fn subscription(app: &App) -> Subscription<Message> { iced::time::every(app.updates.interval).map(|_| own(Msg::CheckAll)) }
+pub fn subscription(app: &App) -> Subscription<Message> { iced::time::every(app.updates().interval).map(|_| own(Msg::CheckAll)) }
 
 pub fn count(app: &App) -> usize {
     let waiting = |p: &&ProductStatus| p.offer.is_some() || p.held.is_some() || p.pending_swap.is_some() || p.restart_required;
-    app.updates.overview.iter().flat_map(|o| &o.products).filter(|p| p.current.is_some()).filter(waiting).count()
+    app.updates().overview.iter().flat_map(|o| &o.products).filter(|p| p.current.is_some()).filter(waiting).count()
 }
 
 pub fn open(app: &mut App) -> Task<Message> {
@@ -249,7 +262,7 @@ pub fn open(app: &mut App) -> Task<Message> {
 }
 
 pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
-    let others = app.sessions.open.iter().filter(|(id, s)| s.busy() && *id != session).count();
+    let others = app.sessions().open.iter().filter(|(id, s)| s.busy() && *id != session).count();
     drop(set_running(app, others + 1));
 }
 
@@ -298,7 +311,7 @@ fn step_label(step: Step) -> &'static str {
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
-    let s = &app.updates;
+    let s = &app.updates();
     if let Err(error) = &s.updater {
         return container(label(error.as_str(), TextRole::Body, Tone::Normal)).center_x(Fill).padding([sp(SpaceRole::M), sp(SpaceRole::Xl)]).into();
     }
@@ -403,7 +416,7 @@ fn details(p: &ProductStatus) -> Element<'_, Message> {
 }
 
 fn peers_view(app: &App) -> Element<'_, Message> {
-    let s = &app.updates;
+    let s = &app.updates();
     if s.peers.is_empty() {
         return label("No peers yet.", TextRole::Label, Tone::Muted).into();
     }

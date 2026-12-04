@@ -1,3 +1,6 @@
+use crate::chat::StateAccess as _;
+use crate::sessions::StateAccess as _;
+use crate::settings::harness::StateAccess as _;
 use std::sync::Arc;
 
 use iced::futures::stream;
@@ -74,34 +77,34 @@ fn own(msg: Msg) -> Message { Message::from(super::Msg::Audio(msg)) }
 fn available(app: &App, key: Option<&SessionId>) -> bool {
     let harness = match key {
         Some(id) => {
-            let Some(session) = app.sessions.get(id.as_str()).filter(|session| session.is_local()) else { return false };
+            let Some(session) = app.sessions().get(id.as_str()).filter(|session| session.is_local()) else { return false };
             if let Some(harness) = &session.harness {
                 return harness.state() != SessionState::Closed && harness.supports_live_voice();
             }
             session.harness_id()
         }
-        None => app.harness.default.as_deref(),
+        None => app.harness().default.as_deref(),
     };
     harness.is_some_and(|h| app.services.harnesses.has(h, Feature::LiveVoice))
 }
 
 /// The app-wide microphone guard: one omp process owns the microphone at a time.
 pub(super) fn mic_busy(app: &App) -> bool {
-    held(app) || app.chat.audio.pending.is_some()
+    held(app) || app.chat().audio.pending.is_some()
 }
 
 fn held(app: &App) -> bool {
-    app.chat.audio.capture.is_some()
-        || !app.chat.audio.closing.is_empty()
-        || app.sessions.open.values().any(|session| session.dictation.is_some())
+    app.chat().audio.capture.is_some()
+        || !app.chat().audio.closing.is_empty()
+        || app.sessions().open.values().any(|session| session.dictation.is_some())
 }
 
-fn can_start(app: &App) -> bool { !mic_busy(app) && app.sessions.starting.is_none() }
+fn can_start(app: &App) -> bool { !mic_busy(app) && app.sessions().starting.is_none() }
 
 pub(crate) fn dictation_closing(app: &mut App, harness: &Arc<dyn HarnessSession>) {
     let key = instance(harness);
-    if !app.chat.audio.closing.iter().any(|closing| closing.key == key) {
-        app.chat.audio.closing.push(Closing { _harness: Arc::clone(harness), key });
+    if !app.chat().audio.closing.iter().any(|closing| closing.key == key) {
+        app.chat_mut().audio.closing.push(Closing { _harness: Arc::clone(harness), key });
     }
 }
 
@@ -111,7 +114,7 @@ pub(crate) fn instance(harness: &Arc<dyn HarnessSession>) -> usize { Arc::as_ptr
 /// Whether this harness instance is the one currently recording.
 pub(crate) fn owns(app: &App, harness: &Arc<dyn HarnessSession>) -> bool {
     let key = instance(harness);
-    app.chat.audio.capture.as_ref().is_some_and(|capture| capture.key == key)
+    app.chat().audio.capture.as_ref().is_some_and(|capture| capture.key == key)
 }
 
 pub(crate) fn released(harness: usize, error: Option<String>) -> Message {
@@ -119,7 +122,7 @@ pub(crate) fn released(harness: usize, error: Option<String>) -> Message {
 }
 
 fn start(app: &mut App, key: Key) -> Task<Message> {
-    if key != app.sessions.active || !available(app, key.as_ref()) {
+    if key != app.sessions().active || !available(app, key.as_ref()) {
         return Task::none();
     }
     if !can_start(app) {
@@ -127,19 +130,19 @@ fn start(app: &mut App, key: Key) -> Task<Message> {
         return Task::none();
     }
     let task = match &key {
-        Some(id) if app.sessions.get(id.as_str()).is_some_and(|s| s.harness.is_some()) => return begin(app, id.clone()),
+        Some(id) if app.sessions().get(id.as_str()).is_some_and(|s| s.harness.is_some()) => return begin(app, id.clone()),
         Some(id) => sessions::resume(app, id.clone(), None),
         None => sessions::start(app, None),
     };
-    if let Some(id) = app.sessions.starting.clone() {
-        app.chat.pending = key.is_none();
-        app.chat.audio.pending = Some(Pending { from: key, id });
+    if let Some(id) = app.sessions().starting.clone() {
+        app.chat_mut().pending = key.is_none();
+        app.chat_mut().audio.pending = Some(Pending { from: key, id });
     }
     task
 }
 
 fn begin(app: &mut App, id: SessionId) -> Task<Message> {
-    let Some(harness) = app.sessions.get(id.as_str()).filter(|s| s.is_local()).and_then(|s| s.harness.clone()) else { return Task::none() };
+    let Some(harness) = app.sessions().get(id.as_str()).filter(|s| s.is_local()).and_then(|s| s.harness.clone()) else { return Task::none() };
     if !harness.supports_live_voice() {
         app.notify("This omp version does not support live voice");
         return Task::none();
@@ -165,7 +168,7 @@ fn begin(app: &mut App, id: SessionId) -> Task<Message> {
     };
     match issue(&capture, AudioCommand::StartLive) {
         Ok(task) => {
-            app.chat.audio.capture = Some(capture);
+            app.chat_mut().audio.capture = Some(capture);
             Task::batch([task, read])
         }
         Err(error) => {
@@ -182,7 +185,7 @@ fn issue(capture: &Capture, command: AudioCommand) -> Result<Task<Message>, Erro
 }
 
 fn stop(app: &mut App) -> Task<Message> {
-    let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| !c.stopping) else { return Task::none() };
+    let Some(capture) = app.chat_mut().audio.capture.as_mut().filter(|c| !c.stopping) else { return Task::none() };
     capture.stopping = true;
     let closed = capture.closed;
     match issue(capture, AudioCommand::StopLive) {
@@ -197,28 +200,28 @@ fn stop(app: &mut App) -> Task<Message> {
 }
 
 fn finish(app: &mut App, error: Option<String>) -> Task<Message> {
-    app.chat.audio.capture = None;
+    app.chat_mut().audio.capture = None;
     if let Some(error) = error { app.notify(error); }
     Task::none()
 }
 
 pub(super) fn start_failed(app: &mut App, id: &SessionId) {
-    app.chat.audio.pending.take_if(|pending| pending.id == *id);
+    app.chat_mut().audio.pending.take_if(|pending| pending.id == *id);
 }
 
 pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(key) => {
-            if app.chat.audio.capture.as_ref().is_some_and(|c| key.as_ref() != Some(&c.id)) {
+            if app.chat().audio.capture.as_ref().is_some_and(|c| key.as_ref() != Some(&c.id)) {
                 return stop(app);
             }
-            if app.chat.audio.pending.as_ref().is_some_and(|p| key != &p.from && key.as_ref() != Some(&p.id)) {
-                app.chat.audio.pending = None;
+            if app.chat().audio.pending.as_ref().is_some_and(|p| key != &p.from && key.as_ref() != Some(&p.id)) {
+                app.chat_mut().audio.pending = None;
             }
         }
         Change::Closed(id) => {
             start_failed(app, id);
-            if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.id == *id) {
+            if let Some(capture) = app.chat_mut().audio.capture.as_mut().filter(|c| c.id == *id) {
                 // Harness shutdown is asynchronous: hold the microphone until omp confirms it.
                 capture.closed = true;
                 return stop(app);
@@ -227,9 +230,8 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(_) => {}
         _ => return Task::none(),
     }
-    if let Some(pending) = app.chat.audio.pending.take_if(|p| {
-        app.sessions.is_active(p.id.as_str()) && app.sessions.get(p.id.as_str()).is_some_and(|s| s.harness.is_some())
-    }) {
+    let (chat, sessions) = app.states_mut::<super::State, crate::sessions::State>();
+    if let Some(pending) = chat.audio.pending.take_if(|p| sessions.is_active(p.id.as_str()) && sessions.get(p.id.as_str()).is_some_and(|s| s.harness.is_some())) {
         return begin(app, pending.id);
     }
     Task::none()
@@ -238,17 +240,17 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Start(key) => start(app, key),
-        Msg::Stop(id) if app.chat.audio.capture.as_ref().is_some_and(|c| c.id == id) => stop(app),
+        Msg::Stop(id) if app.chat().audio.capture.as_ref().is_some_and(|c| c.id == id) => stop(app),
         Msg::Stop(_) => Task::none(),
         Msg::Mute(id) => {
-            let Some(capture) = app.chat.audio.capture.as_ref().filter(|c| c.id == id && !c.stopping) else { return Task::none() };
+            let Some(capture) = app.chat().audio.capture.as_ref().filter(|c| c.id == id && !c.stopping) else { return Task::none() };
             match issue(capture, AudioCommand::MuteLive(!capture.muted)) {
                 Ok(task) => task,
                 Err(error) => { app.notify(error.msg); Task::none() }
             }
         }
         Msg::Event { token, event } => {
-            if let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.token == token) {
+            if let Some(capture) = app.chat_mut().audio.capture.as_mut().filter(|c| c.token == token) {
                 match event {
                     AudioEvent::Closed => {
                         // A stop we asked for, or a closing session, ends without a notice.
@@ -271,16 +273,16 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Reply { token, command, result } => reply(app, token, command, result),
         Msg::Lagged { token } => {
-            if app.chat.audio.capture.as_ref().is_some_and(|c| c.token == token) {
+            if app.chat().audio.capture.as_ref().is_some_and(|c| c.token == token) {
                 app.notify("omp audio updates fell behind");
                 return stop(app);
             }
             Task::none()
         }
         Msg::Released { harness, error } => {
-            app.chat.audio.closing.retain(|closing| closing.key != harness);
+            app.chat_mut().audio.closing.retain(|closing| closing.key != harness);
             if let Some(error) = error { app.notify(error) }
-            if !app.chat.audio.capture.as_ref().is_some_and(|capture| capture.key == harness) {
+            if !app.chat().audio.capture.as_ref().is_some_and(|capture| capture.key == harness) {
                 return Task::none();
             }
             finish(app, None)
@@ -289,7 +291,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn reply(app: &mut App, token: String, command: AudioCommand, result: Result<AudioResponse, Error>) -> Task<Message> {
-    let Some(capture) = app.chat.audio.capture.as_mut().filter(|c| c.token == token) else { return Task::none() };
+    let Some(capture) = app.chat_mut().audio.capture.as_mut().filter(|c| c.token == token) else { return Task::none() };
     match result {
         Ok(AudioResponse::LiveStopped) => return finish(app, None),
         Ok(AudioResponse::LiveMuted { muted }) => capture.muted = muted,
@@ -329,16 +331,16 @@ impl Capture {
 }
 
 pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Option<Element<'a, Message>> {
-    if let Some(capture) = app.chat.audio.capture.as_ref() {
+    if let Some(capture) = app.chat().audio.capture.as_ref() {
         if key == Some(&capture.id) {
             return Some(capture.view());
         }
-        return (key == app.sessions.active.as_ref()).then(|| capture.away(app));
+        return (key == app.sessions().active.as_ref()).then(|| capture.away(app));
     }
-    if app.chat.audio.pending.as_ref().is_some_and(|p| key == p.from.as_ref()) {
+    if app.chat().audio.pending.as_ref().is_some_and(|p| key == p.from.as_ref()) {
         return Some(label("Opening omp for live voice…", TextRole::Caption, Tone::Muted).into());
     }
-    if key != app.sessions.active.as_ref() { return None }
+    if key != app.sessions().active.as_ref() { return None }
     available(app, key).then(|| control("Live voice", Some(Msg::Start(key.cloned()))).into())
 }
 
@@ -349,7 +351,7 @@ fn control<'a>(text: &'static str, msg: Option<Msg>) -> iced::widget::Button<'a,
 impl Capture {
     /// Shown in another session's composer while this capture still owns the microphone.
     fn away<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
-        let name = app.sessions.summary(self.id.as_str()).map_or_else(|| self.id.to_string(), |summary| summary.title.clone());
+        let name = app.sessions().summary(self.id.as_str()).map_or_else(|| self.id.to_string(), |summary| summary.title.clone());
         let status = if self.stopping { "Ending live voice…" } else { "Live voice recording" };
         row![
             label(format!("{status} in {name}"), TextRole::Caption, Tone::Normal),

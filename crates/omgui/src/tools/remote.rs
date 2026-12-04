@@ -1,3 +1,5 @@
+use crate::sessions::StateAccess as _;
+use crate::tools::StateAccess as _;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -70,32 +72,32 @@ impl Remote {
 }
 
 pub fn sync(app: &mut App) -> (Vec<PromptView>, bool) {
-    let pending = app.tools.remote.queue.pending();
+    let pending = app.tools().remote.queue.pending();
     let ids: BTreeSet<u64> = pending.iter().map(|prompt| prompt.id).collect();
-    let gone: Vec<u64> = app.tools.remote.cards.keys().filter(|id| !ids.contains(id)).copied().collect();
-    for id in gone { if let Some(card) = app.tools.remote.cards.remove(&id) { finish(app, &card, DecisionStatus::Cancelled, None); } }
+    let gone: Vec<u64> = app.tools().remote.cards.keys().filter(|id| !ids.contains(id)).copied().collect();
+    for id in gone { if let Some(card) = app.tools_mut().remote.cards.remove(&id) { finish(app, &card, DecisionStatus::Cancelled, None); } }
     let mut new = false;
     for prompt in &pending {
-        if app.tools.remote.seen.insert(prompt.id) {
+        if app.tools_mut().remote.seen.insert(prompt.id) {
             new = true;
-            if let Some(card) = raise(prompt, app) { app.tools.remote.cards.insert(prompt.id, card); }
+            if let Some(card) = raise(prompt, app) { app.tools_mut().remote.cards.insert(prompt.id, card); }
         }
     }
-    app.tools.remote.seen.retain(|id| ids.contains(id));
+    app.tools_mut().remote.seen.retain(|id| ids.contains(id));
     (pending, new)
 }
 
 pub fn answer(app: &mut App, id: u64, value: &str) -> bool {
     let answer = Answer { values: vec![value.to_owned()], reason: None, by: app.services.node.key.clone() };
-    match app.tools.remote.cards.get(&id).cloned() {
+    match app.tools().remote.cards.get(&id).cloned() {
         Some((session, decision)) => answer_card(app, &session, decision, &answer).is_ok(),
-        None => app.tools.remote.take(id, &answer),
+        None => app.tools().remote.take(id, &answer),
     }
 }
 
 pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Result<(), String> {
     let card = (session.clone(), decision);
-    let remote = &mut app.tools.remote;
+    let remote = &mut app.tools_mut().remote;
     let id = remote.cards.iter().find(|(_, c)| **c == card).map(|(id, _)| *id);
     let taken = id.is_some_and(|id| {
         remote.cards.remove(&id);
@@ -106,8 +108,8 @@ pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer:
 }
 
 pub fn cancel_stale(app: &mut App, session: &SessionId) {
-    let Some(open) = app.sessions.get(session.as_str()) else { return };
-    let cards = &app.tools.remote.cards;
+    let Some(open) = app.sessions().get(session.as_str()) else { return };
+    let cards = &app.tools().remote.cards;
     let stale: Vec<NodeId> = open.dom.iter().filter(|node| is_card(node) && node.is_waiting_decision()).map(|node| node.id)
         .filter(|id| !cards.values().any(|card| &card.0 == session && card.1 == *id)).collect();
     for decision in stale { finish(app, &(session.clone(), decision), DecisionStatus::Cancelled, None); }
@@ -115,7 +117,7 @@ pub fn cancel_stale(app: &mut App, session: &SessionId) {
 
 pub fn is_card(node: &omgui_core::Node) -> bool { node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with(REQUEST_PREFIX)) }
 fn raise(prompt: &PromptView, app: &App) -> Option<(SessionId, NodeId)> {
-    let live = &app.sessions;
+    let live = &app.sessions();
     let (id, session) = match &prompt.prompt {
         Prompt::Approval(request) => live.open.get_key_value(request.session_id.as_str())?,
         Prompt::HostKey(_) => {
@@ -145,7 +147,7 @@ pub fn decision_options(prompt: &Prompt) -> (DecisionKind, &'static [&'static st
 }
 
 fn finish(app: &App, (session, decision): &(SessionId, NodeId), status: DecisionStatus, answer: Option<&Answer>) {
-    let Some(session) = app.sessions.get(session.as_str()) else { return };
+    let Some(session) = app.sessions().get(session.as_str()) else { return };
     if !session.with_journal(|dom| dom.get(*decision).is_some_and(|node| node.is_waiting_decision())) { return; }
     let Some(sink) = session.writer.as_deref() else { return };
     let w = DomWriter::new(sink);

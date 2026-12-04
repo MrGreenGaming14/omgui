@@ -35,8 +35,8 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let mut test = App::test("claude");
     let target = target(&mut test.app);
     test.prompt("Private parent prompt");
-    let parent = test.app.sessions.active.clone().unwrap();
-    let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+    let parent = test.app.sessions().active.clone().unwrap();
+    let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
     let parent_root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(parent_root, attr::PROJECT, "original-project")).unwrap();
     let args = json!({"harness":"omp","model":"test-model","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
@@ -57,8 +57,8 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
     test.send(message);
     let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected a delegation") };
-    assert_eq!(test.app.sessions.active.as_ref(), Some(&parent));
-    let child_session = test.app.sessions.get(&child).unwrap();
+    assert_eq!(test.app.sessions().active.as_ref(), Some(&parent));
+    let child_session = test.app.sessions().get(&child).unwrap();
     child_session.with_journal(|dom| {
         let root = dom.root().unwrap();
         assert_eq!(root.str_attr(attr::PARENT_SESSION), Some(parent.as_str()));
@@ -68,13 +68,13 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     });
     let seen = target.seen();
     assert_eq!(seen.configs.len(), 1);
-    assert_eq!(seen.configs[0].cwd, test.app.sessions.get(parent.as_str()).unwrap().cwd().unwrap());
+    assert_eq!(seen.configs[0].cwd, test.app.sessions().get(parent.as_str()).unwrap().cwd().unwrap());
     assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
     assert!(seen.configs[0].mcp_servers.is_empty());
     let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer", "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "task_question"]);
     assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
-    let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
+    let generation = test.app.sessions().get(parent.as_str()).unwrap().feed_generation;
     test.send(Message::from(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
@@ -101,7 +101,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
     let args = serde_json::to_value(args).unwrap();
     reserve_turn(&mut test.app, &child).unwrap();
-    assert!(test.app.tools.interop.live[&child].follow_up);
+    assert!(test.app.tools().interop.live[&child].follow_up);
     let retry_opening = |test: &mut crate::app::tests::TestApp| {
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
         assert!(retry.as_mut().now_or_never().is_none());
@@ -110,14 +110,14 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
-        assert!(test.app.tools.interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
+        assert!(test.app.tools().interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
         assert!(transport.recv.try_lock().unwrap().try_recv().is_err());
     };
     retry_opening(&mut test);
-    assert_eq!(test.app.tools.interop.live[&child].status.borrow()["status"], "working");
+    assert_eq!(test.app.tools().interop.live[&child].status.borrow()["status"], "working");
     let completion = finish(&mut test.app, &child, JobStatus::Done, "Follow-up answer".into());
     test.run(completion);
-    assert_eq!(test.app.tools.interop.idle[&child].status.borrow()["text"], "Follow-up answer");
+    assert_eq!(test.app.tools().interop.idle[&child].status.borrow()["text"], "Follow-up answer");
     retry_opening(&mut test);
     assert_eq!(target.seen().configs.len(), 1);
 }
@@ -127,8 +127,8 @@ fn overlapping_retries_share_the_job_on_the_oldest_equivalent_call() {
     let mut test = App::test("claude");
     let target = target(&mut test.app);
     test.prompt("Delegate a task");
-    let parent = test.app.sessions.active.clone().unwrap();
-    let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+    let parent = test.app.sessions().active.clone().unwrap();
+    let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
     let input = json!({"harness":"omp","task":"Review","request_id":"retry","mode":"async"});
     let first = call(&writer, &input);
     let second = call(&writer, &input);
@@ -178,14 +178,14 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
         let adapter = target(&mut test.app).with_question();
         add_omp(&mut test.app, adapter.clone());
         let parent = SessionId::from(test.session("Parent prompt"));
-        let writer = test.app.sessions.get(parent.as_str()).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
         let mut launch = |title: &str| {
             let args = json!({"harness":"omp","task":title,"title":title});
             call(&writer, &args);
             let (message, mut recv) = request(parent.as_str(), Operation::Delegate(serde_json::from_value(args).unwrap()));
             test.send(message);
             let Reply::Delegate(Ok((id, _, _))) = recv.try_recv().unwrap() else { panic!("expected child") };
-            test.until("child is waiting", |app| task_job(&app.sessions.get(parent.as_str()).unwrap().dom, &id)
+            test.until("child is waiting", |app| task_job(&app.sessions().get(parent.as_str()).unwrap().dom, &id)
                 .is_some_and(|job| job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true)));
             id
         };
@@ -199,7 +199,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
         let fake = ScriptedAdapter::new("fake").capabilities(Capabilities::builder().features(features).build());
         test.app.services.harnesses.add_adapter(Arc::new(fake), "fake", true, None, None);
         let binding = Arc::new(TestBinding::new(SessionState::Idle));
-        let session = test.app.sessions.get_mut(parent.as_str()).unwrap();
+        let session = test.app.sessions_mut().get_mut(parent.as_str()).unwrap();
         session.harness = Some(binding.clone());
         let turn = writer.with_dom(|dom| sessions::turns(dom).last().unwrap().id);
         writer.commit(Draft::insert(turn, ElementKind::Job, [(attr::ID, "coordinator"), (attr::KIND, "subagent"), (attr::STATUS, "running")], "")).unwrap();
@@ -210,8 +210,8 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
         let ask = test.app.shell.ask.take().expect("attached workers can be stopped");
         assert_eq!(ask.text, if native { "2 agents are still running. Stop them too?" } else { "1 agent is still running. Stop them too?" });
         test.send(ask.yes);
-        assert!(test.app.sessions.get(&stop).is_none());
-        assert!(test.app.sessions.get(&keep).is_some());
+        assert!(test.app.sessions().get(&stop).is_none());
+        assert!(test.app.sessions().get(&keep).is_some());
         assert_eq!(adapter.seen().interrupts, 1);
         assert_eq!(binding.cancelled(), if native { vec!["coordinator".to_owned()] } else { Vec::new() });
     }
@@ -225,14 +225,14 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
-    let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","title":"Check streaming","task":"Pick a color","mode":"async"});
     call(&writer, &args);
     let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((child, status, _))) = reply.try_recv().unwrap() else { panic!("expected a child") };
     test.until("the delegated tab is waiting for input", |app| {
-        task_job(&app.sessions.get(&parent).unwrap().dom, &child).and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
+        task_job(&app.sessions().get(&parent).unwrap().dom, &child).and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
     });
 
     let messages = {
@@ -244,12 +244,12 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
     for message in messages { test.send(message); }
     assert!(crate::panels::subagents::showing_child(&test.app));
 
-    let writer = test.app.sessions.get(&child).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&child).unwrap().writer.clone().unwrap();
     let turn = writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
     let output = writer.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "")).unwrap();
     writer.commit(Draft::append(output.node, "Transcript update for this child")).unwrap();
     test.until("the child feed applies the streamed output", |app| {
-        app.sessions.get(&child).and_then(|session| session.dom.get(output.node))
+        app.sessions().get(&child).and_then(|session| session.dom.get(output.node))
             .is_some_and(|message| message.text == "Transcript update for this child")
     });
 
@@ -261,9 +261,9 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
     };
     for message in messages { test.send(message); }
     assert_eq!(status.borrow()["status"], "cancelled");
-    assert!(test.app.sessions.get(&child).is_none());
+    assert!(test.app.sessions().get(&child).is_none());
     assert_eq!(adapter.seen().interrupts, 1);
-    assert_eq!(test.app.sessions.active.as_ref().map(SessionId::as_str), Some(parent.as_str()));
+    assert_eq!(test.app.sessions().active.as_ref().map(SessionId::as_str), Some(parent.as_str()));
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn async_result_wakes_the_parent_once_unless_status_acknowledges_it() {
         let mut test = App::test("claude");
         target(&mut test.app);
         let parent = test.session("Parent prompt");
-        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
         let args = json!({"harness":"omp","task":"Check the supplied text","mode":"async","request_id":"review"});
         let call = call(&writer, &args);
         let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(args.clone()).unwrap()));
@@ -293,7 +293,7 @@ fn async_result_wakes_the_parent_once_unless_status_acknowledges_it() {
         let turn = writer.with_dom(|dom| dom.get(call).unwrap().parent);
         let finished = writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap().seq;
         test.until("the parent processes its completed turn", |app| {
-            app.sessions.get(&parent).is_some_and(|session| session.dom.seq() >= finished && !session.busy())
+            app.sessions().get(&parent).is_some_and(|session| session.dom.seq() >= finished && !session.busy())
         });
         let (message, _) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
@@ -317,25 +317,25 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
         let adapter = target(&mut test.app).with_question();
         add_omp(&mut test.app, adapter);
         let parent = test.session("Parent prompt");
-        let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
         let mut args = json!({"harness":"omp","task":"Pick a color","mode":"async"});
         if parent_answers { args["answer_by"] = json!("parent"); }
         let call = call(&writer, &args);
         let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
         let Reply::Delegate(Ok((child, status, _))) = reply.try_recv().unwrap() else { panic!("expected a child") };
-        let job = task_job(&test.app.sessions.get(&parent).unwrap().with_journal(Dom::clone), &child).unwrap().id;
+        let job = task_job(&test.app.sessions().get(&parent).unwrap().with_journal(Dom::clone), &child).unwrap().id;
         test.until("the child decision is shown on its parent’s subagent row", |app| {
-            app.sessions.get(&parent).unwrap().dom.get(job).and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
+            app.sessions().get(&parent).unwrap().dom.get(job).and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
         });
         assert_eq!(test.harness.seen().prompts, ["Parent prompt"]);
 
-        let child_writer = test.app.sessions.get(&child).unwrap().writer.clone().unwrap();
+        let child_writer = test.app.sessions().get(&child).unwrap().writer.clone().unwrap();
         let (decision, turn, root) = child_writer.with_dom(|dom| {
             let decision = dom.iter().find(|node| node.is_waiting_decision()).unwrap();
             (decision.id, decision.parent, dom.root().unwrap().id)
         });
-        assert!(crate::decisions::is_open(test.app.sessions.get(&child).unwrap(), decision));
+        assert!(crate::decisions::is_open(test.app.sessions().get(&child).unwrap(), decision));
         let (message, mut reply) = request(&parent, Operation::Status(child.clone()));
         test.send(message);
         let Reply::Status(Ok(polled)) = reply.try_recv().unwrap() else { panic!("expected status") };
@@ -369,8 +369,8 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
         let parent_turn = writer.with_dom(|dom| dom.get(call).unwrap().parent);
         let done = writer.commit(Draft::set(parent_turn, attr::STATUS, TurnStatus::Done)).unwrap().seq;
         test.until("the parent is ready for its queued notice", |app| {
-            app.sessions.get(&parent).unwrap().dom.seq() >= done
-                && (app.sessions.get(&parent).unwrap().busy() || !parent_answers)
+            app.sessions().get(&parent).unwrap().dom.seq() >= done
+                && (app.sessions().get(&parent).unwrap().busy() || !parent_answers)
         });
         if parent_answers {
             let prompts = test.harness.seen().prompts;
@@ -392,7 +392,7 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
             assert_eq!(answered.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), ["Blue"]);
             assert_eq!(dom.get(turn).unwrap().str_attr(attr::STATUS), Some("done"));
         });
-        test.until("the notice clears", |app| app.sessions.get(&parent).unwrap().dom.get(job)
+        test.until("the notice clears", |app| app.sessions().get(&parent).unwrap().dom.get(job)
             .is_some_and(|job| job.str_attr(attr::STATUS) == Some("done") && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(false)));
     }
 }
@@ -403,8 +403,8 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
-    assert!(!test.app.tools.interop.tools(test.app.services.config.clone()).iter().any(|tool| tool.name == "task_question"));
-    let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+    assert!(!test.app.tools().interop.tools(test.app.services.config.clone()).iter().any(|tool| tool.name == "task_question"));
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","task":"Pick a color","answer_by":"parent"});
     call(&writer, &args);
     let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
@@ -420,11 +420,11 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let (message, mut answer) = request(&child, ask());
     test.send(message);
     assert!(matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
-    let decision = test.app.tools.interop.live.get(&child).unwrap().question.as_ref().unwrap().0;
+    let decision = test.app.tools().interop.live.get(&child).unwrap().question.as_ref().unwrap().0;
     let (message, mut reply) = request(&child, ask());
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
-    test.until("the tool question has a decision card", |app| crate::decisions::is_open(app.sessions.get(&child).unwrap(), decision));
+    test.until("the tool question has a decision card", |app| crate::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
 
     let (message, mut reply) = request(&parent, Operation::Answer(serde_json::from_value(
         json!({"id":child,"decision":decision,"answer":"JSON"})
@@ -432,7 +432,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Answer(Ok(value)) if value["status"] == "answered"));
     assert!(matches!(answer.try_recv().unwrap(), Reply::Question(Ok(value)) if value["answers"] == json!(["JSON"])));
-    assert!(test.app.tools.interop.live.get(&child).unwrap().question.is_none());
+    assert!(test.app.tools().interop.live.get(&child).unwrap().question.is_none());
 
     let (message, mut answer) = request(&child, ask());
     test.send(message);
@@ -447,13 +447,13 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
     let mut test = App::test("claude");
     let target = target(&mut test.app);
     let parent = test.session("Parent prompt");
-    let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","task":"first child"});
     call(&writer, &args);
     let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((child, _, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
-    let child_writer = test.app.sessions.get(&child).unwrap().writer.clone().unwrap();
+    let child_writer = test.app.sessions().get(&child).unwrap().writer.clone().unwrap();
     let turn = child_writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
     child_writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting)).unwrap();
 
@@ -480,8 +480,8 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
     let (message, mut reply) = request(&parent, Operation::Cancel(child.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
-    assert!(test.app.sessions.get(&child).is_none());
-    assert!(test.app.sessions.get(&grandchild).is_none());
+    assert!(test.app.sessions().get(&child).is_none());
+    assert!(test.app.sessions().get(&grandchild).is_none());
     assert_eq!(target.seen().interrupts, 2);
 }
 
@@ -492,7 +492,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let adapter = target(&mut test.app);
     let parent = test.session("Start delegated work");
     let launch = |test: &mut crate::app::tests::TestApp, owner: &str, task: &str| {
-        let writer = test.app.sessions.get(owner).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(owner).unwrap().writer.clone().unwrap();
         let args = json!({"harness":"omp","task":task});
         call(&writer, &args);
         let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
@@ -501,12 +501,12 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
         reply
     };
     let (child, status, delivery) = launch(&mut test, &parent, "keep");
-    test.until("completed child retains idle ownership", |app| app.tools.interop.idle.contains_key(&child));
+    test.until("completed child retains idle ownership", |app| app.tools().interop.idle.contains_key(&child));
     let (sibling, _, _) = launch(&mut test, &parent, "close");
     let (grandchild, _, _) = launch(&mut test, &child, "keep subtree");
-    let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let job = writer.with_dom(|dom| task_job(dom, &child).unwrap().id);
-    let generation = test.app.sessions.get(parent.as_str()).unwrap().feed_generation;
+    let generation = test.app.sessions().get(parent.as_str()).unwrap().feed_generation;
     test.send(Message::from(sessions::Msg::Feed(SessionId::from(parent.as_str()), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
         let panel = agents::view_tab(&test.app, "agents").unwrap();
@@ -527,9 +527,9 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     assert!(!listed(&test.app, &sibling));
     assert_eq!(status.borrow()["status"], "detached");
     assert_eq!(*delivery.locked(), Delivery::Acknowledged);
-    assert!(test.app.sessions.is_active(&child));
+    assert!(test.app.sessions().is_active(&child));
     assert!(!is_active_child(&test.app, &parent, &child));
-    assert!(!test.app.tools.interop.idle.contains_key(&child));
+    assert!(!test.app.tools().interop.idle.contains_key(&child));
     let args = serde_json::from_value(json!({"id":child,"mode":"queue","text":"old parent send"})).unwrap();
     let (message, mut reply) = request(&parent, Operation::Session(session_tools::Operation::Send(args)));
     test.send(message);
@@ -549,12 +549,12 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let send = sessions::send(&mut test.app, SessionId::from(child.as_str()), Prompt { text: "independent follow-up".into(), ..Default::default() });
     test.run(send);
     assert!(adapter.seen().prompts.iter().any(|text| text == "independent follow-up"));
-    assert!(test.app.sessions.get(&sibling).is_none());
-    let survivor = test.app.sessions.get(&child).unwrap();
+    assert!(test.app.sessions().get(&sibling).is_none());
+    let survivor = test.app.sessions().get(&child).unwrap();
     assert!(survivor.harness.is_some());
     survivor.with_journal(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some("read-only")));
     assert!(is_active_child(&test.app, &child, &grandchild));
-    assert!(!test.app.tools.interop.pending.contains_key(&parent));
+    assert!(!test.app.tools().interop.pending.contains_key(&parent));
     drop(writer);
     let mut reopened = test.reopen();
     assert!(listed(&reopened.app, &child), "the stored journal remains in ordinary Recents");
@@ -562,7 +562,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let open = sessions::open(&mut reopened.app, SessionId::from(child.as_str()));
     reopened.run(open);
     assert!(listed(&reopened.app, &child));
-    assert!(reopened.app.sessions.is_delegated(&child), "lineage remains available to the session tree");
+    assert!(reopened.app.sessions().is_delegated(&child), "lineage remains available to the session tree");
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     let target = target(&mut test.app);
     let parent = test.session("Private parent prompt");
     let launch = |test: &mut crate::app::tests::TestApp, owner: &str, text: &str| {
-        let writer = test.app.sessions.get(owner).unwrap().writer.clone().unwrap();
+        let writer = test.app.sessions().get(owner).unwrap().writer.clone().unwrap();
         let args = json!({"harness":"omp","task":text});
         call(&writer, &args);
         let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
@@ -604,7 +604,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     let Answer::Output(read) = session_request(&mut test, &parent, read(&grandchild)).unwrap() else { panic!("expected a transcript") };
     assert!(read.joined_text().contains("grandchild transcript"));
 
-    let writer = test.app.sessions.get(&grandchild).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&grandchild).unwrap().writer.clone().unwrap();
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
     let Answer::Wait(states, _) = session_request(&mut test, &parent, Session::Wait(vec![grandchild.clone()])).unwrap() else { panic!("expected a status") };
@@ -623,7 +623,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str())).unwrap();
     session_request(&mut test, &parent, Session::Interrupt(grandchild.clone())).unwrap();
     assert_eq!(target.seen().interrupts, 1);
-    assert!(test.app.sessions.get(&grandchild).is_some());
+    assert!(test.app.sessions().get(&grandchild).is_some());
 }
 
 #[test]
@@ -634,7 +634,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let adapter = target(&mut test.app);
     let parent = test.session("Parent");
     test.app.edit_config("interop", |config| config.interop.max_live = 1);
-    let writer = test.app.sessions.get(&parent).unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let mut children = Vec::new();
     for task in ["First child", "Second child"] {
         let args = json!({"harness":"omp","task":task,"answer_by":"parent"});
@@ -642,7 +642,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
         let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
         let Reply::Delegate(Ok((id, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
-        test.until("opening turn frees its slot", |app| app.tools.interop.idle.contains_key(&id));
+        test.until("opening turn frees its slot", |app| app.tools().interop.idle.contains_key(&id));
         children.push(id);
     }
     let (first, second) = (&children[0], &children[1]);
@@ -659,18 +659,18 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     test.run(blocked);
     assert!(!adapter.seen().prompts.iter().any(|text| text.starts_with("blocked")));
 
-    let binding = Arc::downgrade(test.app.sessions.get(first).unwrap().harness.as_ref().unwrap());
+    let binding = Arc::downgrade(test.app.sessions().get(first).unwrap().harness.as_ref().unwrap());
     let failed_steer = DelegatedSend::begin(&mut test.app, first).unwrap();
     test.send(Message::from(sessions::Msg::DelegatedSendFailed(
         SessionId::from(first.as_str()), binding, failed_steer,
         Prompt { text: "Rejected steer".into(), ..Default::default() }, "Queue is full".into(),
     )));
-    assert!(test.app.tools.interop.live.contains_key(first));
+    assert!(test.app.tools().interop.live.contains_key(first));
     let ask = serde_json::from_value(json!({"question":"Follow-up format?"})).unwrap();
     let (message, mut question) = request(first, Operation::Question(ask));
     test.send(message);
-    let decision = test.app.tools.interop.live[first].question.as_ref().unwrap().0;
-    test.until("follow-up has a question card", |app| crate::decisions::is_open(app.sessions.get(first).unwrap(), decision));
+    let decision = test.app.tools().interop.live[first].question.as_ref().unwrap().0;
+    test.until("follow-up has a question card", |app| crate::decisions::is_open(app.sessions().get(first).unwrap(), decision));
     for (caller, allowed) in [(second, false), (&parent, true)] {
         let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
         let (message, mut reply) = request(caller, Operation::Answer(args));
@@ -685,12 +685,12 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = request(&parent, Operation::Cancel(first.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
-    assert!(!test.app.tools.interop.idle.contains_key(first));
+    assert!(!test.app.tools().interop.idle.contains_key(first));
     for text in ["Next turn", "One more turn"] {
         let (message, mut reply) = send(second, text);
         test.send(message);
         assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Ok(_))));
-        test.until("follow-up frees the slot", |app| app.tools.interop.idle.contains_key(second));
+        test.until("follow-up frees the slot", |app| app.tools().interop.idle.contains_key(second));
         let status = task_status(&mut test.app, &parent, second, AccessLevel::ReadOnly).unwrap();
         assert_eq!(status["status"], "done");
         assert!(adapter.seen().prompts.iter().any(|prompt| prompt == text));
@@ -702,8 +702,8 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((third, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
-    test.until("third child settles", |app| app.tools.interop.idle.contains_key(&third));
-    test.app.tools.interop.idle.clear();
+    test.until("third child settles", |app| app.tools().interop.idle.contains_key(&third));
+    test.app.tools_mut().interop.idle.clear();
     test.app.edit_config("interop", |config| {
         config.interop.max_live = 4;
         config.interop.max_children = 1;
@@ -720,16 +720,16 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let mut test = App::test("claude");
     let store = test.app.services.config.clone();
-    let server = test.app.tools.interop.server(store.clone());
+    let server = test.app.tools().interop.server(store.clone());
     let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
-    test.app.tools.interop.host = Some(Arc::new(host));
+    test.app.tools_mut().interop.host = Some(Arc::new(host));
     let capabilities = Capabilities::builder().mcp_servers().build();
     let adapter = ScriptedAdapter::new("claude").capabilities(capabilities.clone());
     test.app.services.harnesses.add_adapter(Arc::new(adapter), "claude", true, None, None);
     let id = SessionId::from("child");
     let target = crate::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
     let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
-    test.app.tools.interop.register(&mut config, &target, None, store);
+    test.app.tools().interop.register(&mut config, &target, None, store);
     assert_eq!(config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["loa"]);
     let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
     assert!(url.ends_with("/loa"));
@@ -792,7 +792,7 @@ fn antigravity_opt_in_requires_an_enforceable_access_level() {
     let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build());
     test.app.services.harnesses.add_adapter(Arc::new(agy.clone()), "antigravity", true, None, None);
     test.prompt("Parent prompt");
-    let parent = test.app.sessions.active.clone().unwrap();
+    let parent = test.app.sessions().active.clone().unwrap();
     let agy_target = |targets: Vec<Json>| targets.into_iter().find(|target| target["harness"] == "antigravity");
     assert_eq!(agy_target(targets(&mut test, parent.as_str())), None, "Antigravity is opt-in");
     let args: Delegate = serde_json::from_value(json!({"harness":"antigravity","task":"Summarize the README"})).unwrap();
@@ -829,7 +829,7 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
         let adapter = target(&mut test.app);
         if question { add_omp(&mut test.app, adapter.with_question()); }
         let parent = test.session("test mcp app");
-        let session = test.app.sessions.get(&parent).unwrap();
+        let session = test.app.sessions().get(&parent).unwrap();
         let harness = session.harness.clone().unwrap();
         let writer = session.writer.clone().unwrap();
         let args = json!({"harness":"omp","task":"Pick a color","mode":"async","answer_by":"parent","access":"read-only"});
@@ -839,10 +839,10 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
         let Reply::Delegate(Ok((child, _, _))) = reply.try_recv().unwrap() else { panic!("expected child") };
         test.until("the child result or question is ready", |app| {
             if question {
-                task_job(&app.sessions.get(&parent).unwrap().dom, &child)
+                task_job(&app.sessions().get(&parent).unwrap().dom, &child)
                     .and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
             } else {
-                app.tools.interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty())
+                app.tools().interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty())
             }
         });
         let mut apps = harness.mcp_apps().unwrap();
@@ -860,12 +860,12 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
 
         let turn = writer.with_dom(|dom| dom.get(node).unwrap().parent);
         writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
-        test.app.sessions.get_mut(&parent).unwrap().dom = writer.with_dom(Dom::clone);
+        test.app.sessions_mut().get_mut(&parent).unwrap().dom = writer.with_dom(Dom::clone);
         let parent_id = SessionId::from(parent.as_str());
-        test.app.sessions.get_mut(&parent).unwrap().restart_for_access = true;
+        test.app.sessions_mut().get_mut(&parent).unwrap().restart_for_access = true;
         let blocked = release_results(&mut test.app, &parent_id);
         assert!(iced_runtime::task::into_stream(blocked).is_none());
-        test.app.sessions.get_mut(&parent).unwrap().restart_for_access = false;
+        test.app.sessions_mut().get_mut(&parent).unwrap().restart_for_access = false;
         let notice = release_results(&mut test.app, &parent_id);
         let mut stream = iced_runtime::task::into_stream(notice).expect("a child notice was scheduled");
         test.runtime.block_on(async { assert!(stream.next().now_or_never().is_none(), "the notice must wait for Claude's app reply"); });

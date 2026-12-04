@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,7 +67,7 @@ impl Source for WriterFeed {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
+    Subscription::batch(app.sessions().open.iter().filter_map(|(id, session)| {
         let writer = Arc::clone(session.writer.as_ref()?);
         // The subscription tracker can retain a finished recipe after the writer is
         // freed. A reopened journal may receive the same allocation address.
@@ -105,7 +106,7 @@ impl Source for Events {
 }
 
 pub fn events(app: &App) -> Subscription<Message> {
-    Subscription::batch(app.sessions.open.iter().filter_map(|(id, session)| {
+    Subscription::batch(app.sessions().open.iter().filter_map(|(id, session)| {
         let events = session.events.as_ref()?;
         let token = Arc::as_ptr(events) as usize;
         let rx = Arc::clone(events);

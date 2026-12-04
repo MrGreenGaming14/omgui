@@ -2,6 +2,7 @@ pub(crate) mod audio;
 pub mod composer;
 pub mod transcript;
 
+use crate::sessions::StateAccess as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -57,12 +58,24 @@ pub struct State {
     audio: audio::State,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn chat(&self) -> &State;
+    fn chat_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn chat(&self) -> &State { self.state() }
+    fn chat_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl State {
     /// The configured chat transcript line length in characters; `None` uses the theme default.
     pub fn line_length(&self) -> Option<u16> { self.line_length }
 }
 
-pub fn boot(app: &mut App) { app.chat.convs.entry(None).or_default(); }
+pub fn boot(app: &mut App) { app.chat_mut().convs.entry(None).or_default(); }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
@@ -82,7 +95,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     Task::none()
                 }
                 // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
-                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions.get(id.as_str())).is_some_and(sessions::Session::is_local)) {
+                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(sessions::Session::is_local)) {
                     Some(file) => crate::editor::open_ref(app, file, false),
                     None => {
                         app.open_link(&link);
@@ -90,26 +103,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     }
                 },
             },
-            msg => match app.chat.convs.get_mut(&key) {
-                Some(conv) => {
+            msg => match app.states_mut::<State, crate::sessions::State>() {
+                (chat, sessions) => {
+                    let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
                     let task = conv.transcript.update(msg);
-                    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get_mut(id.as_str())) {
+                    if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
                         session.scroll = conv.transcript.saved_scroll();
                     }
                     task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
                 }
-                None => Task::none(),
             },
         },
         Msg::Shimmer(now) => {
-            app.chat.now = now;
+            app.chat_mut().now = now;
             if !crate::shell::windows::main_blurred(app) {
-                app.chat.shimmer = composer::phase_at(now);
+                app.chat_mut().shimmer = composer::phase_at(now);
             }
             Task::none()
         }
         Msg::Composing(composing) => {
-            app.chat.composing = composing;
+            app.chat_mut().composing = composing;
             if composing {
                 composer::drop_ghost(app);
             }
@@ -128,7 +141,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn view_composer<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
-    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
     composer_opt(app, key, conv, sessions::can_send(app, key)).unwrap_or_else(|| space().into())
 }
 
@@ -141,8 +154,8 @@ fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input
 }
 
 pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) -> Element<'a, Message> {
-    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
-    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions.get(id.as_str()))) else { return space().into() };
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions().get(id.as_str()))) else { return space().into() };
     transcript(app, conv, id, session, inset)
 }
 
@@ -165,12 +178,12 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
 }
 
 pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
-    let Some(conv) = app.chat.convs.get(&key.cloned()) else { return space().into() };
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
     let input = sessions::can_send(app, key);
     let floating = input.is_ok();
     let composer = composer_opt(app, key, conv, input);
     let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
-    let Some(session) = app.sessions.get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
+    let Some(session) = app.sessions().get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
     let inset = if floating { width(LayoutRole::ComposerInset) } else { 0.0 };
     let transcript = transcript(app, conv, id, session, inset);
     match (composer, floating) {
@@ -186,30 +199,30 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
 }
 
 fn ensure(app: &mut App, key: &Key) {
-    if app.chat.convs.contains_key(key) {
+    if app.chat().convs.contains_key(key) {
         return;
     }
     let mut conv = Conv::default();
-    conv.transcript.set_line_length(app.chat.line_length, None);
-    if let Some(session) = key.as_ref().and_then(|id| app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
-    app.chat.convs.insert(key.clone(), conv);
+    conv.transcript.set_line_length(app.chat().line_length, None);
+    if let Some(session) = key.as_ref().and_then(|id| app.sessions().get(id.as_str())) { conv.transcript.load(&session.dom) }
+    app.chat_mut().convs.insert(key.clone(), conv);
 }
 
 pub fn restore_scroll(app: &mut App) -> Task<Message> {
-    let key = app.sessions.active.clone();
-    let Some(saved) = app.sessions.active().map(|s| s.scroll) else { return Task::none() };
-    let Some(conv) = app.chat.convs.get_mut(&key) else { return Task::none() };
+    let key = app.sessions().active.clone();
+    let Some(saved) = app.sessions().active().map(|s| s.scroll) else { return Task::none() };
+    let Some(conv) = app.chat_mut().convs.get_mut(&key) else { return Task::none() };
     conv.transcript.restore(saved).map(move |m| Message::from(Msg::Transcript(key.clone(), m)))
 }
 
 #[cfg(test)]
 pub(crate) fn active_saved_scroll(app: &App) -> Option<f32> {
-    app.chat.convs.get(&app.sessions.active).and_then(|c| c.transcript.saved_scroll())
+    app.chat().convs.get(&app.sessions().active).and_then(|c| c.transcript.saved_scroll())
 }
 
 fn shown(app: &mut App, key: &Key) -> Task<Message> {
     ensure(app, key);
-    let left = std::mem::replace(&mut app.chat.shown, key.clone());
+    let left = std::mem::replace(&mut app.chat_mut().shown, key.clone());
     if left != *key { restore_scroll(app) } else { Task::none() }
 }
 
@@ -232,11 +245,13 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(id) => {
             let key = Some(id.clone());
             ensure(app, &key);
-            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&key), app.sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
-            if app.sessions.is_active(id.as_str()) { return shown(app, &key) }
+            let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&key), sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
+            if app.sessions().is_active(id.as_str()) { return shown(app, &key) }
         }
         Change::Patch(id, patch) => {
-            if let (Some(conv), Some(session)) = (app.chat.convs.get_mut(&Some(id.clone())), app.sessions.get(id.as_str())) {
+            let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&Some(id.clone())), sessions.get(id.as_str())) {
                 conv.transcript.apply(patch, &session.dom);
                 if matches!(patch.op, omgui_core::Op::Insert { kind: omgui_core::ElementKind::Ext, .. })
                     && let Some(node) = session.dom.get(patch.node)
@@ -254,7 +269,7 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
                 }
             }
         }
-        Change::Closed(id) => drop(app.chat.convs.remove(&Some(id.clone()))),
+        Change::Closed(id) => drop(app.chat_mut().convs.remove(&Some(id.clone()))),
         _ => {}
     }
     Task::none()
@@ -262,52 +277,52 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
 
 fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
     ensure(app, key);
-    if let Some(conv) = app.chat.convs.get_mut(key) { conv.composer.prepend(draft) }
+    if let Some(conv) = app.chat_mut().convs.get_mut(key) { conv.composer.prepend(draft) }
 }
 
 pub fn starting(app: &mut App, from_center: bool, has_prompt: bool) {
-    app.chat.pending = from_center && (has_prompt || app.chat.convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
+    app.chat_mut().pending = from_center && (has_prompt || app.chat_mut().convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
 }
 
-pub fn pending_center_send(app: &App) -> bool { app.chat.pending }
+pub fn pending_center_send(app: &App) -> bool { app.chat().pending }
 
 pub fn started(app: &mut App, id: &SessionId) {
     let key = Some(id.clone());
-    if std::mem::take(&mut app.chat.pending) {
+    if std::mem::take(&mut app.chat_mut().pending) {
         ensure(app, &key);
-        let center = app.chat.convs.get_mut(&None).map(|c| std::mem::take(&mut c.composer)).unwrap_or_default();
-        if let Some(conv) = app.chat.convs.get_mut(&key) {
+        let center = app.chat_mut().convs.get_mut(&None).map(|c| std::mem::take(&mut c.composer)).unwrap_or_default();
+        if let Some(conv) = app.chat_mut().convs.get_mut(&key) {
             let mut earlier = std::mem::replace(&mut conv.composer, center);
             if !earlier.is_idle() { conv.composer.prepend(earlier.take_draft()) }
         }
     }
-    if let Some(draft) = app.chat.carried.take() { hand_over(app, &key, draft) }
+    if let Some(draft) = app.chat_mut().carried.take() { hand_over(app, &key, draft) }
 }
 
 pub fn audio_start_failed(app: &mut App, id: &SessionId) { audio::start_failed(app, id) }
 
 pub fn start_failed(app: &mut App) {
-    app.chat.pending = false;
-    if let Some(draft) = app.chat.carried.take() { hand_over(app, &None, draft) }
+    app.chat_mut().pending = false;
+    if let Some(draft) = app.chat_mut().carried.take() { hand_over(app, &None, draft) }
 }
 
 pub fn succeeded(app: &mut App, old: &SessionId, new: Option<&SessionId>) {
-    let Some(mut draft) = app.chat.convs.get_mut(&Some(old.clone())).map(|c| c.composer.take_draft()).filter(|d| !d.is_empty()) else { return };
+    let Some(mut draft) = app.chat_mut().convs.get_mut(&Some(old.clone())).map(|c| c.composer.take_draft()).filter(|d| !d.is_empty()) else { return };
     match new {
         Some(new) => hand_over(app, &Some(new.clone()), draft),
         None => {
-            if let Some(earlier) = app.chat.carried.take() { draft.prepend(earlier) }
-            app.chat.carried = Some(draft);
+            if let Some(earlier) = app.chat_mut().carried.take() { draft.prepend(earlier) }
+            app.chat_mut().carried = Some(draft);
         }
     }
 }
 
 pub(crate) fn has_editor_history(app: &App, id: &SessionId) -> bool {
-    app.chat.convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
+    app.chat().convs.get(&Some(id.clone())).is_some_and(|conv| conv.composer.has_restorable_text())
 }
 
 pub(crate) fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_session::rewind::DraftAttachments)> {
-    let editor = &app.chat.convs.get(&Some(id.clone()))?.composer;
+    let editor = &app.chat().convs.get(&Some(id.clone()))?.composer;
     let text = editor.draft();
     let files = editor.draft_attachments(&text);
     Some((text, files))
@@ -317,18 +332,18 @@ pub(crate) fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omg
     let key = Some(id.clone());
     ensure(app, &key);
     let workspace_files = crate::panels::files::paths(app);
-    let focus = app.chat.convs.get_mut(&key).map_or_else(Task::none, |conv| {
+    let focus = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |conv| {
         conv.composer.restore_draft(text, files, submitted, &workspace_files)
     });
-    if app.sessions.is_active(id.as_str()) { focus } else { Task::none() }
+    if app.sessions().is_active(id.as_str()) { focus } else { Task::none() }
 }
 
 pub(crate) fn finish_image_delivery(app: &mut App, id: &SessionId) {
-    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
+    if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) { conv.composer.finish_image_delivery(); }
 }
 
 pub(crate) fn replace_recovered_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments) {
-    if let Some(conv) = app.chat.convs.get_mut(&Some(id.clone())) {
+    if let Some(conv) = app.chat_mut().convs.get_mut(&Some(id.clone())) {
         if conv.composer.draft() != text { conv.composer.set_text(text); }
         conv.composer.restore_attachments(files);
     }
@@ -339,10 +354,10 @@ pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Messag
 }
 
 pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> {
-    let key = key.cloned().filter(|k| app.chat.convs.contains_key(&Some(k.clone())));
+    let key = key.cloned().filter(|k| app.chat().convs.contains_key(&Some(k.clone())));
     let files = crate::panels::files::paths(app);
     ensure(app, &key);
-    let task = app.chat.convs.get_mut(&key).map_or_else(Task::none, |c| {
+    let task = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
         c.composer.restore_draft(&prompt.text, prompt.editor_files, "", &files)
     });
@@ -353,23 +368,23 @@ pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> 
 pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }
 
 pub fn interrupt(app: &mut App) -> Task<Message> {
-    let key = app.sessions.active.clone();
+    let key = app.sessions().active.clone();
     composer::stop(app, &key)
 }
 
 pub fn file_dropped(app: &mut App, path: PathBuf) -> Task<Message> {
-    let key = app.sessions.active.clone();
+    let key = app.sessions().active.clone();
     composer::file_dropped(app, &key, path)
 }
 
-pub fn draft_text(app: &App, key: Option<&SessionId>) -> String { app.chat.convs.get(&key.cloned()).map(|c| c.composer.draft()).unwrap_or_default() }
+pub fn draft_text(app: &App, key: Option<&SessionId>) -> String { app.chat().convs.get(&key.cloned()).map(|c| c.composer.draft()).unwrap_or_default() }
 
-pub fn bar_width(app: &App) -> f32 { app.chat.bar_width.get() }
+pub fn bar_width(app: &App) -> f32 { app.chat().bar_width.get() }
 pub(crate) fn set_line_length(app: &mut App, length: Option<u16>) {
-    if app.chat.line_length == length { return }
-    app.chat.line_length = length;
-    let sessions = &app.sessions;
-    for (key, conv) in &mut app.chat.convs {
+    if app.chat().line_length == length { return }
+    app.chat_mut().line_length = length;
+    let (chat, sessions) = app.states_mut::<State, crate::sessions::State>();
+    for (key, conv) in &mut chat.convs {
         let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
         conv.transcript.set_line_length(length, dom);
     }
@@ -379,7 +394,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
     Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
         app.shell.screen = None;
-        let Some(conv) = app.sessions.active.clone().and_then(|id| app.chat.convs.get(&Some(id))) else {
+        let Some(conv) = app.sessions().active.clone().and_then(|id| app.chat().convs.get(&Some(id))) else {
             app.notify("Start or open a session to type a prompt");
             return Task::none();
         };
@@ -390,6 +405,7 @@ pub const COMMANDS: &[Command] = &[
 
 #[cfg(test)]
 mod tests {
+    use crate::chat::StateAccess as _;
     use crate::app::sync_config;
 
     #[test]
@@ -397,6 +413,6 @@ mod tests {
         let mut test = crate::app::App::test("fake");
         test.app.services.config.edit(|config| config.chat_line_length = Some(90)).unwrap();
         sync_config(&mut test.app);
-        assert_eq!(test.app.chat.line_length(), Some(90));
+        assert_eq!(test.app.chat().line_length(), Some(90));
     }
 }

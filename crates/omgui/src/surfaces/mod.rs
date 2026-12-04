@@ -4,6 +4,7 @@ pub(crate) mod mcp_app;
 mod pixel;
 mod tab;
 
+use crate::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -97,6 +98,18 @@ pub struct State {
     shows: Vec<(String, PathBuf)>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn surfaces(&self) -> &State;
+    fn surfaces_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn surfaces(&self) -> &State { self.state() }
+    fn surfaces_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 fn m(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
@@ -106,7 +119,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 fn launcher(app: &mut App) -> Task<Message> {
-    app.surfaces.active = None;
+    app.surfaces_mut().active = None;
     crate::shell::open_tab(app, TAB)
 }
 
@@ -119,11 +132,11 @@ pub fn boot(app: &mut App) -> Task<Message> {
     }
     let hub = SurfaceHub::new(config);
     let cwd = app.shell.workspace.cwd.clone();
-    enter(&mut app.surfaces, cwd);
-    app.surfaces.hub = Some(Arc::clone(&hub));
+    enter(app.surfaces_mut(), cwd);
+    app.surfaces_mut().hub = Some(Arc::clone(&hub));
     #[cfg(feature = "remote-video")]
     let encoders = {
-        app.surfaces.video.enabled = hub.video().enabled();
+        app.surfaces().video.enabled = hub.video().enabled();
         let hub = Arc::clone(&hub);
         Task::perform(async move { hub.video().encoders().await }, |encoders| m(Msg::Encoders(encoders)))
     };
@@ -134,33 +147,33 @@ pub fn boot(app: &mut App) -> Task<Message> {
 }
 
 fn list(app: &App) -> Task<Message> {
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
     Task::perform(async move { tokio::join!(hub.list(), hub.capture_pending()) }, |(listed, pending)| m(Msg::Listed(listed, pending)))
 }
 
 fn refresh_declared(app: &App) -> Task<Message> {
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
     let mcp = app.services.node.mcp.clone();
     Task::perform(async move { hub.refresh_declared(&mcp).await }, |failed| m(Msg::Declared(failed)))
 }
 
 fn start(app: &mut App, what: String, open: impl Future<Output = omgui_util::error::Result<Opened>> + Send + 'static) -> Task<Message> {
-    (app.surfaces.pending, app.surfaces.error) = (Some(what), None);
+    (app.surfaces_mut().pending, app.surfaces_mut().error) = (Some(what), None);
     Task::perform(open, |result| m(Msg::Opened(result.map_err(|e| e.to_string()))))
 }
 
 fn show(app: &mut App, opened: &Opened) -> Task<Message> {
     let uri = opened.info.uri.clone();
-    if !app.sessions.open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
-    let foreground = visible_to(opened.owner.as_deref(), active_id(&app.sessions));
-    let s = &mut app.surfaces;
+    if !app.sessions().open.values().any(|s| s.surfaces.iter().any(|(each, _)| *each == uri)) { record(app, opened) }
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
+    let foreground = visible_to(opened.owner.as_deref(), active_id(&app.sessions()));
+    let s = app.surfaces_mut();
     s.pending = None;
     if foreground { s.active = Some(uri.clone()); }
     if s.tabs.iter().any(|t| t.state.uri() == &uri) { return Task::none() }
     let (mut state, task) = tab::State::open(Arc::clone(&opened.surface), &hub.config().fonts);
     let rescale = state.rescale(app.shell.windows.scale_for(TAB));
-    let s = &mut app.surfaces;
+    let s = app.surfaces_mut();
     if opened.origin.server() == BROWSER { state.set_source(code::Origin::Page(Arc::clone(&hub), uri.clone())) }
     let label = if state.info.name.chars().count() > TAB_LABEL_CHARS { omgui_util::text::ellipsize(&state.info.name, TAB_LABEL_CHARS - 1) } else { state.info.name.clone() };
     s.tabs.push(OpenTab { server: opened.origin.server().to_owned(), label, owner: opened.owner.clone(), path: None, stamp: None, state });
@@ -170,7 +183,7 @@ fn show(app: &mut App, opened: &Opened) -> Task<Message> {
 /// Re-renders documents for the scale factor of the window showing the Surfaces tab, after it changes.
 pub fn rescaled(app: &mut App) -> Task<Message> {
     let factor = app.shell.windows.scale_for(TAB);
-    Task::batch(app.surfaces.tabs.iter_mut().map(|tab| {
+    Task::batch(app.surfaces_mut().tabs.iter_mut().map(|tab| {
         let uri = tab.state.uri().clone();
         tab.state.rescale(factor).map(move |msg| m(Msg::Tab(uri.clone(), msg)))
     }))
@@ -189,7 +202,7 @@ pub(crate) fn is_html(path: &Path) -> bool {
 
 /// Whether the Surfaces tile renders `path`: a document format, or HTML when a browser is available.
 pub fn renders(app: &App, path: &Path) -> bool {
-    omgui_surfaces::docs::Format::from_path(path).is_some() || (is_html(path) && app.surfaces.hub.as_ref().is_some_and(|hub| hub.config().browser.is_some()))
+    omgui_surfaces::docs::Format::from_path(path).is_some() || (is_html(path) && app.surfaces().hub.as_ref().is_some_and(|hub| hub.config().browser.is_some()))
 }
 
 /// `file://` URL for an absolute path, escaping what a URL would read as syntax.
@@ -208,14 +221,14 @@ fn file_url(path: &Path) -> String {
 /// Shows the file at `path` in the Surfaces tile, a document or an HTML page
 /// in the browser: focuses the tab already showing it to the active session, or opens it.
 pub fn open_document(app: &mut App, path: PathBuf) -> Task<Message> {
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
-    let active = active_id(&app.sessions);
-    if let Some(tab) = app.surfaces.tabs.iter().find(|tab| tab.path.as_deref() == Some(path.as_path()) && visible_to(tab.owner.as_deref(), active)) {
-        app.surfaces.active = Some(tab.state.uri().clone());
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
+    let active = active_id(&app.sessions());
+    if let Some(tab) = app.surfaces().tabs.iter().find(|tab| tab.path.as_deref() == Some(path.as_path()) && visible_to(tab.owner.as_deref(), active)) {
+        app.surfaces_mut().active = Some(tab.state.uri().clone());
         return crate::shell::open_tab(app, TAB);
     }
-    let owner = app.sessions.active.as_ref().map(|id| id.to_string());
-    (app.surfaces.pending, app.surfaces.error) = (Some(format!("Opening {}", path.display())), None);
+    let owner = app.sessions().active.as_ref().map(|id| id.to_string());
+    (app.surfaces_mut().pending, app.surfaces_mut().error) = (Some(format!("Opening {}", path.display())), None);
     let reveal = crate::shell::open_tab(app, TAB);
     let html = is_html(&path);
     let open = Task::perform(async move {
@@ -231,8 +244,8 @@ fn show_file(app: &mut App, path: PathBuf) -> Task<Message> {
 
 /// The profile tick: reloads a document or page opened from a file once the file changes on disk.
 pub fn check(app: &mut App) -> Task<Message> {
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
-    let reloads: Vec<_> = app.surfaces.tabs.iter_mut().filter_map(|tab| {
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
+    let reloads: Vec<_> = app.surfaces_mut().tabs.iter_mut().filter_map(|tab| {
         let now = crate::editor::stamp(tab.path.as_deref()?);
         if now.is_none() || now == tab.stamp { return None }
         tab.stamp = now;
@@ -254,14 +267,14 @@ fn detach(s: &mut State, uri: &SurfaceUri, active: Option<&str>) {
 fn record(app: &mut App, opened: &Opened) {
     let Some(owner) = opened.owner.as_deref() else { return };
     let uri = &opened.info.uri;
-    let Some(session) = app.sessions.get(owner) else { return };
+    let Some(session) = app.sessions().get(owner) else { return };
     let Some(root) = session.dom.root().map(|root| root.id) else { return };
     let running = sessions::turns(&session.dom).last()
         .filter(|turn| turn.is_open_turn())
         .map(|turn| turn.id);
     match session.commit(dom::opened(running.unwrap_or(root), &opened.info, &opened.origin)) {
         Ok(patch) => {
-            if let Some(session) = app.sessions.get_mut(owner) {
+            if let Some(session) = app.sessions_mut().get_mut(owner) {
                 session.surfaces.push((uri.clone(), patch.node));
             }
         }
@@ -270,9 +283,10 @@ fn record(app: &mut App, opened: &Opened) {
 }
 
 fn closed(app: &mut App, uri: &SurfaceUri) {
-    detach(&mut app.surfaces, uri, active_id(&app.sessions));
+    let (s, sessions) = app.states_mut::<State, sessions::State>();
+    detach(s, uri, active_id(sessions));
     let mut failed = None;
-    for session in app.sessions.open.values_mut() {
+    for session in app.sessions_mut().open.values_mut() {
         let (mine, others) = std::mem::take(&mut session.surfaces).into_iter().partition(|(each, _)| each == uri);
         session.surfaces = others;
         for (_, node) in mine {
@@ -327,9 +341,9 @@ fn pick(s: &mut State, pick: Pick) -> Option<PathBuf> {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     if let Msg::McpApp(message) = msg { return mcp_app::update(app, message) }
-    let Some(hub) = app.surfaces.hub.clone() else { return Task::none() };
-    let owner = app.sessions.active.as_ref().map(|id| id.to_string());
-    let s = &mut app.surfaces;
+    let Some(hub) = app.surfaces().hub.clone() else { return Task::none() };
+    let owner = app.sessions().active.as_ref().map(|id| id.to_string());
+    let s = app.surfaces_mut();
     match msg {
         Msg::Tab(uri, msg) => {
             let Some(index) = s.tabs.iter().position(|t| t.state.uri() == &uri) else { return Task::none() };
@@ -398,12 +412,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Opened(Ok(opened)) => return Task::batch([show(app, &opened), list(app)]),
         Msg::Document(path, Ok(opened)) => {
             let shown = show(app, &opened);
-            let s = &mut app.surfaces;
+            let s = app.surfaces_mut();
             if let Some(tab) = s.tabs.iter_mut().find(|tab| tab.state.uri() == &opened.info.uri) {
                 if tab.path.is_none() && is_html(&path) { tab.state.set_source(code::Origin::File(path.clone())) }
                 (tab.stamp, tab.path) = (crate::editor::stamp(&path), Some(path));
             }
-            if visible_to(opened.owner.as_deref(), active_id(&app.sessions)) { app.surfaces.active = Some(opened.info.uri.clone()) }
+            if visible_to(opened.owner.as_deref(), active_id(&app.sessions())) { app.surfaces_mut().active = Some(opened.info.uri.clone()) }
             return Task::batch([shown, list(app)]);
         }
         Msg::Document(_, Err(error)) => (s.pending, s.error, s.active) = (None, Some(error), None),
@@ -424,8 +438,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Hub(HubEvent::Show { path, owner }) => match owner {
             // The path is on this machine, so only agents of local sessions (or of none) show files.
-            Some(id) if !app.sessions.get(&id).is_some_and(sessions::Session::is_local) => {}
-            Some(id) if active_id(&app.sessions) != Some(id.as_str()) => if !s.shows.iter().any(|(o, p)| *o == id && *p == path) { s.shows.push((id, path)) },
+            Some(id) if !app.sessions().get(&id).is_some_and(sessions::Session::is_local) => {}
+            Some(id) if active_id(app.sessions()) != Some(id.as_str()) => {
+                let s = app.surfaces_mut();
+                if !s.shows.iter().any(|(o, p)| *o == id && *p == path) { s.shows.push((id, path)) }
+            }
             _ => return show_file(app, path),
         },
         Msg::Resync => {
@@ -457,27 +474,27 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     mcp_app::changed(app);
     if let Change::Activated(_) = change {
-        let active = active_id(&app.sessions);
-        let s = &mut app.surfaces;
+        let (s, sessions) = app.states_mut::<State, sessions::State>();
+        let active = active_id(sessions);
         let keep = s.active.as_ref().is_some_and(|uri| s.tabs.iter().any(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active)));
         if !keep {
             s.active = s.tabs.iter().find(|t| visible_to(t.owner.as_deref(), active)).map(|t| t.state.uri().clone());
         }
     }
     let Change::Activated(Some(id)) = change else { return Task::none() };
-    let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut app.surfaces.shows).into_iter().partition(|(owner, _)| owner == id.as_str());
-    app.surfaces.shows = later;
+    let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut app.surfaces_mut().shows).into_iter().partition(|(owner, _)| owner == id.as_str());
+    app.surfaces_mut().shows = later;
     Task::batch(now.into_iter().map(|(_, path)| show_file(app, path)).collect::<Vec<_>>())
 }
 
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if !target.capabilities.host_tools && target.capabilities.mcp_servers && let Some(endpoint) = &app.surfaces.endpoint { config.mcp_servers.extend(endpoint.specs(Some(target.session.as_str()))); }
+    if !target.capabilities.host_tools && target.capabilities.mcp_servers && let Some(endpoint) = &app.surfaces().endpoint { config.mcp_servers.extend(endpoint.specs(Some(target.session.as_str()))); }
 }
 
-pub fn tool_specs(app: &App) -> Vec<ToolSpec> { app.surfaces.hub.as_ref().map(|hub| hub.tools()).unwrap_or_default() }
+pub fn tool_specs(app: &App) -> Vec<ToolSpec> { app.surfaces().hub.as_ref().map(|hub| hub.tools()).unwrap_or_default() }
 pub fn host_tools(app: &App, _base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> { if target.capabilities.host_tools { tool_specs(app) } else { Vec::new() } }
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let Some(shared) = &app.surfaces.hub else { return Subscription::none() };
+    let Some(shared) = &app.surfaces().hub else { return Subscription::none() };
     let (hub, mcp, key) = (Arc::clone(shared), app.services.node.mcp.clone(), PtrKey(shared));
     Subscription::batch([
         mcp_app::subscription(app),
@@ -492,7 +509,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
     if let Some(view) = mcp_app::view(app) { return Some(view) }
-    let (s, active) = (&app.surfaces, active_id(&app.sessions));
+    let (s, active) = (&app.surfaces(), active_id(&app.sessions()));
     let body = match s.active.as_ref().and_then(|uri| s.tabs.iter().find(|t| t.state.uri() == uri && visible_to(t.owner.as_deref(), active))) {
         Some(t) => {
             let uri = t.state.uri().clone();
@@ -672,12 +689,12 @@ mod tests {
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         let hub = SurfaceHub::new(config);
-        test.app.surfaces.hub = Some(Arc::clone(&hub));
+        test.app.surfaces_mut().hub = Some(Arc::clone(&hub));
 
         let s1 = test.session("one");
         let s2 = test.session("two");
         assert_ne!(s1, s2);
-        assert_eq!(active_id(&test.app.sessions), Some(s2.as_str()));
+        assert_eq!(active_id(&test.app.sessions()), Some(s2.as_str()));
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let img = |name: &str| {
@@ -689,15 +706,15 @@ mod tests {
         let unowned = rt.block_on(hub.open_document(&img("u.png"), None)).unwrap();
 
         let _ = update(&mut test.app, Msg::Hub(HubEvent::Opened { info: owned_s1.info.clone(), origin: owned_s1.origin.clone(), owner: owned_s1.owner.clone() }));
-        assert!(test.app.sessions.get(s1.as_str()).unwrap().surfaces.iter().any(|(u, _)| u == &owned_s1.info.uri));
-        assert!(test.app.sessions.get(s2.as_str()).unwrap().surfaces.is_empty());
-        assert_eq!(test.app.surfaces.active, None);
+        assert!(test.app.sessions().get(s1.as_str()).unwrap().surfaces.iter().any(|(u, _)| u == &owned_s1.info.uri));
+        assert!(test.app.sessions().get(s2.as_str()).unwrap().surfaces.is_empty());
+        assert_eq!(test.app.surfaces().active, None);
 
         let _ = update(&mut test.app, Msg::Hub(HubEvent::Opened { info: unowned.info.clone(), origin: unowned.origin.clone(), owner: None }));
-        assert!(test.app.sessions.get(s2.as_str()).unwrap().surfaces.is_empty());
+        assert!(test.app.sessions().get(s2.as_str()).unwrap().surfaces.is_empty());
 
         let shown = |app: &App, session: Option<&str>| -> Vec<SurfaceUri> {
-            app.surfaces.tabs.iter().filter(|t| visible_to(t.owner.as_deref(), session)).map(|t| t.state.uri().clone()).collect()
+            app.surfaces().tabs.iter().filter(|t| visible_to(t.owner.as_deref(), session)).map(|t| t.state.uri().clone()).collect()
         };
         for (session, expected) in [
             (Some(s1.as_str()), vec![owned_s1.info.uri.clone(), unowned.info.uri.clone()]),
@@ -707,14 +724,14 @@ mod tests {
             assert_eq!(shown(&test.app, session), expected);
         }
 
-        test.app.surfaces.active = Some(owned_s1.info.uri.clone());
-        test.app.sessions.active = Some(s2.clone().into());
+        test.app.surfaces_mut().active = Some(owned_s1.info.uri.clone());
+        test.app.sessions_mut().active = Some(s2.clone().into());
         let _ = changed(&mut test.app, &Change::Activated(Some(s2.into())));
-        assert_eq!(test.app.surfaces.active, Some(unowned.info.uri.clone()));
-        test.app.surfaces.active = None;
-        test.app.sessions.active = Some(s1.clone().into());
+        assert_eq!(test.app.surfaces().active, Some(unowned.info.uri.clone()));
+        test.app.surfaces_mut().active = None;
+        test.app.sessions_mut().active = Some(s1.clone().into());
         let _ = changed(&mut test.app, &Change::Activated(Some(s1.into())));
-        assert_eq!(test.app.surfaces.active, Some(owned_s1.info.uri));
+        assert_eq!(test.app.surfaces().active, Some(owned_s1.info.uri));
     }
 
     fn deck() -> Vec<u8> {
@@ -739,7 +756,7 @@ mod tests {
     }
 
     fn tab_state<'a>(test: &'a crate::app::tests::TestApp, uri: &SurfaceUri) -> &'a tab::State {
-        &test.app.surfaces.tabs.iter().find(|t| t.state.uri() == uri).unwrap().state
+        &test.app.surfaces().tabs.iter().find(|t| t.state.uri() == uri).unwrap().state
     }
 
     fn rendered(test: &crate::app::tests::TestApp) -> iced_test::Simulator<'_, Message> {
@@ -752,13 +769,13 @@ mod tests {
         let mut test = App::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
-        test.app.surfaces.hub = Some(SurfaceHub::new(config));
+        test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
         let open = |test: &mut crate::app::tests::TestApp, name: &str, bytes: Vec<u8>| -> SurfaceUri {
             let path = test.app.services.dirs.data.join(name);
             std::fs::write(&path, bytes).unwrap();
             let task = { let _entered = test.runtime.enter(); open_document(&mut test.app, path) };
             test.run(task);
-            test.app.surfaces.active.clone().expect("the document tab is active")
+            test.app.surfaces().active.clone().expect("the document tab is active")
         };
 
         let png = open(&mut test, "pixel.png", omgui_surfaces::pixels::RgbaImage::filled(4, 4, [1, 2, 3, 255]).to_png().unwrap());
@@ -799,7 +816,7 @@ mod tests {
 
         // Back to Code on slide 2 and straight back to Rendered before its source lands: the slide stays, not the last part's.
         send(&mut test, tab::Message::DocumentScrolled { top: 560.0, viewport: iced::Size::new(800.0, 100.0) });
-        let state = &mut test.app.surfaces.tabs.iter_mut().find(|t| t.state.uri() == &pptx).unwrap().state;
+        let state = &mut test.app.surfaces_mut().tabs.iter_mut().find(|t| t.state.uri() == &pptx).unwrap().state;
         drop(state.update(tab::Message::ToggleCode));
         drop(state.update(tab::Message::ToggleCode));
         assert_eq!(tab_state(&test, &pptx).page(), 1, "a load in flight doesn't move the rendered view");
@@ -816,11 +833,11 @@ mod tests {
         let mut test = App::test("fake");
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
-        test.app.surfaces.hub = Some(SurfaceHub::new(config));
+        test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../omgui-surfaces/tests/fixtures/pptx/pictures-links.pptx");
         let task = { let _entered = test.runtime.enter(); open_document(&mut test.app, fixture) };
         test.run(task);
-        let uri = test.app.surfaces.active.clone().expect("the deck tab is active");
+        let uri = test.app.surfaces().active.clone().expect("the deck tab is active");
         {
             let mut ui = rendered(&test);
             // The deck lists slide3.xml (hidden) second.
@@ -860,7 +877,7 @@ mod tests {
         let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
         (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
         let hub = SurfaceHub::new(config);
-        test.app.surfaces.hub = Some(Arc::clone(&hub));
+        test.app.surfaces_mut().hub = Some(Arc::clone(&hub));
         let (s1, s2) = (test.session("one"), test.session("two"));
         let png = |path: &Path, width| std::fs::write(path, omgui_surfaces::pixels::RgbaImage::filled(width, 4, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
         let [now, later] = ["now.png", "later.png"].map(|name| test.dir.path().join(name));
@@ -868,7 +885,7 @@ mod tests {
         png(&later, 4);
         let [now, later] = [now, later].map(|path| omgui_util::fs::canonicalize(path).unwrap());
         let show = |path: &Path, owner: &str| Message::from(Msg::Hub(HubEvent::Show { path: path.to_owned(), owner: Some(owner.to_owned()) }));
-        let shown = |app: &App, path: &Path| app.surfaces.tabs.iter().find(|t| t.path.as_deref() == Some(path)).map(|t| t.state.uri().clone());
+        let shown = |app: &App, path: &Path| app.surfaces().tabs.iter().find(|t| t.path.as_deref() == Some(path)).map(|t| t.state.uri().clone());
 
         test.send(show(&later, &s1));
         test.send(show(&later, &s1));
@@ -880,10 +897,10 @@ mod tests {
         test.send(Message::Shell(crate::shell::Msg::CheckProfile));
         assert_eq!(hub.opened(&uri).unwrap().surface.info().width, 9, "the tick reloads a changed file");
 
-        test.app.sessions.active = Some(s1.clone().into());
+        test.app.sessions_mut().active = Some(s1.clone().into());
         let task = { let _e = test.runtime.enter(); changed(&mut test.app, &Change::Activated(Some(s1.into()))) };
         test.run(task);
         assert!(shown(&test.app, &later).is_some(), "switching to the session shows its file");
-        assert_eq!(test.app.surfaces.tabs.len(), 2, "asked twice, shown once");
+        assert_eq!(test.app.surfaces().tabs.len(), 2, "asked twice, shown once");
     }
 }

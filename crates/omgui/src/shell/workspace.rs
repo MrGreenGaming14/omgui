@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 
 use iced::Alignment::Center;
@@ -46,7 +47,7 @@ pub fn describe(cwd: &Path) -> Chip {
 }
 
 pub fn chip(app: &App) -> Element<'_, Message> {
-    let cwd = sessions::folder(app, app.sessions.active.as_ref().map(|id| id.as_str()));
+    let cwd = sessions::folder(app, app.sessions().active.as_ref().map(|id| id.as_str()));
     let current = describe(&cwd);
     width_responsive(move |available| {
         let font = tokens().font(T::Label);
@@ -117,7 +118,7 @@ pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
         return Task::none();
     }
     let moved = set_folder(app, path);
-    let start = if app.sessions.active.is_some() { sessions::start(app, None) } else { Task::none() };
+    let start = if app.sessions().active.is_some() { sessions::start(app, None) } else { Task::none() };
     Task::batch([moved, start])
 }
 
@@ -200,7 +201,7 @@ pub fn strip(app: &App) -> Element<'_, Message> {
 
 pub fn sync_project_tabs(app: &mut App) {
     let mut fresh = Vec::new();
-    for session in app.sessions.open.values_mut().filter(|s| !s.tabbed) {
+    for session in app.sessions_mut().open.values_mut().filter(|s| !s.tabbed) {
         let Some(root) = session.dom.root() else { continue };
         fresh.extend(root.str_attr(attr::PROJECT).filter(|project| !project.is_empty()).map(str::to_owned));
         session.tabbed = true;

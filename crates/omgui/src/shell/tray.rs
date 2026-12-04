@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -258,7 +259,7 @@ fn tooltip(count: usize) -> String {
 }
 
 fn busy_sessions(app: &App) -> usize {
-    app.sessions
+    app.sessions()
         .open
         .values()
         .filter(|s| s.is_local() && s.busy())

@@ -1,3 +1,4 @@
+use crate::profiles::StateAccess as _;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -11,7 +12,7 @@ use crate::shell::palette::CommandId;
 
 fn tick(test: &mut TestApp) { test.send(Message::Shell(shell::Msg::CheckProfile)); }
 
-fn age(app: &mut App) { app.profiles.dirty = Some(Instant::now() - DEBOUNCE); }
+fn age(app: &mut App) { app.profiles_mut().dirty = Some(Instant::now() - DEBOUNCE); }
 
 fn dirty_edit(test: &mut TestApp) {
     test.app.shell.tiles.open("usage", true);
@@ -75,7 +76,7 @@ fn recovered(app: &App) -> Profile {
 }
 
 fn with_other(test: &mut TestApp) -> ProfileStore {
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     store.save("other", &other()).unwrap();
     store
 }
@@ -106,7 +107,7 @@ fn legacy_table_seeds_only_a_missing_default_directory() {
 fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     // Same size and mtime still detect an edit.
     let mut test = App::test("profile-theme");
-    let path = test.app.profiles.store.path("default");
+    let path = test.app.profiles().store.path("default");
     let dark = "name = 'Default'\n[theme]\nname = 'dark' #\n";
     let light = "name = 'Default'\n[theme]\nname = 'light' \n";
     assert_eq!(dark.len(), light.len());
@@ -136,30 +137,30 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
         }
         assert_eq!(store.load("default").unwrap(), ext_profile());
         assert_eq!(recovered(&test.app), displaced);
-        assert_eq!(test.app.profiles.profile.name, if switching { "Other" } else { "External" });
-        assert!(test.app.profiles.dirty.is_none());
+        assert_eq!(test.app.profiles().profile.name, if switching { "Other" } else { "External" });
+        assert!(test.app.profiles().dirty.is_none());
     }
 
     // Malformed file: keep live edits and never overwrite; repair then recovers.
     let mut test = App::test("profile-repair");
-    let path = test.app.profiles.store.path("default");
+    let path = test.app.profiles().store.path("default");
     fs::write(&path, "[theme\n").unwrap();
     tick(&mut test);
-    assert!(test.app.profiles.broken);
+    assert!(test.app.profiles().broken);
     assert!(test.app.shell.notice.as_deref().unwrap().contains(&path.display().to_string()));
     dirty_edit(&mut test);
     tick(&mut test);
     assert_eq!(fs::read_to_string(path).unwrap(), "[theme\n");
-    assert!(test.app.profiles.dirty.is_some() && test.app.shell.tiles.contains("usage"));
-    test.app.profiles.store.save("default", &Profile { name: "Repaired".into(), ..Profile::default() }).unwrap();
+    assert!(test.app.profiles().dirty.is_some() && test.app.shell.tiles.contains("usage"));
+    test.app.profiles().store.save("default", &Profile { name: "Repaired".into(), ..Profile::default() }).unwrap();
     tick(&mut test);
-    assert!(!test.app.profiles.broken);
-    assert_eq!(test.app.profiles.profile.name, "Repaired");
-    assert!(test.app.profiles.dirty.is_none());
+    assert!(!test.app.profiles().broken);
+    assert_eq!(test.app.profiles().profile.name, "Repaired");
+    assert!(test.app.profiles().dirty.is_none());
     assert_ne!(recovered(&test.app).layout, Layout::default());
     dirty_edit(&mut test);
     tick(&mut test);
-    assert_eq!(test.app.profiles.store.load("default").unwrap().layout, test.app.shell.tiles.to_layout());
+    assert_eq!(test.app.profiles().store.load("default").unwrap().layout, test.app.shell.tiles.to_layout());
 
     // Recovery write failure: leave disk untouched and park the switch.
     let mut test = App::test("profile-recovery-io");
@@ -172,14 +173,14 @@ fn external_edits_reconcile_with_dirty_state_across_breakage_and_io_failure() {
     tick(&mut test);
     assert!(test.app.shell.notice.as_deref().unwrap().contains("Can't recover"));
     let _ = switch(&mut test.app, "other", false);
-    assert_eq!(test.app.profiles.discard_target.as_deref(), Some("other"));
-    assert_eq!(test.app.profiles.slug, "default");
-    assert_eq!(test.app.profiles.profile.name, "Unsaved");
-    assert!(test.app.profiles.dirty.is_some());
+    assert_eq!(test.app.profiles().discard_target.as_deref(), Some("other"));
+    assert_eq!(test.app.profiles().slug, "default");
+    assert_eq!(test.app.profiles().profile.name, "Unsaved");
+    assert!(test.app.profiles().dirty.is_some());
     assert_eq!(store.load("default").unwrap(), ext_profile());
     fs::remove_file(blocked).unwrap();
     tick(&mut test);
-    assert_eq!(test.app.profiles.profile.name, "External");
+    assert_eq!(test.app.profiles().profile.name, "External");
     assert_eq!(recovered(&test.app).name, "Unsaved");
 }
 
@@ -194,13 +195,13 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
     let _ = switch(&mut test.app, "other", false);
     assert_eq!(store.load("default").unwrap(), before);
     assert_eq!(test.app.services.config.load().unwrap().profile, "other");
-    assert_eq!(test.app.profiles.slug, "other");
+    assert_eq!(test.app.profiles().slug, "other");
     assert_eq!(snapshot(&test.app), other());
-    assert!(test.app.profiles.programs["new"].is_ok());
-    assert!(test.app.profiles.programs["bad"].is_err());
+    assert!(test.app.profiles().programs["new"].is_ok());
+    assert!(test.app.profiles().programs["bad"].is_err());
     assert!(!test.app.shell.windows.is_detached("diff"));
     assert!(test.app.shell.windows.is_detached("files"));
-    assert!(test.app.profiles.dirty.is_none());
+    assert!(test.app.profiles().dirty.is_none());
 
     // Leaving a broken profile needs an explicit discard only when dirty.
     for dirty in [false, true] {
@@ -209,18 +210,18 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
         let path = store.path("default");
         fs::write(&path, "not valid profile").unwrap();
         tick(&mut test);
-        assert!(test.app.profiles.broken);
+        assert!(test.app.profiles().broken);
         if dirty { rename_active(&mut test.app, "Unsaved"); }
         let _ = switch(&mut test.app, "other", false);
         if dirty {
-            assert_eq!(test.app.profiles.slug, "default");
-            assert_eq!(test.app.profiles.discard_target.as_deref(), Some("other"));
-            assert_eq!(test.app.profiles.profile.name, "Unsaved");
+            assert_eq!(test.app.profiles().slug, "default");
+            assert_eq!(test.app.profiles().discard_target.as_deref(), Some("other"));
+            assert_eq!(test.app.profiles().profile.name, "Unsaved");
             let _ = switch(&mut test.app, "other", true);
         }
-        assert!(!test.app.profiles.broken);
-        assert_eq!(test.app.profiles.slug, "other");
-        assert_eq!(test.app.profiles.discard_target, None);
+        assert!(!test.app.profiles().broken);
+        assert_eq!(test.app.profiles().slug, "other");
+        assert_eq!(test.app.profiles().discard_target, None);
         assert_eq!(fs::read_to_string(path).unwrap(), "not valid profile");
     }
 
@@ -228,45 +229,45 @@ fn switch_flushes_guards_broken_targets_and_defers_config_switches() {
     let mut test = App::test("profile-target");
     rename_active(&mut test.app, "Unsaved");
     let _ = switch(&mut test.app, "missing", false);
-    assert_eq!(test.app.profiles.slug, "default");
-    assert_eq!(test.app.profiles.discard_target, None);
-    assert_eq!(test.app.profiles.store.load("default").unwrap().name, "Default");
+    assert_eq!(test.app.profiles().slug, "default");
+    assert_eq!(test.app.profiles().discard_target, None);
+    assert_eq!(test.app.profiles().store.load("default").unwrap().name, "Default");
     with_other(&mut test);
     fs::write(test.app.services.config.path(), "not valid config").unwrap();
     let _ = switch(&mut test.app, "other", true);
-    assert_eq!(test.app.profiles.slug, "default");
-    assert_eq!(test.app.profiles.profile.name, "Unsaved");
-    assert!(test.app.profiles.dirty.is_some());
-    assert_eq!(test.app.profiles.discard_target, None);
+    assert_eq!(test.app.profiles().slug, "default");
+    assert_eq!(test.app.profiles().profile.name, "Unsaved");
+    assert!(test.app.profiles().dirty.is_some());
+    assert_eq!(test.app.profiles().discard_target, None);
 
     // External config switches wait for the next tick and are not retried
     // by unrelated config edits.
     let mut test = App::test("profile-config");
     let config = test.app.services.config.clone();
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     config.edit(|settings| settings.profile = "other".into()).unwrap();
     sync_config(&mut test.app);
-    assert_eq!(test.app.profiles.slug, "default");
+    assert_eq!(test.app.profiles().slug, "default");
     tick(&mut test);
-    assert_eq!(test.app.profiles.slug, "default");
+    assert_eq!(test.app.profiles().slug, "default");
     store.save("other", &other()).unwrap();
     config.edit(|settings| settings.project_tabs = true).unwrap();
     tick(&mut test);
-    assert_eq!(test.app.profiles.slug, "default");
+    assert_eq!(test.app.profiles().slug, "default");
     config.edit(|settings| settings.profile = "default".into()).unwrap();
     tick(&mut test);
     config.edit(|settings| settings.profile = "other".into()).unwrap();
     sync_config(&mut test.app);
-    assert_eq!(test.app.profiles.slug, "default");
+    assert_eq!(test.app.profiles().slug, "default");
     tick(&mut test);
-    assert_eq!(test.app.profiles.slug, "other");
+    assert_eq!(test.app.profiles().slug, "other");
 }
 
 #[test]
 fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently() {
     // Scripts: only dependent buttons recompile on add/edit/remove.
     let mut test = App::test("profile-assets");
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     let scripts = store.dir("default").join("scripts");
     fs::create_dir(&scripts).unwrap();
     let mut profile = store.load("default").unwrap();
@@ -279,8 +280,8 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     app.shell.tiles.open("usage", true);
     shell::edit_appearance(app, |appearance| appearance.theme = ThemeRef("light".into()));
     observe_layout(app);
-    app.profiles.dirty = Some(Instant::now() + Duration::from_secs(60));
-    let dirty = app.profiles.dirty;
+    app.profiles_mut().dirty = Some(Instant::now() + Duration::from_secs(60));
+    let dirty = app.profiles().dirty;
     let live = snapshot(app);
     let first = scripts.join("one.rhai");
     let before = fs::metadata(&first).unwrap();
@@ -288,17 +289,17 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     File::options().write(true).open(&first).unwrap().set_modified(before.modified().unwrap()).unwrap();
     fs::remove_file(scripts.join("two.rhai")).unwrap();
     let _ = check(app);
-    assert!(app.profiles.programs["one"].is_err());
-    assert!(app.profiles.programs["two"].is_err());
-    assert!(app.profiles.programs["inline"].is_ok());
+    assert!(app.profiles().programs["one"].is_err());
+    assert!(app.profiles().programs["two"].is_err());
+    assert!(app.profiles().programs["inline"].is_ok());
     assert_eq!(snapshot(app), live);
-    assert_eq!(app.profiles.dirty, dirty);
+    assert_eq!(app.profiles().dirty, dirty);
     fs::write(scripts.join("two.rhai"), "notify(\"back\");").unwrap();
     let _ = check(app);
-    assert!(app.profiles.programs["two"].is_ok());
+    assert!(app.profiles().programs["two"].is_ok());
     fs::write(scripts.join("two.rhai"), ")").unwrap();
     let _ = check(app);
-    assert!(app.profiles.programs["two"].is_err());
+    assert!(app.profiles().programs["two"].is_err());
 
     // Fonts: only changed bytes load; removals just refresh the theme.
     fn run_font_loads(test: &mut TestApp, expected: &[&[u8]]) {
@@ -328,7 +329,7 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
         assert_eq!(crate::kit::theme::generation(), before + 1);
     }
     let mut test = App::test("profile-font");
-    let fonts = test.app.profiles.store.dir("default").join("fonts");
+    let fonts = test.app.profiles().store.dir("default").join("fonts");
     fs::create_dir(&fonts).unwrap();
     let file = fonts.join("test.ttf");
     fs::write(&file, "first font").unwrap();
@@ -337,19 +338,19 @@ fn asset_refresh_tracks_only_changed_scripts_and_fonts_and_copies_independently(
     fs::write(fonts.join("readme.txt"), "ignore").unwrap();
     run_font_loads(&mut test, &[b"another font", b"caps ttc", b"first font"]);
     shell::edit_appearance(&mut test.app, |appearance| appearance.theme = ThemeRef("light".into()));
-    test.app.profiles.dirty = Some(Instant::now() + Duration::from_secs(60));
+    test.app.profiles_mut().dirty = Some(Instant::now() + Duration::from_secs(60));
     let live = snapshot(&test.app);
-    let dirty = test.app.profiles.dirty;
+    let dirty = test.app.profiles().dirty;
     fs::write(&file, "updated font").unwrap();
     run_font_loads(&mut test, &[b"updated font"]);
     fs::remove_file(file).unwrap();
     run_font_loads(&mut test, &[]);
     assert_eq!(snapshot(&test.app), live);
-    assert_eq!(test.app.profiles.dirty, dirty);
+    assert_eq!(test.app.profiles().dirty, dirty);
 
     // Copies of imported state keep their own assets and origin.
     let mut test = App::test("profile-import-copy");
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     let mut imported = store.load("default").unwrap();
     imported.origin = Origin::Imported;
     imported.buttons.push(button("one", Some("one.rhai")));
@@ -391,53 +392,53 @@ fn script_stamp_falls_back_to_case_insensitive_keys_on_windows() {
 #[test]
 fn button_editor_adds_renames_rejects_and_removes() {
     let mut test = App::test("edit-button");
-    test.app.profiles.profile.bars = vec![bar("main", &[]), bar("side", &["keep"])];
-    test.app.profiles.profile.buttons.push(button("keep", None));
+    test.app.profiles_mut().profile.bars = vec![bar("main", &[]), bar("side", &["keep"])];
+    test.app.profiles_mut().profile.buttons.push(button("keep", None));
 
     // Adding recompiles, rebuilds the keymap and marks dirty.
     assert_eq!(edit_button(&mut test.app, None, key_button("review"), &["main".into()]), Ok(()));
-    assert!(test.app.profiles.dirty.is_some());
-    assert_eq!(test.app.profiles.profile.buttons.last().unwrap().id, "review");
-    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["review"]);
-    assert_eq!(test.app.profiles.profile.bars[1].buttons, ["keep"]);
-    assert!(test.app.profiles.programs["review"].is_ok());
+    assert!(test.app.profiles().dirty.is_some());
+    assert_eq!(test.app.profiles().profile.buttons.last().unwrap().id, "review");
+    assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review"]);
+    assert_eq!(test.app.profiles().profile.bars[1].buttons, ["keep"]);
+    assert!(test.app.profiles().programs["review"].is_ok());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.review")).is_some());
 
     // Renaming updates bar refs, programs and keymap in place; unchecking a bar drops the reference.
     edit_button(&mut test.app, None, button("two", None), &["main".into()]).unwrap();
     let renamed = Button { id: "three".into(), ..key_button("review") };
     assert_eq!(edit_button(&mut test.app, Some("review"), renamed, &["main".into()]), Ok(()));
-    assert!(test.app.profiles.profile.buttons.iter().any(|b| b.id == "three"));
-    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["three", "two"]);
-    assert!(test.app.profiles.programs.get("review").is_none());
-    assert!(test.app.profiles.programs["three"].is_ok());
+    assert!(test.app.profiles().profile.buttons.iter().any(|b| b.id == "three"));
+    assert_eq!(test.app.profiles().profile.bars[0].buttons, ["three", "two"]);
+    assert!(test.app.profiles().programs.get("review").is_none());
+    assert!(test.app.profiles().programs["three"].is_ok());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.review")).is_none());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.three")).is_some());
     edit_button(&mut test.app, Some("three"), button("three", None), &[]).unwrap();
-    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["two"]);
+    assert_eq!(test.app.profiles().profile.bars[0].buttons, ["two"]);
 
     // Invalid edits are rejected without mutating anything.
-    test.app.profiles.profile.buttons.push(button("exists", None));
-    let before = test.app.profiles.profile.clone();
+    test.app.profiles_mut().profile.buttons.push(button("exists", None));
+    let before = test.app.profiles().profile.clone();
     assert!(edit_button(&mut test.app, None, Button { id: "Bad".into(), ..button("new", None) }, &[]).is_err());
     assert!(edit_button(&mut test.app, None, button("exists", None), &[]).unwrap_err().contains("duplicate"));
     assert!(edit_button(&mut test.app, None, button("new", None), &["missing".into()]).unwrap_err().contains("no such bar"));
     assert!(edit_button(&mut test.app, Some("ghost"), button("new", None), &[]).unwrap_err().contains("does not exist"));
-    assert_eq!(test.app.profiles.profile, before);
+    assert_eq!(test.app.profiles().profile, before);
 
     // Removing clears every trace; a missing id is a no-op.
     remove_button(&mut test.app, "two");
-    assert!(!test.app.profiles.profile.buttons.iter().any(|b| b.id == "two"));
-    assert!(test.app.profiles.profile.bars[0].buttons.is_empty());
-    assert!(test.app.profiles.programs.get("two").is_none());
+    assert!(!test.app.profiles().profile.buttons.iter().any(|b| b.id == "two"));
+    assert!(test.app.profiles().profile.bars[0].buttons.is_empty());
+    assert!(test.app.profiles().programs.get("two").is_none());
     assert!(test.app.shell.keymap.chord_for(&CommandId::from_static("button.two")).is_none());
     remove_button(&mut test.app, "two");
-    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["keep", "three", "exists"]);
+    assert_eq!(test.app.profiles().profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["keep", "three", "exists"]);
 }
 fn gated_pending() -> (TestApp, u64) {
     let mut test = App::test("pending");
-    test.app.profiles.profile.origin = Origin::Imported;
-    test.app.profiles.profile.bars = vec![bar("main", &["danger"])];
+    test.app.profiles_mut().profile.origin = Origin::Imported;
+    test.app.profiles_mut().profile.bars = vec![bar("main", &["danger"])];
     edit_button(&mut test.app, None, gated("danger", None), &["main".into()]).unwrap();
     test.command("button.danger");
     let run = pending_run(&test.app);
@@ -474,7 +475,7 @@ fn pending_approval_is_scoped_to_the_button_program_and_file() {
 
     // A changed script file on disk also drops the approval.
     let mut test = App::test("stale-pending-file");
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     let scripts = store.dir("default").join("scripts");
     fs::create_dir(&scripts).unwrap();
     let mut profile = store.load("default").unwrap();
@@ -494,7 +495,7 @@ fn pending_approval_is_scoped_to_the_button_program_and_file() {
 #[test]
 fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
     let mut test = App::test("apply-validate");
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     let mut profile = store.load("default").unwrap();
     profile.buttons = vec![
         button("bad id", None),
@@ -506,11 +507,11 @@ fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
     profile.bars = vec![bar("main", &["dup", "gone", "ok"]), bar("dangling", &["nope"])];
     store.save("default", &profile).unwrap();
     tick(&mut test);
-    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["dup", "gone", "ok"]);
-    assert_eq!(test.app.profiles.profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
-    assert_eq!(test.app.profiles.profile.bars[0].buttons, ["dup", "gone", "ok"]);
-    assert!(test.app.profiles.programs["gone"].is_err(), "compile failure retained as an alert");
-    assert!(test.app.profiles.programs["ok"].is_ok());
+    assert_eq!(test.app.profiles().profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["dup", "gone", "ok"]);
+    assert_eq!(test.app.profiles().profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
+    assert_eq!(test.app.profiles().profile.bars[0].buttons, ["dup", "gone", "ok"]);
+    assert!(test.app.profiles().programs["gone"].is_err(), "compile failure retained as an alert");
+    assert!(test.app.profiles().programs["ok"].is_ok());
     assert_eq!(store.load("default").unwrap().buttons.len(), 5, "validation alone never saves destructively");
     let notice = test.app.shell.notice.as_deref().unwrap_or_default();
     assert!(notice.contains("Button `bad id` skipped"), "{notice}");
@@ -522,7 +523,7 @@ fn apply_skips_invalid_controls_with_notices_and_keeps_compile_failures() {
 fn malformed_control_entries_are_skipped_with_notices_on_load() {
     // Runtime reload on tick.
     let mut test = App::test("profile-malformed-controls");
-    let store = test.app.profiles.store.clone();
+    let store = test.app.profiles().store.clone();
     let path = store.path("default");
     fs::write(&path, r#"version = 1
 name = "Default"
@@ -545,10 +546,10 @@ buttons = ["ok"]
 "#).unwrap();
     let before = fs::read(&path).unwrap();
     tick(&mut test);
-    assert_eq!(test.app.profiles.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
-    assert_eq!(test.app.profiles.profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
-    assert!(test.app.profiles.programs["ok"].is_ok());
-    assert!(!test.app.profiles.programs.contains_key("bad"));
+    assert_eq!(test.app.profiles().profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+    assert_eq!(test.app.profiles().profile.bars.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["main"]);
+    assert!(test.app.profiles().programs["ok"].is_ok());
+    assert!(!test.app.profiles().programs.contains_key("bad"));
     let notice = test.app.shell.notice.as_deref().unwrap_or_default();
     assert!(notice.contains("Button #1 `bad` skipped"), "{notice}");
     assert!(notice.contains("Bar #1 `weird` skipped"), "{notice}");

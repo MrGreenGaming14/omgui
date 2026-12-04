@@ -52,6 +52,18 @@ pub struct State {
     errors: Vec<FieldError>, pending: Option<Pending>, show_errors: bool,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn agents(&self) -> &State;
+    fn agents_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn agents(&self) -> &State { self.state() }
+    fn agents_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 pub const COMMANDS: &[Command] = &[
     Command::new("agents.new", "New agent", "Agents", |app, _| open_for(app, Load::New)).shown(is_omp),
     Command::new("agents.edit.", "", "Agents", |app, name| open_for(app, Load::Edit(name.to_owned()))).each(|app| {
@@ -59,7 +71,7 @@ pub const COMMANDS: &[Command] = &[
             return Vec::new();
         }
         let mut seen = HashSet::new();
-        app.agents.files.iter().map(|file| file.definition.name()).filter(|name| seen.insert(*name)).map(|name| (name.to_owned(), format!("Edit agent: {name}"))).collect()
+        app.agents().files.iter().map(|file| file.definition.name()).filter(|name| seen.insert(*name)).map(|name| (name.to_owned(), format!("Edit agent: {name}"))).collect()
     }),
 ];
 
@@ -71,7 +83,7 @@ fn read(app: &App, load: Load) -> Task<Message> {
 
 pub fn refresh(app: &App) -> Task<Message> { read(app, Load::Refresh) }
 
-pub fn listed(app: &App) -> impl Iterator<Item = (&str, bool)> { app.agents.files.iter().map(|file| (file.definition.name(), file.enabled)) }
+pub fn listed(app: &App) -> impl Iterator<Item = (&str, bool)> { app.agents().files.iter().map(|file| (file.definition.name(), file.enabled)) }
 
 fn tool_choices(app: &App) -> (Vec<String>, Option<String>) {
     let defaults = |reason: String| (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), Some(format!("Showing omp's default tools: {reason}")));
@@ -95,18 +107,18 @@ fn open_for(app: &mut App, load: Load) -> Task<Message> {
     Task::batch([crate::shell::show_screen(app, "agents"), read, crate::tools::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
 }
 
-pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents.ready).then(|| app.agents.body(app)) }
+pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents().ready).then(|| app.agents().body(app)) }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     let close = action("Close", ButtonKind::Ghost, Some(own(Msg::Close))).into();
-    column![section_header("Agents", [close]), app.agents.body(app)].spacing(sp(SpaceRole::M)).padding(sp(SpaceRole::M)).into()
+    column![section_header("Agents", [close]), app.agents().body(app)].spacing(sp(SpaceRole::M)).padding(sp(SpaceRole::M)).into()
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let is_edit = matches!(msg, Msg::Name(_) | Msg::Description(_) | Msg::Model(_) | Msg::Thinking(_) | Msg::Tool(..) | Msg::Spawn(..) | Msg::Body(_));
     let cwd = app.shell.workspace.cwd.clone();
     let (tools, _) = tool_choices(app);
-    let s = &mut app.agents;
+    let s = app.agents_mut();
     let notice = match msg {
         Msg::Loaded { load, result: Ok(data) } => {
             let (notice, task) = loaded(app, load, data);
@@ -150,8 +162,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             None
         }
     };
-    if app.agents.show_errors && is_edit {
-        app.agents.check(&tools);
+    if app.agents().show_errors && is_edit {
+        app.agents_mut().check(&tools);
     }
     if let Some(notice) = notice {
         app.notify(notice);
@@ -173,7 +185,7 @@ fn toggle(list: &mut Vec<String>, item: String, on: bool) -> Option<String> {
 }
 
 fn loaded(app: &mut App, load: Load, data: Data) -> (Option<String>, Task<Message>) {
-    let s = &mut app.agents;
+    let s = app.agents_mut();
     s.agent_dir = Some(data.agent_dir);
     s.set_files(data.files);
     s.ready |= load != Load::Refresh;

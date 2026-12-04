@@ -1,3 +1,5 @@
+use crate::sessions::StateAccess as _;
+use crate::tools::StateAccess as _;
 use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
 use crate::decisions::{self, Decision};
 use crate::sessions::{self, Change};
@@ -58,7 +60,8 @@ pub(super) fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
 }
 
 pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
-    let child = app.tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
+    let (tools, sessions) = app.states_mut::<crate::tools::State, crate::sessions::State>();
+    let child = tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
     if !request.has_listener() { return Err("question_cancelled"); }
     if child.question.as_ref().is_some_and(|(_, previous)| previous.has_listener()) { return Err("question_already_waiting"); }
     if args.question.trim().is_empty() || args.question.len() > 16 * 1024 || args.options.len() > 32
@@ -66,7 +69,7 @@ pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Re
             option.trim().is_empty() || option.len() > 1024 || args.options[..index].contains(option)
         })
     { return Err("invalid_question"); }
-    let session = app.sessions.get(&request.session).filter(|session| session.is_local()).ok_or("task_not_active")?;
+    let session = sessions.get(&request.session).filter(|session| session.is_local()).ok_or("task_not_active")?;
     let turn = session.with_journal(|dom| sessions::turns(dom).last().filter(|turn| turn.is_open_turn()).map(|turn| turn.id))
         .ok_or("task_not_active")?;
     if let Some((node, _)) = child.question.take() {
@@ -87,7 +90,7 @@ pub(super) fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Re
 
 pub(super) fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>) {
     if let Some((node, request)) = question {
-        if let Some(session) = app.sessions.get(id) {
+        if let Some(session) = app.sessions().get(id) {
             let _ = session.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
         }
         request.reply(Reply::Question(Err("question_cancelled")));
@@ -95,14 +98,15 @@ pub(super) fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Re
 }
 
 pub(in crate::tools) fn answer_card(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    let session = app.sessions.get(id.as_str())?;
+    let (tools, sessions) = app.states_mut::<crate::tools::State, crate::sessions::State>();
+    let session = sessions.get(id.as_str())?;
     let writer = session.writer.as_ref()?;
     let owned = writer.with_dom(|dom| dom.get(decision).is_some_and(|node| {
         node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID) == Some(QUESTION_REQUEST)
     }));
     if !owned { return None; }
     let result = (|| {
-        let child = app.tools.interop.live.get_mut(id.as_str()).ok_or("The delegated task has ended")?;
+        let child = tools.interop.live.get_mut(id.as_str()).ok_or("The delegated task has ended")?;
         let (_, request) = child.question.as_ref().filter(|(node, _)| *node == decision)
             .ok_or("The question is no longer waiting")?;
         if !request.has_listener() {
@@ -150,7 +154,7 @@ fn details(decision: &Decision) -> Json {
 }
 
 pub(super) fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
-    let Some(session) = app.sessions.get(id) else { return working(id) };
+    let Some(session) = app.sessions().get(id) else { return working(id) };
     session.with_journal(|dom| {
         if waiting(dom).next().is_none()
             && sessions::turns(dom).last().and_then(|turn| turn.str_attr(attr::STATUS)) != Some(TurnStatus::Waiting.as_str())
@@ -158,7 +162,7 @@ pub(super) fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
             return working(id);
         }
         let mut status = json!({"id": id, "status": "waiting_for_input"});
-        if access.zip(app.tools.interop.live.get(id)).is_some_and(|(access, child)| parent_may_answer(child, id, dom, access)) {
+        if access.zip(app.tools().interop.live.get(id)).is_some_and(|(access, child)| parent_may_answer(child, id, dom, access)) {
             let questions: Vec<_> = waiting(dom).filter_map(|node| question(dom, node)).map(|question| details(&question)).collect();
             if !questions.is_empty() { status["questions"] = json!(questions); }
         }
@@ -179,7 +183,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Loaded(id) => id,
         Change::Patch(id, patch) => {
             let relevant = matches!(patch.op, Op::Remove)
-                || app.sessions.get(id.as_str()).and_then(|session| session.dom.get(patch.node)).is_some_and(|node| {
+                || app.sessions().get(id.as_str()).and_then(|session| session.dom.get(patch.node)).is_some_and(|node| {
                     node.kind == ElementKind::Decision
                         || (node.kind == ElementKind::Turn && matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS))
                 });
@@ -188,7 +192,7 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         }
         _ => return Task::none(),
     };
-    let Some(child) = app.tools.interop.live.get(id.as_str()) else { return Task::none() };
+    let Some(child) = app.tools().interop.live.get(id.as_str()) else { return Task::none() };
     let parent = SessionId::from(child.parent.as_str());
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok();
@@ -199,19 +203,19 @@ pub(super) fn changed(app: &mut App, change: &Change) -> Task<Message> {
         *previous = status;
         true
     });
-    app.tools.interop.session_tools.notify();
+    app.tools().interop.session_tools.notify();
     release(app, &parent).unwrap_or_else(Task::none)
 }
 
 pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
-    let open = app.sessions.get(parent.as_str())?;
+    let open = app.sessions().get(parent.as_str())?;
     if open.live_harness().is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok()?;
-    let (id, decision) = app.tools.interop.live.iter()
+    let (id, decision) = app.tools().interop.live.iter()
         .filter(|(_, child)| child.parent == parent.as_str() && child.answer_by == AnswerBy::Parent)
         .filter_map(|(id, child)| {
-            let session = app.sessions.get(id)?;
+            let session = app.sessions().get(id)?;
             session.with_journal(|dom| {
                 if !parent_may_answer(child, id, dom, access) { return None; }
                 waiting(dom).filter(|node| !child.announced.contains(&node.id) && decisions::is_open(session, node.id))
@@ -227,16 +231,16 @@ pub(super) fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>
         Err(wait) => return Some(wait),
     };
     super::reserve_turn(app, parent.as_str()).ok()?;
-    app.tools.interop.live.get_mut(&id)?.announced.insert(decision.id);
+    app.tools_mut().interop.live.get_mut(&id)?.announced.insert(decision.id);
     let text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
     Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender))
 }
 
 pub(super) fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {
-    let child = app.tools.interop.live.get(&args.id)
+    let child = app.tools().interop.live.get(&args.id)
         .filter(|child| child.parent == request.session).ok_or("task_not_found")?;
     if child.answer_by != AnswerBy::Parent { return Err("parent_answer_not_enabled"); }
-    let session = app.sessions.get(&args.id).filter(|session| session.is_local()
+    let session = app.sessions().get(&args.id).filter(|session| session.is_local()
         && session.harness.as_ref().is_some_and(|harness| harness.state() != SessionState::Closed))
         .ok_or("task_not_active")?;
     let decision_id = NodeId(args.decision);

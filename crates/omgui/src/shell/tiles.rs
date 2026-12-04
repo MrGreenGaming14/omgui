@@ -6,6 +6,7 @@ mod state;
 
 pub use state::{Stack, Tiles};
 
+use crate::sessions::StateAccess as _;
 use std::borrow::Cow;
 
 use iced::advanced::layout::{self, Layout as WidgetLayout};
@@ -31,7 +32,7 @@ const WHEEL_LINE: f32 = 40.0;
 
 type KindView = for<'a> fn(&'a App) -> Element<'a, Message>;
 
-fn composer_view(app: &App) -> Element<'_, Message> { chat::view_composer(app, app.sessions.active.as_ref()) }
+fn composer_view(app: &App) -> Element<'_, Message> { chat::view_composer(app, app.sessions().active.as_ref()) }
 
 /// The tile catalog: `(id, title, icon, view)`. Unknown ids are kept and
 /// drawn as a placeholder with a remove button for forward compatibility.

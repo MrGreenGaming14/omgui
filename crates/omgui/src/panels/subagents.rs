@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,25 +77,37 @@ pub struct Tabs { tabs: Vec<Child>, selected: Option<String>, dismissed: HashSet
 #[derive(Default)]
 pub struct State { next_generation: u64 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn subagents(&self) -> &State;
+    fn subagents_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn subagents(&self) -> &State { self.state() }
+    fn subagents_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
-fn active(app: &App) -> Option<String> { app.sessions.active.as_ref().map(ToString::to_string) }
+fn active(app: &App) -> Option<String> { app.sessions().active.as_ref().map(ToString::to_string) }
 
 fn key(parent: &str, child: &str) -> SessionId { SessionId::from(format!("subagent:{parent}:{child}")) }
 
-fn tabs_mut<'a>(app: &'a mut App, parent: &str) -> Option<&'a mut Tabs> { app.sessions.get_mut(parent).map(|s| &mut s.subagents) }
+fn tabs_mut<'a>(app: &'a mut App, parent: &str) -> Option<&'a mut Tabs> { app.sessions_mut().get_mut(parent).map(|s| &mut s.subagents) }
 
 fn child<'a>(app: &'a mut App, parent: &str, child: &str) -> Option<&'a mut Child> { tabs_mut(app, parent)?.tabs.iter_mut().find(|t| t.id == child) }
 
 fn selected<'a>(app: &'a App, parent: &str) -> Option<&'a Child> {
-    let p = &app.sessions.get(parent)?.subagents;
+    let p = &app.sessions().get(parent)?.subagents;
     p.tabs.iter().find(|t| Some(&t.id) == p.selected.as_ref())
 }
 
 pub fn showing_child(app: &App) -> bool { active(app).is_some_and(|p| selected(app, &p).is_some()) }
 
 pub(crate) fn decision_session(app: &App) -> Option<&str> {
-    let parent = app.sessions.active.as_ref()?.as_str();
+    let parent = app.sessions().active.as_ref()?.as_str();
     match selected(app, parent) {
         Some(child) if child.delegated => Some(&child.id),
         Some(_) => None,
@@ -103,16 +116,16 @@ pub(crate) fn decision_session(app: &App) -> Option<&str> {
 }
 
 fn transcript<'a>(app: &'a App, parent: &str, child: &str) -> Option<&'a Session> {
-    if app.sessions.get(parent).is_some_and(|s| s.subagents.tabs.iter().any(|tab| tab.id == child && tab.delegated))
-        && let Some(session) = app.sessions.get(child)
+    if app.sessions().get(parent).is_some_and(|s| s.subagents.tabs.iter().any(|tab| tab.id == child && tab.delegated))
+        && let Some(session) = app.sessions().get(child)
     {
         return Some(session);
     }
-    app.sessions.get(key(parent, child).as_str())
+    app.sessions().get(key(parent, child).as_str())
 }
 
 fn capability(app: &App, parent: &str, feature: Feature) -> Option<Arc<dyn HarnessSession>> {
-    let harness = app.sessions.get(parent)?.harness.clone()?;
+    let harness = app.sessions().get(parent)?.harness.clone()?;
     app.services.harnesses.has(harness.harness(), feature).then_some(harness)
 }
 
@@ -152,8 +165,8 @@ fn is_delegation(job: &Node) -> bool {
 }
 
 fn track(app: &mut App, parent: &str, mut child: Child) {
-    app.subagents.next_generation += 1;
-    child.generation = app.subagents.next_generation;
+    app.subagents_mut().next_generation += 1;
+    child.generation = app.subagents().next_generation;
     let Some(tabs) = tabs_mut(app, parent) else { return };
     if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == child.id) {
         if child.job < tab.job { return }
@@ -167,7 +180,7 @@ fn track(app: &mut App, parent: &str, mut child: Child) {
 }
 
 fn restore(app: &mut App, parent: &str) {
-    let Some(session) = app.sessions.get(parent) else { return };
+    let Some(session) = app.sessions().get(parent) else { return };
     let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::ID)?.to_owned();
         let mut child = Child::new(id, Some(job));
@@ -250,7 +263,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Sent { parent, child: id, generation, text, result } => {
             let key = key(&parent, &id);
-            if let Some(session) = app.sessions.get_mut(key.as_str()) { session.sent = false }
+            if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = false }
             let Some(tab) = child(app, &parent, &id).filter(|t| t.generation == generation) else { return Task::none() };
             tab.addressable_stale = tab.loading;
             if let Err((closed, _)) = &result { tab.addressable &= !closed }
@@ -267,14 +280,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn split(app: &App, key: &SessionId) -> Option<(String, String)> {
-    let sessions::Source::Child { parent } = &app.sessions.get(key.as_str())?.source else { return None };
+    let sessions::Source::Child { parent } = &app.sessions().get(key.as_str())?.source else { return None };
     let id = key.as_str().strip_prefix(&format!("subagent:{parent}:"))?;
     Some((parent.to_string(), id.to_owned()))
 }
 
 pub fn can_send(app: &App, key: &SessionId) -> Result<(), String> {
     let Some((parent, id)) = split(app, key) else { return Err(String::new()) };
-    let parent_session = app.sessions.get(&parent).ok_or_else(String::new)?;
+    let parent_session = app.sessions().get(&parent).ok_or_else(String::new)?;
     if let Some(reason) = parent_session.binding_send_block() { return Err(reason.to_owned()); }
     let tab = parent_session.subagents.tabs.iter().find(|tab| tab.id == id);
     match tab {
@@ -296,7 +309,7 @@ pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
         return crate::chat::unsent(app, Some(key), &prompt.text);
     };
     let Some(generation) = child(app, &parent, &id).map(|t| t.generation) else { return Task::none() };
-    if let Some(session) = app.sessions.get_mut(key.as_str()) { session.sent = true }
+    if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = true }
     let (text, sent, to) = (prompt.text.clone(), prompt.text, id.clone());
     Task::perform(async move { harness.message_subagent(&to, text).await.map_err(|e| (e.code == Errc::Closed, e.msg)) }, move |result| {
         own(Msg::Sent { parent: parent.clone(), child: id.clone(), generation, text: sent.clone(), result })
@@ -312,16 +325,16 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::Activated(_) => refresh_selected(app, false),
         Change::Loaded(id) => {
             restore(app, id.as_str());
-            if app.sessions.is_active(id.as_str()) || shows_delegation(app, id) {
+            if app.sessions().is_active(id.as_str()) || shows_delegation(app, id) {
                 refresh_selected(app, false)
             } else {
                 Task::none()
             }
         }
         Change::Closed(id) if shows_delegation(app, id) => refresh_selected(app, false),
-        Change::TurnStarted { session, .. } if app.sessions.is_active(session.as_str()) => refresh_selected(app, false),
+        Change::TurnStarted { session, .. } if app.sessions().is_active(session.as_str()) => refresh_selected(app, false),
         Change::Patch(session, patch) => {
-            let Some(node) = app.sessions.get(session.as_str()).and_then(|s| s.dom.get(patch.node)) else { return Task::none() };
+            let Some(node) = app.sessions().get(session.as_str()).and_then(|s| s.dom.get(patch.node)) else { return Task::none() };
             if node.kind != ElementKind::Job || node.str_attr(attr::KIND).and_then(JobKind::parse) != Some(JobKind::Subagent) {
                 return Task::none();
             }
@@ -379,7 +392,7 @@ pub fn detach(app: &mut App, reference: String) -> Task<Message> {
 }
 
 pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Element<'a, Message> {
-    let Some((parent_id, parent)) = app.sessions.active.as_ref().and_then(|id| Some((id.as_str(), app.sessions.get(id.as_str())?))) else { return conversation };
+    let Some((parent_id, parent)) = app.sessions().active.as_ref().and_then(|id| Some((id.as_str(), app.sessions().get(id.as_str())?))) else { return conversation };
     let Some(tabs) = Some(&parent.subagents).filter(|t| !t.tabs.is_empty()) else { return conversation };
     let title = parent.summary().map_or("Conversation", |s| s.title.as_str());
     let select = |id: Option<String>| own(Msg::Select(id));
@@ -387,7 +400,7 @@ pub fn view_center<'a>(app: &'a App, conversation: Element<'a, Message>) -> Elem
     let children = tabs.tabs.iter().map(|c| {
         let close = button(tinted(Icon::X, T::Caption, Tone::Muted)).on_press(own(Msg::Close(c.id.clone()))).style(style::button(ButtonKind::Ghost)).padding(sp(Sp::Xs) / 2.0);
         let trailing = if c.delegated {
-            let (harness, model) = app.sessions.harness_model(&c.id);
+            let (harness, model) = app.sessions().harness_model(&c.id);
             let harness = harness.or(c.harness.as_deref()).map(|id| app.services.harnesses.label(id)).unwrap_or("Delegated");
             let model = model.or(c.model.as_deref()).unwrap_or("Default model");
             let target = badge(format!("{harness} · {model}"), Tone::Muted);
@@ -431,8 +444,8 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     };
     let error_box = |error: &'a str| container(label(error, T::Caption, Tone::Danger)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::container(Surface::ErrorBox)).width(Fill);
     let empty = |text: &'a str| -> Element<'a, Message> { container(label(text, T::Label, Tone::Muted)).center(Fill).into() };
-    let key = c.delegated.then(|| app.sessions.open.get_key_value(c.id.as_str())).flatten()
-        .or_else(|| app.sessions.open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
+    let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
+        .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
         Some(key) => crate::chat::view(app, Some(key)),
         None if readable || c.delegated => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
@@ -450,7 +463,7 @@ mod tests {
     fn resumed_job_drives_open_tab_polling_after_an_old_job_patch() {
         let mut test = App::test("fake");
         let parent = test.session("launch agent");
-        let session = test.app.sessions.get(&parent).unwrap();
+        let session = test.app.sessions().get(&parent).unwrap();
         let sink = session.writer.clone().unwrap();
         let writer = omgui_core::DomWriter::new(&*sink);
         let root = session.dom.root().unwrap().id;
@@ -458,14 +471,14 @@ mod tests {
             [(attr::KIND, "subagent"), (attr::ID, "worker"), (attr::STATUS, status)], "").unwrap();
         let old = job("done");
         let resumed = job("running");
-        test.until("both agent executions arrived", |app| app.sessions.get(&parent).unwrap().dom.contains(resumed));
+        test.until("both agent executions arrived", |app| app.sessions().get(&parent).unwrap().dom.contains(resumed));
         let open = open_child(&mut test.app, "worker".into());
         test.run(open);
         let tab = selected(&test.app, &parent).unwrap();
         assert_eq!(tab.job, Some(resumed));
         assert!(tab.live());
         writer.set(old, attr::TITLE, "Old execution").unwrap();
-        test.until("the old execution updated", |app| app.sessions.get(&parent).unwrap().dom.get(old).unwrap().str_attr(attr::TITLE).is_some());
+        test.until("the old execution updated", |app| app.sessions().get(&parent).unwrap().dom.get(old).unwrap().str_attr(attr::TITLE).is_some());
         let tab = selected(&test.app, &parent).unwrap();
         assert_eq!(tab.status, Some(JobStatus::Running));
         assert_ne!(tab.title, "Old execution");

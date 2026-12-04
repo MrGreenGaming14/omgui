@@ -1,3 +1,4 @@
+use crate::tools::StateAccess as _;
 use std::path::PathBuf;
 
 use iced::Task;
@@ -34,7 +35,7 @@ fn index(id: &str) -> Option<usize> { HARNESSES.iter().position(|harness| *harne
 pub(crate) fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();
     let programs: [PathBuf; 3] = HARNESSES.map(|id| app.services.harnesses.program(id));
-    let plugins = &mut app.tools.plugins;
+    let plugins = &mut app.tools_mut().plugins;
     plugins.cwd.clone_from(&cwd);
     let tasks = plugins.slots.iter_mut().zip(programs).zip(HARNESSES).map(|((slot, program), id)| {
         slot.generation += 1;
@@ -47,14 +48,14 @@ pub(crate) fn refresh(app: &mut App) -> Task<Message> {
 }
 
 pub(crate) fn listed(app: &mut App, id: &str, generation: u64, inventory: catalog::Inventory) {
-    let Some(slot) = index(id).and_then(|index| app.tools.plugins.slots.get_mut(index)) else { return };
+    let Some(slot) = index(id).and_then(|index| app.tools_mut().plugins.slots.get_mut(index)) else { return };
     if slot.generation != generation { return }
     slot.loading = false;
     slot.inventory = Some(inventory);
 }
 
 pub(crate) fn cwd_changed(app: &mut App) -> Task<Message> {
-    if app.tools.section != Section::Plugins { return Task::none() }
+    if app.tools().section != Section::Plugins { return Task::none() }
     refresh(app)
 }
 

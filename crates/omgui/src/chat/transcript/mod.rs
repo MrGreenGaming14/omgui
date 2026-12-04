@@ -670,6 +670,7 @@ mod activity_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::sessions::StateAccess as _;
     use super::*;
     use crate::app::{App, Message as AppMsg};
     use crate::chat;
@@ -685,7 +686,7 @@ mod tests {
         let _ = test.app.update(AppMsg::from(chat::Msg::Transcript(first_key.clone(), Message::Scrolled(ScrollMetrics { offset: 400.0, viewport: 600.0, content: 1000.0 }))));
         let _ = test.app.update(AppMsg::from(chat::Msg::Transcript(first_key, Message::Scrolled(ScrollMetrics { offset: 120.0, viewport: 600.0, content: 1000.0 }))));
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
-        assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
+        assert_eq!(test.app.sessions().get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
 
         test.send(AppMsg::from(ModelsMsg::Show(Page::Model)));
         let esc = keyboard::Event::KeyPressed {
@@ -711,9 +712,9 @@ mod tests {
         let second = test.session("second");
         assert_ne!(first, second);
         assert_eq!(chat::active_saved_scroll(&test.app), None);
-        assert_eq!(test.app.sessions.get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
+        assert_eq!(test.app.sessions().get(first.as_str()).and_then(|s| s.scroll), Some(120.0));
 
-        test.app.sessions.active = Some(first.clone().into());
+        test.app.sessions_mut().active = Some(first.clone().into());
         let task = chat::changed(&mut test.app, &Change::Activated(Some(first.into())));
         assert_eq!(chat::active_saved_scroll(&test.app), Some(120.0));
         assert!(iced_runtime::task::into_stream(task).is_some(), "switching back issues a scroll restore task");
@@ -731,10 +732,10 @@ mod tests {
         let _ = test.app.update(AppMsg::from(ModelsMsg::Close));
         let task = scrolled(&mut test, 0.0);
         assert!(iced_runtime::task::into_stream(task).is_some(), "the rebuilt scrollable is moved back to the saved offset");
-        assert_eq!(test.app.sessions.get(id.as_str()).and_then(|s| s.scroll), Some(120.0));
+        assert_eq!(test.app.sessions().get(id.as_str()).and_then(|s| s.scroll), Some(120.0));
         let _ = scrolled(&mut test, 120.0);
         let _ = scrolled(&mut test, 60.0);
-        assert_eq!(test.app.sessions.get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
+        assert_eq!(test.app.sessions().get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
     }
 
     #[test]

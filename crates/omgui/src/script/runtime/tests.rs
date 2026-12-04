@@ -1,3 +1,6 @@
+use crate::profiles::StateAccess as _;
+use crate::sessions::StateAccess as _;
+use crate::settings::harness::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::text_editor::{Action, Edit, Motion};
@@ -20,7 +23,7 @@ fn button(id: &str, steps: &[&str]) -> Button {
 
 fn save_profile(app: &App, slug: &str, origin: Origin, buttons: Vec<Button>) {
     let profile = Profile { name: slug.into(), origin, buttons, ..Profile::default() };
-    app.profiles.store.save(slug, &profile).expect("save test profile");
+    app.profiles().store.save(slug, &profile).expect("save test profile");
 }
 
 fn setup(origin: Origin, buttons: Vec<Button>) -> TestApp {
@@ -32,16 +35,16 @@ fn setup(origin: Origin, buttons: Vec<Button>) -> TestApp {
 
 fn notice(app: &App) -> &str { app.shell.notice.as_deref().unwrap_or_default() }
 
-fn draft(app: &App) -> String { chat::draft_text(app, app.sessions.active.as_ref()) }
+fn draft(app: &App) -> String { chat::draft_text(app, app.sessions().active.as_ref()) }
 
 fn edit(app: &App, action: Action) -> Message {
-    Message::from(chat::Msg::Composer(app.sessions.active.clone(), composer::Message::Edit(action)))
+    Message::from(chat::Msg::Composer(app.sessions().active.clone(), composer::Message::Edit(action)))
 }
 
 fn paste(app: &App, text: &str) -> Message { edit(app, Action::Edit(Edit::Paste(Arc::new(text.into())))) }
 
 fn has_message(app: &App, id: &SessionId, text: &str) -> bool {
-    let Some(session) = app.sessions.get(id.as_str()) else { return false };
+    let Some(session) = app.sessions().get(id.as_str()) else { return false };
     sessions::turns(&session.dom).any(|turn| {
         session.dom.children_of_kind(turn.id, ElementKind::Message).any(|node| node.text.as_str() == text)
     })
@@ -50,11 +53,11 @@ fn has_message(app: &App, id: &SessionId, text: &str) -> bool {
 #[test]
 fn prompt_without_a_session_waits_for_the_new_context() {
     let mut test = setup(Origin::Local, vec![button("send", &["prompt: hi", "insert: next draft"])]);
-    assert!(test.app.sessions.active.is_none());
+    assert!(test.app.sessions().active.is_none());
 
     test.command("button.send");
 
-    let active = test.app.sessions.active.clone().expect("prompt starts a session");
+    let active = test.app.sessions().active.clone().expect("prompt starts a session");
     test.until("the new session receives the prompt", |app| has_message(app, &active, "hi"));
     assert_eq!(test.harness.seen().prompts, ["hi"]);
     assert_eq!(draft(&test.app), "next draft");
@@ -69,7 +72,7 @@ fn session_new_sends_only_to_the_new_session() {
 
     test.command("button.send");
 
-    let second = test.app.sessions.active.clone().expect("the second session is active");
+    let second = test.app.sessions().active.clone().expect("the second session is active");
     assert_ne!(first, second);
     test.until("only the new session receives the prompt", |app| has_message(app, &second, "hi"));
     assert!(!has_message(&test.app, &first, "hi"));
@@ -86,12 +89,12 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     ]);
     test.send(Message::Shell(shell::Msg::CheckProfile));
     test.prompt("ask");
-    test.until("an approval is waiting", |app| app.sessions.active().and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
+    test.until("an approval is waiting", |app| app.sessions().active().and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
     test.send(paste(&test.app, "Hello "));
     test.send(edit(&test.app, Action::Select(Motion::DocumentStart)));
     test.command("button.append");
     assert_eq!(draft(&test.app), "Hello World");
-    test.send(Message::from(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Undo)));
+    test.send(Message::from(chat::Msg::Composer(test.app.sessions().active.clone(), composer::Message::Undo)));
     assert_eq!(draft(&test.app), "Hello ");
 
     test.command("button.send");
@@ -103,7 +106,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
 
     let first = SessionId::from(first.as_str());
-    let decision = test.app.sessions.active().unwrap().dom.iter()
+    let decision = test.app.sessions().active().unwrap().dom.iter()
         .find(|node| node.kind == ElementKind::Decision).expect("the waiting approval").id;
     let answer = omgui_contracts::harness::Answer {
         values: vec![omgui_core::answer::ALLOW_ONCE.into()],
@@ -124,7 +127,7 @@ fn failed_transitions_stop_before_the_next_action() {
         button("profile", &["profile: missing-profile", "insert: tail"]),
         button("session", &["session.new", "insert: tail"]),
     ]);
-    test.app.harness.default = None;
+    test.app.harness_mut().default = None;
     let cwd = test.app.shell.workspace.cwd.clone();
 
     for id in ["workspace", "profile", "session"] {
@@ -134,8 +137,8 @@ fn failed_transitions_stop_before_the_next_action() {
         let message = notice(&test.app);
         assert!(message.contains(&format!("Button `{id}`")), "{id} failure notice: {message}");
         assert_eq!(test.app.shell.workspace.cwd, cwd);
-        assert_eq!(test.app.profiles.slug, "default");
-        assert!(test.app.sessions.active.is_none());
+        assert_eq!(test.app.profiles().slug, "default");
+        assert!(test.app.sessions().active.is_none());
     }
 }
 
@@ -195,9 +198,9 @@ fn a_session_round_trip_invalidates_the_shell_continuation() {
 
     test.send(Message::Shell(shell::Msg::OpenRecent(second)));
     assert!(!script::is_shell_running(&test.app, "wait"));
-    assert_ne!(test.app.sessions.active.as_ref().unwrap().as_str(), first);
+    assert_ne!(test.app.sessions().active.as_ref().unwrap().as_str(), first);
     test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
-    assert_eq!(test.app.sessions.active.as_ref().unwrap().as_str(), first);
+    assert_eq!(test.app.sessions().active.as_ref().unwrap().as_str(), first);
     test.run(shell);
 
     assert!(draft(&test.app).is_empty());
@@ -215,7 +218,7 @@ fn a_button_profile_commit_invalidates_another_button_but_ids_are_profile_scoped
     let shell = test.app.update(Message::Run("button.wait".into()));
 
     test.command("button.switch");
-    assert_eq!(test.app.profiles.slug, "next");
+    assert_eq!(test.app.profiles().slug, "next");
     assert_eq!(draft(&test.app), "switched", "the initiating button is not invalidated by its commit");
     test.command("button.wait");
     assert_eq!(draft(&test.app), "switchedsame id", "same id in the new profile can run");
@@ -234,11 +237,11 @@ fn imported_run_once_waits_then_continues_across_shell_and_session_start() {
     let run = request_confirmation(&mut test, "greet");
     assert!(!side_effect.exists());
     assert!(draft(&test.app).is_empty());
-    assert!(test.app.sessions.active.is_none());
+    assert!(test.app.sessions().active.is_none());
 
     confirm(&mut test, run, false);
     assert!(side_effect.exists());
-    let active = test.app.sessions.active.clone().expect("the approved prompt started a session");
+    let active = test.app.sessions().active.clone().expect("the approved prompt started a session");
     test.until("the approved prompt was sent", |app| has_message(app, &active, "hi"));
     assert!(draft(&test.app).ends_with("after"));
     assert!(test.app.services.config.load().unwrap().approved_scripts.is_empty());
@@ -269,9 +272,9 @@ fn source_approval_persists_and_recollects_only_on_later_launches() {
     assert_eq!(draft(&test.app), "first and later");
     confirm(&mut test, run, true);
     test.until("the shown prompt was sent unchanged", |app| {
-        has_message(app, &active, "first") && app.sessions.active().is_some_and(|session| !session.busy())
+        has_message(app, &active, "first") && app.sessions().active().is_some_and(|session| !session.busy())
     });
-    let digest = test.app.profiles.programs["generate"].as_ref().unwrap().digest().to_owned();
+    let digest = test.app.profiles().programs["generate"].as_ref().unwrap().digest().to_owned();
     let store = omgui_settings::app::ConfigStore::in_dir(&test.app.services.dirs.data);
     assert_eq!(store.load().unwrap().approved_scripts, std::collections::BTreeSet::from([digest]));
 
@@ -288,14 +291,14 @@ fn source_approval_persists_and_recollects_only_on_later_launches() {
 fn old_source_approval_does_not_transfer_across_file_mode_contents_or_button_id() {
     let src = "prompt(\"original\");";
     let mut test = setup(Origin::Imported, vec![Button { script: Some(src.into()), ..button("send", &[]) }]);
-    let scripts = test.app.profiles.store.dir("default").join("scripts");
+    let scripts = test.app.profiles().store.dir("default").join("scripts");
     std::fs::create_dir(&scripts).unwrap();
     let path = scripts.join("prompt.rhai");
     std::fs::write(&path, src).unwrap();
     let file = |id| Button { file: Some("prompt.rhai".into()), ..button(id, &[]) };
     let mut id = "send";
     for (new_id, edited, expected) in [("send", Some(file("send")), "original"), ("send", None, "changed text"), ("renamed", Some(file("renamed")), "changed text")] {
-        let digest = test.app.profiles.programs[id].as_ref().unwrap().digest().to_owned();
+        let digest = test.app.profiles().programs[id].as_ref().unwrap().digest().to_owned();
         test.app.edit_config("script approval", |config| config.approved_scripts.insert(digest)).unwrap();
         if let Some(edited) = edited {
             crate::profiles::edit_button(&mut test.app, Some(id), edited, &[]).unwrap();
@@ -318,7 +321,7 @@ fn imported_prompt_cannot_hide_an_unapproved_slash_command() {
     let active = test.session("initial");
     test.command("button.slash");
     assert!(notice(&test.app).contains("Command `session.new` is not allowed"));
-    assert_eq!(test.app.sessions.active.as_ref().map(|id| id.as_str()), Some(active.as_str()));
+    assert_eq!(test.app.sessions().active.as_ref().map(|id| id.as_str()), Some(active.as_str()));
     assert_eq!(test.harness.seen().prompts, ["initial"]);
     assert!(test.app.shell.windows.overlay.is_none());
     assert!(draft(&test.app).is_empty());
@@ -347,7 +350,7 @@ fn unapproved_imports_allow_exact_safe_commands_but_deny_entire_unsafe_lists() {
         assert!(notice(&test.app).contains(&format!("Command `{command}` is not allowed")));
         assert!(test.app.shell.windows.overlay.is_none());
         assert_eq!(draft(&test.app), "allowed");
-        assert!(test.app.sessions.active.is_none());
+        assert!(test.app.sessions().active.is_none());
     }
 }
 
@@ -369,7 +372,7 @@ fn confirm_requires_the_current_overlay_and_cannot_replay_a_cancelled_run() {
     test.app.shell.windows.overlay = None;
     confirm(&mut test, second, true);
     assert!(test.app.services.config.load().unwrap().approved_scripts.is_empty());
-    assert!(test.app.sessions.active.is_none());
+    assert!(test.app.sessions().active.is_none());
     assert!(test.harness.seen().prompts.is_empty());
 }
 
@@ -400,7 +403,7 @@ fn failure_to_save_approval_never_dispatches_any_pending_action() {
     assert!(notice(&test.app).contains("Can't save the script approval"));
     assert!(test.app.shell.windows.overlay.is_none());
     assert!(draft(&test.app).is_empty());
-    assert!(test.app.sessions.active.is_none());
+    assert!(test.app.sessions().active.is_none());
 }
 
 #[test]
@@ -411,7 +414,7 @@ fn revoking_source_approval_while_shell_runs_blocks_privileged_and_command_tails
         ("shell: echo denied", "requires script approval"),
     ] {
         let mut test = setup(Origin::Imported, vec![button("send", &["shell: echo start", tail, "insert: denied"])]);
-        let digest = test.app.profiles.programs["send"].as_ref().unwrap().digest().to_owned();
+        let digest = test.app.profiles().programs["send"].as_ref().unwrap().digest().to_owned();
         test.app.edit_config("script approval", |config| config.approved_scripts.insert(digest)).unwrap();
         let shell = test.app.update(Message::Run("button.send".into()));
         assert!(script::is_shell_running(&test.app, "send"));
@@ -419,7 +422,7 @@ fn revoking_source_approval_while_shell_runs_blocks_privileged_and_command_tails
         test.run(shell);
         assert!(notice(&test.app).contains(error), "{}", notice(&test.app));
         assert!(draft(&test.app).is_empty());
-        assert!(test.app.sessions.active.is_none());
+        assert!(test.app.sessions().active.is_none());
     }
 }
 
@@ -427,7 +430,7 @@ fn revoking_source_approval_while_shell_runs_blocks_privileged_and_command_tails
 fn trusted_import_still_cannot_run_a_nested_button() {
     let nested = Button { script: Some(r#"insert("denied"); run("button." + "other");"#.into()), ..button("nested", &[]) };
     let mut test = setup(Origin::Imported, vec![nested, button("other", &["insert: nested"])]);
-    let digest = test.app.profiles.programs["nested"].as_ref().unwrap().digest().to_owned();
+    let digest = test.app.profiles().programs["nested"].as_ref().unwrap().digest().to_owned();
     test.app.edit_config("script approval", |config| config.approved_scripts.insert(digest)).unwrap();
     test.command("button.nested");
     assert!(notice(&test.app).contains("nested button"));
@@ -453,7 +456,7 @@ fn a_run_waiting_for_a_session_is_not_reported_running() {
 
     test.command("button.send");
 
-    let active = test.app.sessions.active.clone().expect("prompt starts a session");
+    let active = test.app.sessions().active.clone().expect("prompt starts a session");
     assert!(!script::is_shell_running(&test.app, "send"));
     test.until("the new session receives the prompt", |app| has_message(app, &active, "hi"));
     assert!(!script::is_shell_running(&test.app, "send"));

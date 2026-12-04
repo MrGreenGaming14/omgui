@@ -35,6 +35,18 @@ fn root_node() -> Node { Node { is_dir: true, expanded: true, ..Node::default() 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row { Node(usize), Error(usize) }
 pub struct State { root: PathBuf, nodes: Vec<Node>, rows: Vec<Row>, selected: Option<usize> }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn files(&self) -> &State;
+    fn files_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn files(&self) -> &State { self.state() }
+    fn files_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 impl Default for State {
     fn default() -> Self { Self { root: PathBuf::new(), nodes: vec![root_node()], rows: Vec::new(), selected: None } }
 }
@@ -97,21 +109,21 @@ impl State {
     fn visible(&self) -> impl Iterator<Item = &Path> { self.rows.iter().filter_map(|r| if let Row::Node(i) = *r { Some(self.nodes[i].rel.as_path()) } else { None }) }
 }
 pub fn boot(app: &mut App) -> Task<Message> { let cwd = app.shell.workspace.cwd.clone(); set_root(app, cwd) }
-pub fn refresh(app: &mut App) -> Task<Message> { app.files.relist(); Task::none() }
-pub fn set_root(app: &mut App, root: PathBuf) -> Task<Message> { app.files = State::new(root); Task::none() }
-pub fn paths(app: &App) -> Vec<String> { app.files.visible().map(|p| p.to_string_lossy().into_owned()).collect() }
+pub fn refresh(app: &mut App) -> Task<Message> { app.files_mut().relist(); Task::none() }
+pub fn set_root(app: &mut App, root: PathBuf) -> Task<Message> { *app.files_mut() = State::new(root); Task::none() }
+pub fn paths(app: &App) -> Vec<String> { app.files().visible().map(|p| p.to_string_lossy().into_owned()).collect() }
 fn row_height() -> f32 { 2.0 * ts(T::Body) }
 fn indent() -> f32 { sp(Sp::M) }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Click(i) = msg;
-    let Some(path) = app.files.click(i) else { return Task::none() };
+    let Some(path) = app.files_mut().click(i) else { return Task::none() };
     let os = app.shell.modifiers.command();
     crate::editor::open_ref(app, crate::editor::FileRef { path, line: None, column: None }, os)
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != "files" { return None }
-    let s = &app.files;
+    let s = &app.files();
     let rows = s.rows.iter().map(|r| match *r {
         Row::Node(i) => node_row(s, i),
         Row::Error(i) => {

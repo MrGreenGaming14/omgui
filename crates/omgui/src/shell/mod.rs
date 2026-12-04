@@ -10,6 +10,8 @@ pub(crate) mod quit;
 pub mod tray;
 pub mod workspace;
 
+use crate::sessions::StateAccess as _;
+use crate::settings::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
@@ -262,7 +264,7 @@ pub fn chat_hidden(app: &App) -> bool {
 pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
     let previous = app.shell.appearance.theme.clone();
     change(&mut app.shell.appearance);
-    if app.shell.appearance.theme != previous { app.appearance.clear_drafts(); }
+    if app.shell.appearance.theme != previous { app.appearance_mut().clear_drafts(); }
     refresh_theme(app);
     profiles::mark_dirty(app);
 }
@@ -278,7 +280,7 @@ fn refresh_theme(app: &mut App) {
 
 pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     let fonts = if rescan || crate::kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
-        app.appearance.clear_drafts();
+        app.appearance_mut().clear_drafts();
         rescan_themes(app)
     } else {
         Task::none()
@@ -456,7 +458,7 @@ fn escape(app: &mut App) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let busy = app.sessions.active().is_some_and(sessions::Session::busy);
+    let busy = app.sessions().active().is_some_and(sessions::Session::busy);
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, _, window| match event {
@@ -509,7 +511,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
     let s = &app.shell;
     let strip = s.workspace.project_tabs.then(|| column![workspace::strip(app), rule::horizontal(1).style(style::rule)]);
     let split = s.tiles.find("composer").is_some() || s.windows.is_detached("composer");
-    let ground = match (s.screen, app.sessions.active.as_ref()) {
+    let ground = match (s.screen, app.sessions().active.as_ref()) {
         (Some(screen), _) => view_screen(app, screen),
         (None, Some(active)) => {
             let conversation = if split { chat::view_transcript(app, Some(active), 0.0) } else { chat::view(app, Some(active)) };
@@ -517,7 +519,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         }
         (None, None) => start_view(app, split),
     };
-    let ask = s.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)).map(ask_view);
+    let ask = s.ask.as_ref().filter(|ask| app.sessions().active.as_ref() == Some(&ask.session)).map(ask_view);
     let notice = s.notice.as_ref().map(|notice| {
         let body = row![
             label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
@@ -570,7 +572,7 @@ fn start_view(app: &App, split: bool) -> Element<'_, Message> {
         }
         column![label(header, T::Caption, Tone::Muted), container(list).style(style::container(Surface::Card)).width(Fill)].spacing(sp(Sp::S))
     });
-    let status = if app.sessions.starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
+    let status = if app.sessions().starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
     let heading = column![label("What should we work on?", T::Title, Tone::Normal), label(status, T::Body, Tone::Muted)];
     let conversation = if split { chat::view_transcript(app, None, 0.0) } else { chat::view(app, None) };
     let body = column![heading.spacing(sp(Sp::Xs)).width(Fill).align_x(Alignment::Center), conversation];
@@ -582,7 +584,7 @@ fn shell(msg: Msg) -> Message { Message::Shell(msg) }
 
 fn topbar(app: &App) -> Element<'_, Message> {
     let s = &app.shell;
-    let status = app.sessions.active().and_then(|session| sessions::turn_status(&session.dom));
+    let status = app.sessions().active().and_then(|session| sessions::turn_status(&session.dom));
     let status = status.map(|status| container(label(status, T::Caption, Tone::Faint).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)));
     let dock_hidden = s.tiles.dock().is_none();
     let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(tiles::Msg::ToggleDock))));
@@ -599,7 +601,7 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
     let chevron = || tinted(Icon::ChevronRight, T::Label, Tone::Muted);
     let strong = |s: String| label(s, T::Body, Tone::Normal).font(bold_font).wrapping(text::Wrapping::None);
     let fit = |s: &str, width: f32, font| ellipsize_text(s, width, body_size, font, EllipsisMode::End);
-    let session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
+    let session = app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str()));
     let mut left = row![].spacing(gap).align_y(Alignment::Center);
     match (settings::projects::shown(app), session) {
         (Some(project), _) => {

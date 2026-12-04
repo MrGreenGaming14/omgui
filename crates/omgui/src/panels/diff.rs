@@ -127,6 +127,18 @@ fn hunk_header(rest: &str) -> Option<([u32; 2], [u32; 2])> {
 }
 
 pub struct State { root: PathBuf, files: Vec<FileDiff>, selected: usize, split: bool, rows: Vec<Row>, offset: f32, height: f32, collapsed: bool, note: Option<String>, scroll: Id }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn diff(&self) -> &State;
+    fn diff_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn diff(&self) -> &State { self.state() }
+    fn diff_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 impl Default for State {
     fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: None, scroll: Id::unique() } }
 }
@@ -143,7 +155,7 @@ fn on(m: Msg) -> Message { Message::from(m) }
 pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();
-    let s = &mut app.diff;
+    let s = app.diff_mut();
     if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some("Reading changes…".into()), Vec::new(), Vec::new()) }
     let read = async move {
         let output = tokio::process::Command::new("git").no_window().args(["diff", "--no-color", "--no-ext-diff", "HEAD"]).current_dir(&cwd).output().await.ok()?;
@@ -159,7 +171,7 @@ fn select(s: &mut State, index: usize) -> Task<Message> {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let s = &mut app.diff;
+    let s = app.diff_mut();
     match msg {
         Msg::Select(i) if i < s.files.len() && i != s.selected => return select(s, i),
         Msg::Split(split) if split != s.split => {
@@ -183,7 +195,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != "diff" { return None }
-    let s = &app.diff;
+    let s = &app.diff();
     let note = |t| container(label(t, T::Body, Tone::Muted)).padding(sp(Sp::S));
     let Some(file) = s.files.get(s.selected) else { return Some(note(s.note.as_deref().unwrap_or("No changes")).into()) };
     let body: Element<'_, Message> = match (s.collapsed, file.binary) {

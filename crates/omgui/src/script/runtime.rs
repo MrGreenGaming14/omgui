@@ -1,3 +1,5 @@
+use crate::profiles::StateAccess as _;
+use crate::sessions::StateAccess as _;
 use std::collections::HashMap;
 
 use iced::Task;
@@ -34,6 +36,18 @@ pub struct State {
     failure: Option<String>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn script(&self) -> &State;
+    fn script_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn script(&self) -> &State { self.state() }
+    fn script_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 struct Pending {
     id: u64,
     run: Run,
@@ -64,14 +78,14 @@ struct Waiting {
 }
 
 pub fn run(app: &mut App, id: &str) -> Task<Message> {
-    let profile = &app.profiles;
+    let profile = &app.profiles();
     let Some(button) = profile.profile.buttons.iter().find(|button| button.id == id) else {
         return notify_none(app, format!("Unknown button `{id}`"));
     };
     let label = button.label.clone();
     let same_button = |run: &Run| run.profile == profile.slug && run.button == id;
-    if app.script.runs.values().any(same_button)
-        || app.script.pending.as_ref().is_some_and(|pending| same_button(&pending.run))
+    if app.script().runs.values().any(same_button)
+        || app.script().pending.as_ref().is_some_and(|pending| same_button(&pending.run))
     {
         return notify_none(app, format!("Button `{label}`: already running"));
     }
@@ -93,17 +107,18 @@ pub fn run(app: &mut App, id: &str) -> Task<Message> {
         }
         needs_confirmation |= unapproved && privileged(action);
     }
-    if needs_confirmation && app.script.pending.is_some() {
+    if needs_confirmation && app.script().pending.is_some() {
         return notify_none(app, format!("Button `{label}`: another script is awaiting confirmation"));
     }
-    app.script.next += 1;
-    let run_id = app.script.next;
+    let slug = profile.slug.clone();
+    app.script_mut().next += 1;
+    let run_id = app.script().next;
     let run = Run {
-        profile: profile.slug.clone(), button: id.to_owned(), label, invalidated: false, shell: false,
+        profile: slug, button: id.to_owned(), label, invalidated: false, shell: false,
         digest, once: false, actions: actions.into_iter(),
     };
     if needs_confirmation {
-        app.script.pending = Some(Pending { id: run_id, run });
+        app.script_mut().pending = Some(Pending { id: run_id, run });
         shell::close_palette(app);
         let windows = &mut app.shell.windows;
         windows.overlay = Some(Overlay::ConfirmScript { run: run_id });
@@ -149,12 +164,12 @@ fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) 
 }
 
 pub(crate) fn pending(app: &App, run: u64) -> Option<(&str, &[Action])> {
-    let pending = app.script.pending.as_ref().filter(|pending| pending.id == run)?;
+    let pending = app.script().pending.as_ref().filter(|pending| pending.id == run)?;
     Some((&pending.run.label, pending.run.actions.as_slice()))
 }
 
 pub(crate) fn cancel_pending(app: &mut App) {
-    if let Some(pending) = app.script.pending.take()
+    if let Some(pending) = app.script_mut().pending.take()
         && app.shell.windows.overlay == Some(Overlay::ConfirmScript { run: pending.id })
     {
         app.shell.windows.overlay = None;
@@ -162,7 +177,7 @@ pub(crate) fn cancel_pending(app: &mut App) {
 }
 
 pub(crate) fn program_replaced(app: &mut App, id: Option<&str>) {
-    if app.script.pending.as_ref().is_some_and(|pending| id.is_none_or(|id| pending.run.button == id)) {
+    if app.script().pending.as_ref().is_some_and(|pending| id.is_none_or(|id| pending.run.button == id)) {
         cancel_pending(app);
     }
 }
@@ -173,7 +188,7 @@ fn confirm(app: &mut App, run_id: u64, trust: bool) -> Task<Message> {
     {
         return Task::none();
     }
-    let Pending { mut run, .. } = app.script.pending.take().expect("the pending run matches");
+    let Pending { mut run, .. } = app.script_mut().pending.take().expect("the pending run matches");
     app.shell.windows.overlay = None;
     shell::close_palette(app);
     if trust {
@@ -189,13 +204,13 @@ fn confirm(app: &mut App, run_id: u64, trust: bool) -> Task<Message> {
 }
 
 fn start(app: &mut App, run_id: u64, run: Run) -> Task<Message> {
-    app.script.runs.insert(run_id, run);
+    app.script_mut().runs.insert(run_id, run);
     apply(app, run_id)
 }
 
 /// Whether `id`'s run has a shell task in flight (not waiting or invalidated).
 pub fn is_shell_running(app: &App, id: &str) -> bool {
-    app.script.runs.values().any(|run| run.button == id && run.shell && !run.invalidated)
+    app.script().runs.values().any(|run| run.button == id && run.shell && !run.invalidated)
 }
 
 fn notify_none(app: &mut App, text: String) -> Task<Message> {
@@ -204,13 +219,13 @@ fn notify_none(app: &mut App, text: String) -> Task<Message> {
 }
 
 fn context(app: &App) -> Context {
-    let active = app.sessions.active.as_ref();
+    let active = app.sessions().active.as_ref();
     Context {
         session: active.map(ToString::to_string),
         busy: sessions::busy(app, active),
         project: app.shell.workspace.project.clone(),
         cwd: app.shell.workspace.cwd.to_string_lossy().into_owned(),
-        profile: app.profiles.slug.clone(),
+        profile: app.profiles().slug.clone(),
         theme: app.shell.appearance.theme.0.clone(),
         tiles: tiles::shown_ids(app),
         draft: chat::draft_text(app, active),
@@ -219,45 +234,45 @@ fn context(app: &App) -> Context {
 
 pub fn context_changed(app: &mut App) {
     cancel_pending(app);
-    let initiating = app.script.initiating;
-    for (&id, run) in &mut app.script.runs {
+    let initiating = app.script().initiating;
+    for (&id, run) in &mut app.script_mut().runs {
         if Some(id) != initiating { run.invalidated = true; }
     }
 }
 
-pub(crate) fn in_transition(app: &App) -> bool { app.script.initiating.is_some() }
+pub(crate) fn in_transition(app: &App) -> bool { app.script().initiating.is_some() }
 
 pub(crate) fn transition_failed(app: &mut App, error: &str) -> bool {
     if !in_transition(app) { return false }
-    if app.script.failure.is_none() { app.script.failure = Some(error.to_owned()) }
+    if app.script().failure.is_none() { app.script_mut().failure = Some(error.to_owned()) }
     true
 }
 
 fn scoped<T>(app: &mut App, run: u64, action: impl FnOnce(&mut App) -> T) -> (T, Option<String>) {
-    let old = app.script.initiating.replace(run);
-    let previous = app.script.failure.take();
+    let old = app.script_mut().initiating.replace(run);
+    let previous = app.script_mut().failure.take();
     let result = action(app);
-    app.script.initiating = old;
-    (result, std::mem::replace(&mut app.script.failure, previous))
+    app.script_mut().initiating = old;
+    (result, std::mem::replace(&mut app.script_mut().failure, previous))
 }
 
 fn stop(app: &mut App, run: u64, error: &str) {
-    if let Some(run) = app.script.runs.remove(&run) {
+    if let Some(run) = app.script_mut().runs.remove(&run) {
         let reason = if run.invalidated { "stopped because the active context changed" } else { error };
         app.notify(format!("Button `{}`: {reason}", run.label));
     }
 }
 
 pub(crate) fn session_starting(app: &mut App) -> u64 {
-    app.script.next_attempt += 1;
-    let attempt = app.script.next_attempt;
-    let waiting = app.script.initiating.map(|run| Waiting { run, ready: false });
-    app.script.starting = Some(Starting { attempt, waiting });
+    app.script_mut().next_attempt += 1;
+    let attempt = app.script().next_attempt;
+    let waiting = app.script().initiating.map(|run| Waiting { run, ready: false });
+    app.script_mut().starting = Some(Starting { attempt, waiting });
     attempt
 }
 
 pub(crate) fn current_session_attempt(app: &App, attempt: u64) -> bool {
-    app.script.starting.as_ref().is_some_and(|starting| starting.attempt == attempt)
+    app.script().starting.as_ref().is_some_and(|starting| starting.attempt == attempt)
 }
 
 pub(crate) fn session_started(
@@ -265,16 +280,16 @@ pub(crate) fn session_started(
     id: &SessionId,
     commit: impl FnOnce(&mut App) -> (Task<Message>, Result<(), String>),
 ) -> Task<Message> {
-    let Some(Waiting { run, ready }) = app.script.starting.take().and_then(|starting| starting.waiting) else { return commit(app).0 };
+    let Some(Waiting { run, ready }) = app.script_mut().starting.take().and_then(|starting| starting.waiting) else { return commit(app).0 };
     let ((task, status), _) = scoped(app, run, commit);
     if !ready { return task }
-    let result = status.and_then(|()| app.sessions.is_active(id.as_str()).then_some(None)
+    let result = status.and_then(|()| app.sessions().is_active(id.as_str()).then_some(None)
         .ok_or_else(|| "The started session did not become active".to_owned()));
     Task::batch([task, resume(app, run, result)])
 }
 
 pub(crate) fn session_cancelled(app: &mut App) {
-    if let Some(Waiting { run, .. }) = app.script.starting.take().and_then(|starting| starting.waiting) {
+    if let Some(Waiting { run, .. }) = app.script_mut().starting.take().and_then(|starting| starting.waiting) {
         stop(app, run, "Session start cancelled");
     }
 }
@@ -283,7 +298,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Confirm { run, trust } => confirm(app, run, trust),
         Msg::Resume { run, result } => {
-            let Some(active) = app.script.runs.get_mut(&run).filter(|active| active.shell) else { return Task::none() };
+            let Some(active) = app.script_mut().runs.get_mut(&run).filter(|active| active.shell) else { return Task::none() };
             active.shell = false;
             resume(app, run, result)
         }
@@ -291,7 +306,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn resume(app: &mut App, run: u64, result: Result<Option<String>, String>) -> Task<Message> {
-    let Some(active) = app.script.runs.get(&run) else { return Task::none() };
+    let Some(active) = app.script().runs.get(&run) else { return Task::none() };
     let invalidated = active.invalidated;
     match result {
         Ok(line) if !invalidated => {
@@ -307,9 +322,9 @@ fn resume(app: &mut App, run: u64, result: Result<Option<String>, String>) -> Ta
 
 fn apply(app: &mut App, run: u64) -> Task<Message> {
     let mut tasks = Vec::new();
-    let accepted = app.script.runs[&run].digest.as_deref().map(|digest| approved(app, digest));
-    while let Some(action) = app.script.runs.get_mut(&run).expect("the run exists").actions.next() {
-        let active = &app.script.runs[&run];
+    let accepted = app.script().runs[&run].digest.as_deref().map(|digest| approved(app, digest));
+    while let Some(action) = app.script_mut().runs.get_mut(&run).expect("the run exists").actions.next() {
+        let active = &app.script().runs[&run];
         if let Err(error) = authorize(active, app, &action, accepted) {
             stop(app, run, &error);
             break;
@@ -319,7 +334,7 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
             tasks.push(Task::perform(process::run(cwd, command), move |result| {
                 Message::from(Msg::Resume { run, result })
             }));
-            app.script.runs.get_mut(&run).expect("the run exists").shell = true;
+            app.script_mut().runs.get_mut(&run).expect("the run exists").shell = true;
             return Task::batch(tasks);
         }
         let (result, transition_error) = scoped(app, run, |app| dispatch(app, action));
@@ -327,16 +342,16 @@ fn apply(app: &mut App, run: u64) -> Task<Message> {
             Ok(task) => { tasks.push(task); transition_error }
             Err(error) => Some(error),
         };
-        if error.is_some() || app.script.runs[&run].invalidated {
+        if error.is_some() || app.script().runs[&run].invalidated {
             stop(app, run, error.as_deref().unwrap_or(""));
             return Task::batch(tasks);
         }
-        if let Some(waiting) = app.script.starting.as_mut().and_then(|starting| starting.waiting.as_mut()).filter(|waiting| waiting.run == run) {
+        if let Some(waiting) = app.script_mut().starting.as_mut().and_then(|starting| starting.waiting.as_mut()).filter(|waiting| waiting.run == run) {
             waiting.ready = true;
             return Task::batch(tasks);
         }
     }
-    app.script.runs.remove(&run);
+    app.script_mut().runs.remove(&run);
     Task::batch(tasks)
 }
 
@@ -354,7 +369,7 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
         Action::Command(id) => return command(app, &id),
         Action::Prompt(text) => {
             if text.trim().is_empty() { return Ok(Task::none()) }
-            let key = app.sessions.active.clone();
+            let key = app.sessions().active.clone();
             if key.is_none() {
                 sessions::start(app, Some(Prompt { text: text.trim().to_owned(), ..Prompt::default() }))
             } else {
@@ -363,7 +378,7 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
             }
         }
         Action::Insert(text) => {
-            let key = app.sessions.active.clone();
+            let key = app.sessions().active.clone();
             composer::script_insert(app, &key, &text)
         }
         Action::Open(tile) => return command(app, &format!("tab.{tile}")),
@@ -391,7 +406,7 @@ fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
 }
 
 fn require_profile(app: &App, slug: &str) -> Result<(), String> {
-    if app.profiles.slug == slug { Ok(()) } else { Err(format!("Couldn't switch to profile `{slug}`")) }
+    if app.profiles().slug == slug { Ok(()) } else { Err(format!("Couldn't switch to profile `{slug}`")) }
 }
 
 fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
@@ -404,23 +419,23 @@ fn command(app: &mut App, id: &str) -> Result<Task<Message>, String> {
         "session.goto." if arg.parse::<usize>().ok().is_none_or(|index| index == 0 || index > shell::sidebar::order(app).len()) =>
             return Err(format!("There is no session `{arg}` in the sidebar")),
         "session.next" | "session.previous" if shell::sidebar::order(app).is_empty() => return Err("No sessions yet".to_owned()),
-        "sessions.delete" if app.sessions.active.is_none() => return Err("No active session to delete".to_owned()),
+        "sessions.delete" if app.sessions().active.is_none() => return Err("No active session to delete".to_owned()),
         "harness." => {
             if !app.services.harnesses.get(arg).is_some_and(|harness| harness.available) {
                 return Err(format!("Harness `{arg}` is unavailable"));
             }
-            if app.sessions.starting.is_some() { return Err("A session is already starting".to_owned()) }
+            if app.sessions().starting.is_some() { return Err("A session is already starting".to_owned()) }
         }
         _ => {}
     }
-    let native_compact = command.id == "sessions.compact" && app.sessions.active().is_some_and(|session| {
+    let native_compact = command.id == "sessions.compact" && app.sessions().active().is_some_and(|session| {
         !session.turn_busy() && session.harness.as_ref().is_some_and(|h| app.services.harnesses.has(h.harness(), Feature::Compaction))
     });
-    let before = app.script.next_attempt;
+    let before = app.script().next_attempt;
     let task = commands::run(app, id);
     if command.id == "profile." { require_profile(app, arg)? }
     let must_start = matches!(command.id, "session.new" | "sessions.fork") || command.id == "sessions.compact" && !native_compact;
-    if must_start && app.script.next_attempt == before && app.script.failure.is_none() {
+    if must_start && app.script().next_attempt == before && app.script().failure.is_none() {
         return Err(format!("`{id}` did not start a session"));
     }
     Ok(task)

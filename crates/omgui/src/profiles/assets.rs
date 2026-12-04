@@ -1,3 +1,4 @@
+use crate::profiles::StateAccess as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,7 @@ pub(super) struct State {
 pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, notices: &mut Vec<String>) -> Task<Message> {
     let mut replaced = Vec::new();
     {
-        let state = &mut app.profiles;
+        let state = app.profiles_mut();
         if all_buttons { state.programs.clear(); }
         if all_buttons || stamps.scripts != state.assets.scripts {
             let dir = state.store.dir(&state.slug);
@@ -35,7 +36,7 @@ pub(super) fn refresh(app: &mut App, stamps: ProfileStamps, all_buttons: bool, n
     }
     // A replaced script file invalidates any pending trust approval for its button.
     for id in replaced { script::program_replaced(app, Some(id.as_str())); }
-    let state = &mut app.profiles;
+    let state = app.profiles_mut();
     let previous = state.assets.fonts.get(&state.slug);
     let dir = state.store.dir(&state.slug).join("fonts");
     let mut loads = Vec::new();

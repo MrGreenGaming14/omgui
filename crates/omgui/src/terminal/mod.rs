@@ -1,6 +1,7 @@
 mod canvas;
 mod pty;
 
+use crate::tools::StateAccess as _;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -191,16 +192,28 @@ impl Pane {
 }
 
 pub struct State { local: Pane, remote: Pane, next: u64, cwd: PathBuf }
+
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn terminal(&self) -> &State;
+    fn terminal_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn terminal(&self) -> &State { self.state() }
+    fn terminal_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
 impl Default for State { fn default() -> Self { Self { local: Pane::new(T::Label), remote: Pane::new(T::Mono), next: 1, cwd: PathBuf::new() } } }
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    app.terminal.cwd = app.shell.workspace.cwd.clone();
+    app.terminal_mut().cwd = app.shell.workspace.cwd.clone();
     Task::none()
 }
 
 fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
-    let service = app.tools.remote_service();
-    let state = &mut app.terminal;
+    let service = app.tools().remote_service();
+    let state = app.terminal_mut();
     if remote { state.remote.refresh_metrics(T::Mono) } else { state.local.refresh_metrics(T::Label) }
     let id = state.next;
     state.next += 1;
@@ -226,9 +239,9 @@ pub fn open_remote(app: &mut App, host: String) -> Task<Message> {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let cwd = app.terminal.cwd.clone();
+    let cwd = app.terminal().cwd.clone();
     {
-        let state = &mut app.terminal;
+        let state = app.terminal_mut();
         state.local.refresh_metrics(T::Label);
         state.remote.refresh_metrics(T::Mono);
     }
@@ -236,7 +249,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::NewTab(remote) => return open(app, *remote, Target::Local(cwd)),
         Msg::Select(id) | Msg::Close(id) | Msg::Canvas(id, _) | Msg::Paste(id, _) | Msg::Opened(id, _) | Msg::Output(id, _) => *id,
     };
-    let state = &mut app.terminal;
+    let state = app.terminal_mut();
     let pane = if state.local.tabs.iter().any(|t| t.id == id) { &mut state.local } else { &mut state.remote };
     match msg {
         Msg::Select(id) => pane.show(id),
@@ -259,8 +272,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     match id {
-        TAB => Some(view(&app.terminal.local, &app.terminal.cwd, false)),
-        SHELL_TAB => Some(view(&app.terminal.remote, &app.terminal.cwd, true)),
+        TAB => Some(view(&app.terminal().local, &app.terminal().cwd, false)),
+        SHELL_TAB => Some(view(&app.terminal().remote, &app.terminal().cwd, true)),
         _ => None,
     }
 }
@@ -293,8 +306,8 @@ fn view<'a>(pane: &'a Pane, cwd: &Path, remote: bool) -> Element<'a, Message> {
 }
 
 pub fn follow(app: &mut App, cwd: PathBuf) -> Task<Message> {
-    app.terminal.cwd = cwd.clone();
-    let pane = &app.terminal.local;
+    app.terminal_mut().cwd = cwd.clone();
+    let pane = &app.terminal().local;
     if pane.tabs.is_empty() { return Task::none(); }
     match pane.tabs.iter().find(|t| t.target == Target::Local(cwd.clone())).map(|t| t.id) {
         Some(id) => update(app, Msg::Select(id)),

@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -32,10 +33,22 @@ impl crate::app::FeatureMsg for Msg {
 #[derive(Default)]
 pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn jobs(&self) -> &State;
+    fn jobs_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn jobs(&self) -> &State { self.state() }
+    fn jobs_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub fn boot(app: &mut App) -> Task<Message> {
-    app.jobs.now = omgui_util::time::now_ms();
+    app.jobs_mut().now = omgui_util::time::now_ms();
     Task::none()
 }
 
@@ -51,22 +64,22 @@ fn waiting(dom: &Dom) -> bool {
     dom.iter().any(|n| n.kind == ElementKind::Call && n.str_attr(attr::TOOL) == Some("wait") && matches!(n.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Pending | CallStatus::Running)))
 }
 
-pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions.active()?.dom, JobKind::Subagent).filter(|n| f(n)).max_by_key(|n| n.id) }
+pub fn subagent<'a>(app: &'a App, f: impl Fn(&Node) -> bool) -> Option<&'a Node> { jobs(&app.sessions().active()?.dom, JobKind::Subagent).filter(|n| f(n)).max_by_key(|n| n.id) }
 
-fn node(app: &App, n: NodeId) -> Option<&Node> { app.sessions.active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
+fn node(app: &App, n: NodeId) -> Option<&Node> { app.sessions().active().and_then(|s| s.dom.get(n)).filter(|n| job_kind(n).is_some()) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Tick(now) => app.jobs.now = now,
-        Msg::Toggle(n) => toggle(&mut app.jobs.expanded, n),
-        Msg::ToggleFull(n) => toggle(&mut app.jobs.full, n),
+        Msg::Tick(now) => app.jobs_mut().now = now,
+        Msg::Toggle(n) => toggle(&mut app.jobs_mut().expanded, n),
+        Msg::ToggleFull(n) => toggle(&mut app.jobs_mut().full, n),
         Msg::Open(n) => {
             if let Some(id) = node(app, n).and_then(|n| attr_of(n, attr::ID)).map(str::to_owned) {
                 return super::subagents::open_child(app, id);
             }
         }
         Msg::Detach(n) => {
-            if let Some(parent) = app.sessions.active.clone()
+            if let Some(parent) = app.sessions().active.clone()
                 && let Some(id) = node(app, n).and_then(|job| attr_of(job, attr::SESSION)).map(str::to_owned)
             {
                 return crate::tools::detach_delegation(app, parent.as_str(), &id);
@@ -84,9 +97,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             {
                 return Task::done(Message::from(super::subagents::Msg::Cancel(id.to_owned())));
             }
-            if app.sessions.active().is_some_and(|s| s.harness.is_some()) {
+            if app.sessions().active().is_some_and(|s| s.harness.is_some()) {
                 app.notify("Interrupting the turn that runs this job");
-                return app.sessions.active.clone().map_or_else(Task::none, |id| sessions::interrupt(app, &id));
+                return app.sessions().active.clone().map_or_else(Task::none, |id| sessions::interrupt(app, &id));
             }
         }
     }
@@ -101,10 +114,10 @@ fn toggle(set: &mut HashSet<NodeId>, n: NodeId) {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let Change::Patch(id, patch) = change else { return Task::none() };
-    if !matches!(patch.op, Op::Insert { kind: ElementKind::Job, .. }) || !app.sessions.is_active(id.as_str()) {
+    if !matches!(patch.op, Op::Insert { kind: ElementKind::Job, .. }) || !app.sessions().is_active(id.as_str()) {
         return Task::none();
     }
-    match app.sessions.get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
+    match app.sessions().get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
         Some(JobKind::Shell) => crate::shell::reveal_tab(app, "jobs"),
         Some(JobKind::Subagent) => crate::shell::reveal_tab(app, "agents"),
         None => Task::none(),
@@ -112,7 +125,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let running = app.sessions.active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && !detached(n) && job_status(n) == JobStatus::Running));
+    let running = app.sessions().active().is_some_and(|s| s.dom.iter().any(|n| job_kind(n).is_some() && !detached(n) && job_status(n) == JobStatus::Running));
     if running { iced::time::every(Duration::from_secs(1)).map(|_| own(Msg::Tick(omgui_util::time::now_ms()))) } else { Subscription::none() }
 }
 
@@ -122,14 +135,14 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         "jobs" => (JobKind::Shell, "No background jobs"),
         _ => return None,
     };
-    let Some(dom) = app.sessions.active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
-    let state = &app.jobs;
+    let Some(dom) = app.sessions().active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
+    let state = &app.jobs();
     let wait = waiting(dom);
     let running = sessions::running_jobs(dom, kind).count();
     let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
     let none = jobs(dom, kind).next().is_none().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions.get(id).is_some_and(|s| s.is_local())))));
+    let list = Column::new().push(header).push(none).extend(jobs(dom, kind).map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local())))));
     Some(scrollable(list.spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 

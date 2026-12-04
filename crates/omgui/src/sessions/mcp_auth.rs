@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,8 +64,8 @@ fn harness<'a>(app: &App, session: &'a Session) -> Option<&'a Arc<dyn HarnessSes
 }
 
 pub(super) fn check(app: &mut App, id: &SessionId) -> Task<Message> {
-    let Some(running) = app.sessions.get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(running) = app.sessions().get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
+    let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if session.mcp_auth.checking {
         session.mcp_auth.check_again = true;
         return Task::none();
@@ -90,7 +91,7 @@ fn polling(app: &App, session: &Session) -> bool {
 }
 
 pub(super) fn subscription(app: &App) -> Subscription<Message> {
-    if app.sessions.open.values().any(|session| polling(app, session)) {
+    if app.sessions().open.values().any(|session| polling(app, session)) {
         iced::time::every(Duration::from_secs(2)).map(|_| own(Msg::Poll))
     } else {
         Subscription::none()
@@ -121,7 +122,7 @@ fn reconnect(id: SessionId, running: Arc<dyn HarnessSession>, attempt: &mut Atte
 
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     if matches!(msg, Msg::Poll) {
-        let ids: Vec<_> = app.sessions.open.iter().filter(|(_, session)| polling(app, session)).map(|(id, _)| id.clone()).collect();
+        let ids: Vec<_> = app.sessions().open.iter().filter(|(_, session)| polling(app, session)).map(|(id, _)| id.clone()).collect();
         return Task::batch(ids.iter().map(|id| check(app, id)));
     }
     let id = match &msg {
@@ -129,8 +130,9 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         | Msg::Submit(id) | Msg::Reconnect(id) | Msg::Cancel(id) | Msg::Finished(id, ..) => id.clone(),
         Msg::Poll => return Task::none(),
     };
-    let Some(running) = app.sessions.get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
-    let Some(session) = app.sessions.get_mut(id.as_str()) else { return Task::none() };
+    let Some(running) = app.sessions().get(id.as_str()).and_then(|s| harness(app, s)).cloned() else { return Task::none() };
+    let (sessions, services) = app.state_with_services::<super::State>();
+    let Some(session) = sessions.get_mut(id.as_str()) else { return Task::none() };
     let state = &mut session.mcp_auth;
     match msg {
         Msg::Checked(_, source, status) if Arc::ptr_eq(&source, &running) => {
@@ -189,7 +191,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             match msg {
                 Msg::OpenBrowser(_) => {
                     let Some(challenge) = &attempt.challenge else { return Task::none() };
-                    if app.services.opener.open_url(&challenge.url).is_ok() {
+                    if services.opener.open_url(&challenge.url).is_ok() {
                         attempt.opened = true;
                     } else {
                         app.notify("Could not open the MCP sign-in page");

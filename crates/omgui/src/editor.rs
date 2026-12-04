@@ -62,6 +62,18 @@ pub struct State {
     docs: HashMap<String, Doc>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn editor(&self) -> &State;
+    fn editor_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn editor(&self) -> &State { self.state() }
+    fn editor_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 pub(crate) type Stamp = (SystemTime, u64);
 
 struct Doc {
@@ -186,7 +198,7 @@ pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
         return crate::surfaces::open_document(app, path);
     }
     let id = tab_id(&path);
-    let doc = app.editor.docs.entry(id.clone()).or_insert_with(|| {
+    let doc = app.editor_mut().docs.entry(id.clone()).or_insert_with(|| {
         let (body, stamp) = load(&path);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
         // Markdown and SVG open rendered, unless the reference points at a line to edit.
@@ -205,15 +217,15 @@ fn text_editor_id(id: &str) -> iced::widget::Id { iced::widget::Id::from(format!
 
 /// The tab label and icon of an open editor tab.
 pub(crate) fn tab_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
-    app.editor.docs.get(id).map(|doc| (doc.title.as_str(), Some(Icon::FileText)))
+    app.editor().docs.get(id).map(|doc| (doc.title.as_str(), Some(Icon::FileText)))
 }
 
 /// Whether closing tab `id` has to wait for the user: a dirty buffer shows the
 /// unsaved-changes banner instead. Callers check that the close can happen first.
 pub fn close_blocked(app: &mut App, id: &str) -> bool {
-    let Some(doc) = app.editor.docs.get_mut(id) else { return false };
+    let Some(doc) = app.editor_mut().docs.get_mut(id) else { return false };
     if !doc.dirty {
-        app.editor.docs.remove(id);
+        app.editor_mut().docs.remove(id);
         return false;
     }
     doc.banner = Some(Banner::Closing);
@@ -227,17 +239,17 @@ pub fn close_blocked(app: &mut App, id: &str) -> bool {
 /// dirty ones (a layout reset or profile switch must not drop edits), and
 /// reloads files changed on disk, or flags them when the buffer is dirty.
 pub fn check(app: &mut App) -> Task<Message> {
-    let ids: Vec<String> = app.editor.docs.keys().cloned().collect();
+    let ids: Vec<String> = app.editor().docs.keys().cloned().collect();
     for id in ids {
         if !app.shell.tiles.holds(&id) {
-            if app.editor.docs.get(&id).is_some_and(|doc| doc.dirty) {
+            if app.editor().docs.get(&id).is_some_and(|doc| doc.dirty) {
                 app.shell.tiles.open(&id, false);
             } else {
-                app.editor.docs.remove(&id);
+                app.editor_mut().docs.remove(&id);
                 continue;
             }
         }
-        let Some(doc) = app.editor.docs.get_mut(&id) else { continue };
+        let Some(doc) = app.editor_mut().docs.get_mut(&id) else { continue };
         let now = stamp(&doc.path);
         if now == doc.stamp { continue }
         doc.stamp = now;
@@ -254,7 +266,7 @@ pub fn check(app: &mut App) -> Task<Message> {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Edit(id, action) => {
-            if let Some(doc) = app.editor.docs.get_mut(&id) && let Body::Text { content, editable } = &mut doc.body {
+            if let Some(doc) = app.editor_mut().docs.get_mut(&id) && let Body::Text { content, editable } = &mut doc.body {
                 let edit = action.is_edit();
                 if edit && !*editable { return Task::none() }
                 content.perform(action);
@@ -262,9 +274,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Save(id) => { save(app, &id); }
-        Msg::Reload(id) => if let Some(doc) = app.editor.docs.get_mut(&id) { doc.reload() },
-        Msg::KeepMine(id) | Msg::KeepEditing(id) => if let Some(doc) = app.editor.docs.get_mut(&id) { doc.banner = None },
-        Msg::TogglePreview(id) => if let Some(doc) = app.editor.docs.get_mut(&id) {
+        Msg::Reload(id) => if let Some(doc) = app.editor_mut().docs.get_mut(&id) { doc.reload() },
+        Msg::KeepMine(id) | Msg::KeepEditing(id) => if let Some(doc) = app.editor_mut().docs.get_mut(&id) { doc.banner = None },
+        Msg::TogglePreview(id) => if let Some(doc) = app.editor_mut().docs.get_mut(&id) {
             doc.preview = if doc.preview.is_some() { None } else { rendered(&doc.path, &doc.body) };
             if doc.preview.is_none() { return iced::widget::operation::focus(text_editor_id(&id)) }
         },
@@ -282,7 +294,7 @@ fn preview_link(app: &mut App, id: &str, uri: &str) -> Task<Message> {
         app.open_link(uri);
         return Task::none();
     }
-    let Some(base) = app.editor.docs.get(id).and_then(|doc| doc.path.parent().map(Path::to_path_buf)) else { return Task::none() };
+    let Some(base) = app.editor().docs.get(id).and_then(|doc| doc.path.parent().map(Path::to_path_buf)) else { return Task::none() };
     let target = uri.split('#').next().unwrap_or_default();
     if target.is_empty() { return Task::none() }
     let target = target.strip_prefix("file://").unwrap_or(target);
@@ -290,13 +302,13 @@ fn preview_link(app: &mut App, id: &str, uri: &str) -> Task<Message> {
 }
 
 fn close(app: &mut App, id: &str) -> Task<Message> {
-    app.editor.docs.remove(id);
+    app.editor_mut().docs.remove(id);
     crate::shell::tiles::close_tab(app, id)
 }
 
 /// Writes the buffer back (temp file and rename); whether it is now saved.
 fn save(app: &mut App, id: &str) -> bool {
-    let Some(doc) = app.editor.docs.get_mut(id) else { return false };
+    let Some(doc) = app.editor_mut().docs.get_mut(id) else { return false };
     let Body::Text { content, editable: true } = &doc.body else { return false };
     if !doc.dirty { return true }
     match omgui_util::fs::write_atomic(&doc.path, content.text().as_bytes(), None) {
@@ -336,7 +348,7 @@ pub(crate) fn highlight(highlight: &iced::highlighter::Highlight, _theme: &iced:
 
 /// Renders editor tab `id`; `None` when no buffer is open for it.
 pub(crate) fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
-    let doc = app.editor.docs.get(id)?;
+    let doc = app.editor().docs.get(id)?;
     let editable = matches!(doc.body, Body::Text { editable: true, .. });
     let status: Element<'a, Message> = match (&doc.body, doc.dirty) {
         (Body::Text { editable: true, .. }, dirty) => text_button(if dirty { "Save" } else { "Saved" }, ButtonKind::Primary, dirty.then(|| own(Msg::Save(id.to_owned())))),
@@ -432,10 +444,10 @@ mod tests {
     }
 
     fn buffer(test: &TestApp, id: &str) -> String {
-        match &test.app.editor.docs[id].body { Body::Text { content, .. } => content.text(), _ => panic!("not text") }
+        match &test.app.editor().docs[id].body { Body::Text { content, .. } => content.text(), _ => panic!("not text") }
     }
 
-    fn banner(test: &TestApp, id: &str) -> Option<Banner> { test.app.editor.docs[id].banner }
+    fn banner(test: &TestApp, id: &str) -> Option<Banner> { test.app.editor().docs[id].banner }
     fn send(test: &mut TestApp, msg: Msg) { test.send(Message::from(msg)) }
     fn type_x(test: &mut TestApp, id: &str) { send(test, Msg::Edit(id.into(), Action::Edit(Edit::Insert('x')))) }
     fn tick(test: &mut TestApp) { test.send(Message::Shell(crate::shell::Msg::CheckProfile)) }
@@ -452,18 +464,18 @@ mod tests {
         let id = tab_id(&rs);
         open(&mut test, &rs, Some(2), Some(5), false);
         assert!(test.app.shell.tiles.holds(&id));
-        let Body::Text { content, editable: true } = &test.app.editor.docs[&id].body else { panic!("an editable buffer") };
+        let Body::Text { content, editable: true } = &test.app.editor().docs[&id].body else { panic!("an editable buffer") };
         assert_eq!(content.cursor().position, Position { line: 1, column: 4 });
 
         let png = file(&test, "x.png", "not really a png");
         open(&mut test, &png, None, None, false);
-        assert!(!test.app.editor.docs.contains_key(&tab_id(&png)));
+        assert!(!test.app.editor().docs.contains_key(&tab_id(&png)));
         assert!(!test.app.shell.tiles.holds(&tab_id(&png)));
 
         let other = file(&test, "notes.txt", "hi");
         open(&mut test, &other, None, None, true);
         assert_eq!(*opened.lock().unwrap(), vec![other.clone()]);
-        assert!(!test.app.editor.docs.contains_key(&tab_id(&other)));
+        assert!(!test.app.editor().docs.contains_key(&tab_id(&other)));
         assert!(!test.app.shell.tiles.holds(&tab_id(&other)));
 
         let missing = test.dir.path().join("missing.rs");
@@ -473,7 +485,7 @@ mod tests {
         let dir = test.dir.path().to_owned();
         open(&mut test, &dir, None, None, false);
         assert!(test.app.shell.notice.as_deref().unwrap_or_default().contains("not a file"));
-        assert_eq!(test.app.editor.docs.len(), 1);
+        assert_eq!(test.app.editor().docs.len(), 1);
     }
 
     #[test]
@@ -493,19 +505,19 @@ mod tests {
         assert!(test.app.shell.tiles.holds(&id));
         assert_eq!(banner(&test, &id), Some(Banner::Closing));
         send(&mut test, Msg::DiscardAndClose(id.clone()));
-        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor.docs.contains_key(&id));
+        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor().docs.contains_key(&id));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "abc");
 
         open(&mut test, &path, None, None, false);
         type_x(&mut test, &id);
         tile_close(&mut test, &id);
         send(&mut test, Msg::SaveAndClose(id.clone()));
-        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor.docs.contains_key(&id));
+        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor().docs.contains_key(&id));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "xabc");
 
         open(&mut test, &path, None, None, false);
         tile_close(&mut test, &id);
-        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor.docs.contains_key(&id));
+        assert!(!test.app.shell.tiles.holds(&id) && !test.app.editor().docs.contains_key(&id));
     }
 
     #[test]
@@ -525,12 +537,12 @@ mod tests {
         assert_eq!(banner(&test, &id), Some(Banner::Changed));
         send(&mut test, Msg::Reload(id.clone()));
         assert_eq!(buffer(&test, &id), "three three three");
-        assert!(!test.app.editor.docs[&id].dirty && banner(&test, &id).is_none());
+        assert!(!test.app.editor().docs[&id].dirty && banner(&test, &id).is_none());
 
         type_x(&mut test, &id);
         send(&mut test, Msg::Save(id.clone()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "xthree three three");
-        assert!(!test.app.editor.docs[&id].dirty);
+        assert!(!test.app.editor().docs[&id].dirty);
         tick(&mut test);
         assert!(banner(&test, &id).is_none(), "our own save is not a disk change");
 
@@ -542,8 +554,8 @@ mod tests {
         let big_id = tab_id(&big);
         open(&mut test, &big, None, None, false);
         type_x(&mut test, &big_id);
-        assert!(!test.app.editor.docs[&big_id].dirty);
-        assert!(matches!(test.app.editor.docs[&big_id].body, Body::Text { editable: false, .. }));
+        assert!(!test.app.editor().docs[&big_id].dirty);
+        assert!(matches!(test.app.editor().docs[&big_id].body, Body::Text { editable: false, .. }));
         assert_eq!(buffer(&test, &big_id).len(), (EDITABLE_MAX + 1) as usize);
     }
 
@@ -561,7 +573,7 @@ mod tests {
         tick(&mut test);
         assert!(test.app.shell.tiles.holds(&dirty_id));
         assert_eq!(buffer(&test, &dirty_id), "xd");
-        assert!(!test.app.shell.tiles.holds(&clean_id) && !test.app.editor.docs.contains_key(&clean_id));
+        assert!(!test.app.shell.tiles.holds(&clean_id) && !test.app.editor().docs.contains_key(&clean_id));
     }
 
     #[test]
@@ -571,19 +583,19 @@ mod tests {
         let main = file(&test, "main.rs", "fn main() {}\n");
         let id = tab_id(&notes);
         open(&mut test, &notes, None, None, false);
-        assert!(test.app.editor.docs[&id].preview.is_some(), "Markdown opens rendered");
+        assert!(test.app.editor().docs[&id].preview.is_some(), "Markdown opens rendered");
         send(&mut test, Msg::Link(id.clone(), "main.rs".into()));
         assert!(test.app.shell.tiles.holds(&tab_id(&main)), "a relative link opens beside the Markdown file");
         send(&mut test, Msg::TogglePreview(id.clone()));
-        assert!(test.app.editor.docs[&id].preview.is_none());
+        assert!(test.app.editor().docs[&id].preview.is_none());
         type_x(&mut test, &id);
         send(&mut test, Msg::TogglePreview(id.clone()));
-        assert!(test.app.editor.docs[&id].preview.is_some(), "the preview renders the unsaved buffer");
+        assert!(test.app.editor().docs[&id].preview.is_some(), "the preview renders the unsaved buffer");
         let other = file(&test, "other.md", "a\nb\n");
         open(&mut test, &other, Some(2), None, false);
-        assert!(test.app.editor.docs[&tab_id(&other)].preview.is_none(), "a line reference opens the editor");
+        assert!(test.app.editor().docs[&tab_id(&other)].preview.is_none(), "a line reference opens the editor");
         let logo = file(&test, "logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>\n");
         open(&mut test, &logo, None, None, false);
-        assert!(matches!(test.app.editor.docs[&tab_id(&logo)].preview, Some(Preview::Svg(_))), "SVG opens rendered");
+        assert!(matches!(test.app.editor().docs[&tab_id(&logo)].preview, Some(Preview::Svg(_))), "SVG opens rendered");
     }
 }

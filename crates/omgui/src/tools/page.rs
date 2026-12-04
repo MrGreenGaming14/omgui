@@ -1,3 +1,4 @@
+use crate::tools::StateAccess as _;
 use std::collections::BTreeMap;
 
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
@@ -111,7 +112,7 @@ impl State {
 }
 
 fn groups(app: &App) -> Vec<(&'static str, String, Result<Vec<ToolInfo>, String>)> {
-    let (t, harnesses) = (&app.tools, &app.services.harnesses);
+    let (t, harnesses) = (&app.tools(), &app.services.harnesses);
     let harness = crate::settings::harness::current(app);
     let title = harness.map_or_else(|| "Harness tools".into(), |id| format!("Harness tools · {}", harnesses.label(id)));
     let harness: Result<Vec<ToolInfo>, String> = match harness {
@@ -138,7 +139,7 @@ fn shown_servers(t: &State) -> Vec<(&Server, Vec<&ToolInfo>)> {
 }
 
 fn layout(app: &App, wide: bool) -> Element<'_, Message> {
-    let t = &app.tools;
+    let t = &app.tools();
     let (groups, servers) = (groups(app), shown_servers(t));
     let hosts: Vec<_> = t.hosts.iter().filter(|(alias, h)| t.hit(alias) || t.hit(&h.host)).collect();
     let hosts_label = if t.prompts.is_empty() { "Remote hosts".to_owned() } else { format!("Remote hosts ({})", t.prompts.len()) };
@@ -368,7 +369,7 @@ fn plugins_view(app: &App, wide: bool) -> Element<'_, Message> {
 }
 
 fn plugin_harness<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
-    let slot = app.tools.plugins.slot(id);
+    let slot = app.tools().plugins.slot(id);
     let name = app.services.harnesses.label(id);
     let status = slot.filter(|slot| slot.loading).map(|_| label("Reading…", T::Caption, Tone::Muted));
     let head = row![label(name, T::Label, Tone::Normal).wrapping(text::Wrapping::None), space().width(Fill), status].spacing(sp(Sp::Xs)).align_y(Alignment::Center);

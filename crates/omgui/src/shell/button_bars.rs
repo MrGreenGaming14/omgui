@@ -1,3 +1,4 @@
+use crate::profiles::StateAccess as _;
 use iced::widget::{button, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill};
 use omgui_settings::app::{Bar, Button, Place};
@@ -11,7 +12,7 @@ use crate::kit::widgets::{plain, tip};
 pub(super) const TILE_PREFIX: &str = "bar.";
 
 pub(super) fn tile_bars(app: &App) -> impl Iterator<Item = &Bar> {
-    app.profiles.profile.bars.iter().filter(|bar| bar.place == Place::Tile)
+    app.profiles().profile.bars.iter().filter(|bar| bar.place == Place::Tile)
 }
 
 pub(super) fn tile_bar<'a>(app: &'a App, id: &str) -> Option<&'a Bar> {
@@ -21,7 +22,7 @@ pub(super) fn tile_bar<'a>(app: &'a App, id: &str) -> Option<&'a Bar> {
 
 pub(crate) fn controls(app: &App, place: Place) -> impl Iterator<Item = Element<'_, Message>> {
     let position = if place == Place::Composer { tooltip::Position::Top } else { tooltip::Position::Bottom };
-    app.profiles.profile.bars.iter().filter(move |bar| bar.place == place).flat_map(move |bar| buttons(app, bar, position))
+    app.profiles().profile.bars.iter().filter(move |bar| bar.place == place).flat_map(move |bar| buttons(app, bar, position))
 }
 
 pub(super) fn tile<'a>(app: &'a App, bar: &'a Bar) -> Element<'a, Message> {
@@ -31,12 +32,12 @@ pub(super) fn tile<'a>(app: &'a App, bar: &'a Bar) -> Element<'a, Message> {
 
 fn buttons<'a>(app: &'a App, bar: &'a Bar, position: tooltip::Position) -> impl Iterator<Item = Element<'a, Message>> {
     bar.buttons.iter().filter_map(move |id| {
-        app.profiles.profile.buttons.iter().find(|button| &button.id == id).map(|button| view_button(app, button, position))
+        app.profiles().profile.buttons.iter().find(|button| &button.id == id).map(|button| view_button(app, button, position))
     })
 }
 
 fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> Element<'a, Message> {
-    let (disabled, status_icon, tone) = match app.profiles.programs.get(&def.id) {
+    let (disabled, status_icon, tone) = match app.profiles().programs.get(&def.id) {
         Some(Err(error)) => (Some(error.as_str()), Some(Icon::TriangleAlert), Tone::Warn),
         None => (Some("No compiled program for this button"), Some(Icon::TriangleAlert), Tone::Warn),
         Some(Ok(_)) if crate::script::is_shell_running(app, &def.id) => (Some("Running"), Some(Icon::LoaderCircle), Tone::Accent),
@@ -72,7 +73,7 @@ mod tests {
         let mut test = App::test("fake");
         let bar = Bar { id: "review-tools".into(), place, buttons: buttons.iter().map(|button| button.id.clone()).collect() };
         let profile = Profile { bars: vec![bar], buttons, ..Profile::default() };
-        test.app.profiles.store.save("default", &profile).unwrap();
+        test.app.profiles().store.save("default", &profile).unwrap();
         test.send(Message::Shell(crate::shell::Msg::CheckProfile));
         test
     }

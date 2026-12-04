@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::{BTreeMap, HashMap};
 use omgui_settings::app::ApprovalPreference;
 use std::path::PathBuf;
@@ -59,6 +60,18 @@ pub struct State {
     drafts: HashMap<String, String>,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn harness(&self) -> &State;
+    fn harness_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn harness(&self) -> &State { self.state() }
+    fn harness_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl State {
     pub fn new(default: Option<String>) -> Self { Self { default, ..Self::default() } }
 }
@@ -75,10 +88,11 @@ pub const COMMANDS: &[Command] = &[
 pub fn boot(app: &mut App) -> Task<Message> {
     if let Some(config) = app.read_config("harness settings") {
         let settings = config.harness;
-        for h in &app.services.harnesses.list {
-            if let Some(path) = &h.configured { app.harness.drafts.insert(h.id.clone(), path.display().to_string()); }
+        let (harness, services) = app.state_with_services::<State>();
+        for h in &services.harnesses.list {
+            if let Some(path) = &h.configured { harness.drafts.insert(h.id.clone(), path.display().to_string()); }
         }
-        if app.sessions.active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) { app.harness.default = Some(settings.default) }
+        if app.sessions().active.is_none() && app.services.harnesses.get(&settings.default).is_some_and(|h| h.available) { app.harness_mut().default = Some(settings.default) }
     }
     probe_all(app)
 }
@@ -90,7 +104,7 @@ pub fn probe_all(app: &mut App) -> Task<Message> {
 
 fn probe(app: &mut App, id: String) -> Task<Message> {
     let Some(adapter) = app.services.harnesses.adapter(&id) else { return Task::none() };
-    let s = &mut app.harness;
+    let s = app.harness_mut();
     s.next_probe += 1;
     let probe = s.next_probe;
     s.probes.insert(id.clone(), probe);
@@ -109,7 +123,7 @@ pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     let preference = ApprovalPreference { mode: id.clone(), selection: omgui_util::text::unique("access") };
     if app.edit_config("settings", |config| config.harness.approval_modes.insert(adapter.clone(), preference.clone())).is_none() { return Task::none() }
     let label = ACCESS.iter().find(|(each, _, _)| *each == id).map_or("", |(_, label, _)| *label);
-    app.harness.access.insert(adapter.clone(), preference);
+    app.harness_mut().access.insert(adapter.clone(), preference);
     let (now, restart) = sessions::restart_for_access(app, &adapter);
     app.notify(if now { format!("{label} applies from your next message") } else { format!("{label} is pending and will apply before your next message can run") });
     restart
@@ -125,7 +139,7 @@ pub fn access_chip(app: &App) -> Option<Element<'_, Message>> {
     Some(picker(app, "access", Icon::Shield, label, false, true, choices))
 }
 
-pub fn current(app: &App) -> Option<&str> { app.sessions.active().and_then(Session::harness_id).or(app.harness.default.as_deref()) }
+pub fn current(app: &App) -> Option<&str> { app.sessions().active().and_then(Session::harness_id).or(app.harness().default.as_deref()) }
 
 pub const OMP_ONLY: &str = "Available with OMP sessions";
 
@@ -133,18 +147,18 @@ pub fn is_omp(app: &App) -> bool { current(app) == Some(omgui_harness::omp::HARN
 
 pub fn configured_access<'a>(app: &'a App, adapter: &str) -> Option<&'a ApprovalPreference> {
     let modes = app.services.harnesses.traits(adapter).approval_modes;
-    app.harness.access.get(adapter).filter(|pref| modes.contains(&pref.mode.as_str()))
+    app.harness().access.get(adapter).filter(|pref| modes.contains(&pref.mode.as_str()))
 }
 
 pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, String) {
     let adapter = current(app).unwrap_or_default();
     let modes = app.services.harnesses.traits(adapter).approval_modes;
-    let effective = app.sessions.active().and_then(|s| s.harness.as_ref())
+    let effective = app.sessions().active().and_then(|s| s.harness.as_ref())
         .filter(|h| h.state() != omgui_contracts::harness::SessionState::Closed)
         .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
     let preference = configured_access(app, adapter);
     let effective = effective.or_else(|| {
-        let session = app.sessions.active().filter(|s| s.is_local())?;
+        let session = app.sessions().active().filter(|s| s.is_local())?;
         let owner = app.services.harnesses.adapter(adapter)?;
         session.with_journal(|dom| owner.saved_approval_mode(dom, preference.map(|p| p.mode.as_str()), preference.map(|p| p.selection.as_str())).map(str::to_owned))
     });
@@ -159,19 +173,19 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
         app.notify(format!("{label} is unavailable"));
         return Task::none();
     }
-    if app.sessions.starting.is_some() {
+    if app.sessions().starting.is_some() {
         app.notify("A session is already starting");
         show_active(app);
         return Task::none();
     }
-    app.harness.default = Some(id.clone());
+    app.harness_mut().default = Some(id.clone());
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
-    let Some(session) = app.sessions.active() else { return sessions::start_from_center(app, None) };
+    let Some(session) = app.sessions().active() else { return sessions::start_from_center(app, None) };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
     }
     let empty = !session.turn_busy() && sessions::turns(&session.dom).next().is_none();
-    let replace = match app.sessions.active.clone() {
+    let replace = match app.sessions().active.clone() {
         Some(active) if empty => sessions::replace(app, active.as_str(), None, true),
         _ => Task::none(),
     };
@@ -179,7 +193,7 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
 }
 
 fn show_active(app: &mut App) {
-    if let Some(id) = app.sessions.active().and_then(|s| s.harness_id()).map(str::to_owned) { app.harness.default = Some(id) }
+    if let Some(id) = app.sessions().active().and_then(|s| s.harness_id()).map(str::to_owned) { app.harness_mut().default = Some(id) }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -188,25 +202,25 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Access(id) => set_access(app, id),
         Msg::Recheck => probe_all(app),
         Msg::Probed { id, probe, availability } => {
-            if app.harness.probes.get(&id) != Some(&probe) {
+            if app.harness().probes.get(&id) != Some(&probe) {
                 return Task::none();
             }
-            app.harness.probing.retain(|probing| *probing != id);
+            app.harness_mut().probing.retain(|probing| *probing != id);
             app.services.harnesses.set_availability(&id, availability);
             let harnesses = &app.services.harnesses;
             let runnable = |id: &str| harnesses.get(id).is_some_and(|h| h.available);
-            if app.sessions.active.is_none() && app.sessions.starting.is_none() && !app.harness.default.as_deref().is_some_and(runnable) {
+            if app.sessions().active.is_none() && app.sessions().starting.is_none() && !app.harness().default.as_deref().is_some_and(runnable) {
                 let default = app.services.config.load().ok().map(|config| config.harness.default);
-                app.harness.default = default.filter(|default| runnable(default)).or_else(|| harnesses.default_id());
+                app.harness_mut().default = default.filter(|default| runnable(default)).or_else(|| harnesses.default_id());
             }
             Task::none()
         }
         Msg::EditExecutable(id, value) => {
-            app.harness.drafts.insert(id, value);
+            app.harness_mut().drafts.insert(id, value);
             Task::none()
         }
         Msg::SaveExecutable(id) => {
-            let draft = app.harness.drafts.get(&id).map(|draft| draft.trim()).unwrap_or_default();
+            let draft = app.harness().drafts.get(&id).map(|draft| draft.trim()).unwrap_or_default();
             let executable = (!draft.is_empty()).then(|| PathBuf::from(draft));
             let saved = app.edit_config("harness settings", |config| match &executable {
                 Some(executable) => drop(config.harness.executables.insert(id.clone(), executable.clone())),
@@ -243,7 +257,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB {
         return None;
     }
-    let checking = !app.harness.probing.is_empty();
+    let checking = !app.harness().probing.is_empty();
     let recheck = text_button(if checking { "Checking…" } else { "Recheck" }, ButtonKind::Secondary, (!checking).then(|| own(Msg::Recheck)));
     let rows = app.services.harnesses.list.iter().map(|harness| harness_row(app, harness));
     let body = column![section_header("Harnesses", [recheck]), column(rows).spacing(sp(SpaceRole::S))];
@@ -252,14 +266,14 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 
 fn harness_row<'a>(app: &'a App, harness: &'a Harness) -> Element<'a, Message> {
     let id = harness.id.as_str();
-    let probing = app.harness.probing.iter().any(|probing| probing == id);
+    let probing = app.harness().probing.iter().any(|probing| probing == id);
     let status = harness.availability.as_ref().filter(|_| !probing).map(|availability| availability.status);
     let (icon, tone) = match status {
         Some(AvailabilityStatus::Ready) => (Icon::Check, Tone::Ok),
         None | Some(AvailabilityStatus::Unknown) => (Icon::CircleDot, Tone::Muted),
         Some(_) => (Icon::TriangleAlert, Tone::Danger),
     };
-    let action = if app.harness.default.as_deref() == Some(id) {
+    let action = if app.harness().default.as_deref() == Some(id) {
         Some(label("New sessions", TextRole::Label, Tone::Accent).into())
     } else {
         harness.available.then(|| text_button("Use", ButtonKind::Secondary, Some(own(Msg::Pick(id.to_owned())))))
@@ -282,7 +296,7 @@ fn harness_row<'a>(app: &'a App, harness: &'a Harness) -> Element<'a, Message> {
         body.push(note(format!("Server {}", harness.program)))
     } else {
         let executable = harness.executable.as_ref().map(|executable| label(executable.display().to_string(), TextRole::Mono, Tone::Muted));
-        let draft = app.harness.drafts.get(id).map_or("", String::as_str);
+        let draft = app.harness().drafts.get(id).map_or("", String::as_str);
         let field = text_input(harness.program, draft).font(tokens().font(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input).on_input(move |value| own(Msg::EditExecutable(id.to_owned(), value))).on_submit(own(Msg::SaveExecutable(id.to_owned())));
         let configured = harness.configured.as_ref().map(|path| path.display().to_string());
         let changed = configured.as_deref().unwrap_or("") != draft.trim();
@@ -301,7 +315,7 @@ mod tests {
         let mut test = App::test("omp");
         let cases = [(false, "nope", "nope is unavailable"), (true, "omp", "A session is already starting")];
         for (starting, id, notice) in cases {
-            test.app.sessions.starting = starting.then(|| omgui_bus::SessionId::from("s".to_owned()));
+            test.app.sessions_mut().starting = starting.then(|| omgui_bus::SessionId::from("s".to_owned()));
             drop(update(&mut test.app, Msg::Pick(id.to_owned())));
             assert_eq!(test.app.shell.notice.as_deref(), Some(notice));
         }

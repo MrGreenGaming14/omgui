@@ -4,6 +4,7 @@ mod page;
 mod plugins;
 mod remote;
 
+use crate::sessions::StateAccess as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -139,6 +140,18 @@ pub struct State {
     plugins: plugins::Plugins,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn tools(&self) -> &State;
+    fn tools_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn tools(&self) -> &State { self.state() }
+    fn tools_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl Default for State { fn default() -> Self { Self::new(&omgui_util::fs::home().unwrap_or_else(|| PathBuf::from("/")), None, None).0 } }
 
 impl State {
@@ -174,19 +187,19 @@ fn app_tools(app: &App) -> Vec<ToolInfo> {
 }
 
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {
-    app.tools.omp_tools.as_ref().map(|listed| listed.as_ref().map(|tools| tools.iter().map(|tool| tool.name.clone()).collect()).map_err(Clone::clone))
+    app.tools().omp_tools.as_ref().map(|listed| listed.as_ref().map(|tools| tools.iter().map(|tool| tool.name.clone()).collect()).map_err(Clone::clone))
 }
 
 pub(crate) fn relist_omp_tools(app: &mut App) -> Task<Message> {
-    if matches!(app.tools.omp_tools, Some(Err(_))) { app.tools.omp_tools = None }
+    if matches!(app.tools().omp_tools, Some(Err(_))) { app.tools_mut().omp_tools = None }
     load_omp_tools(app)
 }
 
 pub(crate) fn load_omp_tools(app: &mut App) -> Task<Message> {
-    let tools = &app.tools;
+    let tools = &app.tools();
     if tools.omp_loading || tools.omp_tools.is_some() || !crate::settings::harness::is_omp(app) { return Task::none() }
     let Some(program) = omp(app) else { return Task::none() };
-    app.tools.omp_loading = true;
+    app.tools_mut().omp_loading = true;
     let mut config = OmpBridgeConfig::new(app.shell.workspace.cwd.clone(), app.services.dirs.data.join("omp-bridge").join("tools"));
     config.program = program;
     let list = async move { bridge::list_omp_tools(&config).await.map(|tools| tools.into_iter().map(|(name, about)| ToolInfo::new(name, first_line(&about, ROW_CHARS))).collect()) };
@@ -195,8 +208,8 @@ pub(crate) fn load_omp_tools(app: &mut App) -> Task<Message> {
 
 fn refresh_servers(app: &mut App) {
     let running = omp(app).is_some();
-    let (mcp, issued) = (&app.services.node.mcp, app.services.node.grants.issued());
-    let tools = &mut app.tools;
+    let (tools, services) = app.state_with_services::<State>();
+    let (mcp, issued) = (&services.node.mcp, services.node.grants.issued());
     let (status, url) = match &tools.remote.http {
         Some(Ok(http)) => (Status::Running, http.url().to_owned()),
         Some(Err(error)) => (Status::Error(error.clone()), String::new()),
@@ -226,15 +239,15 @@ fn refresh_servers(app: &mut App) {
     }));
     match issued {
         Ok(issued) => {
-            let listed = peers(&issued, &app.tools.servers, &app.tools.hosts, omgui_util::time::now_ms(), |key| crate::settings::peers::name(app, key));
-            app.tools.peers = listed;
+            let listed = peers(&issued, &app.tools().servers, &app.tools().hosts, omgui_util::time::now_ms(), |key| crate::settings::peers::name(app, key));
+            app.tools_mut().peers = listed;
         }
         Err(error) => {
-            app.tools.peers.clear();
+            app.tools_mut().peers.clear();
             app.notify(format!("Can't read the grants: {error}"));
         }
     }
-    let tools = &mut app.tools;
+    let tools = app.tools_mut();
     tools.peer_filter = tools.peer_filter.take().filter(|key| tools.peers.iter().any(|peer| &peer.key == key));
 }
 
@@ -243,26 +256,26 @@ fn refresh_projects(app: &mut App) {
     let mut ids: BTreeSet<String> = config.projects.keys().cloned().collect();
     ids.extend(app.shell.workspace.project.clone());
     ids.remove("");
-    let tools = &mut app.tools;
+    let tools = app.tools_mut();
     tools.project = tools.project.take().filter(|id| ids.contains(id));
     tools.settings = config.project_tools(tools.project.as_deref().unwrap_or_default());
     tools.projects = ids.into_iter().collect();
 }
 
 pub fn project_activated(app: &mut App, project: &str) {
-    app.tools.project = Some(project.to_owned());
+    app.tools_mut().project = Some(project.to_owned());
     refresh_projects(app);
 }
 
 pub fn hosts(app: &App) -> impl Iterator<Item = &String> {
-    app.tools.hosts.keys()
+    app.tools().hosts.keys()
 }
 
 fn reload_hosts(app: &mut App) {
     let Some(entries) = app.read_config("Remote hosts").map(|config| config.remote_hosts) else { return };
-    let (hosts, failed) = omgui_remote::load(&entries, &app.tools.ssh);
-    app.tools.remote.service.hosts().replace_all(hosts);
-    app.tools.hosts = entries;
+    let (hosts, failed) = omgui_remote::load(&entries, &app.tools().ssh);
+    app.tools().remote.service.hosts().replace_all(hosts);
+    app.tools_mut().hosts = entries;
     if !failed.is_empty() {
         let failed: Vec<String> = failed.iter().map(|(name, error)| format!("{name}: {error}")).collect();
         app.notify(format!("Some Remote hosts can't be reached as configured: {}", failed.join("; ")));
@@ -279,7 +292,7 @@ fn edit_hosts(app: &mut App, change: impl FnOnce(&mut BTreeMap<String, RemoteHos
 
 fn set_tools(app: &mut App, tools: &[ToolId], enabled: bool) {
     if tools.is_empty() { return }
-    let project = app.tools.project.clone().unwrap_or_default();
+    let project = app.tools().project.clone().unwrap_or_default();
     app.edit_config("tool toggles", |config| {
         let settings = config.projects.entry(project).or_default();
         for (server, tool) in tools {
@@ -292,12 +305,12 @@ fn set_tools(app: &mut App, tools: &[ToolId], enabled: bool) {
 }
 
 fn registry(app: &mut App) -> Option<Arc<Registry>> {
-    if app.tools.registry.is_none() { app.notify("The MCP servers are still loading") }
-    app.tools.registry.clone()
+    if app.tools().registry.is_none() { app.notify("The MCP servers are still loading") }
+    app.tools().registry.clone()
 }
 
 fn show(app: &mut App, section: Section) -> Task<Message> {
-    app.tools.section = section;
+    app.tools_mut().section = section;
     let shown = shell::open_tab(app, TAB);
     if section == Section::Plugins { return Task::batch([shown, plugins::refresh(app)]) }
     refresh_servers(app);
@@ -305,10 +318,10 @@ fn show(app: &mut App, section: Section) -> Task<Message> {
     Task::batch([shown, load_omp_tools(app)])
 }
 
-pub fn open(app: &mut App) -> Task<Message> { show(app, app.tools.section) }
+pub fn open(app: &mut App) -> Task<Message> { show(app, app.tools().section) }
 
 fn scan(app: &mut App) -> Task<Message> {
-    (app.tools.imports, app.tools.scanning) = (Some(Vec::new()), true);
+    (app.tools_mut().imports, app.tools_mut().scanning) = (Some(Vec::new()), true);
     let files = import::defaults(&app.services.home, Some(&app.shell.workspace.cwd));
     let scan = async move {
         let (found, errors) = match tokio::task::spawn_blocking(move || import::scan(&files)).await {
@@ -323,7 +336,7 @@ fn scan(app: &mut App) -> Task<Message> {
 }
 
 fn import_ssh_hosts(app: &mut App) {
-    let ssh = Arc::clone(&app.tools.ssh);
+    let ssh = Arc::clone(&app.tools().ssh);
     edit_hosts(app, |entries| {
         Some(match omgui_remote::import_aliases(entries, &ssh).len() {
             0 => "No new hosts in ~/.ssh/config".to_owned(),
@@ -360,7 +373,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("tools.servers", "MCP servers", "Tools", |app, _| show(app, Section::Servers)),
     Command::new("tools.plugins", "Plugins", "Tools", |app, _| show(app, Section::Plugins)),
     Command::new("tools.add-server", "Add MCP server", "Tools", |app, _| {
-        app.tools.server_form.get_or_insert_with(|| Draft::new(true));
+        app.tools_mut().server_form.get_or_insert_with(|| Draft::new(true));
         show(app, Section::Servers)
     }),
     Command::new("tools.import-servers", "Import MCP servers from .claude, .cursor, .codex", "Tools", |app, _| {
@@ -378,8 +391,8 @@ pub const COMMANDS: &[Command] = &[
 
 pub fn boot(app: &mut App) -> Task<Message> {
     let (state, warning) = State::new(&app.services.home, Some(&app.services.dirs.data), Some((app.services.netd.clone(), app.services.node.identity.clone())));
-    app.tools = state;
-    app.tools.project = app.shell.workspace.project.clone();
+    *app.tools_mut() = state;
+    app.tools_mut().project = app.shell.workspace.project.clone();
     if let Some(warning) = warning { app.notify(warning) }
     reload_hosts(app);
     refresh_projects(app);
@@ -387,9 +400,9 @@ pub fn boot(app: &mut App) -> Task<Message> {
     refresh_servers(app);
     let (store, manager) = (app.services.config.clone(), app.services.node.mcp.clone());
     let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::from(Msg::ServersOpened(registry)));
-    let tools = app.tools.remote.tools.clone();
+    let tools = app.tools().remote.tools.clone();
     let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::from(Msg::RemoteServing(result)));
-    let interop = app.tools.interop.server(app.services.config.clone());
+    let interop = app.tools().interop.server(app.services.config.clone());
     let bind = Task::perform(async move {
         omgui_mcp::HttpHost::start(vec![("loa".into(), interop)]).await.map(Arc::new).map_err(|error| error.to_string())
     }, |result| Message::from(Msg::InteropServing(result)));
@@ -397,7 +410,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let tools = &mut app.tools;
+    let tools = app.tools_mut();
     match msg {
         Msg::Interop(request) => return interop::handle(app, request),
         Msg::Section(section) => {
@@ -444,7 +457,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let names = tools.servers.iter().map(|server| server.name.as_str());
             let Some(spec) = tools.server_form.as_mut().and_then(|form| form.submit(page::server_spec(form, names))) else { return Task::none() };
             let Some(registry) = registry(app) else { return Task::none() };
-            app.tools.server_form = None;
+            app.tools_mut().server_form = None;
             app.notify(format!("Connecting to {}…", spec.name));
             let add = async move {
                 let name = spec.name.clone();
@@ -524,7 +537,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         },
         Msg::RemoteServing(result) => {
             if let Err(error) = &result { app.notify(format!("The remote server can't serve MCP clients: {error}")) }
-            app.tools.remote.http = Some(result);
+            app.tools_mut().remote.http = Some(result);
             refresh_servers(app);
         }
         Msg::HarnessTools(result) => {
@@ -538,12 +551,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let mut shown = Task::none();
             if let Some(prompt) = prompts.last().filter(|_| new) {
                 app.notify(format!("{WAITING}{}", remote::title(&prompt.prompt)));
-                app.tools.section = Section::Hosts;
+                app.tools_mut().section = Section::Hosts;
                 shown = shell::open_tab(app, TAB);
             } else if prompts.is_empty() && app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with(WAITING)) {
                 app.shell.notice = None;
             }
-            app.tools.prompts = prompts;
+            app.tools_mut().prompts = prompts;
             return shown;
         }
         Msg::Scanned(found, errors) => {
@@ -572,15 +585,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    app.sessions.get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
+    app.sessions().get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
     let result = remote::answer_card(app, session, decision, answer);
     if let Err(error) = &result { app.notify(error.clone()) }
     Some(result)
 }
 
 pub(crate) fn forget_session(app: &App, id: &str) {
-    app.tools.interop.forget(id);
-    app.tools.remote.forget(id);
+    app.tools().interop.forget(id);
+    app.tools().remote.forget(id);
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
@@ -618,14 +631,14 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     let settings = session_settings(app, config);
     for name in omgui_mcp::session_disabled_tools(&settings) { if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name) } }
     if interop_inject(app, target.harness) {
-        let parent = app.sessions.get(target.session.as_str()).and_then(|session| {
+        let parent = app.sessions().get(target.session.as_str()).and_then(|session| {
             session.dom.root().and_then(|root| root.str_attr(omgui_core::attr::PARENT_SESSION)).map(str::to_owned)
         });
-        app.tools.interop.register(config, target, parent, app.services.config.clone());
+        app.tools().interop.register(config, target, parent, app.services.config.clone());
     }
     if !capabilities.mcp_servers { return }
     config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled && spec.name != "loa").map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
-    if let Some(Ok(http)) = &app.tools.remote.http { config.mcp_servers.push(http.session_spec(&config.session_id)) }
+    if let Some(Ok(http)) = &app.tools().remote.http { config.mcp_servers.push(http.session_spec(&config.session_id)) }
     if target.harness != OMP && let Some(spec) = bridge_spec(app, config, &settings) { config.mcp_servers.push(spec) }
 }
 
@@ -634,20 +647,20 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let settings = session_settings(app, base);
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
-    if interop_inject(app, target.harness) { tools.extend(app.tools.interop.tools(app.services.config.clone())); }
-    tools.extend(app.tools.remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
+    if interop_inject(app, target.harness) { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
+    tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }
 
 pub(crate) fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
-        app.tools.interop.register(config, target, parent, app.services.config.clone());
+        app.tools().interop.register(config, target, parent, app.services.config.clone());
         let settings = app.services.config.clone();
         let tools = if interop::starting_child(app, target.session.as_str()) {
-            app.tools.interop.delegated_tools(settings)
+            app.tools().interop.delegated_tools(settings)
         } else {
-            app.tools.interop.tools(settings)
+            app.tools().interop.tools(settings)
         };
         config.host_tools.extend(tools);
     }
@@ -678,11 +691,11 @@ pub(crate) fn is_active_child(app: &App, parent: &str, id: &str) -> bool { inter
 pub(crate) fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools.remote.queue));
+    let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
     Subscription::batch([
-        app.tools.interop.subscription(),
+        app.tools().interop.subscription(),
         watch("tools.mcp", move || mcp.events(), |_| Some(Message::from(Msg::ServersChanged))),
-        watch(PtrKey(&app.tools.remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
+        watch(PtrKey(&app.tools().remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
     ])
 }
 
@@ -692,6 +705,7 @@ pub(crate) fn plugins_cwd_changed(app: &mut App) -> Task<Message> { plugins::cwd
 
 #[cfg(test)]
 mod tests {
+    use crate::tools::StateAccess as _;
     use super::page::{self, Draft};
     use super::{Msg, Section};
     use omgui_contracts::harness::McpTransport;
@@ -700,7 +714,7 @@ mod tests {
     use crate::app::tests::TestApp;
     use crate::app::App;
 
-    fn slot<'a>(test: &'a TestApp, id: &str) -> &'a super::plugins::Slot { test.app.tools.plugins.slot(id).expect("a listed harness") }
+    fn slot<'a>(test: &'a TestApp, id: &str) -> &'a super::plugins::Slot { test.app.tools().plugins.slot(id).expect("a listed harness") }
     fn generations(test: &TestApp) -> [u64; 3] { super::plugins::HARNESSES.map(|id| slot(test, id).generation) }
     fn inventory(installed: &[&str], notices: &[&str]) -> Inventory {
         Inventory {
@@ -722,7 +736,7 @@ mod tests {
         drop(crate::commands::run(&mut test.app, "tools.plugins"));
         assert!(test.app.shell.tiles.rendered("tools"));
         assert_eq!(generations(&test), [1, 1, 1]);
-        assert_eq!(test.app.tools.plugins.cwd, test.app.shell.workspace.cwd);
+        assert_eq!(test.app.tools().plugins.cwd, test.app.shell.workspace.cwd);
         for id in super::plugins::HARNESSES {
             assert!(slot(&test, id).loading && slot(&test, id).inventory.is_none(), "{id} is invalidated before the read");
         }
@@ -731,19 +745,19 @@ mod tests {
     #[test]
     fn workspace_folder_and_project_moves_restart_plugins_only_on_real_cwd_changes() {
         let mut test = App::test("fake");
-        test.app.tools.section = Section::Plugins;
+        test.app.tools_mut().section = Section::Plugins;
         let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
         drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
         assert_eq!(generations(&test), [1, 1, 1]);
-        assert_eq!(test.app.tools.plugins.cwd, roots[0]);
+        assert_eq!(test.app.tools().plugins.cwd, roots[0]);
         drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
         assert_eq!(generations(&test), [1, 1, 1], "setting the same folder is not a move");
         drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
         assert_eq!(generations(&test), [2, 2, 2]);
-        assert_eq!(test.app.tools.plugins.cwd, roots[1]);
+        assert_eq!(test.app.tools().plugins.cwd, roots[1]);
         drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
         assert_eq!(generations(&test), [2, 2, 2], "reactivating the same project and folder is not a move");
-        test.app.tools.section = Section::Builtin;
+        test.app.tools_mut().section = Section::Builtin;
         drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
         assert_eq!(generations(&test), [2, 2, 2], "an inactive Plugins section is not listed");
         assert_eq!(test.app.shell.workspace.cwd, roots[0]);
@@ -752,7 +766,7 @@ mod tests {
     #[test]
     fn stale_and_partial_results_never_replace_a_newer_listing() {
         let mut test = App::test("fake");
-        test.app.tools.section = Section::Plugins;
+        test.app.tools_mut().section = Section::Plugins;
         drop(super::plugins::refresh(&mut test.app));
         let stale = generations(&test);
         drop(super::plugins::refresh(&mut test.app));
@@ -780,7 +794,7 @@ mod tests {
         let current = generations(&test)[0];
         super::plugins::listed(&mut test.app, "codex", current, inventory(&["a"], &[]));
         assert_eq!(slot(&test, "codex").inventory.as_ref().expect("the newest inventory").installed.rows[0].id, "a");
-        assert_eq!(test.app.tools.plugins.cwd, roots[0]);
+        assert_eq!(test.app.tools().plugins.cwd, roots[0]);
     }
 
     #[test]

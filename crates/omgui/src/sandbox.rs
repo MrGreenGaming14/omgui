@@ -1,3 +1,4 @@
+use crate::sessions::StateAccess as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -98,6 +99,18 @@ pub struct State {
     draft: Draft,
 }
 
+/// Reaches this feature's state in [`App`](crate::app::App).
+pub trait StateAccess {
+    fn sandbox(&self) -> &State;
+    fn sandbox_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for crate::app::App {
+    fn sandbox(&self) -> &State { self.state() }
+    fn sandbox_mut(&mut self) -> &mut State { self.state_mut() }
+}
+
+
 impl Default for State {
     fn default() -> Self {
         let journal: OpenJournal = Arc::new(|_: &str| Err(Error::new(Errc::Unsupported, "the sandbox is not set up yet")));
@@ -164,7 +177,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let (failures, served) = broadcast::channel(16);
     let handler = serve(service.stub().map(PathBuf::from), failures);
     app.services.peer.add_protocol(AddedProtocol { name: PROTOCOL, version: VERSION, required: REQUIRED, handler });
-    app.sandbox = State::new(service, Arc::new(served));
+    *app.sandbox_mut() = State::new(service, Arc::new(served));
     probe(app)
 }
 
@@ -179,18 +192,18 @@ fn import_legacy(app: &mut App) {
 }
 
 fn probe(app: &mut App) -> Task<Message> {
-    app.sandbox.probing = true;
-    Task::perform(app.sandbox.service.probe(), |statuses| Message::from(Msg::Probed(statuses)))
+    app.sandbox_mut().probing = true;
+    Task::perform(app.sandbox().service.probe(), |statuses| Message::from(Msg::Probed(statuses)))
 }
 
 fn show_settings(app: &mut App) -> Task<Message> {
-    app.sandbox.settings_shown = true;
+    app.sandbox_mut().settings_shown = true;
     crate::shell::open_tab(app, TAB)
 }
 
 pub fn tool_info(app: &App) -> ToolInfo {
     let description = format!("Runs a task as a worker agent inside a sandbox; its model calls stay on this machine. With isolation it works on a {} checkout and returns a patch.", backend_name());
-    ToolInfo { details: app.sandbox.statuses.clone().unwrap_or_default(), ..ToolInfo::new(omgui_sandbox::TOOL, description) }
+    ToolInfo { details: app.sandbox().statuses.clone().unwrap_or_default(), ..ToolInfo::new(omgui_sandbox::TOOL, description) }
 }
 
 fn event(app: &mut App, event: SandboxEvent) -> Task<Message> {
@@ -198,17 +211,17 @@ fn event(app: &mut App, event: SandboxEvent) -> Task<Message> {
         SandboxEvent::Started(_) => None,
         SandboxEvent::Finished { run, .. } | SandboxEvent::Failed { run, .. } => Some(*run),
     };
-    app.sandbox.runs.record(event);
-    let Some(entry) = ended.and_then(|run| app.sandbox.runs.get(run)) else { return Task::none() };
+    app.sandbox_mut().runs.record(event);
+    let Some(entry) = ended.and_then(|run| app.sandbox().runs.get(run)) else { return Task::none() };
     let (run, worker, patch, parent) = (entry.run.run, entry.run.worker.clone(), entry.pending_patch().is_some(), entry.run.parent.clone());
     sessions::release_worker(app, &worker);
-    if !patch || !app.sessions.is_active(&parent) { return Task::none() }
-    (app.sandbox.settings_shown, app.sandbox.selected) = (false, Some(run));
+    if !patch || !app.sessions().is_active(&parent) { return Task::none() }
+    (app.sandbox_mut().settings_shown, app.sandbox_mut().selected) = (false, Some(run));
     crate::shell::open_tab(app, TAB)
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let state = &mut app.sandbox;
+    let state = app.sandbox_mut();
     match msg {
         Msg::Event(e) => return event(app, e),
         Msg::Probed(statuses) => (state.probing, state.statuses) = (false, Some(statuses)),
@@ -229,8 +242,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Applied(run, result) => {
             state.applying = None;
             if app.report("Can't apply the sandbox patch", result).is_some() {
-                app.sandbox.runs.mark_applied(run);
-                if let Some(workspace) = app.sandbox.runs.get(run).map(|entry| entry.run.workspace.display().to_string()) {
+                app.sandbox_mut().runs.mark_applied(run);
+                if let Some(workspace) = app.sandbox().runs.get(run).map(|entry| entry.run.workspace.display().to_string()) {
                     app.notify(format!("Applied the sandbox patch to {workspace}"));
                 }
             }
@@ -241,8 +254,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Save => {
             let config = state.draft.config();
             if app.edit_config("sandbox settings", |c| c.sandbox = config.clone()).is_none() { return Task::none() }
-            app.sandbox.draft = Draft::of(&config);
-            app.sandbox.service.set_config(config);
+            app.sandbox_mut().draft = Draft::of(&config);
+            app.sandbox_mut().service.set_config(config);
             app.notify("Sandbox settings saved; new sessions use them");
             return probe(app);
         }
@@ -252,27 +265,27 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    let state = &mut app.sandbox;
+    let state = app.sandbox_mut();
     if let Change::Activated(Some(id)) = change && state.selected.and_then(|run| state.runs.get(run)).is_none_or(|entry| entry.run.parent != id.as_str()) { state.selected = None; }
     Task::none()
 }
 
 pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {
     let Some(adapter) = target.capabilities.host_tools.then(|| app.services.harnesses.adapter(target.harness)).flatten() else { return Vec::new() };
-    app.sandbox.service.host_tool(adapter, base).into_iter().collect()
+    app.sandbox().service.host_tool(adapter, base).into_iter().collect()
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let (events, served) = (Arc::clone(&app.sandbox.events), Arc::clone(&app.sandbox.served));
+    let (events, served) = (Arc::clone(&app.sandbox().events), Arc::clone(&app.sandbox().served));
     Subscription::batch([
-        watch(PtrKey(&app.sandbox.events), move || events.resubscribe(), |event| event.ok().map(|e| Message::from(Msg::Event(e)))),
-        watch(PtrKey(&app.sandbox.served), move || served.resubscribe(), |failure| failure.ok().map(|(peer, error)| Message::from(Msg::PeerFailed(peer, error)))),
+        watch(PtrKey(&app.sandbox().events), move || events.resubscribe(), |event| event.ok().map(|e| Message::from(Msg::Event(e)))),
+        watch(PtrKey(&app.sandbox().served), move || served.resubscribe(), |failure| failure.ok().map(|(peer, error)| Message::from(Msg::PeerFailed(peer, error)))),
     ])
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != TAB { return None }
-    let s = &app.sandbox;
+    let s = &app.sandbox();
     let tab = |label, settings: bool| Tab { label, icon: None, active: s.settings_shown == settings, on: Message::from(Msg::Settings(settings)), id: None, trailing: None };
     let running = s.runs.running();
     let running = (running > 0).then(|| badge(format!("{running} running"), Tone::Normal));
@@ -282,7 +295,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
 }
 
 fn runs_view(app: &App) -> Element<'_, Message> {
-    let s = &app.sandbox;
+    let s = &app.sandbox();
     if s.runs.entries().is_empty() { return container(label(empty_text(s), T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::M)]).width(Fill).into() }
     let rows = s.runs.entries().iter().rev().map(|entry| run_row(app, entry));
     let list = container(scrollable(column(rows).padding(pad_x(Sp::S)))).max_height(width(LayoutRole::ListWidth) * 0.6);
@@ -323,10 +336,10 @@ fn run_row<'a>(app: &'a App, entry: &'a RunEntry) -> Element<'a, Message> {
             (Icon::Check, Tone::Ok, summary)
         }
     };
-    let session = app.sessions.get(&run.parent).and_then(|session| session.summary()).map_or_else(|| run.parent.clone(), |summary| summary.title.clone());
+    let session = app.sessions().get(&run.parent).and_then(|session| session.summary()).map_or_else(|| run.parent.clone(), |summary| summary.title.clone());
     let title = row![tinted(icon, T::Body, tone), badge(kind_label(run.kind), Tone::Normal), label(omgui_util::text::first_line(&run.task, 72), T::Label, Tone::Normal)];
     let content = column![title.spacing(sp(Sp::S)).align_y(Alignment::Center), label(format!("{summary} · {session}"), T::Caption, Tone::Muted)];
-    let selected = app.sandbox.selected == Some(run.run);
+    let selected = app.sandbox().selected == Some(run.run);
     button(content).width(Fill).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Row { selected })).on_press(Message::from(Msg::Select(run.run))).into()
 }
 
