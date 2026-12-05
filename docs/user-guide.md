@@ -38,7 +38,7 @@ A node can run a program instead of an agent, so the next step depends on a dete
 
 ## Layout and shortcuts
 
-Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split them with **Split right** or **Split down**, drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
+Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split the focused pane with **Split pane left**, **right**, **up** or **down** (Ctrl/Cmd+Left, Right, Up or Down), drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
 
 Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcuts** with Ctrl/Cmd+/ for the list in your build.
 
