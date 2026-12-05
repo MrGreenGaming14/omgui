@@ -160,8 +160,6 @@ impl Popup {
     }
 }
 
-pub fn token(path: &str) -> String { if path.contains(char::is_whitespace) { format!("@\"{path}\"") } else { format!("@{path}") } }
-
 pub fn resolve(text: &str, is_known: impl Fn(&str) -> bool) -> Vec<Attachment> {
     let mut out: Vec<Attachment> = Vec::new();
     for line in text.lines() {
@@ -188,6 +186,7 @@ pub fn resolve(text: &str, is_known: impl Fn(&str) -> bool) -> Vec<Attachment> {
 pub struct QueuedMessage {
     pub id: u64,
     pub text: String,
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -197,13 +196,13 @@ pub struct Queue {
 }
 
 impl Queue {
-    pub fn push(&mut self, text: String) {
-        self.items.push_back(QueuedMessage { id: self.next_id, text });
+    pub fn push(&mut self, text: String, files: Vec<PathBuf>) {
+        self.items.push_back(QueuedMessage { id: self.next_id, text, files });
         self.next_id += 1;
     }
 
-    pub fn push_front(&mut self, text: String) {
-        self.items.push_front(QueuedMessage { id: self.next_id, text });
+    pub fn push_front(&mut self, text: String, files: Vec<PathBuf>) {
+        self.items.push_front(QueuedMessage { id: self.next_id, text, files });
         self.next_id += 1;
     }
 

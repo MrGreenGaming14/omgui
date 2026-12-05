@@ -639,6 +639,22 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
 }
 
 #[test]
+fn file_chip_prompts_wait_in_the_local_queue_while_claude_accepts_steering() {
+    let mut test = claude_rewind_fixture("");
+    test.prompt("rollback fixture hang");
+    test.until("Claude can accept steering", |app| sessions::steerable(app, app.sessions().active.as_ref()));
+    let file = test.dir.path().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let drop_file = chat::file_dropped(&mut test.app, file.clone());
+    test.run(drop_file);
+    test.prompt("read these notes");
+    let key = test.app.sessions().active.clone();
+    let item = &composer::composer(&mut test.app, &key).unwrap().queue.items[0];
+    assert_eq!(item.files, [file]);
+    assert_eq!(item.text, "read these notes");
+}
+
+#[test]
 fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores_the_draft() {
     use omgui_core::{TurnStatus, attr};
 
@@ -1270,12 +1286,13 @@ fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_
     file.set_len(20_000_001).unwrap();
     drop(file);
     let png = test.dir.path().join("first.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nimage").unwrap();
     let task = chat::file_dropped(&mut test.app, pdf.clone());
     test.run(task);
     let task = chat::file_dropped(&mut test.app, png.clone());
     test.run(task);
     let submitted = test.composer().trim().to_owned();
-    assert!(submitted.contains("large report.pdf") && submitted.contains("[Image #1]"));
+    assert!(submitted.contains("[Image #1]") && !submitted.contains("large report.pdf"));
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let newer = test.dir.path().join("second.png");
@@ -1291,8 +1308,18 @@ fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
     let (text, files) = chat::recovered_editor(&restarted.app, &id).unwrap();
     assert_eq!(text, format!("{submitted}\n\n{draft}"));
-    assert_eq!(files.mentions, [pdf.to_string_lossy()]);
+    assert_eq!(files.files, [pdf.to_string_lossy()]);
     assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, png), (2, newer)]);
+
+    let key = Some(id.clone());
+    restarted.send(composer::own(&key, composer::Message::Edit(Action::SelectAll)));
+    restarted.send(composer::own(&key, composer::Message::Edit(Action::Edit(Edit::Delete))));
+    let mut restarted = restarted.reopen();
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
+    let (text, files) = chat::recovered_editor(&restarted.app, &id).unwrap();
+    assert!(text.is_empty());
+    assert_eq!(files.files, [pdf.to_string_lossy()]);
+    assert!(sessions::rewind::has_draft(&restarted.app, &id));
 }
 
 #[test]
@@ -1410,6 +1437,10 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
         let file = test.dir.path().join("pending.png");
         let drop_image = chat::file_dropped(&mut test.app, file.clone());
         test.run(drop_image);
+        let pending = test.dir.path().join("pending.txt");
+        std::fs::write(&pending, "pending").unwrap();
+        let drop_file = chat::file_dropped(&mut test.app, pending.clone());
+        test.run(drop_file);
         let text = test.composer();
         let live = test.app.services.library.live(id.as_str()).unwrap();
         let Some(journal::Recovery::Completed { operation, .. }) = journal::recover(&live).unwrap() else { panic!("missing editor") };
@@ -1420,12 +1451,15 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
         let mut test = test.reopen();
         test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
         assert!(test.composer().is_empty());
+        assert!(chat::recovered_editor(&test.app, &id).unwrap().1.files.is_empty());
         test.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
         if restore {
             assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.images, [(1, file)].into());
+            assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.files, [pending.to_string_lossy()]);
         } else {
             test.type_text("literal [Image #1]");
             assert!(chat::recovered_editor(&test.app, &id).unwrap().1.images.is_empty());
+            assert!(chat::recovered_editor(&test.app, &id).unwrap().1.files.is_empty());
         }
     }
 }
@@ -1985,7 +2019,7 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     let (restored, bindings) = chat::recovered_editor(&test.app, &id).unwrap();
     assert_eq!(restored.trim(), draft.trim());
     assert_eq!(bindings.images.get(&1), Some(&image));
-    assert_eq!(bindings.mentions, [mention.to_string_lossy().into_owned()]);
+    assert_eq!(bindings.files, [mention.to_string_lossy().into_owned()]);
     test.prompt("");
     test.until("retry is recorded", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text == draft.trim()))));
     let dom = &test.app.sessions().active().unwrap().dom;
