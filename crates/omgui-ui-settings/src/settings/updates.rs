@@ -125,9 +125,23 @@ pub fn boot(app: &mut App) -> Task<Message> {
         app.notify(problems.join("; "));
     }
     (app.updates_mut().updater, app.updates_mut().interval, app.updates_mut().channel) = (updater, settings.check_interval(), settings.channel);
+    sync_omp_program(app);
     refresh(app);
     // A swap chosen before the last exit (or deferred by a turn) applies now that nothing runs.
     Task::batch([check_all(app), apply_pending(app)])
+}
+
+fn sync_omp_program(app: &App) -> bool {
+    let managed = installation(app, omgui_harness::omp::HARNESS).and_then(|(updater, id)| updater.executable(&id));
+    app.services.omp_program.set_managed(managed)
+}
+
+fn refresh_omp(app: &mut App) -> Task<Message> {
+    if !sync_omp_program(app) {
+        return Task::none();
+    }
+    app.sessions_mut().roles = Default::default();
+    Task::batch([super::models::omp_changed(app), omgui_ui_session::sessions::locate_roles(app)])
 }
 
 fn refresh(app: &mut App) {
@@ -259,6 +273,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if outcomes.iter().any(|o| o.restart) {
                 return restart(app);
             }
+            return refresh_omp(app);
         }
         Msg::Done(ids, outcome) => {
             for id in &ids {
@@ -269,7 +284,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 app.notify(note);
             }
             let restart = if outcome.restart { restart(app) } else { Task::none() };
-            return Task::batch([omgui_ui_session::harness::probe_all(app), restart]);
+            return Task::batch([refresh_omp(app), omgui_ui_session::harness::probe_all(app), restart]);
         }
         Msg::Channel(channel) => {
             if channel == app.updates().channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
