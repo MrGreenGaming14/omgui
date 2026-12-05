@@ -34,6 +34,7 @@ const TONE: &[&str] = &["normal", "muted", "faint", "ok", "warn", "danger", "acc
 const BUTTON_TONE: &[&str] = &["primary", "secondary", "danger", "ghost"];
 const ALIGN: &[&str] = &["start", "center", "end"];
 const DIRECTION: &[&str] = &["vertical", "horizontal", "both"];
+const SURFACE: &[&str] = &["card", "raised", "well", "attention"];
 
 /// The type of a prop or effect/subscription field.
 #[derive(Clone, Copy)]
@@ -217,6 +218,23 @@ pub(crate) const NODES: &[NodeSpec] = &[
         helper: Helper::Section,
     },
     NodeSpec {
+        kind: "card",
+        id: false,
+        children: Children::Many,
+        props: &[
+            ("surface", Ty::OneOf(SURFACE), false),
+            ("spacing", Ty::OneOf(SPACE), false),
+            ("padding", Ty::OneOf(SPACE), false),
+            ("align", Ty::OneOf(ALIGN), false),
+            ("width", Ty::Length, false),
+            ("height", Ty::Length, false),
+            ("label", Ty::Str, false),
+            ("selected", Ty::Bool, false),
+        ],
+        events: &[("press", "null")],
+        helper: Helper::Container,
+    },
+    NodeSpec {
         kind: "text",
         id: false,
         children: Children::None,
@@ -225,6 +243,7 @@ pub(crate) const NODES: &[NodeSpec] = &[
             ("role", Ty::OneOf(TEXT_ROLE), false),
             ("tone", Ty::OneOf(TONE), false),
             ("wrap", Ty::Bool, false),
+            ("width", Ty::Length, false),
         ],
         events: &[],
         helper: Helper::Primary("text"),
@@ -278,6 +297,7 @@ pub(crate) const NODES: &[NodeSpec] = &[
             ("tone", Ty::OneOf(BUTTON_TONE), false),
             ("icon", Ty::Str, false),
             ("disabled", Ty::Bool, false),
+            ("compact", Ty::Bool, false),
         ],
         events: &[("press", "null")],
         helper: Helper::Labeled("label"),
@@ -595,6 +615,9 @@ impl<'a> Walk<'a> {
         let spec = node_spec(&node.kind).ok_or_else(|| format!("{path}: unknown node type {:?}", node.kind))?;
         match (&node.id, spec.id) {
             (None, true) => return Err(format!("{path}: missing id")),
+            (Some(_), _) if node.kind == "card" && !node.props.contains_key("label") => {
+                return Err(format!("{path}: a pressable card needs \"label\""))
+            }
             (Some(id), _) if !self.ids.insert(id) => return Err(format!("{path}: duplicate id {id:?}")),
             _ => {}
         }

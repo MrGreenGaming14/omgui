@@ -9,6 +9,7 @@
     { "state": { "mode": "missing_label" }, "view": {}, "error": "view: button \"go\": missing \"label\"" },
     { "state": { "mode": "missing_id" }, "view": {}, "error": "view: button: missing id" },
     { "state": { "mode": "duplicate_id" }, "view": {}, "error": "view: row[1].button \"a\": duplicate id \"a\"" },
+    { "state": { "mode": "card_label" }, "view": {}, "error": "a pressable card needs \"label\"" },
     { "state": { "mode": "wrong_type" }, "view": {}, "error": "view: column[0].text: prop \"text\": expected string, got number" },
     { "state": { "mode": "bad_enum" }, "view": {}, "error": "prop \"tone\": expected one of normal|muted|faint|ok|warn|danger|accent" },
     { "state": { "mode": "scroll_children" }, "view": {}, "error": "view: scroll: needs exactly one child, got 2" },

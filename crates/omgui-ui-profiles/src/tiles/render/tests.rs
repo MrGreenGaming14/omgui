@@ -55,6 +55,23 @@ fn button_press_and_disabled() {
 }
 
 #[test]
+fn pressable_card_presses_and_inner_button_wins() {
+    let n = node(json!({"type": "column", "children": [
+        {"type": "card", "id": "run", "props": {"label": "Run 1", "selected": true}, "children": [
+            {"type": "text", "props": {"text": "Build #1"}},
+            {"type": "button", "id": "open", "props": {"label": "Open"}},
+        ]},
+        {"type": "card", "props": {"surface": "well"}, "children": [{"type": "text", "props": {"text": "Static"}}]},
+    ]}));
+    let mut local = Local::default();
+    let mut ui = sim(&n, &local);
+    ui.click("Build #1").unwrap();
+    ui.click("Open").unwrap();
+    ui.click("Static").unwrap();
+    assert_eq!(events(drain(ui), &mut local), vec![ev("press", "run", Value::Null), ev("press", "open", Value::Null)]);
+}
+
+#[test]
 fn checkbox_toggle_and_section_emit_toggle() {
     let n = node(json!({"type": "column", "children": [
         {"type": "checkbox", "id": "c", "props": {"label": "Done", "checked": false}},

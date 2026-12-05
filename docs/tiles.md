@@ -93,13 +93,14 @@ A node is `#{type, id, props, children}`; no other keys. Shared enums:
 | `spacer` | `()`, `(props)` | width, height | — | |
 | `divider` | `()`, `(props)` | — | — | |
 | `section` *id* | `(id, title, children)`, `(id, title, props, children)` | `title` R, `open` bool | many | `toggle` (bool) |
-| `text` | `(text)`, `(text, props)` | `text` R, role, tone, `wrap` bool | — | |
+| `card` | same as column | `surface` card/raised/well/attention, spacing, `padding` (default: the surface's own), align, width (default `"fill"`), height; with an `id`: `label` R, `selected` bool | many | `press` (null), only with an `id` |
+| `text` | `(text)`, `(text, props)` | `text` R, role, tone, `wrap` bool, `width` (clips to that width) | — | |
 | `markdown` | `(text)`, `(text, props)` | `text` R | — | |
 | `code` | `(text)`, `(text, props)` | `text` R, `lang` | — | |
 | `badge` | `(text)`, `(text, props)` | `text` R, tone | — | |
 | `icon` | `(name)`, `(name, props)` | `name` R (theme icon), role, tone | — | |
 | `image` | `(path)`, `(path, props)` | `path` R (profile-relative), width | — | |
-| `button` *id* | `(id, label)`, `(id, label, props)` | `label` R, tone (button tone), `icon`, `disabled` | — | `press` (null) |
+| `button` *id* | `(id, label)`, `(id, label, props)` | `label` R, tone (button tone), `icon`, `disabled`, `compact` bool (icon only, label as tooltip; needs `icon`) | — | `press` (null) |
 | `checkbox` *id* | same as button | `label` R, `checked` | — | `toggle` (bool) |
 | `toggle` *id* | same as button | `label` R, `on` | — | `toggle` (bool) |
 | `radio` *id* | same as button | `label` R, `options` R `[{value, label}]`, `selected` | — | `select` (value) |

@@ -250,6 +250,88 @@
         "toggle": "bool"
       }
     },
+    "card": {
+      "id": false,
+      "children": "many",
+      "props": {
+        "surface": {
+          "type": {
+            "one_of": [
+              "card",
+              "raised",
+              "well",
+              "attention"
+            ]
+          },
+          "required": false
+        },
+        "spacing": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "padding": {
+          "type": {
+            "one_of": [
+              "xs",
+              "s",
+              "m",
+              "l",
+              "xl"
+            ]
+          },
+          "required": false
+        },
+        "align": {
+          "type": {
+            "one_of": [
+              "start",
+              "center",
+              "end"
+            ]
+          },
+          "required": false
+        },
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "height": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
+          "required": false
+        },
+        "label": {
+          "type": "string",
+          "required": false
+        },
+        "selected": {
+          "type": "bool",
+          "required": false
+        }
+      },
+      "events": {
+        "press": "null"
+      }
+    },
     "text": {
       "id": false,
       "children": "none",
@@ -287,6 +369,16 @@
         },
         "wrap": {
           "type": "bool",
+          "required": false
+        },
+        "width": {
+          "type": {
+            "one_of": [
+              "fill",
+              "shrink",
+              "number"
+            ]
+          },
           "required": false
         }
       },
@@ -426,6 +518,10 @@
           "required": false
         },
         "disabled": {
+          "type": "bool",
+          "required": false
+        },
+        "compact": {
           "type": "bool",
           "required": false
         }
@@ -1013,6 +1109,8 @@
       "divider(props)",
       "section(id, title, children)",
       "section(id, title, props, children)",
+      "card(children)",
+      "card(props, children)",
       "text(text)",
       "text(text, props)",
       "markdown(text)",

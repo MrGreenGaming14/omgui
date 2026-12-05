@@ -10,6 +10,7 @@ fn view(state, ctx) {
         "missing_label" => ui.node("button", "go", #{}, []),
         "missing_id" => ui.node("button", (), #{ label: "Go" }, []),
         "duplicate_id" => ui.row([ui.button("a", "A"), ui.button("a", "B")]),
+        "card_label" => ui.node("card", "c", #{}, [ui.text("x")]),
         "wrong_type" => ui.column([ui.text(42)]),
         "bad_enum" => ui.text("x", #{ tone: "loud" }),
         "scroll_children" => ui.node("scroll", (), #{}, [ui.text("a"), ui.text("b")]),

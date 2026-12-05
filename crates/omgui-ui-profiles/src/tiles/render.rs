@@ -8,7 +8,7 @@ use iced::widget::{Column, Row, Space, Stack, button, center, column, container,
 use iced::{Alignment, Element, Fill, FillPortion, Length, Padding};
 use omgui_tile_api::{Event, Node};
 use omgui_ui_kit::icons::{Icon, tinted};
-use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
 use omgui_ui_kit::widgets::{action, badge, check, collapsible, editor, field, label, mono_block, pick, plain, row_button, tip};
 use serde_json::{Map, Value};
@@ -138,9 +138,17 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
     let id = node.id.as_deref().unwrap_or_default();
     let children = || node.children.iter().map(move |c| render(cx, c));
     match node.kind.as_str() {
-        "column" => Column::with_children(children()).spacing(space(p, "spacing")).padding(space(p, "padding")).align_x(align(p)).width(length(p, "width")).height(length(p, "height")).into(),
+        // Width/height are only set when given, so a box still grows to fit `fill` children.
+        "column" => {
+            let mut c = Column::with_children(children()).spacing(space(p, "spacing")).padding(space(p, "padding")).align_x(align(p));
+            if let Some(w) = opt_length(p, "width") { c = c.width(w) }
+            if let Some(h) = opt_length(p, "height") { c = c.height(h) }
+            c.into()
+        }
         "row" => {
-            let r = Row::with_children(children()).spacing(space(p, "spacing")).padding(space(p, "padding")).align_y(align(p)).width(length(p, "width")).height(length(p, "height"));
+            let mut r = Row::with_children(children()).spacing(space(p, "spacing")).padding(space(p, "padding")).align_y(align(p));
+            if let Some(w) = opt_length(p, "width") { r = r.width(w) }
+            if let Some(h) = opt_length(p, "height") { r = r.height(h) }
             if flag(p, "wrap") { r.wrap().into() } else { r.into() }
         }
         "stack" => Stack::with_children(children()).into(),
@@ -151,7 +159,8 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
                 "both" => scrollable::Direction::Both { vertical: bar(), horizontal: bar() },
                 _ => scrollable::Direction::Vertical(bar()),
             };
-            let s = scrollable(Column::with_children(children())).direction(direction).height(length(p, "height")).style(kit::scrollbar);
+            let mut s = scrollable(Column::with_children(children())).direction(direction).style(kit::scrollbar);
+            if let Some(h) = opt_length(p, "height") { s = s.height(h) }
             match node.id.as_deref() { Some(id) => s.id(cx.wid(&[id])).into(), None => s.into() }
         }
         "spacer" => Space::new().width(length(p, "width")).height(length(p, "height")).into(),
@@ -160,9 +169,28 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
             let body = move || Column::with_children(children()).spacing(sp(Sp::S)).into();
             collapsible(str_prop(p, "title"), flag(p, "open"), Input::Section { id: id.to_owned() }, body)
         }
+        "card" => {
+            let surface = match str_prop(p, "surface") { "raised" => Surface::Raised, "well" => Surface::Well, "attention" => Surface::Attention, _ => Surface::Card };
+            let pad = if p.contains_key("padding") { Padding::new(space(p, "padding")) } else { kit::surface_padding(surface, sp(Sp::M)) };
+            let body = Column::with_children(children()).spacing(space(p, "spacing")).align_x(align(p)).width(Fill);
+            let inner: Element<'a, Input> = match node.id.as_deref() {
+                Some(id) => {
+                    let kind = ButtonKind::Row { selected: flag(p, "selected") };
+                    let b = button(body).width(Fill).padding(pad).style(kit::button(kind)).on_press(event("press", id, Value::Null));
+                    container(b).id(cx.wid(&[id])).into()
+                }
+                None => container(body).padding(pad).into(),
+            };
+            // Cards fill the row by default; `width: "shrink"` opts out.
+            let w = if p.contains_key("width") { length(p, "width") } else { Fill };
+            let mut c = container(inner).style(kit::container(surface)).width(w).clip(true);
+            if let Some(h) = opt_length(p, "height") { c = c.height(h) }
+            c.into()
+        }
         "text" => {
             let t = label(str_prop(p, "text"), role(p), tone(p));
-            if p.get("wrap").and_then(Value::as_bool) == Some(false) { t.wrapping(text::Wrapping::None).into() } else { t.into() }
+            let t: Element<'a, Input> = if p.get("wrap").and_then(Value::as_bool) == Some(false) { t.wrapping(text::Wrapping::None).into() } else { t.into() };
+            if p.contains_key("width") { container(t).width(length(p, "width")).clip(true).into() } else { t }
         }
         "markdown" => match cx.local.markdown.get(str_prop(p, "text")) {
             // Links are inert in v1: the section lookup for an empty id yields no event.
@@ -177,6 +205,10 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
             let kind = match str_prop(p, "tone") { "primary" => ButtonKind::Primary, "danger" => ButtonKind::Danger, "ghost" => ButtonKind::Ghost, _ => ButtonKind::Secondary };
             let on = (!flag(p, "disabled")).then(|| event("press", id, Value::Null));
             let b = match p.get("icon").and_then(Value::as_str).and_then(Icon::parse) {
+                Some(icon) if flag(p, "compact") => {
+                    let b = button(tinted(icon, T::Body, Tone::Muted)).padding(kit::button_padding(kind, sp(Sp::Xs))).style(kit::button(kind)).on_press_maybe(on);
+                    return container(tip(b, str_prop(p, "label"), tooltip::Position::Bottom)).id(cx.wid(&[id])).into();
+                }
                 Some(icon) => button(row![tinted(icon, T::Label, Tone::Normal), plain(str_prop(p, "label"), T::Label)].spacing(sp(Sp::Xs)).align_y(Alignment::Center))
                     .padding(kit::button_padding(kind, [sp(Sp::Xs), sp(Sp::S)]))
                     .style(kit::button(kind))
@@ -235,7 +267,7 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
         "table" => table_view(cx, id, p),
         "tree" => tree_view(cx, id, p),
         "progress" => {
-            let bar = progress_bar(0.0..=1.0, num(p, "value").unwrap_or_default().clamp(0.0, 1.0) as f32).style(kit::progress);
+            let bar = progress_bar(0.0..=1.0, num(p, "value").unwrap_or_default().clamp(0.0, 1.0) as f32).girth(sp(Sp::Xs) + 2.0).style(kit::progress);
             column![].push(p.get("label").and_then(Value::as_str).map(|l| label(l, T::Caption, Tone::Muted))).push(bar).spacing(sp(Sp::Xs)).into()
         }
         "spinner" => {
@@ -290,6 +322,8 @@ fn length(p: &Map<String, Value>, key: &str) -> Length {
         _ => Length::Shrink,
     }
 }
+
+fn opt_length(p: &Map<String, Value>, key: &str) -> Option<Length> { p.contains_key(key).then(|| length(p, key)) }
 
 fn align(p: &Map<String, Value>) -> Alignment {
     match str_prop(p, "align") { "center" => Alignment::Center, "end" => Alignment::End, _ => Alignment::Start }
