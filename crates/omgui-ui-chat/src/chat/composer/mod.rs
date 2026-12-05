@@ -74,7 +74,7 @@ pub enum Message {
     RemoveImage(u32),
     Predicted(u64, String, Option<String>),
     PredictDue(u64),
-    PromptPredicted(NodeId, Option<String>),
+    PromptPredicted(NodeId, Vec<String>),
     GhostAccept,
     GhostDismiss,
     RemoveQueued(QueueKind, String),
@@ -168,11 +168,12 @@ struct Ghost {
     predicted: bool,
 }
 
-/// omp's composer prediction: the user's likely next prompt after a finished turn.
+/// omp's composer prediction: the user's likely next prompt after a finished turn, or with
+/// alternatives on, up to four of them, most likely first.
 pub(super) struct Prediction {
     /// The finished turn it was asked after.
     turn: NodeId,
-    text: Option<String>,
+    choices: Vec<String>,
     /// Stops the small-model call when the prediction is dropped before it answers.
     _request: iced::task::Handle,
 }
@@ -405,17 +406,27 @@ impl State {
         self.ghost.as_ref().map(|ghost| (ghost.at.line, ghost.at.column, ghost.at.column + ghost.suffix.len()))
     }
 
-    /// The predicted next prompt, until the next turn starts.
+    fn choices(&self) -> &[String] { self.prediction.as_ref().map_or(&[], |prediction| &prediction.choices) }
+
+    /// The most likely next prompt, until the next turn starts.
     #[doc(hidden)]
-    pub fn predicted(&self) -> Option<&str> { self.prediction.as_ref().and_then(|prediction| prediction.text.as_deref()) }
+    pub fn predicted(&self) -> Option<&str> { self.choices().first().map(String::as_str) }
 
     /// The predicted prompt the empty composer offers in place of its placeholder.
     fn offered(&self) -> Option<&str> { self.predicted().filter(|_| self.content.is_empty()) }
 
-    /// Paints the rest of the predicted prompt after a draft that begins it.
+    /// The alternative after the one the draft is, which Tab swaps in.
+    fn next_choice(&self) -> Option<&str> {
+        let choices = self.choices();
+        if choices.len() < 2 || self.ghost.is_some() { return None }
+        let at = choices.iter().position(|choice| *choice == self.content.text())?;
+        Some(&choices[(at + 1) % choices.len()])
+    }
+
+    /// Paints the rest of the first predicted prompt a draft begins.
     fn continue_prediction(&mut self) -> bool {
         let text = self.content.text();
-        let Some(rest) = self.predicted().and_then(|prediction| prediction.strip_prefix(text.as_str())).map(str::to_owned) else { return false };
+        let Some(rest) = self.choices().iter().find_map(|choice| choice.strip_prefix(text.as_str()).filter(|rest| !rest.is_empty())).map(str::to_owned) else { return false };
         self.ghost_gen += 1;
         let shown = self.show_ghost(self.ghost_gen, &text, rest);
         if let Some(ghost) = self.ghost.as_mut().filter(|_| shown) { ghost.predicted = true }
@@ -908,12 +919,12 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             Task::none()
         }
         Message::GhostAccept => {
-            if let Some(prediction) = state.offered().map(str::to_owned) { state.edit(Action::Edit(Edit::Paste(Arc::new(prediction)))) }
+            if let Some(choice) = state.offered().or_else(|| state.next_choice()).map(str::to_owned) { state.set_text(&choice) }
             feedback = state.accept_ghost().map(|(draft, suffix)| (draft, suffix, true));
             Task::none()
         }
-        Message::PromptPredicted(turn, prediction) => {
-            if let Some(pending) = &mut state.prediction && pending.turn == turn { pending.text = prediction }
+        Message::PromptPredicted(turn, choices) => {
+            if let Some(pending) = &mut state.prediction && pending.turn == turn { pending.choices = choices }
             Task::none()
         }
         Message::Predicted(generation, text, suggestion) => {
@@ -1114,16 +1125,18 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
 }
 
 /// After a finished turn of the session on screen, asks the small model for the user's likely next
-/// prompt, as omp's composer predictions do; the empty composer offers it until the next turn starts.
+/// prompt (or alternatives), as omp's composer predictions do; the empty composer offers it until the
+/// next turn starts.
 pub(super) fn request_prediction(app: &mut App, id: &SessionId, turn: NodeId) -> Task<AppMessage> {
     let key = Some(id.clone());
-    if !app.chat().predictions || !app.sessions().is_active(id.as_str()) || composer(app, &key).is_none_or(|state| !state.is_idle()) {
+    let (on, alternatives) = (app.chat().predictions, app.chat().alternatives);
+    if !on || !app.sessions().is_active(id.as_str()) || composer(app, &key).is_none_or(|state| !state.is_idle()) {
         return Task::none();
     }
     let model = (app.services.summarizer)(Some(omgui_session::hooks::SMALL_MODEL)).0;
-    let Some(predict) = app.sessions().get(id.as_str()).filter(|session| session.is_local() && !session.is_delegated()).and_then(|session| omgui_session::hooks::predict_prompt(model, &session.dom)) else { return Task::none() };
-    let (task, request) = Task::perform(predict, move |prediction| own(&key, Message::PromptPredicted(turn, prediction))).abortable();
-    if let Some(state) = composer(app, &Some(id.clone())) { state.prediction = Some(Prediction { turn, text: None, _request: request.abort_on_drop() }) }
+    let Some(predict) = app.sessions().get(id.as_str()).filter(|session| session.is_local() && !session.is_delegated()).and_then(|session| omgui_session::hooks::predict_prompt(model, &session.dom, alternatives)) else { return Task::none() };
+    let (task, request) = Task::perform(predict, move |choices| own(&key, Message::PromptPredicted(turn, choices))).abortable();
+    if let Some(state) = composer(app, &Some(id.clone())) { state.prediction = Some(Prediction { turn, choices: Vec::new(), _request: request.abort_on_drop() }) }
     task
 }
 
@@ -1171,7 +1184,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat();
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some() };
+    let next = state.next_choice().filter(|_| !is_busy);
+    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
     let placeholder = match (state.predicted(), harness::current(app)) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
@@ -1226,7 +1240,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     } else {
         row![].align_y(Center)
     };
-    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
+    let more = next.map(|_| label(format!("Tab: {} more", state.choices().len() - 1), T::Caption, Tone::Faint));
+    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal()).push(more);
     let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
     let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });

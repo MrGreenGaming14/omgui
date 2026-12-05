@@ -62,6 +62,9 @@ pub struct Config {
     /// After a finished turn, a small model guesses the user's next prompt and the empty composer offers it.
     #[serde(default = "yes", skip_serializing_if = "yes_value")]
     pub prompt_predictions: bool,
+    /// Predictions offer up to four alternatives, most likely first, instead of one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prediction_alternatives: bool,
     #[serde(default)]
     pub harness: HarnessSettings,
     #[serde(default)]

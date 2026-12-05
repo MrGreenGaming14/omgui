@@ -56,6 +56,7 @@ pub struct State {
     bar_width: Cell<f32>,
     line_length: Option<u16>,
     predictions: bool,
+    alternatives: bool,
     audio: audio::State,
 }
 
@@ -74,8 +75,8 @@ impl StateAccess for omgui_ui_core::app::App {
 impl State {
     /// The configured chat transcript line length in characters; `None` uses the theme default.
     pub fn line_length(&self) -> Option<u16> { self.line_length }
-    /// Whether finished turns ask for a predicted next prompt.
-    pub fn prompt_predictions(&self) -> bool { self.predictions }
+    /// Whether finished turns ask for a predicted next prompt, and for alternatives.
+    pub fn prompt_predictions(&self) -> (bool, bool) { (self.predictions, self.alternatives) }
 }
 
 pub fn boot(app: &mut App) { app.chat_mut().convs.entry(None).or_default(); }
@@ -401,8 +402,8 @@ pub fn set_line_length(app: &mut App, length: Option<u16>) {
     }
 }
 
-pub fn set_prompt_predictions(app: &mut App, on: bool) {
-    app.chat_mut().predictions = on;
+pub fn set_prompt_predictions(app: &mut App, on: bool, alternatives: bool) {
+    (app.chat_mut().predictions, app.chat_mut().alternatives) = (on, alternatives);
     if !on { app.chat_mut().convs.values_mut().for_each(|conv| conv.composer.prediction = None) }
 }
 

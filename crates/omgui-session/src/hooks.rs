@@ -18,6 +18,8 @@ const PREDICTION_CONTEXT: usize = 16_000;
 const PREDICTION_MESSAGE: usize = 4_000;
 /// Longer replies ramble; they are not a message the user would type.
 const PREDICTION_MAX_CHARS: usize = 500;
+/// Most alternatives one request asks for and the composer offers, as in omp.
+const PREDICTION_CHOICES: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -163,10 +165,11 @@ pub fn record_note(sink: &dyn PatchSink, turn: NodeId, note: &str) -> Result<Nod
 }
 
 /// omp's composer prediction, for any harness: asks `model` for the message the user will most likely
-/// send next. Reads the typed prompts and the final reply of the newest turns of `dom` now, so only that
-/// text moves into the future; `None` when there is nothing to go on. The future yields `None` when the
-/// model has no confident guess or fails, as a prediction is only ever a hint.
-pub fn predict_prompt(model: Summarize, dom: &Dom) -> Option<impl Future<Output = Option<String>> + Send + 'static> {
+/// send next, or with `alternatives` up to [`PREDICTION_CHOICES`] distinct ones, most likely first. Reads
+/// the typed prompts and the final reply of the newest turns of `dom` now, so only that text moves into
+/// the future; `None` when there is nothing to go on. The future yields no choices when the model has no
+/// confident guess or fails, as a prediction is only ever a hint.
+pub fn predict_prompt(model: Summarize, dom: &Dom, alternatives: bool) -> Option<impl Future<Output = Vec<String>> + Send + 'static> {
     let root = dom.root()?;
     let turns: Vec<NodeId> = dom.children_of_kind(root.id, ElementKind::Turn).map(|turn| turn.id).collect();
     let (mut chunks, mut size) = (Vec::new(), 0);
@@ -187,17 +190,27 @@ pub fn predict_prompt(model: Summarize, dom: &Dom) -> Option<impl Future<Output 
     }
     let conversation: String = chunks.into_iter().rev().collect();
     if conversation.is_empty() { return None }
+    let (ask, shape, reply) = if alternatives {
+        (
+            format!("Reply with up to {PREDICTION_CHOICES} different messages they might send next, one per line, most likely first, each exactly as the user would type it."),
+            "- Make each line a different next step or intent, never a rewording of another line. Include only plausible ones; fewer lines is fine.\n\
+             - One message per line, each usually under 20 words. No numbering, bullets, quotes, preamble or markdown.",
+            "the user's likely next messages, one per line",
+        )
+    } else {
+        ("Reply with that message only, exactly as the user would type it.".to_owned(), "- One line, usually under 20 words. No quotes, preamble or markdown.", "the user's next message only, exactly as they would type it")
+    };
     let instructions = format!(
-        "Predict the user's next message in this conversation with a coding agent.\n\
+        "Predict the user's next message in this conversation with a coding agent. {ask}\n\
          - Write as the user: their voice, language, tone and typical length, judged only from the lines marked user. Mirror how they phrase requests.\n\
          - Follow up on the latest assistant reply: approve, redirect, ask for the next step, or report a result.\n\
-         - One line, usually under 20 words. No quotes, preamble or markdown.\n\
+         {shape}\n\
          - No confident guess: reply exactly {NO_PREDICTION}\n\n<conversation>\n"
     );
-    let input = format!("{conversation}</conversation>\n\nReply with the user's next message only, exactly as they would type it, or {NO_PREDICTION}.\n");
+    let input = format!("{conversation}</conversation>\n\nReply with {reply}, or {NO_PREDICTION}.\n");
     Some(async move {
-        let reply = model(instructions, input).await.inspect_err(|error| tracing::debug!(%error, "prompt prediction failed")).ok()?;
-        parse_prediction(&reply)
+        let Ok(reply) = model(instructions, input).await.inspect_err(|error| tracing::debug!(%error, "prompt prediction failed")) else { return Vec::new() };
+        if alternatives { parse_predictions(&reply) } else { parse_prediction(&reply).into_iter().collect() }
     })
 }
 
@@ -215,6 +228,32 @@ fn parse_prediction(reply: &str) -> Option<String> {
         .find_map(|(open, close)| text.strip_prefix(open)?.strip_suffix(close).filter(|inner| !inner.contains([open, close])))
         .map_or(text.as_str(), str::trim);
     (!unquoted.is_empty() && !unquoted.contains(NO_PREDICTION) && unquoted.chars().count() <= PREDICTION_MAX_CHARS).then(|| unquoted.to_owned())
+}
+
+/// An alternatives reply (one message per line, most likely first) as at most [`PREDICTION_CHOICES`]
+/// distinct choices, as omp parses it: list markers and wrapping quotes stripped, a leading preamble line
+/// ending in a colon, rambling lines and repeats up to case and punctuation dropped; a skip in place of the
+/// most likely message declines them all.
+fn parse_predictions(reply: &str) -> Vec<String> {
+    let lines: Vec<&str> = reply.lines().map(strip_list_marker).filter(|line| !line.trim().is_empty()).collect();
+    let (mut choices, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    for (at, line) in lines.iter().enumerate() {
+        if choices.len() == PREDICTION_CHOICES { break }
+        if choices.is_empty() && line.contains(NO_PREDICTION) { return Vec::new() }
+        let Some(text) = parse_prediction(line) else { continue };
+        if at == 0 && at + 1 < lines.len() && text.ends_with(':') { continue }
+        let key = text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        if seen.insert(if key.is_empty() { text.clone() } else { key }) { choices.push(text) }
+    }
+    choices
+}
+
+/// `line` without a leading `-`, `*`, `•`, `1.` or `1)` marker that some models add despite the prompt.
+fn strip_list_marker(line: &str) -> &str {
+    let trimmed = line.trim_start();
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = trimmed.strip_prefix(['-', '*', '\u{2022}']).or_else(|| (1..=2).contains(&digits).then(|| trimmed[digits..].strip_prefix(['.', ')'])).flatten());
+    rest.filter(|rest| rest.starts_with(char::is_whitespace)).map_or(line, str::trim_start)
 }
 
 #[cfg(test)]
@@ -248,6 +287,16 @@ mod tests {
     }
 
     #[test]
+    fn alternatives_drop_markers_preambles_repeats_and_extras() {
+        let reply = "Here are some options:\n1. run the tests\n2) Run the tests!\n- \"open a PR\"\n\n* ship it\n\u{2022} fix lint\nmore";
+        assert_eq!(parse_predictions(reply), ["run the tests", "open a PR", "ship it", "fix lint"]);
+        assert_eq!(parse_predictions("- 2024 release:\nship it"), ["ship it"], "a colon line before others is a preamble");
+        assert_eq!(parse_predictions("NO_PREDICTION\nship it"), Vec::<String>::new(), "a skip first declines them all");
+        assert_eq!(parse_predictions("ship it\nNO_PREDICTION"), ["ship it"]);
+        assert_eq!(parse_predictions("-flag stays\n10x faster"), ["-flag stays", "10x faster"], "a marker needs a space after it");
+    }
+
+    #[test]
     fn predictions_see_typed_prompts_and_final_replies_of_the_newest_turns() {
         let mut dom = Dom::new();
         let session = [(attr::ID, Value::from("s")), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))];
@@ -269,7 +318,7 @@ mod tests {
             })
         };
         let ask = |dom: &Dom| {
-            assert_eq!(futures::executor::block_on(predict_prompt(model.clone(), dom).expect("a conversation")).as_deref(), Some("open a PR"));
+            assert_eq!(futures::executor::block_on(predict_prompt(model.clone(), dom, false).expect("a conversation")), ["open a PR"]);
             seen.lock().unwrap().clone()
         };
         add_turn(&mut dom, [("user", "", "fix the build"), ("assistant", "", "Looking at the build"), ("assistant", "thinking", "hmm"), ("assistant", "", "Fixed; tests pass.")]);
@@ -279,6 +328,6 @@ mod tests {
         let input = ask(&dom);
         assert!(input.starts_with("user: fix the build\n") && input.contains(&format!("\nuser: now the docs\nassistant: {reply}\n</conversation>")), "a long reply keeps its end");
         let silent: Summarize = std::sync::Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { Ok(String::new()) }) });
-        assert!(predict_prompt(silent, &Dom::new()).is_none());
+        assert!(predict_prompt(silent, &Dom::new(), false).is_none());
     }
 }

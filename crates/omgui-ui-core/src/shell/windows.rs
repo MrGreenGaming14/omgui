@@ -302,7 +302,8 @@ pub enum Msg {
     ChatLineTyped(String),
     ChatLineApply,
     ChatLineReset,
-    SetPromptPredictions(bool),
+    /// Next-prompt predictions on, and with alternatives.
+    SetPredictions(bool, bool),
 }
 
 pub fn main_blurred(app: &crate::app::App) -> bool {
