@@ -25,7 +25,7 @@ pub struct Adapters {
 pub const USED_TOOLS: &[(&str, &[&str])] =
     &[("bash", &["command"]), ("todo", &[]), ("read", &[]), ("edit", &[]), ("ast_grep", &[]), ("ast_edit", &[]), ("lsp", &[]), ("debug", &[])];
 const WRITTEN_KEYS: &[&str] =
-    &["modelRoles", "retry.fallbackChains", "enabledModels", "enabledProviders", "disabledProviders", "modelProviderOrder", "memory.backend"];
+    &["modelRoles", "retry.fallbackChains", "enabledModels", "disabledProviders", "modelProviderOrder", "memory.backend"];
 const MIGRATIONS: &[(u32, u32)] = &[(1, 2), (2, 3)];
 const RPC_SUPPORTED: RangeInclusive<u32> = 1..=2;
 
@@ -78,12 +78,47 @@ pub(crate) async fn run(omp: Option<(&Adapters, &Path)>, new: &Path, review: Opt
     let probes = futures::future::join_all(omp.into_iter().flat_map(|(a, old)| OMP_GATES.iter().map(move |gate| gate(a, old, new))));
     let changelog = async {
         let (summarize, notes) = review?;
-        let review = summarize(REVIEW_PROMPT.to_owned(), notes.to_owned()).await.and_then(|reply| parse_review(&reply));
-        Some(review.map_or_else(|e| CheckResult::failed_to_run(GateCheck::Changelog, e), |r| check_changelog(&r)))
+        Some(review_changelog(&summarize, notes).await.map_or_else(|e| CheckResult::failed_to_run(GateCheck::Changelog, e), |r| check_changelog(&r)))
     };
     let (mut checks, changelog) = futures::join!(probes, changelog);
     checks.extend(changelog);
     checks
+}
+
+/// Release notes above this size go to the reviewer in several requests, split
+/// between releases, so a long version jump stays within the model's context
+/// and the per-request timeout.
+const REVIEW_CHUNK: usize = 96 * 1024;
+const REVIEW_PARALLEL: usize = 4;
+
+async fn review_changelog(summarize: &Summarize, notes: &str) -> Result<ChangelogReview> {
+    use futures::{StreamExt, TryStreamExt};
+    let requests: Vec<_> = changelog_chunks(notes, REVIEW_CHUNK).into_iter().map(|chunk| summarize(REVIEW_PROMPT.to_owned(), chunk.to_owned())).collect();
+    let replies: Vec<String> = futures::stream::iter(requests).buffered(REVIEW_PARALLEL).try_collect().await?;
+    replies.iter().try_fold(ChangelogReview::default(), |mut all, reply| {
+        let review = parse_review(reply)?;
+        all.breaking.extend(review.breaking);
+        all.removed.extend(review.removed);
+        Ok(all)
+    })
+}
+
+/// Splits `changelog_text` output at release headings into chunks of at most
+/// `limit` bytes; a single release larger than `limit` stays whole.
+fn changelog_chunks(notes: &str, limit: usize) -> Vec<&str> {
+    let mut starts: Vec<usize> = notes.match_indices("\n## ").map(|(at, _)| at + 1).collect();
+    starts.push(notes.len());
+    let (mut chunks, mut from) = (Vec::new(), 0);
+    for (&end, &next) in starts.iter().zip(starts.iter().skip(1)) {
+        if next - from > limit && end > from {
+            chunks.push(&notes[from..end]);
+            from = end;
+        }
+    }
+    if from < notes.len() {
+        chunks.push(&notes[from..]);
+    }
+    chunks
 }
 
 fn pair<A, B>(check: GateCheck, old: Result<A>, new: Result<B>, f: impl FnOnce(A, B) -> CheckResult) -> CheckResult {
@@ -298,6 +333,17 @@ mod tests {
         let item = json!({"type": "object", "properties": {"line": {"type": "integer"}}, "required": ["line"]});
         let properties = json!({"path": {"type": "string"}, "content": {"type": "string"}, "edits": {"type": "array", "items": item}});
         json!({"type": "object", "properties": properties, "required": ["path"]})
+    }
+
+    #[test]
+    fn changelog_chunks_split_between_releases() {
+        let v = |s: &str| Version::parse(s).unwrap();
+        let text = changelog_text(&[(v("1.0.0"), "aaaa"), (v("1.1.0"), "bbbb"), (v("1.2.0"), &"c".repeat(40))]);
+        let chunks = changelog_chunks(&text, 35);
+        assert_eq!(chunks.concat(), text, "chunks cover the notes exactly once");
+        assert_eq!(chunks.iter().map(|c| c.lines().next().unwrap()).collect::<Vec<_>>(), ["## 1.0.0", "## 1.2.0"]);
+        assert!(chunks[0].contains("## 1.1.0"), "small releases share a chunk");
+        assert_eq!(changelog_chunks(&text, usize::MAX), [text.as_str()]);
     }
 
     #[test]

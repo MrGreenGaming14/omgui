@@ -263,7 +263,8 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\ncat > '{d}/stdin'\n\
          while [ $# -gt 0 ]; do if [ \"$1\" = --config ]; then cp \"$2\" '{d}/overlay'; fi; shift; done\n\
-         if grep -q fail '{d}/stdin'; then echo 'no smol model configured' >&2; exit 2; fi\nprintf answer\n"
+         if grep -q fail '{d}/stdin'; then echo 'no smol model configured' >&2; exit 2; fi\n\
+         if grep -q echo '{d}/stdin'; then cat '{d}/stdin'; exit 0; fi\nprintf answer\n"
     );
     omgui_util::exec::write_executable(&dir.path().join("omp"), script).unwrap();
     let omp = OneShot::new(omgui_util::exec::resolve(&dir.path().join("omp")), dir.path());
@@ -276,6 +277,9 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     assert_eq!((read("overlay"), read("stdin")), (MEMORY_OFF.to_owned(), "Summarize: the input".to_owned()));
     assert_eq!(omp.pick(Some(" a/b ")), "a/b");
     assert!(omp.ask("@smol", "fail").await.unwrap_err().msg.contains("no smol model configured"));
+    let echoed = (omp.summarize())("".into(), "echo mail@host and @local://x".into()).await.unwrap();
+    assert_eq!(read("stdin"), "echo mail@\u{200B}host and @\u{200B}local://x", "omp sees no `@path` mentions in the input");
+    assert_eq!(echoed, "echo mail@host and @local://x", "the reply comes back without the guard");
     assert!(OneShot::new(dir.path().join("absent"), dir.path()).ask("@smol", "hi").await.unwrap_err().msg.contains("can't run"));
 }
 
