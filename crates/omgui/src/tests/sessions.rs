@@ -2,7 +2,7 @@ use omgui_core::PatchSink;
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
 use omgui_ui_core::app::Message;
-use omgui_ui_settings::settings::models::{Msg, completions, refresh_models};
+use omgui_ui_settings::settings::models::{Msg, StateAccess as _, completions, refresh_models};
 use crate::app::Lifecycle as _;
 
 #[test]
@@ -264,7 +264,8 @@ fn model_completions_offer_the_known_models_and_thinking_levels() {
     let role = |id: &str| RoleAssignment { role: "default".into(), model: ModelRef::new("anthropic", id) };
     let info = |id: &str| ModelInfo { model: ModelRef::new("anthropic", id), name: id.into(), provider_name: String::new() };
     let catalog = Catalog { models: vec![info("sonnet"), info("opus")], roles: vec![role("sonnet")] };
-    drop(test.app.update(Message::from(Msg::Catalog(Ok(catalog)))));
+    let request = test.app.models().catalog_request();
+    drop(test.app.update(Message::from(Msg::Catalog(request, Ok(catalog)))));
     let options = completions(&test.app);
     for expected in ["anthropic/sonnet", "anthropic/sonnet:high", "anthropic/opus", "@default", "@default:off"] {
         assert!(options.iter().any(|each| each == expected), "{expected} missing from {options:?}");

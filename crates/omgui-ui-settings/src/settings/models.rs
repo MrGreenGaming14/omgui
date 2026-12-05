@@ -53,7 +53,7 @@ pub enum Msg {
     Show(Page),
     Close,
     Listed { harness: String, request: u64, result: Result<Vec<HarnessModel>> },
-    Catalog(Result<Catalog>),
+    Catalog(u64, Result<Catalog>),
     /// `Ok(Some((level, error)))`: the model switched but the requested thinking level did not apply.
     ModelSet { session: SessionId, model: String, role: Option<String>, result: Result<Option<(String, Error)>> },
     EffortSet { harness: String, effort: String, result: Result<()> },
@@ -117,6 +117,7 @@ pub struct State {
     #[doc(hidden)]
     pub listing: HashMap<String, u64>,
     next_request: u64,
+    catalog_request: u64,
     roles: Option<Vec<RoleAssignment>>,
     next: Mutex<Option<Pending>>,
     effort_drag: Option<u8>,
@@ -131,6 +132,8 @@ impl State {
     pub fn settings_request(&self) -> u64 { self.settings_request }
     #[doc(hidden)]
     pub fn settings_state(&self) -> &Load<settings::State> { &self.settings }
+    #[doc(hidden)]
+    pub fn catalog_request(&self) -> u64 { self.catalog_request }
 }
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
@@ -171,12 +174,15 @@ pub const COMMANDS: &[Command] = &[
 
 pub fn boot(app: &mut App) -> Task<Message> { read_catalog(app) }
 
-fn read_catalog(app: &App) -> Task<Message> {
+fn read_catalog(app: &mut App) -> Task<Message> {
+    let state = app.models_mut();
+    state.catalog_request += 1;
+    let request = state.catalog_request;
     let backend = app.services.models.clone();
-    Task::perform(async move { backend.catalog().await }, |r| own(Msg::Catalog(r)))
+    Task::perform(async move { backend.catalog().await }, move |r| own(Msg::Catalog(request, r)))
 }
 
-pub fn read_catalog_if_missing(app: &App) -> Task<Message> { if app.models().roles.is_some() { Task::none() } else { read_catalog(app) } }
+pub fn read_catalog_if_missing(app: &mut App) -> Task<Message> { if app.models().roles.is_some() { Task::none() } else { read_catalog(app) } }
 
 pub fn omp_selectors(app: &App) -> Vec<String> {
     let mut roles: Vec<String> = app.models().roles.iter().flatten().map(|assignment| format!("@{}", assignment.role)).collect();
@@ -477,6 +483,19 @@ pub fn refresh_models(app: &mut App) -> Task<Message> {
     if has_roles(app, harness_id(app)) { Task::batch([listed, read_catalog(app)]) } else { listed }
 }
 
+pub(super) fn omp_changed(app: &mut App) -> Task<Message> {
+    let omp = app.services.harnesses.roles_id().to_owned();
+    let state = app.models_mut();
+    state.listed.remove(&omp);
+    state.listing.remove(&omp);
+    state.roles = None;
+    if state.picker.0 == omp && !omp.is_empty() {
+        state.picker.1 = Load::Loading;
+    }
+    let settings = if settings_shown(app) { load(app, Page::Settings) } else { Task::none() };
+    Task::batch([read_catalog(app), settings])
+}
+
 fn show(app: &mut App, page: Page) -> Task<Message> {
     if page == Page::Workflows {
         return if shell::screen_is(app, "workflows") { Task::none() } else { super::workflows::open(app) };
@@ -686,7 +705,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             if read_roles { read_catalog(app) } else { Task::none() }
         }
-        Msg::Catalog(result) => {
+        Msg::Catalog(request, result) => {
+            if request != app.models().catalog_request {
+                return Task::none();
+            }
             let roles_id = app.services.harnesses.roles_id().to_owned();
             let picking = app.models().picker.0 == roles_id && matches!(app.models().picker.1, Load::Loading);
             match result {

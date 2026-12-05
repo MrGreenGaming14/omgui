@@ -283,6 +283,24 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     assert!(OneShot::new(dir.path().join("absent"), dir.path()).ask("@smol", "hi").await.unwrap_err().msg.contains("can't run"));
 }
 
+#[tokio::test]
+async fn an_existing_summarizer_follows_omp_activation_and_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = |name: &str| {
+        let path = dir.path().join(name);
+        omgui_util::exec::write_executable(&path, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{name}'\n")).unwrap();
+        omgui_util::exec::resolve(&path)
+    };
+    let program = omgui_harness::omp::OmpProgram::from(install("configured"));
+    let summarize = OneShot::with_program(program.clone(), dir.path()).summarize();
+    let ask = || summarize("Summarize: ".into(), "input".into());
+    assert_eq!(ask().await.unwrap(), "configured");
+    program.set_managed(Some(install("managed")));
+    assert_eq!(ask().await.unwrap(), "managed");
+    program.set_managed(None);
+    assert_eq!(ask().await.unwrap(), "configured");
+}
+
 fn reply(command: &str, data: &str) -> String {
     format!("< {command} {command}\n> {{\"type\":\"response\",\"id\":\"{{{{{command}}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n")
 }
@@ -799,7 +817,7 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
     script.push_str(&reply("logout", "{}"));
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
-    let launch = OmpLaunch { executable: fake.executable().to_owned(), ..OmpLaunch::default() };
+    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), ..OmpLaunch::default() };
     let service = Arc::new(OmpService::new(launch.clone()));
     let opener = Arc::new(Opener::default());
     let account = OmpAccount { rpc: service.clone(), opener: opener.clone(), launch };
@@ -838,7 +856,7 @@ fn the_account_edits_the_default_role_without_losing_other_candidates() {
     omgui_util::exec::write_executable(&program, body).unwrap();
     let config = dir.path().join("config.yml");
     std::fs::write(&config, "# keep\nmodelRoles:\n  default: old/model:low,other/model\n").unwrap();
-    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
+    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program).into(), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
     let account = OmpAccount { rpc: Arc::new(OmpService::new(launch.clone())), opener: Arc::new(Opener::default()), launch };
     assert_eq!(account.read_model().unwrap(), ModelSettings { model: Some("old/model".into()), effort: Some("low".into()) });
     let after = ModelSettings { model: Some("new/model".into()), effort: Some("high".into()) };
@@ -856,7 +874,7 @@ async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() 
                 if grep -q bad config.yml 2>/dev/null; then echo 'bad key' >&2; exit 1; fi\n\
                 printf '{\"modelRoles\":{\"value\":{\"smol\":\"openai/gpt\"}}}'\n";
     omgui_util::exec::write_executable(&dir.path().join("omp"), body).unwrap();
-    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")));
+    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")).into());
     let roles = |smol: &str| [("modelRoles".to_owned(), json!({"smol": smol}))];
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);
