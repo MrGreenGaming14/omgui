@@ -115,7 +115,7 @@ fn spawn_with(app: &mut App, spawn: Spawn, how: How) -> Task<Message> {
     };
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = omgui_ui_session::hooks::installation(app, &harness);
-    let renaming = config.project.as_deref().is_some_and(|project| app.shell.sidebar.renaming_project(project));
+    let renaming = app.shell.sidebar.rename.as_ref().is_some_and(|r| r.saving && matches!(r.target, shell::sidebar::RenameTarget::Project(_)));
     Task::perform(async move {
         if renaming { return Err(Error::new(Errc::Busy, "Wait for the project rename to finish")); }
         launch_session(updater, config, async move |config| start(config).await.map_err(|e| Error::new(Errc::Io, e))).await

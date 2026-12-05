@@ -34,6 +34,22 @@ fn rename_an_unopened_session_without_switching_chats() {
 }
 
 #[test]
+fn project_rename_blocks_a_fork_from_a_different_workspace() {
+    use omgui_ui_core::shell::sidebar::{Rename, RenameTarget};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.app.shell.workspace.project = Some("source".into());
+    let source = test.session("A chat in the project being renamed");
+    test.app.shell.workspace.project = Some("other".into());
+    test.app.shell.sidebar.rename = Some(Rename { target: RenameTarget::Project("source".into()), name: "after".into(), saving: true });
+    test.command("sessions.fork");
+
+    assert_eq!(test.app.services.library.ids().unwrap(), [source]);
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Wait for the project rename to finish")));
+    assert!(test.app.sessions().starting.is_none());
+}
+
+#[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
     use omgui_contracts::harness::{Prompt, RewindBinding, RewindReceipt};
     use omgui_session::rewind as journal;
