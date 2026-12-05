@@ -5,7 +5,12 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+#[cfg(feature = "omp")]
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
+const TRUSTED: &str = "Plugins are trusted code: they can run commands, read files and use the network with your permissions.";
+const RELOAD_ACTIVE: &str = "Run /reload-plugins in open omp sessions. Restart omp if the plugin adds hooks, tools or extensions.";
+const RELOAD_RESTART: &str = "Running omp sessions keep the plugin until they restart.";
 
 pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
     let Some(plugin) = plugin else {
@@ -21,6 +26,14 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
         Installed::No => (false, None),
     };
     let id = &plugin.id;
+    if harness == "omp" && plugin.catalog.is_some() {
+        return if installed {
+            let toggle = if enabled == Some(false) { ActionKind::Enable } else { ActionKind::Disable };
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(toggle)]
+        } else {
+            vec![Capability::Native(ActionKind::Install)]
+        };
+    }
     if installed {
         let mut actions = Vec::new();
         match harness {
@@ -70,6 +83,38 @@ fn handoff(kind: ActionKind, command: String) -> Capability {
     Capability::Handoff(kind, format!("Run `{command}` in a terminal, then Refresh."))
 }
 
+/// `name@marketplace`, the id omp's plugin commands take.
+fn plugin_id(raw: &str) -> Result<String, String> {
+    let valid = |part: &str| !part.is_empty() && !part.starts_with('-')
+        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+    match raw.split_once('@') {
+        Some((name, marketplace)) if valid(name) && valid(marketplace) => Ok(raw.to_owned()),
+        _ => Err(format!("`{raw}` is not a plugin id. Use name@marketplace.")),
+    }
+}
+
+/// The omp command word for a lifecycle action.
+fn verb(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Install => "install",
+        ActionKind::Update => "upgrade",
+        ActionKind::Remove => "uninstall",
+        ActionKind::Enable => "enable",
+        ActionKind::Disable => "disable",
+        ActionKind::AddMarketplace => "marketplace add",
+    }
+}
+
+/// How a plugin entry reads in omp's own list, for a failure summary.
+#[cfg(feature = "omp")]
+fn observed(entry: Option<&serde_json::Value>) -> &'static str {
+    match entry {
+        None => "not installed",
+        Some(entry) if enabled(entry) == Some(false) => "disabled",
+        Some(_) => "enabled",
+    }
+}
+
 pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, String> {
     let (harness, kind) = (action.harness.clone(), action.kind);
     match (harness.as_str(), kind) {
@@ -87,6 +132,52 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 ],
                 warnings: vec!["Catalogs you add can point at third-party code; install only from publishers you trust.".into()],
                 reload: None,
+            })
+        }
+        ("omp", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
+            let id = plugin_id(&action.target)?;
+            let scope = match action.scope.as_deref() {
+                Some(scope @ ("user" | "project")) => scope.to_owned(),
+                _ => return Err("Choose user or project scope.".into()),
+            };
+            let mut effects = Vec::new();
+            match kind {
+                ActionKind::Install => {
+                    let at = if scope == "project" {
+                        format!("project scope (this workspace: {}).", cwd.display())
+                    } else {
+                        "user scope (every project).".to_owned()
+                    };
+                    effects.push(format!("Installs {id} for omp at {at}"));
+                    effects.push("Claude Code and other harnesses are not changed.".into());
+                    effects.push(format!("A copy of {id} at the other scope is not changed."));
+                }
+                ActionKind::Update => effects.push(format!("Reinstalls {id} at {scope} scope from its catalog.")),
+                ActionKind::Remove => effects.push(format!("Removes {id} from omp at {scope} scope.")),
+                ActionKind::Enable => effects.push(format!("Turns {id} on at {scope} scope without removing it.")),
+                ActionKind::Disable => effects.push(format!("Turns {id} off at {scope} scope without removing it.")),
+                ActionKind::AddMarketplace => unreachable!(),
+            }
+            let mut warnings = Vec::new();
+            if matches!(kind, ActionKind::Install | ActionKind::Update) {
+                warnings.push(TRUSTED.into());
+                if scope == "project" {
+                    warnings.push("Project scope controls where the plugin loads, not what it can do.".into());
+                }
+            }
+            let reload = match kind {
+                ActionKind::Install | ActionKind::Update | ActionKind::Enable => RELOAD_ACTIVE,
+                ActionKind::Remove | ActionKind::Disable => RELOAD_RESTART,
+                ActionKind::AddMarketplace => unreachable!(),
+            };
+            Ok(Preview {
+                action,
+                program: omgui_util::exec::resolve(program),
+                args: vec!["plugin".into(), verb(kind).into(), id, "--scope".into(), scope],
+                cwd: cwd.to_owned(),
+                effects,
+                warnings,
+                reload: Some(reload.into()),
             })
         }
         _ => Err(format!(
@@ -218,8 +309,29 @@ pub async fn run(preview: Preview) -> Outcome {
 
 #[cfg(feature = "omp")]
 async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>) -> Outcome {
-    let action = preview.action().clone();
-    let mut outcome = Outcome { action, ok: false, summary: String::new(), code: None, stdout: String::new(), stderr: String::new(), reload: preview.reload_value().map(str::to_owned) };
+    let kind = preview.action().kind;
+    match kind {
+        ActionKind::AddMarketplace => run_marketplace(preview, paths).await,
+        _ => run_scoped(preview).await,
+    }
+}
+
+#[cfg(feature = "omp")]
+fn outcome_of(preview: &Preview) -> Outcome {
+    Outcome {
+        action: preview.action().clone(),
+        ok: false,
+        summary: String::new(),
+        code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        reload: preview.reload_value().map(str::to_owned),
+    }
+}
+
+#[cfg(feature = "omp")]
+async fn run_marketplace(preview: Preview, paths: Option<super::omp::MarketplacePaths>) -> Outcome {
+    let mut outcome = outcome_of(&preview);
     let paths = paths.or_else(|| omgui_util::fs::home().and_then(|home| super::omp::marketplace_paths(&home).ok()));
     let Some(paths) = paths else {
         outcome.summary = "Cannot locate omp's configuration directory.".into();
@@ -232,7 +344,8 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
             return outcome;
         }
     };
-    let executed = execute(&preview).await;
+    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
+    let truncated = executed.truncated();
     outcome.code = executed.code;
     outcome.stdout = executed.stdout;
     outcome.stderr = executed.stderr;
@@ -253,7 +366,7 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
         Ok(after) => match after.difference(&before).cloned().collect::<Vec<_>>().as_slice() {
             [name] => {
                 outcome.ok = true;
-                outcome.summary = format!("Added marketplace {name}.");
+                outcome.summary = format!("Added marketplace {name}.{}", truncated_note(truncated));
             }
             [] => outcome.summary = "omp reported success but no new marketplace was registered.".into(),
             names => outcome.summary = format!("omp reported success but registered several marketplaces: {}.", names.join(", ")),
@@ -263,16 +376,228 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
     outcome
 }
 
+/// Runs one lifecycle command and accepts it only when `omp plugin list --json` shows the change.
+#[cfg(feature = "omp")]
+async fn run_scoped(preview: Preview) -> Outcome {
+    let mut outcome = outcome_of(&preview);
+    let action = preview.action().clone();
+    let Some(scope) = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project")) else {
+        outcome.summary = "Choose user or project scope.".into();
+        return outcome;
+    };
+    let (id, kind) = (action.target.as_str(), action.kind);
+    let before = match plugin_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let before_target = match entry(&before, id, scope) {
+        Ok(entry) => entry,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
+    let truncated = executed.truncated();
+    outcome.code = executed.code;
+    outcome.stdout = executed.stdout;
+    outcome.stderr = executed.stderr;
+    if let Some(error) = executed.error {
+        outcome.summary = format!("Could not run omp: {error}");
+        return outcome;
+    }
+    if executed.timed_out {
+        outcome.summary = "omp did not finish within 120 s; its process tree was stopped.".into();
+        return outcome;
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        outcome.summary = format!("omp could not {} {id} (exit {code}).{}", verb(kind), first_line(&outcome.stderr));
+        return outcome;
+    }
+    let after = match plugin_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("omp reported success but {message}");
+            return outcome;
+        }
+    };
+    let target = match entry(&after, id, scope) {
+        Ok(entry) => entry,
+        Err(message) => {
+            outcome.summary = format!("omp reported success but {message}");
+            return outcome;
+        }
+    };
+    if other_scopes(&before, id, scope) != other_scopes(&after, id, scope) {
+        outcome.summary = format!("omp reported success but {id} at the other scope changed unexpectedly.");
+        return outcome;
+    }
+    let verified = match kind {
+        ActionKind::Install => before_target.is_none() && target.is_some(),
+        ActionKind::Remove => before_target.is_some() && target.is_none(),
+        ActionKind::Enable => {
+            before_target.is_some_and(|entry| enabled(entry) == Some(false))
+                && target.is_some_and(|entry| enabled(entry) != Some(false))
+        }
+        ActionKind::Disable => {
+            before_target.is_some_and(|entry| enabled(entry) != Some(false))
+                && target.is_some_and(|entry| enabled(entry) == Some(false))
+        }
+        ActionKind::Update => target.is_some_and(|after| {
+            before_target.is_some_and(|before| {
+                before.get("version") != after.get("version") || before.get("lastUpdated") != after.get("lastUpdated")
+            })
+        }),
+        ActionKind::AddMarketplace => false,
+    };
+    if !verified {
+        let state = match kind {
+            ActionKind::Remove => "installed",
+            ActionKind::Update if before_target.is_none() => "not installed",
+            ActionKind::Update => "unchanged",
+            _ => observed(target),
+        };
+        outcome.summary = format!(
+            "omp reported success but {id} is still {state} at {scope} scope.{}{}",
+            first_output(&outcome.stdout, &outcome.stderr),
+            truncated_note(truncated)
+        );
+        return outcome;
+    }
+    outcome.ok = true;
+    let version = target.and_then(|entry| entry.get("version")).and_then(serde_json::Value::as_str);
+    let note = truncated_note(truncated);
+    outcome.summary = match kind {
+        ActionKind::Install | ActionKind::Update => {
+            let done = if kind == ActionKind::Install { "Installed" } else { "Updated" };
+            match version {
+                Some(version) => format!("{done} {id} at {scope} scope ({version}).{note}"),
+                None => format!("{done} {id} at {scope} scope.{note}"),
+            }
+        }
+        ActionKind::Remove => format!("Removed {id} from omp at {scope} scope.{note}"),
+        ActionKind::Enable => format!("Enabled {id} at {scope} scope.{note}"),
+        ActionKind::Disable => format!("Disabled {id} at {scope} scope.{note}"),
+        ActionKind::AddMarketplace => unreachable!(),
+    };
+    outcome
+}
+
+/// omp's own view of its plugins, run with the action's program, cwd and environment.
+#[cfg(feature = "omp")]
+async fn plugin_list(preview: &Preview) -> Result<serde_json::Value, String> {
+    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
+    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
+    if let Some(error) = executed.error {
+        return Err(format!("could not run omp: {error}"));
+    }
+    if executed.timed_out {
+        return Err("`omp plugin list --json` did not finish within 30 s.".into());
+    }
+    if executed.stdout_truncated {
+        return Err("`omp plugin list --json` printed more than 1 MiB of output.".into());
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        return Err(format!("`omp plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
+    }
+    let list: serde_json::Value = serde_json::from_str(executed.stdout.trim())
+        .map_err(|err| format!("`omp plugin list --json` printed unreadable JSON: {err}"))?;
+    if !recognized_list(&list) {
+        return Err("Unrecognized omp plugin list output.".into());
+    }
+    Ok(list)
+}
+
+/// The shape omp prints: `{npm: [...], marketplace: [{id, scope, entries: [...]}]}`.
+#[cfg(feature = "omp")]
+fn recognized_list(list: &serde_json::Value) -> bool {
+    list.get("marketplace").and_then(serde_json::Value::as_array).is_some_and(|items| {
+        items.iter().all(|item| item.get("entries").and_then(serde_json::Value::as_array).is_some())
+    })
+}
+
+#[cfg(feature = "omp")]
+fn marketplace_items(list: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    list.get("marketplace").and_then(serde_json::Value::as_array).into_iter().flatten()
+}
+
+#[cfg(feature = "omp")]
+fn item_scope(item: &serde_json::Value) -> Option<&str> {
+    item.get("scope").and_then(serde_json::Value::as_str)
+}
+
+#[cfg(feature = "omp")]
+fn entries(item: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    item.get("entries").and_then(serde_json::Value::as_array).into_iter().flatten()
+}
+
+#[cfg(feature = "omp")]
+fn entry_scope<'a>(item: &'a serde_json::Value, entry: &'a serde_json::Value) -> Option<&'a str> {
+    entry.get("scope").and_then(serde_json::Value::as_str).or_else(|| item_scope(item))
+}
+
+/// The installed entry for `id` at exactly `scope`; more than one is ambiguous, not a lookup.
+#[cfg(feature = "omp")]
+fn entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Result<Option<&'a serde_json::Value>, String> {
+    let mut matches = marketplace_items(list)
+        .filter(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        .flat_map(|item| entries(item).filter(|entry| entry_scope(item, entry) == Some(scope)));
+    let Some(first) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err(format!("`omp plugin list --json` lists {id} more than once at {scope} scope."));
+    }
+    Ok(Some(first))
+}
+
+/// Every entry for `id` at any other scope, compared before and after the action.
+#[cfg(feature = "omp")]
+fn other_scopes<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Vec<&'a serde_json::Value> {
+    let mut result = Vec::new();
+    for item in marketplace_items(list).filter(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(id)) {
+        result.extend(entries(item).filter(|entry| entry_scope(item, entry) != Some(scope)));
+    }
+    result
+}
+
+#[cfg(feature = "omp")]
+fn enabled(entry: &serde_json::Value) -> Option<bool> {
+    entry.get("enabled").and_then(serde_json::Value::as_bool)
+}
+
 fn first_line(stderr: &str) -> String {
     stderr.lines().map(str::trim).find(|line| !line.is_empty()).map_or_else(String::new, |line| format!(" {line}"))
+}
+
+/// omp prints its refusals on stdout, so a failed verification quotes whichever stream spoke.
+#[cfg(feature = "omp")]
+fn first_output(stdout: &str, stderr: &str) -> String {
+    let line = first_line(stdout);
+    if line.is_empty() { first_line(stderr) } else { line }
 }
 
 struct Executed {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
     timed_out: bool,
     error: Option<String>,
+}
+
+impl Executed {
+    fn truncated(&self) -> bool {
+        self.stdout_truncated || self.stderr_truncated
+    }
+}
+
+fn truncated_note(truncated: bool) -> &'static str {
+    if truncated { " omp's output exceeded 1 MiB and was truncated." } else { "" }
 }
 
 #[cfg(windows)]
@@ -280,10 +605,10 @@ type Child = Box<dyn process_wrap::tokio::ChildWrapper>;
 #[cfg(not(windows))]
 type Child = tokio::process::Child;
 
-fn spawn_child(preview: &Preview) -> std::io::Result<Child> {
+fn spawn_child(program: &Path, args: &[String], cwd: &Path) -> std::io::Result<Child> {
     use std::process::Stdio;
-    let mut command = tokio::process::Command::new(preview.program());
-    command.args(preview.args()).current_dir(preview.cwd()).stdin(Stdio::null())
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
@@ -335,51 +660,86 @@ async fn kill_tree(child: &mut Child) {
     let _ = wait_child(child).await;
 }
 
-async fn execute(preview: &Preview) -> Executed {
-    let mut child = match spawn_child(preview) {
+async fn execute(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Executed {
+    let mut child = match spawn_child(program, args, cwd) {
         Ok(child) => child,
-        Err(err) => return Executed { code: None, stdout: String::new(), stderr: String::new(), timed_out: false, error: Some(err.to_string()) },
+        Err(err) => return Executed {
+            code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            timed_out: false,
+            error: Some(err.to_string()),
+        },
     };
     let mut stdout = take_stdout(&mut child);
     let mut stderr = take_stderr(&mut child);
-    let collected = tokio::time::timeout(TIMEOUT, async {
+    let collected = tokio::time::timeout(timeout, async {
         let (stdout, stderr) = tokio::join!(drain(stdout.take()), drain(stderr.take()));
         (stdout, stderr, wait_child(&mut child).await)
     })
     .await;
     match collected {
-        Ok((stdout, stderr, status)) => Executed {
-            code: status.ok().and_then(|status| status.code()),
-            stdout,
-            stderr,
-            timed_out: false,
-            error: None,
-        },
+        Ok((stdout, stderr, status)) => {
+            let error = stdout.error.or(stderr.error).map(|error| format!("reading omp's output failed: {error}"));
+            Executed {
+                code: status.ok().and_then(|status| status.code()),
+                stdout: stdout.text,
+                stderr: stderr.text,
+                stdout_truncated: stdout.truncated,
+                stderr_truncated: stderr.truncated,
+                timed_out: false,
+                error,
+            }
+        }
         Err(_) => {
             kill_tree(&mut child).await;
-            Executed { code: None, stdout: String::new(), stderr: String::new(), timed_out: true, error: None }
+            Executed {
+                code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                timed_out: true,
+                error: None,
+            }
         }
     }
 }
 
+/// The bytes one pipe produced, whether more followed, and any read failure.
+struct Captured {
+    text: String,
+    truncated: bool,
+    error: Option<String>,
+}
+
 /// Keeps the first [`OUTPUT_LIMIT`] bytes but keeps reading, so the child never blocks on a full pipe.
-async fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
+async fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Captured {
     use tokio::io::AsyncReadExt;
-    let Some(mut pipe) = pipe else { return String::new() };
+    let Some(mut pipe) = pipe else { return Captured { text: String::new(), truncated: false, error: None } };
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    let mut error = None;
     loop {
         match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(read) => {
                 let room = OUTPUT_LIMIT as usize - bytes.len();
                 if room > 0 {
                     bytes.extend_from_slice(&chunk[..read.min(room)]);
                 }
+                truncated |= read > room;
+            }
+            Err(err) => {
+                error = Some(err.to_string());
+                break;
             }
         }
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    Captured { text: String::from_utf8_lossy(&bytes).into_owned(), truncated, error }
 }
 
 #[cfg(test)]
@@ -453,12 +813,70 @@ mod tests {
         assert!(matches!(capabilities("claude", Some(&available))[0], Capability::Handoff(ActionKind::Install, _)));
     }
 
+    #[test]
+    fn omp_marketplace_plugins_get_native_lifecycle_actions() {
+        let row = |installed: Installed| Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), installed, ..Plugin::default() };
+        assert_eq!(capabilities("omp", Some(&row(Installed::No))), vec![Capability::Native(ActionKind::Install)]);
+        assert_eq!(
+            capabilities("omp", Some(&row(Installed::Yes { enabled: None }))),
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(ActionKind::Disable)]
+        );
+        assert_eq!(
+            capabilities("omp", Some(&row(Installed::Yes { enabled: Some(false) }))),
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(ActionKind::Enable)]
+        );
+        let npm = Plugin { id: "dev-link".into(), name: "dev-link".into(), installed: Installed::Yes { enabled: Some(true) }, ..Plugin::default() };
+        assert!(capabilities("omp", Some(&npm)).iter().all(|capability| matches!(capability, Capability::Handoff(_, _))));
+    }
+
+    fn scoped(kind: ActionKind, target: &str, scope: Option<&str>, cwd: &Path) -> Result<Preview, String> {
+        preview(Action { harness: "omp".into(), kind, target: target.into(), scope: scope.map(str::to_owned) }, Path::new("/opt/omp"), cwd)
+    }
+
+    #[test]
+    fn plugin_preview_builds_the_exact_scoped_command() {
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, verb) in [
+            (ActionKind::Install, "install"),
+            (ActionKind::Update, "upgrade"),
+            (ActionKind::Remove, "uninstall"),
+            (ActionKind::Enable, "enable"),
+            (ActionKind::Disable, "disable"),
+        ] {
+            let planned = scoped(kind, "code-review@team", Some("project"), dir.path()).unwrap();
+            assert_eq!(planned.args(), ["plugin".to_owned(), verb.to_owned(), "code-review@team".to_owned(), "--scope".to_owned(), "project".to_owned()].as_slice());
+            assert_eq!((planned.cwd(), planned.action().kind), (dir.path(), kind));
+            assert!(planned.reload().is_some());
+            if kind == ActionKind::Install {
+                assert_eq!(planned.effects()[0], format!("Installs code-review@team for omp at project scope (this workspace: {}).", dir.path().display()));
+                assert_eq!(planned.warnings().len(), 2);
+                assert!(planned.effects().iter().any(|line| line.contains("other scope")));
+            }
+        }
+        let user = scoped(ActionKind::Install, "code-review@team", Some("user"), dir.path()).unwrap();
+        assert_eq!(user.effects()[0], "Installs code-review@team for omp at user scope (every project).");
+        assert_eq!(user.warnings().len(), 1);
+    }
+
+    #[test]
+    fn plugin_preview_rejects_bad_ids_and_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in ["", "review", "@team", "review@", "review@team@x", "re view@team", "-review@team", "review@-team", "review/team@x", "review@te am"] {
+            assert!(scoped(ActionKind::Install, target, Some("project"), dir.path()).is_err(), "{target}");
+        }
+        for scope in [None, Some(""), Some("global"), Some("User"), Some("user ")] {
+            assert_eq!(scoped(ActionKind::Install, "review@team", scope, dir.path()).unwrap_err(), "Choose user or project scope.");
+        }
+    }
+
     #[tokio::test]
     async fn output_capture_keeps_reading_after_the_limit() {
         let data = vec![b'x'; OUTPUT_LIMIT as usize + 4096];
         let mut reader: &[u8] = &data;
-        let text = drain(Some(&mut reader)).await;
-        assert_eq!(text.len(), OUTPUT_LIMIT as usize);
+        let captured = drain(Some(&mut reader)).await;
+        assert_eq!(captured.text.len(), OUTPUT_LIMIT as usize);
+        assert!(captured.truncated);
+        assert!(captured.error.is_none());
     }
 
     #[cfg(feature = "omp")]
@@ -506,6 +924,158 @@ mod tests {
             assert_eq!(outcome.code, Some(1));
             assert!(outcome.summary.starts_with("omp could not add the marketplace (exit 1)."), "{}", outcome.summary);
             assert!(outcome.summary.contains("boom"));
+        }
+    }
+
+    #[cfg(feature = "omp")]
+    mod omp_scoped_run {
+        use super::*;
+
+        /// A fake `omp plugin list --json` that prints one marketplace item per state line.
+        const LIST: &str = r#"if [ "$2" = list ]; then
+  printf '{"npm":[],"marketplace":['
+  first=1
+  tab=$(printf '\t')
+  if [ -f "@@STATE@@" ]; then
+    while IFS="$tab" read -r id scope version updated enabled; do
+      [ -z "$id" ] && continue
+      [ $first -eq 1 ] || printf ','
+      first=0
+      printf '{"id":"%s","scope":"%s","entries":[{"scope":"%s","version":"%s","lastUpdated":"%s"' "$id" "$scope" "$scope" "$version" "$updated"
+      [ "$enabled" = false ] && printf ',"enabled":false'
+      printf '}]}'
+    done < "@@STATE@@"
+  fi
+  printf ']}\n'
+  exit 0
+fi
+"#;
+
+        fn state_path(dir: &Path) -> String { dir.join("state").to_string_lossy().replace('\\', "/") }
+
+        fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
+            std::fs::write(dir.join("state"), state).unwrap();
+            let list = LIST.replace("@@STATE@@", &state_path(dir));
+            crate::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        }
+
+        fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
+            preview(Action { harness: "omp".into(), kind, target: "code-review@team".into(), scope: Some(scope.into()) }, program, cwd).unwrap()
+        }
+
+        #[tokio::test]
+        async fn install_is_verified_from_the_native_list() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\t\n";
+            let body = format!(r"printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{}'", state_path(dir.path()));
+            let program = fake(dir.path(), "fake-omp-install", state, &body);
+            let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Installed code-review@team at project scope (1.0.1).");
+            assert_eq!(outcome.reload.as_deref(), Some(RELOAD_ACTIVE));
+        }
+
+        #[tokio::test]
+        async fn exit_zero_without_the_change_is_a_failure_even_when_omp_prints_to_stdout() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\t\n";
+            let program = fake(dir.path(), "fake-omp-remove", state, "printf '✘ code-review@team is not installed\\n'\nexit 0");
+            let outcome = run_with(plan(ActionKind::Remove, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.code, Some(0));
+            assert_eq!(outcome.summary, "omp reported success but code-review@team is still installed at project scope. ✘ code-review@team is not installed");
+        }
+
+        #[tokio::test]
+        async fn disable_is_verified_from_the_enabled_flag() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\t\n";
+            let body = format!(r"printf '%s\tproject\t1.0.0\t2026-01-01T00:00:00Z\tfalse\n' 'code-review@team' > '{}'", state_path(dir.path()));
+            let program = fake(dir.path(), "fake-omp-disable", state, &body);
+            let outcome = run_with(plan(ActionKind::Disable, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Disabled code-review@team at project scope.");
+        }
+
+        #[tokio::test]
+        async fn a_change_at_the_other_scope_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\t\n";
+            let body = format!(
+                r"printf '%s\tuser\t2.0.0\t2026-01-03T00:00:00Z\t\n' 'code-review@team' > '{path}'
+printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{path}'",
+                path = state_path(dir.path())
+            );
+            let program = fake(dir.path(), "fake-omp-both", state, &body);
+            let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("the other scope changed unexpectedly"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn a_nonzero_exit_names_the_failed_verb_and_stderr() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = fake(dir.path(), "fake-omp-lifecycle-fail", "", "printf 'boom\\n' >&2\nexit 1");
+            let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.code, Some(1));
+            assert_eq!(outcome.summary, "omp could not install code-review@team (exit 1). boom");
+        }
+
+        /// A fake omp whose `plugin list --json` prints `list` verbatim.
+        fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
+            crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
+        }
+
+        #[tokio::test]
+        async fn an_unrecognized_list_shape_is_a_failure() {
+            for list in [r#"{"npm":[]}"#, r#"{"npm":[],"marketplace":[{"id":"code-review@team","scope":"user"}]}"#] {
+                let dir = tempfile::tempdir().unwrap();
+                let program = scripted(dir.path(), "fake-omp-shape", list);
+                let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+                assert!(!outcome.ok, "{list}");
+                assert!(outcome.summary.contains("Unrecognized omp plugin list output"), "{}", outcome.summary);
+            }
+        }
+
+        #[tokio::test]
+        async fn disabling_an_already_disabled_plugin_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\tfalse\n";
+            let program = fake(dir.path(), "fake-omp-noop-disable", state, "exit 0");
+            let outcome = run_with(plan(ActionKind::Disable, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("still disabled at project scope"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn updating_a_plugin_that_was_absent_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = format!(r"printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' > '{}'", state_path(dir.path()));
+            let program = fake(dir.path(), "fake-omp-update-absent", "", &body);
+            let outcome = run_with(plan(ActionKind::Update, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("is still not installed at project scope"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn duplicate_entries_at_the_verified_scope_are_ambiguous() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = "code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\t\ncode-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\t\n";
+            let program = fake(dir.path(), "fake-omp-duplicates", state, "exit 0");
+            let outcome = run_with(plan(ActionKind::Disable, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("more than once at project scope"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn a_truncated_list_is_rejected() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
+            let program = crate::account_support::fake_program(dir.path(), "fake-omp-huge-list", body);
+            let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("more than 1 MiB"), "{}", outcome.summary);
         }
     }
 }

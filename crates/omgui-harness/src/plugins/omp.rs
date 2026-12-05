@@ -17,6 +17,8 @@ struct InstalledEntry {
     version: Option<String>,
     #[serde(rename = "installPath", default)]
     install_path: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -126,13 +128,15 @@ fn read_installed(out: &mut Listing, plugins: &Path, fallback_scope: &str) -> Ve
             continue;
         }
         for entry in entries {
-            let scope = entry.scope.filter(|scope| scope == "user" || scope == "project").unwrap_or_else(|| fallback_scope.to_owned());
-            let local = entry.install_path.and_then(|path| proven_dir(Path::new(&path)));
+            let InstalledEntry { scope, version, install_path, enabled } = entry;
+            let scope = scope.filter(|scope| scope == "user" || scope == "project").unwrap_or_else(|| fallback_scope.to_owned());
+            let local = install_path.and_then(|path| proven_dir(Path::new(&path)));
             if fallback_scope == "user" && let Some(path) = &local {
                 installs.push(path.clone());
             }
-            let mut plugin = Plugin::qualified(id.clone(), entry.version, Some(scope));
+            let mut plugin = Plugin::qualified(id.clone(), version, Some(scope));
             plugin.installed_at(local);
+            plugin.installed = Installed::Yes { enabled: Some(enabled.unwrap_or(true)) };
             out.rows.push(plugin);
         }
     }

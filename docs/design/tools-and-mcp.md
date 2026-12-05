@@ -37,6 +37,8 @@ A native action first shows a preview: the harness, action, exact command, works
 
 omp has no central plugin store. When omp reports no configured marketplaces, the card explains that and offers **Add marketplace** for a GitHub `owner/repo`, a git URL, a `.json` catalog URL or a local directory. The same preview/confirm/result flow applies; adding a marketplace registers it with omp and fetches its catalog, installs nothing, and does not change Claude Code or any other harness.
 
+omp's marketplace plugins can also be installed, updated, enabled, disabled and removed from Tools → Plugins. Install asks for a scope first — project (this workspace) or user (every project) — and every action then shows the exact omp command, its effects and the trust warning before Confirm runs it; the plugin's own hooks and MCP servers are disclosed up front when its bundle was already inspected. Success is checked against omp's own plugin list rather than its exit code, so a command that reports success without changing any state is shown as a failure, the copy of the plugin at the other scope is left exactly as it was, and the result says how to reload running omp sessions.
+
 ## Remote hosts (SSH)
 
 A Remote hosts section in the same panel lets the agent reach boxes that don't run the app, to read a file, copy something over or run a command.

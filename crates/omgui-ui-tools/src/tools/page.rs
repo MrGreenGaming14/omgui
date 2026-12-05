@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
 use omgui_contracts::harness::McpTransport;
-use omgui_harness::plugins::{self as harness, Action, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
+use omgui_harness::plugins::{self as harness, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
 use omgui_mcp::import::Outcome;
 use omgui_mcp::{ServerSpec, Status};
 use omgui_remote::{AuditRecord, PromptView};
@@ -20,6 +20,8 @@ use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_edito
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
+/// The details error that means the bundle is not on this computer yet.
+const UNKNOWN: &str = "Unknown until installed";
 fn bold() -> iced::Font { Font { weight: font::Weight::Bold, ..tokens().font(T::Label) } }
 type Errors = BTreeMap<&'static str, String>;
 const NAME: Field = Field { key: "name", label: "Name", placeholder: "my-server" };
@@ -496,7 +498,7 @@ fn harness_capabilities<'a>(app: &'a App, id: &'static str) -> Vec<Element<'a, M
     harness::capabilities(id, None).into_iter().map(|capability| match capability {
         Capability::Native(ActionKind::AddMarketplace) => container(ghost("Add marketplace", Some(Icon::Plus)).on_press_maybe(enabled.then(|| m(Msg::PluginsMarketplaceOpen)))).padding(row_pad()).width(Fill).into(),
         Capability::Native(kind) => container(label(kind.label(), T::Caption, Tone::Muted)).padding(row_pad()).width(Fill).into(),
-        Capability::Handoff(kind, instruction) => container(label(format!("{}: {instruction}", kind.label()), T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)).padding(row_pad()).width(Fill).into(),
+        Capability::Handoff(kind, instruction) => container(row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill).into(),
         Capability::Unavailable(kind, reason) => container(label(format!("{} unavailable: {reason}", kind.label()), T::Caption, Tone::Faint).wrapping(text::Wrapping::WordOrGlyph)).padding(row_pad()).width(Fill).into(),
     }).collect()
 }
@@ -617,10 +619,11 @@ fn details_body<'a>(id: &'static str, plugin: &'a Plugin, details: &'a harness::
     for capability in harness::capabilities(id, Some(plugin)) {
         lines.push(match capability {
             Capability::Native(kind) => {
-                let action = Action { harness: id.to_owned(), kind, target: plugin.id.clone(), scope: plugin.scope.clone() };
-                row![ghost(kind.label(), None).on_press_maybe(enabled.then(|| m(Msg::PluginsPreview(action))))].into()
+                let action = super::plugins::action_for(id, plugin, kind);
+                let press = if kind == ActionKind::Install { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
+                row![ghost(kind.label(), None).on_press_maybe(enabled.then_some(m(press)))].into()
             }
-            Capability::Handoff(kind, instruction) => label(format!("{}: {instruction}", kind.label()), T::Caption, Tone::Muted).into(),
+            Capability::Handoff(kind, instruction) => row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs)).into(),
             Capability::Unavailable(kind, reason) => label(format!("{} unavailable: {reason}", kind.label()), T::Caption, Tone::Faint).into(),
         });
     }
@@ -634,6 +637,7 @@ fn plugin_action(app: &App) -> Option<Element<'_, Message>> {
         let head = row![tinted(Icon::LoaderCircle, T::Caption, Tone::Muted), plain("Running…", T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
         return Some(card([head.into(), code(command.as_str(), T::Caption).into()]));
     }
+    if app.tools().plugins.pending.is_some() { return plugin_scope(app) }
     if action.preview.is_none() {
         if let Some(error) = &action.error {
             return Some(card([label(error.as_str(), T::Caption, Tone::Danger).into(), ghost("Cancel", None).on_press(m(Msg::PluginsCancel)).into()]));
@@ -652,8 +656,35 @@ fn plugin_action(app: &App) -> Option<Element<'_, Message>> {
     let mut rows = rows;
     rows.extend(effects);
     rows.extend(warnings);
+    let disclosed = match &action.origin {
+        Some(origin) => app.tools().plugins.origin_details(origin),
+        None => app.tools().plugins.details_of(planned),
+    };
+    if let Some(details) = disclosed {
+        rows.extend(details.warnings.iter().map(|warning| label(warning.as_str(), T::Caption, Tone::Warn).into()));
+        if details.components.as_ref().is_err_and(|reason| reason.starts_with(UNKNOWN)) {
+            rows.push(label("Components unknown until installed.", T::Caption, Tone::Warn).into());
+        }
+    }
     rows.push(buttons.into());
     Some(card(rows))
+}
+
+/// The scope choice an Install shows before anything is previewed.
+fn plugin_scope(app: &App) -> Option<Element<'_, Message>> {
+    let plugins = &app.tools().plugins;
+    let pending = plugins.pending.as_ref()?;
+    let planned = &pending.action;
+    let head = row![
+        plain(format!("Install {}", planned.target), T::Label).font(bold()),
+        label(app.services.harnesses.label(&planned.harness), T::Caption, Tone::Muted),
+    ].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let choices: Vec<Element<'_, Message>> = super::plugins::Scope::ALL.into_iter().map(|scope| {
+        let active = pending.scope == scope;
+        button(plain(scope.label(), T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active })).on_press(m(Msg::PluginsScopePick(scope))).into()
+    }).collect();
+    let buttons = row![primary("Preview", plugins.action.running.is_none().then_some(Msg::PluginsScopeSubmit)), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S));
+    Some(card([head.into(), row(choices).spacing(sp(Sp::Xs) / 2.0).into(), buttons.into()]))
 }
 
 fn plugin_result(outcome: &harness::Outcome) -> Element<'_, Message> {
@@ -666,7 +697,12 @@ fn plugin_result(outcome: &harness::Outcome) -> Element<'_, Message> {
         let stderr = scrollable(container(code(outcome.stderr.as_str(), T::Caption)).padding(sp(Sp::Xs))).style(style::scrollbar).height(Shrink);
         rows.push(container(stderr).max_height(width(LayoutRole::MinHeight)).width(Fill).into());
     }
-    if let Some(reload) = &outcome.reload { rows.push(label(format!("Reload: {reload}"), T::Caption, Tone::Muted).into()); }
+    if outcome.ok {
+        if let Some(reload) = &outcome.reload {
+            let line = row![tinted(Icon::RefreshCw, T::Caption, Tone::Ok), label("Next step:", T::Label, Tone::Ok), label(reload.as_str(), T::Label, Tone::Ok)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+            rows.push(line.into());
+        }
+    }
     rows.push(container(ghost("Done", None).on_press(m(Msg::PluginsDone))).padding(row_pad()).width(Fill).into());
     card(rows)
 }
