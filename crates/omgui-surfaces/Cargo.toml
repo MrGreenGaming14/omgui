@@ -40,6 +40,7 @@ des = "0.9"
 crc32fast = { version = "1.5", optional = true }
 prost = { workspace = true, optional = true }
 rusty_h264 = { version = "0.17.3", default-features = false, features = ["std", "asm"], optional = true }
+omgui-workspace-hack.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

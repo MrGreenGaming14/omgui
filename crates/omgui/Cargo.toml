@@ -57,6 +57,7 @@ ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["standalone", "embed-fonts"] }
 ratex-types = "0.1.16"
 pulldown-cmark = { version = "0.12", default-features = false }
+omgui-workspace-hack.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.24", default-features = false }

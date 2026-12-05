@@ -27,6 +27,7 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 axum = "0.8"

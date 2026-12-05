@@ -19,6 +19,7 @@ omgui-trust = { path = "../omgui-trust" }
 omgui-sandbox = { path = "../omgui-sandbox" }
 tokio.workspace = true
 futures.workspace = true
+omgui-workspace-hack.workspace = true
 
 [features]
 sandbox-vm = ["omgui-sandbox/vm"]

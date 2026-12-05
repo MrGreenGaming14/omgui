@@ -16,6 +16,7 @@ schemars.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 tracing.workspace = true
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-bus = { path = "../omgui-bus" }

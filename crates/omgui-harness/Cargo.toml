@@ -35,6 +35,7 @@ toml_edit = "0.25"
 tokio.workspace = true
 tracing.workspace = true
 url = { version = "2", optional = true }
+omgui-workspace-hack.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

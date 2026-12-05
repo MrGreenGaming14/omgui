@@ -1,0 +1,25 @@
+# Settings for `cargo hakari`, which generates crates/omgui-workspace-hack (#666).
+# See https://docs.rs/cargo-hakari/latest/cargo_hakari/config for a full list of options.
+#
+# Do not hand-edit the hack crate's dependency section. After changing any dependency, run
+#     cargo hakari generate && cargo hakari manage-deps
+# CI (the `hakari` job in ci.yml) fails if either would change anything.
+
+hakari-package = "omgui-workspace-hack"
+
+# Format version for hakari's output. Version 4 requires cargo-hakari 0.9.22 or above.
+dep-format-version = "4"
+
+# Matches the workspace (v2 and v3 are identical from hakari's perspective).
+resolver = "3"
+
+# Every crate depends on the hack as `omgui-workspace-hack.workspace = true`; the root
+# [workspace.dependencies] entry is path-only so nightly's prerelease version bump keeps
+# resolving under --locked.
+workspace-hack-line-style = "workspace-dotted"
+
+# The platforms CI builds on. Target-specific feature unification is only emitted for these.
+platforms = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]

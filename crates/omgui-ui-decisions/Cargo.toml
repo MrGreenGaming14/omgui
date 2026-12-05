@@ -19,6 +19,7 @@ omgui-session = { path = "../omgui-session" }
 futures.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 notify-rust = "4.19"
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

@@ -18,6 +18,7 @@ getrandom = "0.4"
 data-encoding = "2"
 zeroize = "1"
 keyring = "4.2"
+omgui-workspace-hack.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tempfile.workspace = true
