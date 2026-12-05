@@ -115,7 +115,7 @@ pub struct DetailKey {
 }
 
 #[derive(Clone, Debug)]
-pub enum DetailState { Loading, Ready(Details) }
+pub enum DetailState { Loading(u64), Ready(Details) }
 
 /// Details of one row id, keyed by scope, at one workspace and harness.
 type DetailsByRow = HashMap<String, Vec<(Option<String>, DetailState)>>;
@@ -130,6 +130,8 @@ pub struct ActionState {
     /// The command shown while it runs.
     pub running: Option<String>,
     pub outcome: Option<Outcome>,
+    /// The row whose cached details the preview discloses; only that entry's warnings show.
+    pub origin: Option<DetailKey>,
 }
 
 /// The Add marketplace source form for omp.
@@ -138,6 +140,27 @@ pub struct Marketplace {
     pub open: bool,
     pub source: String,
     pub error: Option<String>,
+}
+
+/// The scope an Install asks for before anything is previewed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope { #[default] Project, User }
+
+impl Scope {
+    pub const ALL: [Self; 2] = [Self::Project, Self::User];
+    pub fn label(self) -> &'static str {
+        match self { Self::Project => "Project (this workspace)", Self::User => "User (every project)" }
+    }
+    pub fn value(self) -> &'static str {
+        match self { Self::Project => "project", Self::User => "user" }
+    }
+}
+
+/// An Install waiting for its scope choice; nothing is planned until it is submitted.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub action: Action,
+    pub scope: Scope,
 }
 
 #[derive(Default)]
@@ -154,12 +177,16 @@ pub struct Plugins {
     details: HashMap<&'static str, Vec<(PathBuf, DetailsByRow)>>,
     /// Last action id handed out.
     next_action: u64,
+    /// Last details request stamp handed out; a completion must carry the current one.
+    detail_stamp: u64,
     /// Workspace the running action was confirmed in.
     running_cwd: Option<PathBuf>,
     /// The row whose details are open.
     pub opened: Option<DetailKey>,
     pub action: ActionState,
     pub marketplace: Marketplace,
+    /// An Install choosing its scope before it is previewed.
+    pub pending: Option<Pending>,
 }
 
 impl Plugins {
@@ -232,6 +259,16 @@ impl Plugins {
         rows.get(key.id.as_str())?.iter().find(|(scope, _)| scope == &key.scope).map(|(_, state)| state)
     }
 
+    /// The cached details of an action's plugin at the shown workspace first, so a
+    /// preview can disclose the bundle's warnings before anything runs.
+    pub fn details_of(&self, action: &Action) -> Option<&Details> {
+        let harness = *HARNESSES.get(index(&action.harness)?)?;
+        let entries = self.details.get(harness)?;
+        entries.iter().find(|(entry, _)| entry.as_path() == self.cwd.as_path()).map(|(_, rows)| rows)
+            .and_then(|rows| cached(rows, action))
+            .or_else(|| entries.iter().find_map(|(_, rows)| cached(rows, action)))
+    }
+
     /// Whether a row was inspected and its bundle lists a component of this kind.
     pub fn has_component(&self, id: &str, plugin: &Plugin, kind: ComponentKind) -> Option<bool> {
         let harness = HARNESSES.get(index(id)?)?;
@@ -243,7 +280,23 @@ impl Plugins {
                 Ok(components) => Some(components.iter().any(|component| component.kind == kind)),
                 Err(_) => None,
             },
-            DetailState::Loading => None,
+            DetailState::Loading(_) => None,
+        }
+    }
+
+    /// The stamp of the details request still loading for a row, if any.
+    pub fn detail_stamp(&self, key: &DetailKey) -> Option<u64> {
+        match self.detail(key)? {
+            DetailState::Loading(stamp) => Some(*stamp),
+            DetailState::Ready(_) => None,
+        }
+    }
+
+    /// The cached details of the exact row a preview was planned from.
+    pub fn origin_details(&self, origin: &DetailKey) -> Option<&Details> {
+        match self.detail(origin)? {
+            DetailState::Ready(details) => Some(details),
+            DetailState::Loading(_) => None,
         }
     }
 
@@ -267,6 +320,22 @@ impl Plugins {
 }
 
 pub fn index(id: &str) -> Option<usize> { HARNESSES.iter().position(|harness| *harness == id) }
+
+/// The cached details of one row in a workspace's cache.
+fn cached<'a>(rows: &'a DetailsByRow, action: &Action) -> Option<&'a Details> {
+    let row = rows.get(action.target.as_str())?;
+    let (_, state) = row.iter().find(|(scope, _)| scope.as_deref() == action.scope.as_deref()).or_else(|| row.first())?;
+    match state {
+        DetailState::Ready(details) => Some(details),
+        DetailState::Loading(_) => None,
+    }
+}
+
+/// The action a plugin's native capability plans. Install leaves the scope to the chooser.
+pub fn action_for(harness: &str, plugin: &Plugin, kind: ActionKind) -> Action {
+    let scope = if kind == ActionKind::Install { None } else { plugin.scope.clone() };
+    Action { harness: harness.to_owned(), kind, target: plugin.id.clone(), scope }
+}
 
 /// Restarts the local installed listing per harness. Every refresh invalidates
 /// the harness's previous result and stamps its completion, so an older success
@@ -309,12 +378,55 @@ fn restart(app: &mut App, cwd: PathBuf) -> Task<Message> {
     Task::batch(tasks)
 }
 
-pub fn listed(app: &mut App, id: &str, generation: u64, listing: Listing) {
-    let Some(slot) = index(id).and_then(|index| app.tools_mut().plugins.slots.get_mut(index)) else { return };
-    if slot.generation != generation { return }
-    slot.loading = false;
-    slot.search = listing.rows.iter().map(hay).collect();
-    slot.installed = Some(listing);
+pub fn listed(app: &mut App, id: &str, generation: u64, listing: Listing) -> Task<Message> {
+    let Some(index) = index(id) else { return Task::none() };
+    {
+        let slot = &mut app.tools_mut().plugins.slots[index];
+        if slot.generation != generation { return Task::none() }
+        slot.loading = false;
+        slot.search = listing.rows.iter().map(hay).collect();
+        slot.installed = Some(listing);
+    }
+    let harness = HARNESSES[index];
+    settle_opened(app, harness);
+    reread_opened(app, harness)
+}
+
+/// Drops an opened panel whose row the loaded data no longer contains, once nothing else is still loading.
+fn settle_opened(app: &mut App, harness: &'static str) {
+    let plugins = &mut app.tools_mut().plugins;
+    let fetching = plugins.fetching(harness);
+    let Some(opened) = plugins.opened.clone() else { return };
+    if opened.harness != harness || opened.cwd != plugins.cwd || plugins.detail(&opened).is_some() { return }
+    if !fetching && plugins.find(harness, &opened.id, opened.scope.as_deref()).is_none() { plugins.opened = None; }
+}
+
+/// Reads the opened row's details again after a refresh dropped its cache.
+fn reread_opened(app: &mut App, harness: &'static str) -> Task<Message> {
+    let plugins = &app.tools().plugins;
+    let Some(opened) = plugins.opened.clone() else { return Task::none() };
+    if opened.harness != harness || opened.cwd != plugins.cwd || plugins.detail(&opened).is_some() { return Task::none() }
+    let Some(plugin) = plugins.find(harness, &opened.id, opened.scope.as_deref()) else { return Task::none() };
+    request_details(app, harness, plugin)
+}
+
+/// Stamps and starts one details read, replacing a loading entry for that row.
+fn request_details(app: &mut App, id: &'static str, plugin: Plugin) -> Task<Message> {
+    let key = app.tools().plugins.detail_key(id, &plugin);
+    let stamp = {
+        let plugins = &mut app.tools_mut().plugins;
+        plugins.detail_stamp += 1;
+        let stamp = plugins.detail_stamp;
+        let (cwd, row, scope) = (key.cwd.clone(), key.id.clone(), key.scope.clone());
+        let entries = plugins.details_rows(key.harness, &cwd).entry(row).or_default();
+        match entries.iter_mut().find(|(at, _)| at == &scope) {
+            Some((_, state)) => *state = DetailState::Loading(stamp),
+            None => entries.push((scope, DetailState::Loading(stamp))),
+        }
+        stamp
+    };
+    let fetched = key.clone();
+    Task::perform(async move { harness::details(id, &plugin).await }, move |details| Message::from(Msg::PluginsDetailsLoaded(fetched, stamp, details)))
 }
 
 /// Downloads one harness's available catalog for the current workspace.
@@ -336,7 +448,10 @@ pub fn catalogs(app: &mut App, id: &'static str, stamp: u64, cwd: PathBuf, listi
     let key = (id, cwd);
     if plugins.fetches.get(&key) != Some(&stamp) { return }
     plugins.fetches.remove(&key);
-    plugins.catalogs.insert(key, Catalogs::read(listing));
+    plugins.catalogs.insert(key.clone(), Catalogs::read(listing));
+    if plugins.opened.as_ref().is_some_and(|opened| opened.harness == id && opened.cwd == key.1 && plugins.detail(opened).is_none() && plugins.find(id, &opened.id, opened.scope.as_deref()).is_none()) {
+        plugins.opened = None;
+    }
 }
 
 pub fn toggle(app: &mut App, id: &'static str, catalog: &str) {
@@ -368,19 +483,16 @@ pub fn toggle_details(app: &mut App, id: &'static str, plugin_id: String, scope:
     }
     plugins.opened = Some(key.clone());
     if plugins.detail(&key).is_some() { return Task::none(); }
-    let (cwd, row, scope) = (key.cwd.clone(), key.id.clone(), key.scope.clone());
-    plugins.details_rows(key.harness, &cwd).entry(row).or_default().push((scope, DetailState::Loading));
-    Task::perform(async move { harness::details(id, &plugin).await }, move |details| Message::from(Msg::PluginsDetailsLoaded(key, details)))
+    request_details(app, id, plugin)
 }
 
-pub fn details_loaded(app: &mut App, key: DetailKey, details: Details) {
+/// Accepts a details read only while its stamped request is still the loading entry.
+pub fn details_loaded(app: &mut App, key: DetailKey, stamp: u64, details: Details) {
     let cwd = key.cwd.clone();
     let plugins = &mut app.tools_mut().plugins;
-    let entries = plugins.details_rows(key.harness, &cwd).entry(key.id.clone()).or_default();
-    match entries.iter_mut().find(|(scope, _)| scope == &key.scope) {
-        Some((_, state)) => *state = DetailState::Ready(details),
-        None => entries.push((key.scope, DetailState::Ready(details))),
-    }
+    let Some(entries) = plugins.details_rows(key.harness, &cwd).get_mut(key.id.as_str()) else { return };
+    let Some((_, state)) = entries.iter_mut().find(|(scope, _)| scope == &key.scope) else { return };
+    if matches!(state, DetailState::Loading(current) if *current == stamp) { *state = DetailState::Ready(details); }
 }
 
 /// The program an action for a harness runs: omp's updater-managed binary, or the adapter's.
@@ -392,6 +504,7 @@ pub fn marketplace_open(app: &mut App) {
     if app.tools().plugins.action.running.is_some() { return }
     let plugins = &mut app.tools_mut().plugins;
     plugins.marketplace = Marketplace { open: true, ..Marketplace::default() };
+    plugins.pending = None;
     plugins.action.error = None;
 }
 
@@ -420,25 +533,57 @@ pub fn marketplace_submit(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-/// Plans a native action from a capability and shows its preview.
+/// Opens the scope choice for an Install; nothing is previewed until it is submitted.
+pub fn scope_open(app: &mut App, action: Action) {
+    if app.tools().plugins.action.running.is_some() { return }
+    let plugins = &mut app.tools_mut().plugins;
+    plugins.marketplace = Marketplace::default();
+    plugins.action = ActionState::default();
+    plugins.pending = Some(Pending { action, scope: Scope::Project });
+}
+
+pub fn scope_pick(app: &mut App, scope: Scope) {
+    if let Some(pending) = &mut app.tools_mut().plugins.pending { pending.scope = scope }
+}
+
+/// Previews the Install with the chosen scope.
+pub fn scope_submit(app: &mut App) {
+    let Some(mut pending) = app.tools_mut().plugins.pending.take() else { return };
+    pending.action.scope = Some(pending.scope.value().to_owned());
+    preview(app, pending.action);
+}
+
+/// Plans a native action from a capability and shows its preview. A preview
+/// that cannot be planned replaces any earlier preview or result with its error.
 pub fn preview(app: &mut App, action: Action) {
     if app.tools().plugins.action.running.is_some() { return }
     let cwd = app.tools().plugins.cwd.clone();
+    let origin = origin_of(&app.tools().plugins, &action);
     let planned = harness::preview(action.clone(), &program(app, &action.harness), &cwd);
     let plugins = &mut app.tools_mut().plugins;
+    plugins.pending = None;
     match planned {
         Ok(preview) => {
             let id = plugins.action_id();
-            plugins.action = ActionState { id, preview: Some(preview), ..ActionState::default() };
+            plugins.action = ActionState { id, preview: Some(preview), origin, ..ActionState::default() };
         }
-        Err(error) => plugins.action.error = Some(error),
+        Err(error) => plugins.action = ActionState { error: Some(error), ..ActionState::default() },
     }
 }
 
-/// Cancels the form or preview without running anything.
+/// The open details panel a planned action was issued from, so only its cached warnings show.
+fn origin_of(plugins: &Plugins, action: &Action) -> Option<DetailKey> {
+    plugins.opened.as_ref().filter(|key| {
+        key.harness == action.harness && key.cwd == plugins.cwd && key.id == action.target
+            && action.scope.as_ref().is_none_or(|scope| key.scope.as_ref() == Some(scope))
+    }).cloned()
+}
+
+/// Cancels the form, scope choice or preview without running anything.
 pub fn cancel(app: &mut App) {
     let plugins = &mut app.tools_mut().plugins;
     plugins.marketplace = Marketplace::default();
+    plugins.pending = None;
     if plugins.action.running.is_none() {
         plugins.action.preview = None;
         plugins.action.error = None;
@@ -460,39 +605,60 @@ pub fn confirm(app: &mut App, id: u64) -> Task<Message> {
     Task::perform(harness::run(preview), move |outcome| Message::from(Msg::PluginsRan(id, outcome)))
 }
 
-/// Shows the result, then reloads the installed listings and omp's catalogs from
-/// native state so the CTA never leaves the gallery claiming stale state.
+/// Shows the result, then reloads the installed listings and the acting harness's
+/// catalogs from native state so the CTA never leaves the gallery claiming stale
+/// state. The acted plugin's cached details are dropped, so its components and
+/// state are read again on the next open.
 pub fn ran(app: &mut App, id: u64, outcome: Outcome) -> Task<Message> {
     let live = app.shell.workspace.cwd.clone();
+    let acting = index(&outcome.action.harness).and_then(|index| HARNESSES.get(index).copied());
+    let target = outcome.action.target.clone();
     {
         let plugins = &mut app.tools_mut().plugins;
         if plugins.action.running.is_none() || plugins.action.id != id { return Task::none() }
         plugins.action.running = None;
         plugins.action.outcome = Some(outcome);
         plugins.marketplace = Marketplace::default();
+        plugins.pending = None;
         let old = plugins.running_cwd.take().unwrap_or_else(|| live.clone());
-        for cwd in [live.clone(), old] {
-            plugins.catalogs.remove(&(OMP, cwd.clone()));
-            plugins.fetches.remove(&(OMP, cwd.clone()));
-            plugins.open.retain(|((harness, at), _), _| *harness != OMP || *at != cwd);
+        if let Some(harness) = acting {
+            if let Some(entries) = plugins.details.get_mut(harness) {
+                for (at, rows) in entries.iter_mut() {
+                    if at.as_path() == live.as_path() || at.as_path() == old.as_path() { rows.remove(&target); }
+                }
+            }
+            if let Some(key) = plugins.opened.as_mut() {
+                // Kept open: the refreshed listing re-reads the row's details.
+                if key.harness == harness && key.id == target && (key.cwd == live || key.cwd == old) { key.cwd = live.clone(); }
+            }
+            for cwd in [live.clone(), old] {
+                plugins.catalogs.remove(&(harness, cwd.clone()));
+                plugins.fetches.remove(&(harness, cwd.clone()));
+                plugins.open.retain(|((id, at), _), _| *id != harness || *at != cwd);
+            }
         }
         plugins.cwd = live.clone();
     }
     let installed = restart(app, live);
-    Task::batch([installed, load(app, OMP)])
+    match acting {
+        Some(harness) => Task::batch([installed, load(app, harness)]),
+        None => installed,
+    }
 }
 
 pub fn done(app: &mut App) {
     let plugins = &mut app.tools_mut().plugins;
     plugins.action = ActionState::default();
     plugins.marketplace = Marketplace::default();
+    plugins.pending = None;
 }
 
 pub fn cwd_changed(app: &mut App) -> Task<Message> {
     {
-        let action = &mut app.tools_mut().plugins.action;
-        action.preview = None;
-        action.error = None;
+        let plugins = &mut app.tools_mut().plugins;
+        plugins.action.preview = None;
+        plugins.action.error = None;
+        plugins.pending = None;
     }
     if app.tools().section != Section::Plugins { return Task::none() }
     refresh(app)
