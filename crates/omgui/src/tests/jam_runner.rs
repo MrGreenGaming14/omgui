@@ -31,7 +31,8 @@ fn fixture(file: PathBuf, text: &str) -> PathBuf {
 
 fn project_file(test: &TestApp, root: &str, name: &str, text: &str) -> PathBuf {
     let cwd = test.app.sessions().get(root).unwrap().cwd().unwrap();
-    fixture(cwd.join(".omp").join(name), text)
+    // Join per component: a `/` inside one join stays verbatim on Windows and wouldn't match the app's path.
+    fixture(name.split('/').fold(cwd.join(".omp"), |path, part| path.join(part)), text)
 }
 
 fn record(app: &App, root: &str) -> Run {
