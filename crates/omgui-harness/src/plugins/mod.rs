@@ -6,10 +6,11 @@ mod omp;
 use serde::Deserialize;
 use std::path::Path;
 
+#[cfg(any(feature = "claude", feature = "omp"))]
 #[derive(Clone, Debug, Default)]
-pub struct Inventory {
-    pub installed: Listing,
-    pub available: Listing,
+struct Inventory {
+    installed: Listing,
+    available: Listing,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -27,12 +28,16 @@ pub struct Plugin {
     pub scope: Option<String>,
 }
 
+impl Listing {
+    fn noticed(message: String) -> Self {
+        Self { rows: Vec::new(), notices: vec![message] }
+    }
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
 impl Inventory {
     fn unavailable(message: String) -> Self {
-        Self {
-            installed: Listing { notices: vec![message], ..Listing::default() },
-            available: Listing { notices: vec!["Available plugins were not loaded.".into()], ..Listing::default() },
-        }
+        Self { installed: Listing::noticed(message.clone()), available: Listing::noticed(message) }
     }
 }
 
@@ -45,25 +50,45 @@ impl Plugin {
     }
 }
 
-pub async fn list(id: &str, program: &Path, cwd: &Path) -> Inventory {
+pub async fn installed(id: &str, program: &Path, cwd: &Path) -> Listing {
     #[cfg(not(feature = "codex"))]
     let _ = program;
     match id {
         #[cfg(feature = "codex")]
-        "codex" => codex(program, cwd).await,
+        "codex" => codex_installed(program, cwd).await,
         #[cfg(feature = "claude")]
-        "claude" => metadata(cwd, claude::list).await,
+        "claude" => metadata(cwd, claude::list, false).await,
         #[cfg(feature = "omp")]
-        "omp" => metadata(cwd, omp::list).await,
-        _ => Inventory::unavailable(format!("Plugin inventory is unsupported for {id}.")),
+        "omp" => metadata(cwd, omp::list, false).await,
+        _ => Listing::noticed(format!("Plugin inventory is unsupported for {id}.")),
     }
 }
 
+pub async fn available(id: &str, program: &Path, cwd: &Path) -> Listing {
+    #[cfg(not(feature = "codex"))]
+    let _ = program;
+    match id {
+        #[cfg(feature = "codex")]
+        "codex" => codex_available(program, cwd).await,
+        #[cfg(feature = "claude")]
+        "claude" => metadata(cwd, claude::list, true).await,
+        #[cfg(feature = "omp")]
+        "omp" => metadata(cwd, omp::list, true).await,
+        _ => Listing::noticed(format!("Plugin inventory is unsupported for {id}.")),
+    }
+}
+
+/// Read the harness' local metadata once and keep the requested half. Catalogs need the installed rows to dedupe against.
 #[cfg(any(feature = "claude", feature = "omp"))]
-async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory) -> Inventory {
-    let Some(home) = omgui_util::fs::home() else { return Inventory::unavailable("Cannot locate the harness home directory.".into()) };
+async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bool) -> Listing {
+    let Some(home) = omgui_util::fs::home() else { return Listing::noticed("Cannot locate the harness home directory.".into()) };
     let cwd = cwd.to_owned();
-    tokio::task::spawn_blocking(move || read(&home, &cwd)).await.unwrap_or_else(|err| Inventory::unavailable(err.to_string()))
+    tokio::task::spawn_blocking(move || {
+        let inventory = read(&home, &cwd);
+        if available { inventory.available } else { inventory.installed }
+    })
+    .await
+    .unwrap_or_else(|err| Listing::noticed(err.to_string()))
 }
 
 #[cfg(any(feature = "claude", feature = "omp"))]
@@ -117,79 +142,138 @@ fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &[Plug
     }
 }
 
+/// The installed list is local; the available list downloads a remote catalog.
 #[cfg(feature = "codex")]
-async fn codex(program: &Path, cwd: &Path) -> Inventory {
-    use std::{io::ErrorKind, time::Duration};
+async fn codex_installed(program: &Path, cwd: &Path) -> Listing {
+    let unsupported = "This Codex version does not support JSON plugin discovery.";
+    codex_output(program, cwd, &["plugin", "list", "--json"], std::time::Duration::from_secs(10), "Codex plugin discovery timed out.", unsupported).await
+        .and_then(|(stdout, _)| parse_codex(&stdout, false))
+        .unwrap_or_else(Listing::noticed)
+}
+
+#[cfg(feature = "codex")]
+async fn codex_available(program: &Path, cwd: &Path) -> Listing {
+    let unsupported = "This Codex version cannot list catalog plugins.";
+    codex_output(program, cwd, &["plugin", "list", "--available", "--json"], std::time::Duration::from_secs(30), "Codex catalog download timed out after 30 s.", unsupported).await
+        .and_then(|(stdout, stderr)| {
+            let mut listing = parse_codex(&stdout, true)?;
+            if String::from_utf8_lossy(&stderr).contains("failed to list remote marketplace") {
+                listing.notices.push("Codex could not read its remote catalog; local results are shown.".into());
+            }
+            if listing.rows.is_empty() && listing.notices.is_empty() {
+                listing.notices.push("Codex returned no plugins from its marketplaces.".into());
+            }
+            Ok(listing)
+        })
+        .unwrap_or_else(Listing::noticed)
+}
+
+#[cfg(feature = "codex")]
+async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::time::Duration, timed_out: &str, unsupported: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use std::io::ErrorKind;
     use tokio::process::Command;
 
     let mut cmd = Command::new(omgui_util::exec::resolve(program));
-    cmd.args(["plugin", "list", "--available", "--json"]).current_dir(cwd);
-    let parsed = match tokio::time::timeout(Duration::from_secs(10), omgui_util::exec::output(&mut cmd)).await {
-        Err(_) => Err("Codex plugin discovery timed out.".into()),
+    cmd.args(args).current_dir(cwd);
+    match tokio::time::timeout(timeout, omgui_util::exec::output(&mut cmd)).await {
+        Err(_) => Err(timed_out.into()),
         Ok(Err(err)) if err.kind() == ErrorKind::NotFound => Err("Codex executable not found.".into()),
         Ok(Err(err)) => Err(format!("Could not run Codex plugin discovery: {err}")),
-        Ok(Ok(output)) if output.status.success() => parse_codex(&output.stdout, &output.stderr),
+        Ok(Ok(output)) if output.status.success() => Ok((output.stdout, output.stderr)),
         Ok(Ok(output)) => {
             let message = String::from_utf8_lossy(&output.stderr);
             if message.contains("unrecognized subcommand") || message.contains("unexpected argument") {
-                Err("This Codex version does not support JSON plugin discovery.".into())
+                Err(unsupported.into())
             } else if message.contains("failed to load configured marketplace") {
                 Err("Codex could not load a configured marketplace. Check the catalog with the Codex CLI.".into())
             } else {
                 Err(format!("Codex plugin discovery failed ({}).", output.status))
             }
         }
-    };
-    parsed.unwrap_or_else(Inventory::unavailable)
+    }
+}
+
+/// Keeps the requested half; a missing field is an error, not an empty list.
+#[cfg(feature = "codex")]
+fn parse_codex(stdout: &[u8], available: bool) -> Result<Listing, String> {
+    let list: CodexList = serde_json::from_slice(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
+    let (field, rows) = if available { ("available", list.available) } else { ("installed", list.installed) };
+    let rows = rows.ok_or_else(|| format!("Invalid Codex plugin inventory: missing `{field}`."))?;
+    Ok(Listing {
+        rows: rows.into_iter().map(|row| Plugin { id: row.plugin_id, name: row.name, catalog: Some(row.marketplace_name), version: row.version, scope: None }).collect(),
+        notices: Vec::new(),
+    })
 }
 
 #[cfg(feature = "codex")]
-fn parse_codex(stdout: &[u8], stderr: &[u8]) -> Result<Inventory, String> {
-    #[derive(Deserialize)]
-    struct List { installed: Vec<Row>, available: Vec<Row> }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Row { plugin_id: String, name: String, marketplace_name: String, version: Option<String> }
-    fn listing(rows: Vec<Row>) -> Listing {
-        Listing { rows: rows.into_iter().map(|row| Plugin { id: row.plugin_id, name: row.name, catalog: Some(row.marketplace_name), version: row.version, scope: None }).collect(), notices: Vec::new() }
-    }
-    let List { installed, available } = serde_json::from_slice(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
-    let mut available = listing(available);
-    if String::from_utf8_lossy(stderr).contains("failed to list remote marketplace") {
-        available.notices.push("Codex could not read its remote catalog; local results are shown.".into());
-    }
-    if available.rows.is_empty() && installed.is_empty() && available.notices.is_empty() {
-        available.notices.push("Codex returned no plugins from its marketplaces.".into());
-    }
-    Ok(Inventory { installed: listing(installed), available })
+#[derive(Deserialize)]
+struct CodexList {
+    installed: Option<Vec<CodexRow>>,
+    available: Option<Vec<CodexRow>>,
 }
+
+#[cfg(feature = "codex")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexRow { plugin_id: String, name: String, marketplace_name: String, version: Option<String> }
 
 #[cfg(all(test, feature = "codex"))]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn codex_plugins_list_in_the_workspace_and_keep_partial_results() {
+    async fn codex_plugins_split_installed_and_available_listings() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().join("project");
         std::fs::create_dir(&cwd).unwrap();
-        std::fs::write(cwd.join("fixture.json"), br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0"}],"available":[{"pluginId":"review@other","name":"review","marketplaceName":"other"}]}"#).unwrap();
+        std::fs::write(cwd.join("installed.json"), br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0"}],"available":[]}"#).unwrap();
+        std::fs::write(cwd.join("available.json"), br#"{"installed":[],"available":[{"pluginId":"review@other","name":"review","marketplaceName":"other"}]}"#).unwrap();
         let program = crate::account_support::fake_program(dir.path(), "codex-list", r#"
-[ "$*" = 'plugin list --available --json' ] || exit 2
-printf 'Warning: failed to list remote marketplace plugins\n' >&2
-cat fixture.json
+case "$*" in
+  'plugin list --json') cat installed.json ;;
+  'plugin list --available --json') printf 'Warning: failed to list remote marketplace plugins\n' >&2; cat available.json ;;
+  *) exit 2 ;;
+esac
 "#);
-        let inv = list("codex", &program, &cwd).await;
-        assert_eq!(inv.installed.rows[0].id, "review@team");
-        assert_eq!(inv.available.rows[0].id, "review@other");
-        assert_eq!(inv.available.notices, ["Codex could not read its remote catalog; local results are shown."]);
+        let installed_rows = installed("codex", &program, &cwd).await;
+        assert_eq!(installed_rows.rows.len(), 1);
+        assert_eq!((installed_rows.rows[0].id.as_str(), installed_rows.rows[0].version.as_deref()), ("review@team", Some("1.0")));
+        assert!(installed_rows.notices.is_empty());
+        let available_rows = available("codex", &program, &cwd).await;
+        assert_eq!(available_rows.rows[0].id, "review@other");
+        assert_eq!(available_rows.notices, ["Codex could not read its remote catalog; local results are shown."]);
+    }
+
+    #[tokio::test]
+    async fn codex_available_failures_stay_out_of_the_installed_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("fixture.json"), br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0"}],"available":[]}"#).unwrap();
+        let program = crate::account_support::fake_program(dir.path(), "codex-available-fails", r#"
+case "$*" in
+  'plugin list --json') cat fixture.json ;;
+  *) echo 'error: marketplace download failed' >&2; exit 3 ;;
+esac
+"#);
+        let installed_rows = installed("codex", &program, dir.path()).await;
+        assert_eq!(installed_rows.rows[0].id, "review@team");
+        assert!(installed_rows.notices.is_empty());
+        let available_rows = available("codex", &program, dir.path()).await;
+        assert!(available_rows.rows.is_empty());
+        assert_eq!(available_rows.notices.len(), 1);
+        assert!(available_rows.notices[0].starts_with("Codex plugin discovery failed ("));
     }
 
     #[tokio::test]
     async fn codex_plugins_reports_an_old_binary_instead_of_an_empty_catalog() {
         let dir = tempfile::tempdir().unwrap();
         let program = crate::account_support::fake_program(dir.path(), "old-codex", "echo 'error: unrecognized subcommand plugin' >&2\nexit 2");
-        let inv = list("codex", &program, dir.path()).await;
-        assert_eq!(inv.installed.notices, ["This Codex version does not support JSON plugin discovery."]);
+        let installed_rows = installed("codex", &program, dir.path()).await;
+        assert_eq!(installed_rows.notices, ["This Codex version does not support JSON plugin discovery."]);
+    }
+
+    #[test]
+    fn codex_output_without_the_requested_list_is_an_error_not_an_empty_list() {
+        assert_eq!(parse_codex(br#"{"available":[]}"#, false).unwrap_err(), "Invalid Codex plugin inventory: missing `installed`.");
+        assert!(parse_codex(br#"{"installed":[]}"#, false).unwrap().rows.is_empty(), "the other half may be absent");
     }
 }
