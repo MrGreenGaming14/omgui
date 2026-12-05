@@ -20,8 +20,8 @@ budget omgui-trust        1500
 budget omgui-p2p          3308
 budget omgui-net           650
 budget omgui-projects     1700
-budget omgui-updater      2757
-budget omgui            31679
+budget omgui-updater      2853
+budget omgui            31806
 map    omgui-ui-kit      omgui
 map    omgui-ui-core     omgui
 map    omgui-ui-session  omgui

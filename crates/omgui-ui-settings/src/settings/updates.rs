@@ -25,7 +25,18 @@ const DETAIL_LINES: usize = 12;
 const NOTE_LINES: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
-pub enum Step { Check, Stage, Gate, Verify, Swap, Rollback }
+pub enum Step { Check, Stage, Gate, Verify, Swap, Rollback, Save }
+
+/// The end of an update step: a note for the user, and whether the app must restart to apply it.
+#[derive(Clone, Debug, Default)]
+pub struct Outcome {
+    note: Option<String>,
+    restart: bool,
+}
+
+impl Outcome {
+    fn note(note: impl Into<String>) -> Self { Self { note: Some(note.into()), restart: false } }
+}
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -34,8 +45,9 @@ pub enum Msg {
     Run(String, Step),
     Choose(String, HoldChoice),
     Unpin(String),
-    Done(Option<String>, Option<String>),
-    Applied(Vec<String>),
+    Restart,
+    Done(Vec<String>, Outcome),
+    Applied(Vec<Outcome>),
     Channel(UpdateChannel),
 }
 
@@ -43,6 +55,8 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
 }
 
+/// The shell command that quits and starts the newest installed build.
+pub const RESTART_COMMAND: &str = "app.restart";
 
 pub struct State {
     updater: std::result::Result<Updater, String>,
@@ -53,6 +67,8 @@ pub struct State {
     selected: Option<String>,
     busy: BTreeMap<String, Step>,
     channel: UpdateChannel,
+    /// An installed app update restarts the app as soon as no work is running.
+    restart_when_idle: bool,
 }
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
@@ -69,7 +85,7 @@ impl StateAccess for omgui_ui_core::app::App {
 
 impl Default for State {
     fn default() -> Self {
-        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new(), channel: UpdateChannel::Stable }
+        Self { updater: Err("Updates are starting".into()), turns: Arc::default(), interval: Duration::from_secs(3600), overview: None, peers: Vec::new(), selected: None, busy: BTreeMap::new(), channel: UpdateChannel::Stable, restart_when_idle: false }
     }
 }
 
@@ -110,7 +126,8 @@ pub fn boot(app: &mut App) -> Task<Message> {
     }
     (app.updates_mut().updater, app.updates_mut().interval, app.updates_mut().channel) = (updater, settings.check_interval(), settings.channel);
     refresh(app);
-    check_all(app)
+    // A swap chosen before the last exit (or deferred by a turn) applies now that nothing runs.
+    Task::batch([check_all(app), apply_pending(app)])
 }
 
 fn refresh(app: &mut App) {
@@ -140,36 +157,37 @@ fn step(app: &mut App, id: String, step: Step) -> Task<Message> {
             Step::Stage => drop(updater.stage(&id).await),
             Step::Verify => drop(updater.verify(&id).await),
             Step::Gate => {
-                let report = updater.gate(&id).await.ok()?;
-                if report.is_clean() { return swap_note(&updater, &id, &updater.swap(&id, &turns).await); }
-                return Some(format!("{} {} held: {} gate check(s) found harmful changes", label_of(&updater, &id), report.to, report.harmful().count()));
+                let Ok(report) = updater.gate(&id).await else { return Outcome::default() };
+                if report.is_clean() { return swap_outcome(&updater, &id, &updater.swap(&id, &turns).await); }
+                return Outcome::note(format!("{} {} held: {}", label_of(&updater, &id), report.to, report.summary()));
             }
-            Step::Swap => return swap_note(&updater, &id, &updater.swap(&id, &turns).await),
-            Step::Rollback => return swap_note(&updater, &id, &updater.rollback(&id, &turns).await),
+            Step::Swap => return swap_outcome(&updater, &id, &updater.swap(&id, &turns).await),
+            Step::Rollback => return swap_outcome(&updater, &id, &updater.rollback(&id, &turns).await),
+            Step::Save => {}
         }
-        None
-    }, move |note| own(Msg::Done(Some(done.clone()), note)))
+        Outcome::default()
+    }, move |outcome| own(Msg::Done(vec![done.clone()], outcome)))
 }
 
 fn check_all(app: &mut App) -> Task<Message> {
     let s = app.updates_mut();
-    let idle: Vec<_> = idle(s).map(|id| (id.to_owned(), Step::Check)).collect();
+    let idle: Vec<String> = idle(s).map(str::to_owned).collect();
     let Some(updater) = s.updater.clone().ok().filter(|_| !idle.is_empty()) else { return Task::none() };
-    s.busy.extend(idle);
+    s.busy.extend(idle.iter().map(|id| (id.clone(), Step::Check)));
     Task::perform(async move {
         updater.detect().await;
         match updater.check_all().await.into_iter().filter(|(_, result)| result.is_err()).count() {
-            0 => None,
-            1 => Some("1 update feed couldn't be read; see Updates".to_owned()),
-            n => Some(format!("{n} update feeds couldn't be read; see Updates")),
+            0 => Outcome::default(),
+            1 => Outcome::note("1 update feed couldn't be read; see Updates"),
+            n => Outcome::note(format!("{n} update feeds couldn't be read; see Updates")),
         }
-    }, |note| own(Msg::Done(None, note)))
+    }, move |outcome| own(Msg::Done(idle.clone(), outcome)))
 }
 
 fn instant(app: &mut App, id: String, change: impl FnOnce(&Updater, &str) -> Option<String>) -> Task<Message> {
     let Some(updater) = idle_updater(app.updates(), &id) else { return Task::none() };
     let note = change(&updater, &id);
-    Task::done(own(Msg::Done(Some(id), note)))
+    Task::done(own(Msg::Done(vec![id], Outcome { note, restart: false })))
 }
 
 fn set_running(app: &mut App, running: usize) -> Task<Message> {
@@ -181,11 +199,36 @@ fn set_running(app: &mut App, running: usize) -> Task<Message> {
         refresh(app);
         return Task::none();
     }
+    let restart = if app.updates().restart_when_idle { restart(app) } else { Task::none() };
+    Task::batch([apply_pending(app), restart])
+}
+
+fn apply_pending(app: &App) -> Task<Message> {
+    let s = app.updates();
     let Ok(updater) = s.updater.clone() else { return Task::none() };
     let turns = Arc::clone(&s.turns);
     Task::perform(async move {
-        updater.apply_pending(&turns).await.into_iter().filter_map(|(id, outcome)| swap_note(&updater, &id, &outcome)).collect()
-    }, |notes| own(Msg::Applied(notes)))
+        updater.apply_pending(&turns).await.into_iter().map(|(id, outcome)| swap_outcome(&updater, &id, &outcome)).collect()
+    }, |outcomes| own(Msg::Applied(outcomes)))
+}
+
+/// Sessions with a running turn or subagent; restarting would cut them off.
+fn work_running(app: &App) -> bool {
+    let running = |s: &omgui_ui_session::sessions::Session| s.busy() || omgui_ui_session::sessions::running_jobs(&s.dom, omgui_core::JobKind::Subagent).next().is_some();
+    app.sessions().open.values().any(|s| s.is_local() && running(s))
+}
+
+/// Restarts into the installed update now, or once the running work ends.
+fn restart(app: &mut App) -> Task<Message> {
+    if work_running(app) {
+        if !app.updates().restart_when_idle {
+            app.notify("Oh My GUI restarts to finish the update once the running work ends");
+        }
+        app.updates_mut().restart_when_idle = true;
+        return Task::none();
+    }
+    app.updates_mut().restart_when_idle = false;
+    Task::done(Message::Run(RESTART_COMMAND.to_owned()))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -197,31 +240,36 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(updater) = idle_updater(app.updates(), &id) else { return Task::none() };
             let turns = Arc::clone(&app.updates().turns);
             let done = id.clone();
-            app.updates_mut().busy.insert(id.clone(), Step::Swap);
+            app.updates_mut().busy.insert(id.clone(), if choice == HoldChoice::UpdateAnyway { Step::Swap } else { Step::Save });
             return Task::perform(async move {
                 match updater.choose(&id, choice) {
-                    Ok(Some(_)) => swap_note(&updater, &id, &updater.swap(&id, &turns).await),
-                    Ok(None) | Err(_) => None,
+                    Ok(Some(_)) => swap_outcome(&updater, &id, &updater.swap(&id, &turns).await),
+                    Ok(None) | Err(_) => Outcome::default(),
                 }
-            }, move |note| own(Msg::Done(Some(done.clone()), note)));
+            }, move |outcome| own(Msg::Done(vec![done.clone()], outcome)));
         }
         Msg::Unpin(id) => return instant(app, id, |u, id| { let _ = u.unpin(id); None }),
-        Msg::Applied(notes) => {
+        Msg::Restart => return restart(app),
+        Msg::Applied(outcomes) => {
+            let notes: Vec<String> = outcomes.iter().filter_map(|o| o.note.clone()).collect();
             if !notes.is_empty() {
                 app.notify(notes.join("; "));
             }
             refresh(app);
+            if outcomes.iter().any(|o| o.restart) {
+                return restart(app);
+            }
         }
-        Msg::Done(id, note) => {
-            match id {
-                Some(id) => drop(app.updates_mut().busy.remove(&id)),
-                None => app.updates_mut().busy.clear(),
+        Msg::Done(ids, outcome) => {
+            for id in &ids {
+                app.updates_mut().busy.remove(id);
             }
             refresh(app);
-            if let Some(note) = note {
+            if let Some(note) = outcome.note {
                 app.notify(note);
             }
-            return omgui_ui_session::harness::probe_all(app);
+            let restart = if outcome.restart { restart(app) } else { Task::none() };
+            return Task::batch([omgui_ui_session::harness::probe_all(app), restart]);
         }
         Msg::Channel(channel) => {
             if channel == app.updates().channel || app.edit_config("update channel", |config| config.updater.channel = channel).is_none() {
@@ -268,30 +316,35 @@ pub fn before_send(app: &mut App, session: &SessionId, _prompt: &mut Prompt) {
 
 fn label_of(updater: &Updater, id: &str) -> String { updater.config().products.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.label.clone()) }
 
-fn swap_note(updater: &Updater, id: &str, outcome: &Result<SwapOutcome>) -> Option<String> {
+fn swap_outcome(updater: &Updater, id: &str, outcome: &Result<SwapOutcome>) -> Outcome {
     let name = label_of(updater, id);
     let app = updater.config().products.iter().any(|p| p.id == id && p.kind == ProductKind::App);
     match outcome {
-        Ok(SwapOutcome::Deferred) => Some(format!("{name} swaps in once the running turn ends")),
-        Ok(SwapOutcome::AlreadyActive) | Err(_) => None,
-        Ok(SwapOutcome::Swapped { to, .. }) if app => Some(format!("{name} {to} is installed; restart Oh My GUI to use it")),
-        Ok(SwapOutcome::Swapped { to, .. }) => Some(format!("{name} is now {to}; new sessions use it")),
+        Ok(SwapOutcome::Deferred) => Outcome::note(format!("{name} swaps in once the running turn ends")),
+        Ok(SwapOutcome::AlreadyActive) | Err(_) => Outcome::default(),
+        Ok(SwapOutcome::Swapped { to, .. }) if app => Outcome { note: Some(format!("{name} {to} is installed; restarting")), restart: true },
+        Ok(SwapOutcome::Swapped { to, .. }) => Outcome::note(format!("{name} is now {to}; new sessions use it")),
     }
 }
+
+fn passed(p: &ProductStatus, version: &Version) -> bool { p.report.as_ref().is_some_and(|r| &r.to == version && r.is_clean()) }
 
 type Rule = (Tone, fn(&ProductStatus, bool) -> Option<String>);
 
 const STATUS_RULES: &[Rule] = &[
-    (Tone::Warn, |p, _| p.restart_required.then(|| format!("Installed{}; restart the app to use it", p.active.as_ref().map_or_else(String::new, |a| format!(" {}", a.current))))),
-    (Tone::Danger, |p, _| p.held.as_ref().map(|h| match h.report.harmful().count() { 1 => format!("{} held: 1 harmful check. Update anyway, pin or wait.", h.version), n => format!("{} held: {n} harmful checks. Update anyway, pin or wait.", h.version) })),
-    (Tone::Ok, |p, running| p.pending_swap.as_ref().filter(|_| running).map(|v| format!("Checks passed; {v} swaps in when the running turn ends"))),
-    (Tone::Ok, |p, _| p.pending_swap.as_ref().map(|v| format!("Checks passed; ready to swap to {v}"))),
+    (Tone::Warn, |p, _| p.restart_required.then(|| format!("Installed{}; restart to use it", p.active.as_ref().map_or_else(String::new, |a| format!(" {}", a.current))))),
+    (Tone::Danger, |p, _| p.held.as_ref().map(|h| format!("{} held: {}. Update anyway, run the checks again, pin or skip it.", h.version, h.report.summary()))),
+    (Tone::Ok, |p, running| p.pending_swap.as_ref().filter(|v| running && passed(p, v)).map(|v| format!("Checks passed; {v} swaps in when the running turn ends"))),
+    (Tone::Warn, |p, running| p.pending_swap.as_ref().filter(|_| running).map(|v| format!("Updating to {v} despite the checks; it swaps in when the running turn ends"))),
+    (Tone::Ok, |p, _| p.pending_swap.as_ref().filter(|v| passed(p, v)).map(|v| format!("Checks passed; ready to swap to {v}"))),
+    (Tone::Warn, |p, _| p.pending_swap.as_ref().map(|v| format!("Ready to swap to {v} despite the checks"))),
     (Tone::Muted, |p, _| (p.current.is_none() && p.installed == InstalledStatus::Unknown).then(|| "Looking for the installed version…".to_owned())),
     (Tone::Muted, |p, _| p.current.is_none().then(|| p.newest.as_ref().map_or_else(|| "Not installed".to_owned(), |n| format!("Not installed; latest is {n}")))),
+    (Tone::Warn, |p, _| p.offer.as_ref().filter(|o| p.kind == ProductKind::App && p.staged.contains(&o.version)).map(|o| format!("{} downloaded; ready to install", o.version))),
     (Tone::Warn, |p, _| p.offer.as_ref().filter(|o| p.staged.contains(&o.version)).map(|o| format!("{} downloaded; run the gate checks", o.version))),
     (Tone::Warn, |p, _| p.offer.as_ref().map(|o| format!("Update available: {}", o.version))),
     (Tone::Muted, |p, _| p.pin.as_ref().map(|v| format!("Pinned to {v}"))),
-    (Tone::Muted, |p, _| p.waiting_past.as_ref().map(|v| format!("Waiting for a version after {v}"))),
+    (Tone::Muted, |p, _| p.waiting_past.as_ref().map(|v| format!("Skipping {v} and older"))),
     (Tone::Muted, |p, _| p.last_check_unix.is_none().then(|| "Not checked yet".to_owned())),
     (Tone::Ok, |_, _| Some("Up to date".to_owned())),
 ];
@@ -307,6 +360,7 @@ fn step_label(step: Step) -> &'static str {
         Step::Gate => "Running gate checks…",
         Step::Verify => "Checking signature…",
         Step::Swap | Step::Rollback => "Swapping…",
+        Step::Save => "Saving…",
     }
 }
 
@@ -362,22 +416,37 @@ fn actions<'a>(s: &'a State, p: &'a ProductStatus) -> Element<'a, Message> {
     let mut actions = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
     let offer = p.offer.as_ref().map(|o| &o.version);
     let staged_offer = offer.filter(|v| p.staged.contains(v));
+    let app = p.kind == ProductKind::App;
+    let gate = |version: &Version| {
+        let label = match (app, p.report.as_ref().is_some_and(|r| &r.to == version)) {
+            (true, _) => format!("Install {version} and restart"),
+            (false, true) => "Run gate checks again".to_owned(),
+            (false, false) => "Run gate checks".to_owned(),
+        };
+        action(label, ButtonKind::Primary, run(Step::Gate))
+    };
+    actions = actions.push(p.restart_required.then(|| action("Restart now", ButtonKind::Primary, Some(own(Msg::Restart)))));
     if let Some(held) = &p.held {
         actions = actions.push(action(format!("Update anyway to {}", held.version), ButtonKind::Danger, choose(HoldChoice::UpdateAnyway)));
+        actions = actions.push(staged_offer.filter(|v| **v == held.version).map(|_| action("Run gate checks again", ButtonKind::Ghost, run(Step::Gate))));
         actions = actions.push(p.current.as_ref().map(|c| action(format!("Pin {c}"), ButtonKind::Ghost, choose(HoldChoice::PinCurrent))));
-        actions = actions.push(action("Wait", ButtonKind::Ghost, choose(HoldChoice::Wait)));
+        actions = actions.push(action(format!("Skip {}", held.version), ButtonKind::Ghost, choose(HoldChoice::Wait)));
     } else if let Some(pending) = &p.pending_swap {
         actions = actions.push(action(format!("Swap to {pending}"), ButtonKind::Primary, run(Step::Swap)));
     } else if let Some(offer) = offer.filter(|_| p.current.is_some()) {
-        if staged_offer.is_none() {
-            actions = actions.push(action(format!("Download {offer}"), ButtonKind::Primary, run(Step::Stage)));
-        } else if p.report.as_ref().is_none_or(|r| &r.to != offer) {
-            actions = actions.push(action("Run gate checks", ButtonKind::Primary, run(Step::Gate)));
-        }
+        actions = actions.push(match staged_offer {
+            None => action(format!("Download {offer}"), ButtonKind::Primary, run(Step::Stage)),
+            Some(staged) => gate(staged),
+        });
     }
-    actions = actions.push((p.kind == ProductKind::App && staged_offer.is_some()).then(|| action("Verify signature", ButtonKind::Ghost, run(Step::Verify))));
+    actions = actions.push((app && staged_offer.is_some()).then(|| action("Verify signature", ButtonKind::Ghost, run(Step::Verify))));
     actions = actions.push(p.active.as_ref().and_then(|a| a.previous.as_ref()).map(|v| action(format!("Roll back to {v}"), ButtonKind::Ghost, run(Step::Rollback))));
-    actions = actions.push((p.pin.is_some() || p.waiting_past.is_some()).then(|| action("Unpin", ButtonKind::Ghost, Some(own(Msg::Unpin(id()))))));
+    let unpin = match (&p.pin, &p.waiting_past) {
+        (Some(_), _) => Some("Unpin"),
+        (None, Some(_)) => Some("Stop skipping"),
+        (None, None) => None,
+    };
+    actions = actions.push(unpin.map(|name| action(name, ButtonKind::Ghost, Some(own(Msg::Unpin(id()))))));
     actions.push(action("Check", ButtonKind::Ghost, run(Step::Check))).into()
 }
 
@@ -443,14 +512,18 @@ fn folded<'a>(head: Option<&'a str>, lines: impl Iterator<Item = &'a str> + Clon
 }
 
 fn report(r: &GateReport) -> Element<'_, Message> {
-    let (tone, verdict) = match (r.checks.len(), r.harmful().count()) {
-        (0, _) => (Tone::Ok, "No gate checks apply; the signature is checked at swap.".to_owned()),
-        (n, 0) => (Tone::Ok, format!("All {n} checks passed.")),
-        (n, h) => (Tone::Danger, format!("{h} of {n} checks found something harmful.")),
+    let (tone, verdict) = match (r.checks.len(), r.harmful().count(), r.unrun().count()) {
+        (0, _, _) => (Tone::Ok, "No gate checks apply; the signature is checked at swap.".to_owned()),
+        (n, 0, 0) => (Tone::Ok, format!("All {n} checks passed.")),
+        (n, h, _) => (if h > 0 { Tone::Danger } else { Tone::Warn }, format!("{} of {n} checks.", r.summary())),
     };
     let head = row![label(format!("Gate report {} → {}", r.from, r.to), TextRole::Label, Tone::Normal), label(verdict, TextRole::Label, tone)].spacing(sp(SpaceRole::M));
     let checks = r.checks.iter().map(|c| {
-        let (icon, tone, verdict) = if c.verdict == Verdict::Pass { (Icon::Check, Tone::Ok, "pass") } else { (Icon::TriangleAlert, Tone::Danger, "harmful") };
+        let (icon, tone, verdict) = match c.verdict {
+            Verdict::Pass => (Icon::Check, Tone::Ok, "pass"),
+            Verdict::Harmful => (Icon::TriangleAlert, Tone::Danger, "harmful"),
+            Verdict::Unrun => (Icon::TriangleAlert, Tone::Warn, "could not run"),
+        };
         let title = row![tinted(icon, TextRole::Caption, tone), label(c.check.label(), TextRole::Caption, Tone::Normal), label(verdict, TextRole::Caption, tone)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
         let details = (!c.details.is_empty()).then(|| container(folded(None, c.details.iter().map(String::as_str), DETAIL_LINES, "")).padding(iced::Padding::ZERO.left(sp(SpaceRole::L))));
         column![title, details].into()
@@ -487,15 +560,25 @@ mod tests {
             signature: None, restart_required: false, error: None,
         };
         let mut held = product(ProductKind::Omp, Some("19.0.0"));
-        let report = GateReport { product: "omp".into(), from: v("19.0.0"), to: v("19.1.0"), checks: vec![CheckResult::harmful(GateCheck::ToolSchemas, vec![]); 2] };
-        held.held = Some(HeldUpdate { version: v("19.1.0"), report, held_at_unix: 0 });
+        let report = |to: &str, checks| GateReport { product: "p".into(), from: v("0.1.0"), to: v(to), checks, gated_by: None };
+        let unrun = CheckResult::failed_to_run(GateCheck::Changelog, "omp exited");
+        held.held = Some(HeldUpdate { version: v("19.1.0"), report: report("19.1.0", vec![CheckResult::harmful(GateCheck::ToolSchemas, vec![]), CheckResult::harmful(GateCheck::ConfigSchema, vec![]), unrun.clone()]), held_at_unix: 0 });
+        let mut unrun_only = product(ProductKind::Omp, Some("19.0.0"));
+        unrun_only.held = Some(HeldUpdate { version: v("19.1.0"), report: report("19.1.0", vec![unrun]), held_at_unix: 0 });
         let mut pending = product(ProductKind::App, Some("0.1.0"));
-        pending.pending_swap = Some(v("0.2.0"));
+        (pending.pending_swap, pending.report) = (Some(v("0.2.0")), Some(report("0.2.0", Vec::new())));
+        let mut overridden = product(ProductKind::Omp, Some("19.0.0"));
+        overridden.pending_swap = Some(v("19.1.0"));
+        let mut skipping = product(ProductKind::Omp, Some("19.0.0"));
+        skipping.waiting_past = Some(v("19.1.0"));
         let mut missing = product(ProductKind::Harness("claude".into()), None);
         (missing.installed, missing.newest) = (InstalledStatus::Missing("not on PATH".into()), Some(v("2.0.14")));
         let cases = [
-            (&held, false, Tone::Danger, "19.1.0 held: 2 harmful checks. Update anyway, pin or wait."),
+            (&held, false, Tone::Danger, "19.1.0 held: 2 harmful checks and 1 check that could not run. Update anyway, run the checks again, pin or skip it."),
+            (&unrun_only, false, Tone::Danger, "19.1.0 held: 1 check that could not run. Update anyway, run the checks again, pin or skip it."),
             (&pending, true, Tone::Ok, "Checks passed; 0.2.0 swaps in when the running turn ends"),
+            (&overridden, false, Tone::Warn, "Ready to swap to 19.1.0 despite the checks"),
+            (&skipping, false, Tone::Muted, "Skipping 19.1.0 and older"),
             (&missing, false, Tone::Muted, "Not installed; latest is 2.0.14"),
             (&product(ProductKind::Omp, Some("1.0.0")), false, Tone::Ok, "Up to date"),
         ];

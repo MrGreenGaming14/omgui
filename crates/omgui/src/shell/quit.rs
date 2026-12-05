@@ -6,13 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
 const GRACE: Duration = Duration::from_secs(2);
 const WATCHDOG: Duration = Duration::from_secs(5);
+
+/// Set by the launcher on the build it hands off to, so a restart goes back through the
+/// launcher, which picks whichever build the updater made active (newer or rolled back).
+pub const LAUNCHER_ENV: &str = "OMGUI_LAUNCHER";
 
 pub(crate) fn quit(app: &App) -> Task<Message> {
     if QUITTING.swap(true, Ordering::SeqCst) { return Task::none(); }
     let _ = std::thread::Builder::new().name("quit-watchdog".into()).spawn(|| {
         std::thread::sleep(WATCHDOG);
+        relaunch_if_requested();
         std::process::exit(0);
     });
     let harnesses: Vec<_> = app.sessions().open.values().filter_map(|session| session.harness.clone()).collect();
@@ -22,4 +28,33 @@ pub(crate) fn quit(app: &App) -> Task<Message> {
         let _ = tokio::join!(sessions, tokio::time::timeout(GRACE, mcp.shutdown()));
         netd.shutdown().await;
     }).discard().chain(iced::exit())
+}
+
+/// Quits like [`quit`], then starts the app again once this process has let go of it.
+pub(crate) fn restart(app: &App) -> Task<Message> {
+    RELAUNCH.store(true, Ordering::SeqCst);
+    quit(app)
+}
+
+/// Starts the app again when a restart was requested; runs at most once. On Unix this replaces
+/// the process and only returns on failure.
+pub fn relaunch_if_requested() {
+    if !RELAUNCH.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let launcher = std::env::var_os(LAUNCHER_ENV).map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok());
+    let Some(launcher) = launcher else {
+        eprintln!("restart: can't find this app's executable");
+        return;
+    };
+    let mut command = std::process::Command::new(&launcher);
+    command.args(std::env::args_os().skip(1)).env_remove(omgui_updater::HANDOFF_ENV).env_remove(LAUNCHER_ENV);
+    #[cfg(unix)]
+    let error = std::os::unix::process::CommandExt::exec(&mut command);
+    #[cfg(not(unix))]
+    let error = match command.spawn() {
+        Ok(_) => return,
+        Err(error) => error,
+    };
+    eprintln!("restart: can't start {} again: {error}", launcher.display());
 }
