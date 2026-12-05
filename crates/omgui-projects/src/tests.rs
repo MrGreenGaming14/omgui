@@ -235,7 +235,7 @@ async fn digests_rebuild_once_per_burst_and_failures_flag_them_stale() {
 
     let t1 = turn(&s, "Fix the build", "Done.", 2);
     let model = |name: &str| ProjectSettings { digest_model: Some(name.into()), ..ProjectSettings::default() };
-    env.service.save_settings("omgui", &model("fast"), None).unwrap();
+    env.service.save_settings("omgui", model("fast")).unwrap();
     (0..3).for_each(|_| assert!(env.service.notify("s")));
     assert!(matches!(env.outcomes.recv().await, Some(RebuildOutcome::Rebuilt { .. })));
     let digest = digest_of(&dom()).unwrap();
@@ -244,7 +244,7 @@ async fn digests_rebuild_once_per_burst_and_failures_flag_them_stale() {
 
     turn(&s, "More", "Sure.", 3);
     assert_eq!(digest_state(&dom()), DigestState::Stale);
-    env.service.save_settings("omgui", &model("broken"), None).unwrap();
+    env.service.save_settings("omgui", model("broken")).unwrap();
     env.service.notify("s");
     assert!(matches!(env.outcomes.recv().await, Some(RebuildOutcome::Failed { .. })));
     assert_eq!((digest_of(&dom()).unwrap().content.summary.as_str(), digest_state(&dom())), ("digest 1", DigestState::Stale));
@@ -314,18 +314,19 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert!(rows.len() == 2 && rows[0] == "docs 1 /u/docs" && rows[1].starts_with("my/proj 0 "), "{rows:?}");
     assert!(LiveSessions::new(env.library.clone()).load("a").unwrap().is_some(), "sessions are kept");
 
-    let seen = svc.overview("docs").unwrap().ideas.unwrap().file;
-    let shared = ProjectSettings { instructions: "Use rustls.".into(), ideas_in_context: true, ..ProjectSettings::default() };
-    let saved = svc.save_settings("docs", &ProjectSettings::default(), Some((seen.clone(), "- try iroh relays\r\n"))).unwrap().unwrap();
+    let seen = svc.load_notes("docs").unwrap().1.unwrap().file;
+    let stale_settings = svc.overview("docs").unwrap().settings;
+    let saved = svc.save_notes("docs", None, Some(("- try iroh relays\r\n".into(), seen.clone()))).unwrap().unwrap().file;
     assert!(!svc.context("docs", None, "").unwrap().unwrap_or_default().contains("iroh"));
-    svc.save_settings("docs", &shared, None).unwrap();
-    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("## Ideas and notes\n\nThe user's own development ideas and notes for this project.\n\n- try iroh relays\n"));
-    assert_eq!(svc.save_settings("docs", &shared, Some((seen, "stale"))).unwrap_err().code, Errc::Conflict);
+    svc.save_notes("docs", Some(true), None).unwrap();
+    svc.save_settings("docs", ProjectSettings { instructions: "Use rustls.".into(), ..stale_settings }).unwrap();
+    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("## Project notes\n\nThe user's own notes for this project.\n\n- try iroh relays\n"));
+    assert_eq!(svc.save_notes("docs", None, Some(("stale".into(), seen))).unwrap_err().code, Errc::Conflict);
     let notes = env._dir.path().join("projects/docs.ideas.md");
     assert_eq!(std::fs::read(&notes).unwrap(), b"- try iroh relays\r\n");
     std::fs::write(&notes, [0xff, 0xfe]).unwrap();
-    assert_eq!(svc.save_settings("docs", &shared, Some((saved, "x"))).unwrap_err().code, Errc::Conflict);
-    let overview = svc.overview("docs").unwrap();
-    assert!(overview.ideas.is_err_and(|e| e.contains("docs.ideas.md")) && overview.sessions.len() == 1);
+    assert_eq!(svc.save_notes("docs", None, Some(("x".into(), saved))).unwrap_err().code, Errc::Conflict);
+    assert!(svc.load_notes("docs").unwrap().1.is_err_and(|e| e.contains("docs.ideas.md")));
+    assert_eq!(svc.overview("docs").unwrap().sessions.len(), 1);
     assert!(svc.context("docs", None, "").unwrap().unwrap().contains("Use rustls."), "unreadable notes are left out");
 }

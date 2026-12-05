@@ -48,6 +48,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("composer", "Composer", Some(Icon::Brain), composer_view),
     ("diff", "Diff", Some(Icon::GitCompare), |app| panels::diff::view_tab(app, "diff").unwrap()),
     ("files", "Files", Some(Icon::Folder), |app| panels::files::view_tab(app, "files").unwrap()),
+    (settings::projects::notes::TAB, "Notes", Some(Icon::FileText), settings::projects::notes::view_tab),
     ("terminal", "Terminal", Some(Icon::Terminal), |app| terminal::view_tab(app, "terminal").unwrap()),
     ("harnesses", "Harnesses", None, |app| omgui_ui_session::harness::view_tab(app, "harnesses").unwrap()),
     ("agents", "Agents", Some(Icon::Bot), |app| panels::agents::view_tab(app, "agents").unwrap()),

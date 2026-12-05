@@ -109,6 +109,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::OpenProject(project) => return settings::projects::open(app, project),
         Msg::NewProject => return settings::projects::new(app),
         Msg::NewChatIn(project) => return settings::projects::new_chat_in(app, project),
+        Msg::OpenNotes(project) => return settings::projects::notes::open(app, project),
         Msg::AskDeleteProject(project) => return settings::projects::ask_delete(app, project),
     }
     reorder(app);
@@ -145,7 +146,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
         let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
         let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
-        let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
+        let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
         if on {
             lists = project_sessions(app, lists, project, &projects, shown.is_some());
