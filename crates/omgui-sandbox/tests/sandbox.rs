@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
+/// `OMGUI_SANDBOX_STUB`, else the stub cargo builds for this workspace.
 static STUB: LazyLock<PathBuf> = LazyLock::new(|| {
+    if let Some(stub) = std::env::var_os("OMGUI_SANDBOX_STUB") { return PathBuf::from(stub); }
     let output = std::process::Command::new(env!("CARGO"))
         .args(["build", "--quiet", "-p", "omgui-sandbox-stub", "--message-format=json"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))

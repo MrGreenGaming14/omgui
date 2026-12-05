@@ -278,6 +278,7 @@ pub fn snapshot(app: &App) -> Profile {
         layout: app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab),
         bars: profile.bars.clone(),
         buttons: profile.buttons.clone(),
+        tiles: profile.tiles.clone(),
     }
 }
 

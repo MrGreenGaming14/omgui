@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path};
 
-use super::{Button, Profile};
+use super::{Button, ParamType, Profile, TileDef};
 
 /// Whether `id` is a valid control id: nonempty lowercase `[a-z0-9-]+`.
 pub fn valid_control_id(id: &str) -> bool {
@@ -51,6 +51,48 @@ impl Button {
     }
 }
 
+impl TileDef {
+    /// Checks id, api, script path and param defaults without compiling the script.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if !valid_control_id(&self.id) {
+            return Err(format!("invalid id `{}`: must match [a-z0-9-]+", self.id));
+        }
+        if self.api < 1 {
+            return Err("api must be at least 1".into());
+        }
+        if !portable_script_path(&self.file) {
+            return Err(format!("script file must be a relative path inside scripts/, found {}", self.file.display()));
+        }
+        for (name, spec) in &self.params {
+            use serde_json::Value as V;
+            let ok = matches!(
+                (&spec.default, spec.r#type),
+                (None, _) | (Some(V::String(_)), ParamType::String) | (Some(V::Number(_)), ParamType::Number) | (Some(V::Bool(_)), ParamType::Bool)
+            );
+            if !ok {
+                return Err(format!("param `{name}` default doesn't match its type"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Drops invalid tile defs with warnings, retaining the first duplicate id.
+pub(super) fn retain_valid_tiles(tiles: &mut Vec<TileDef>) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    tiles.retain(|tile| {
+        let reason = match tile.validate() {
+            Err(reason) => reason,
+            Ok(()) if !seen.insert(tile.id.clone()) => "duplicate id".into(),
+            Ok(()) => return true,
+        };
+        reasons.push(format!("Tile `{}` skipped: {reason}", tile.id));
+        false
+    });
+    reasons
+}
+
 impl Profile {
     /// Drops invalid controls with warnings, retaining the first duplicate id.
     pub fn validate_controls(&mut self) -> Vec<String> {
@@ -84,6 +126,7 @@ impl Profile {
             }
             true
         });
+        reasons.extend(retain_valid_tiles(&mut self.tiles));
         reasons
     }
 }

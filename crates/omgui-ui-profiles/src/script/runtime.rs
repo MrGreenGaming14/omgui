@@ -128,7 +128,7 @@ pub fn run(app: &mut App, id: &str) -> Task<Message> {
     start(app, run_id, run)
 }
 
-fn approved(app: &App, digest: &str) -> bool {
+pub(crate) fn approved(app: &App, digest: &str) -> bool {
     app.services.config.load().is_ok_and(|config| config.approved_scripts.contains(digest))
 }
 
@@ -136,7 +136,7 @@ fn privileged(action: &Action) -> bool {
     matches!(action, Action::Shell(_) | Action::Prompt(_))
 }
 
-fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
+pub(crate) fn check_command(app: &App, action: &Action, unapproved: impl FnOnce() -> bool) -> Result<(), String> {
     let (prefix, id) = match action {
         Action::Command(id) => {
             if super::steps::is_nested_button(id) {
@@ -219,7 +219,7 @@ fn notify_none(app: &mut App, text: String) -> Task<Message> {
     Task::none()
 }
 
-fn context(app: &App) -> Context {
+pub(crate) fn context(app: &App) -> Context {
     let active = app.sessions().active.as_ref();
     Context {
         session: active.map(ToString::to_string),
@@ -365,7 +365,7 @@ fn authorize(run: &Run, app: &App, action: &Action, accepted: Option<bool>) -> R
     Ok(())
 }
 
-fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
+pub(crate) fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, String> {
     Ok(match action {
         Action::Command(id) => return command(app, &id),
         Action::Prompt(text) => {

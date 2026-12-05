@@ -21,6 +21,7 @@ use omgui_ui_panels::panels;
 use omgui_ui_profiles::profiles;
 use omgui_ui_sandbox::sandbox;
 use omgui_ui_profiles::script;
+use omgui_ui_profiles::tiles as profile_tiles;
 use omgui_ui_session::sessions;
 use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
@@ -202,6 +203,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(screens::profiles::State::default());
     app.insert_state(screens::buttons::State::default());
     app.insert_state(script::State::default());
+    app.insert_state(profile_tiles::State::default());
     app.insert_state(sessions::State::default());
     app.insert_state(chat::State::default());
     app.insert_state(panels::agents::State::default());
@@ -273,6 +275,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
     };
     profiles::observe_layout(app);
+    let task = Task::batch([task, profile_tiles::observe(app)]);
     if was_hidden && !shell::chat_hidden(app) { Task::batch([task, chat::restore_scroll(app)]) } else { task }
 }
 
@@ -298,6 +301,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         sandbox::subscription(app),
         surfaces::subscription(app),
         usage::subscription(app),
+        profile_tiles::subscription(app),
     ])
 }
 

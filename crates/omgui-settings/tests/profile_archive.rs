@@ -1,4 +1,4 @@
-use omgui_settings::app::{Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef};
+use omgui_settings::app::{Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, TileDef, TileInstance};
 use omgui_util::error::Errc;
 use std::fs;
 use std::io::{Cursor, Write};
@@ -30,6 +30,7 @@ fn portable_profile(name: &str) -> Profile {
             button("run", "Run", &[], Some("play.rhai")),
             button("deep", "Deep", &[], Some("sub/helper.rhai")),
         ],
+        tiles: vec![],
     }
 }
 
@@ -99,6 +100,36 @@ fn export_import_round_trips_profile_fonts_and_scripts() {
     assert_eq!(fs::read(imported_dir.join("fonts/sub/heading.otf")).unwrap(), b"heading-bytes");
     assert_eq!(fs::read(themes_dir(&tmp_b).join("nord.toml")).unwrap(), b"theme = \"nord\"");
     assert_eq!(store_b.load(&imported_slug).unwrap().appearance.theme.0, "nord");
+}
+
+#[test]
+fn tile_defs_and_scripts_travel_but_instances_stay_home() {
+    let (tmp_a, store_a) = store();
+    let tile = TileDef {
+        id: "gh".into(), api: 1, title: "GitHub".into(), icon: None, file: "tiles/gh.rhai".into(),
+        instances: Default::default(), params: Default::default(), capabilities: vec!["shell".into()],
+    };
+    let missing = TileDef { id: "gone".into(), file: "gone.rhai".into(), ..tile.clone() };
+    let profile = Profile { tiles: vec![tile.clone(), missing], ..Profile::default() };
+    let slug = store_a.create("Tiled", &profile).unwrap();
+    let dir = store_a.dir(&slug);
+    fs::create_dir_all(dir.join("scripts/tiles")).unwrap();
+    fs::write(dir.join("scripts/tiles/gh.rhai"), "fn init(p, s) { 0 }").unwrap();
+    store_a.save_tile_instance(&slug, "tile.gh", &TileInstance { saved: Some(1.into()), ..Default::default() }).unwrap();
+
+    let zip_path = tmp_a.path().join("tiled.omgui-profile");
+    let notices = store_a.export(&slug, &zip_path).unwrap();
+    assert_eq!(notices, ["Script `gone.rhai` referenced by tile `gone` is not bundled"]);
+    let names: Vec<String> = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("tiles/")), "{names:?}");
+
+    let (_tmp_b, store_b) = store();
+    let (slug_b, _) = store_b.import(&zip_path).unwrap();
+    let imported = store_b.load(&slug_b).unwrap();
+    assert_eq!(imported.origin, Origin::Imported);
+    assert_eq!(imported.tiles, profile.tiles);
+    assert_eq!(fs::read(store_b.dir(&slug_b).join("scripts/tiles/gh.rhai")).unwrap(), b"fn init(p, s) { 0 }");
+    assert_eq!(store_b.load_tile_instance(&slug_b, "tile.gh"), None);
 }
 
 #[test]
@@ -313,6 +344,7 @@ fn export_snapshot_archives_the_live_profile() {
         layout: Layout::default(),
         bars: vec![],
         buttons: vec![button("hi", "Hi", &["notify(\"hi\")"], None)],
+        tiles: vec![],
     };
     let zip_path = tmp_a.path().join("live.omgui-profile");
     let notices = store_a.export_snapshot(&slug, &live, &zip_path).unwrap();
@@ -492,6 +524,7 @@ fn builtin_themes_are_never_exported_or_imported() {
         layout: Layout::default(),
         bars: vec![],
         buttons: vec![],
+        tiles: vec![],
     };
     let slug = store_a.create("Builtin", &p).unwrap();
     fs::create_dir_all(themes_dir(&tmp_a)).unwrap();

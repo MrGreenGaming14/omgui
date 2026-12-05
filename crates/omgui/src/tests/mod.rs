@@ -11,6 +11,7 @@ mod sessions;
 mod settings;
 mod subagents;
 mod surfaces;
+mod tiles;
 mod tools;
 mod tools_interop;
 mod transcript;

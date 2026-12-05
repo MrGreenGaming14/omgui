@@ -5,6 +5,8 @@ pub mod drag;
 
 use omgui_ui_core::shell::tiles::*;
 use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
+use omgui_settings::app::{Instances, TileDef, parse_tile_tab, tile_tab};
 use std::borrow::Cow;
 
 use iced::advanced::layout::{self, Layout as WidgetLayout};
@@ -153,7 +155,21 @@ fn strip_id(pane: Pane) -> String { format!("omgui-tiles-strip-{pane:?}") }
 pub(crate) fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
     KINDS.iter().map(|&(id, title, icon, _)| (Cow::Borrowed(id), title, icon)).chain(
         button_bars::tile_bars(app).map(|bar| (Cow::Owned(format!("{}{}", button_bars::TILE_PREFIX, bar.id)), bar.id.as_str(), Some(Icon::Play))),
-    )
+    ).chain(app.profiles().profile.tiles.iter().map(|def| (Cow::Owned(profile_tile_tab(app, def)), def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
+}
+
+/// The tab a profile tile opens in: its only one, or the first free numbered instance.
+fn profile_tile_tab(app: &App, def: &TileDef) -> String {
+    match def.instances {
+        Instances::Single => tile_tab(&def.id),
+        Instances::Multi => (1u32..).map(|n| format!("{}#{n}", tile_tab(&def.id)))
+            .find(|tab| !app.shell.tiles.holds(tab) && !app.shell.windows.is_detached(tab)).expect("a free instance number"),
+    }
+}
+
+fn profile_tile<'a>(app: &'a App, id: &str) -> Option<&'a TileDef> {
+    let (id, n) = parse_tile_tab(id)?;
+    app.profiles().profile.tiles.iter().find(|def| def.id == id && n.is_some() == (def.instances == Instances::Multi))
 }
 
 /// The title of a kind, if it is catalogued.
@@ -164,6 +180,7 @@ pub(crate) fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
     KINDS.iter().find(|(kind, ..)| *kind == id).map(|&(_, title, icon, _)| (title, icon))
         .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
+        .or_else(|| profile_tile(app, id).map(|def| (def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
         .or_else(|| omgui_ui_surfaces::editor::tab_label(app, id))
 }
 
@@ -171,6 +188,7 @@ fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
 pub(crate) fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     if let Some(editor) = omgui_ui_surfaces::editor::view(app, id) { return editor }
+    if profile_tile(app, id).is_some() && let Some(tile) = omgui_ui_profiles::tiles::view(app, id) { return tile }
     KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
         || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index))), app.shell.layout_locked),
         |(_, _, _, view)| view(app),
