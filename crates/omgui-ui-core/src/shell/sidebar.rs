@@ -51,6 +51,7 @@ pub enum Msg {
     OpenProject(String),
     NewProject,
     NewChatIn(String),
+    OpenNotes(String),
     AskDeleteProject(String),
 }
 

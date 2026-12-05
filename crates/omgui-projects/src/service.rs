@@ -4,13 +4,15 @@ use crate::sessions::{LiveSessions, SessionInfo, blocking, exclude_draft, is_exc
 use crate::settings::FileSettingsStore;
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{Dom, Draft, ElementKind, attr};
-use crate::model::{Ideas, ProjectOverview, ProjectSettings, SessionRow};
+use crate::model::{Notes, ProjectOverview, ProjectSettings, SessionRow};
+use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
 use omgui_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -106,13 +108,14 @@ fn isolated(folder: PathBuf) -> Result<PathBuf> {
 pub struct ProjectService {
     sessions: LiveSessions,
     settings: FileSettingsStore,
+    settings_write: Arc<Mutex<()>>,
     rebuild: mpsc::UnboundedSender<String>,
 }
 
 impl ProjectService {
     pub fn start(sessions: LiveSessions, settings: FileSettingsStore, summarizers: Summarizers) -> (Self, mpsc::UnboundedReceiver<RebuildOutcome>) {
         let (rebuild, outcomes) = spawn_rebuilds(sessions.clone(), settings.clone(), summarizers, DEBOUNCE);
-        (Self { sessions, settings, rebuild }, outcomes)
+        (Self { sessions, settings, settings_write: Arc::default(), rebuild }, outcomes)
     }
 
     pub async fn run<T: Send + 'static>(&self, work: impl FnOnce(&Self) -> Result<T> + Send + 'static) -> Result<T> {
@@ -166,6 +169,7 @@ impl ProjectService {
         if name.is_empty() {
             return fail(Errc::InvalidArgument, "the project name is empty");
         }
+        let _write = self.settings_write.locked();
         if self.settings.names()?.iter().any(|stored| stored == name) {
             return fail(Errc::AlreadyExists, format!("a project named {name} already exists"));
         }
@@ -175,6 +179,7 @@ impl ProjectService {
     }
 
     pub fn set_folder(&self, project: &str, folder: PathBuf) -> Result<PathBuf> {
+        let write = self.settings_write.locked();
         let mut settings = self.settings.load(project)?;
         if settings.folder.as_ref() == Some(&folder) {
             return Ok(folder);
@@ -182,6 +187,7 @@ impl ProjectService {
         let folder = isolated(folder)?;
         let old = settings.folder.replace(folder.clone());
         self.settings.save(project, &settings)?;
+        drop(write);
         if let Some(old) = old {
             links(project, &old, &BTreeSet::new());
         }
@@ -189,6 +195,7 @@ impl ProjectService {
     }
 
     pub fn delete(&self, project: &str) -> Result<usize> {
+        let _write = self.settings_write.locked();
         let settings = self.settings.load(project)?;
         let mut moved = 0;
         for (info, dom) in self.sessions.all()? {
@@ -220,7 +227,6 @@ impl ProjectService {
 
     pub fn overview(&self, project: &str) -> Result<ProjectOverview> {
         let settings = self.settings.load(project)?;
-        let ideas = self.settings.load_ideas(project).map_err(|error| error.to_string());
         let (mut sessions, mut cwd) = (Vec::new(), None::<(i64, String)>);
         for (info, dom) in self.sessions.project(project)? {
             if let Some(dir) = &info.cwd
@@ -232,16 +238,30 @@ impl ProjectService {
         }
         sessions.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.id.cmp(&b.id)));
         let cwd = settings.folder.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or_else(|| cwd.map(|(_, dir)| dir));
-        Ok(ProjectOverview { name: project.to_owned(), cwd, settings, ideas, sessions })
+        Ok(ProjectOverview { name: project.to_owned(), cwd, settings, sessions })
     }
 
-    pub fn load_ideas(&self, project: &str) -> Result<Ideas> {
-        self.settings.load_ideas(project)
+    pub fn load_notes(&self, project: &str) -> Result<(bool, std::result::Result<Notes, String>)> {
+        let shared = self.settings.load(project)?.notes_in_context;
+        Ok((shared, self.settings.load_notes(project).map_err(|e| e.to_string())))
     }
 
-    pub fn save_settings(&self, project: &str, settings: &ProjectSettings, ideas: Option<(Snapshot, &str)>) -> Result<Option<Snapshot>> {
-        self.settings.save(project, settings)?;
-        ideas.map(|(seen, text)| self.settings.save_ideas(project, seen, text)).transpose()
+    pub fn save_settings(&self, project: &str, mut settings: ProjectSettings) -> Result<ProjectSettings> {
+        let _write = self.settings_write.locked();
+        let current = self.settings.load(project)?;
+        (settings.folder, settings.notes_in_context) = (current.folder, current.notes_in_context);
+        self.settings.save(project, &settings)?;
+        Ok(settings)
+    }
+
+    pub fn save_notes(&self, project: &str, shared: Option<bool>, notes: Option<(String, Snapshot)>) -> Result<Option<Notes>> {
+        let _write = self.settings_write.locked();
+        if let Some(shared) = shared {
+            let mut settings = self.settings.load(project)?;
+            settings.notes_in_context = shared;
+            self.settings.save(project, &settings)?;
+        }
+        notes.map(|(text, seen)| self.settings.save_notes(project, seen, &text).map(|file| Notes { text, file })).transpose()
     }
 
     pub fn set_excluded(&self, session: &str, excluded: bool) -> Result<bool> {

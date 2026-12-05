@@ -320,7 +320,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn detach(app: &mut App, reference: String) -> Task<Message> {
-    let job = subagent(app, |n| n.str_attr(attr::SESSION) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
+    let job = subagent(app, |n| omgui_contracts::agent_run::transcript_ref(n) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
     match sessions::open_copy(app, &reference, job) {
         Ok((id, loaded)) => Task::batch([loaded, omgui_ui_core::shell::detach_transcript(app, id)]),
         Err(error) => {

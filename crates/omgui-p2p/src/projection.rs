@@ -58,13 +58,13 @@ impl Projection {
         let ts = source.root().and_then(|root| root.int_attr(attr::CREATED)).unwrap_or_default();
         for node in source.iter() {
             let draft = if node.kind == ElementKind::Session {
-                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, Some(whole), access), text: String::new() }
+                Draft::Insert { parent: NodeId::DOCUMENT, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, Some(whole), access, Some(node.id)), text: String::new() }
             } else {
                 let Some(&parent) = projection.ids.get(&node.parent) else { continue };
                 if !access(source, Action::View, Some(node.id)) {
                     continue;
                 }
-                Draft::Insert { parent, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, None, access), text: shared_text(node.kind, &node.attrs, &node.text).into() }
+                Draft::Insert { parent, index: None, kind: node.kind, attrs: projection.visible_attrs(node.kind, &node.attrs, None, access, Some(node.id)), text: shared_text(node.kind, &node.attrs, &node.text).into() }
             };
             let patch = projection.visible.commit(draft, ts)?;
             if project_call_links && let Some(call) = reference_target(node) {
@@ -117,19 +117,22 @@ impl Projection {
                 parent: NodeId::DOCUMENT,
                 index: None,
                 kind: ElementKind::Session,
-                attrs: self.visible_attrs(ElementKind::Session, attrs, Some(access(&self.source, Action::View, None)), access),
+                attrs: self.visible_attrs(ElementKind::Session, attrs, Some(access(&self.source, Action::View, None)), access, Some(source_patch.node)),
                 text: String::new(),
             },
             Op::Insert { parent, kind, attrs, text, .. } if allowed => {
                 let Some(&visible_parent) = self.ids.get(parent) else { return Ok(patches) };
                 let preceding = self.source.children(*parent).take_while(|child| child.id != source_patch.node).filter(|child| self.ids.contains_key(&child.id)).count();
-                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: self.visible_attrs(*kind, attrs, None, access), text: shared_text(*kind, attrs, text).into() }
+                Draft::Insert { parent: visible_parent, index: Some(preceding as u32), kind: *kind, attrs: self.visible_attrs(*kind, attrs, None, access, Some(source_patch.node)), text: shared_text(*kind, attrs, text).into() }
             }
             Op::Set { name, .. } if name == TEXT && allowed && old_visible && root_access.is_none() => {
                 let node = source.expect("updated node");
                 Draft::set_text(self.ids[&node.id], shared_text(node.kind, &node.attrs, &node.text))
             }
             Op::Set { name, value } if old_visible && (root_access.is_some() || allowed) && source.is_some_and(|n| is_shared_field(n.kind, name, root_access.unwrap_or_default())) => {
+                if name == attr::SESSION && source.is_some_and(|n| self.hides_legacy_session(n.id)) {
+                    return Ok(patches);
+                }
                 let value = if name == attr::CALL && source.is_some_and(|n| has_call_reference(n.kind)) {
                     value.as_ref().and_then(call_id).and_then(|call| self.visible_call(call, access)).map(Into::into)
                 } else {
@@ -190,11 +193,27 @@ impl Projection {
         viewable_call(&self.source, call, access).then_some(visible)
     }
 
-    fn visible_attrs(&self, kind: ElementKind, attrs: &Attrs, root: Option<bool>, access: Access<'_>) -> Attrs {
-        attrs.iter().filter(|(name, _)| is_shared_field(kind, name, root.unwrap_or_default())).filter_map(|(name, value)| {
+    fn visible_attrs(&self, kind: ElementKind, attrs: &Attrs, root: Option<bool>, access: Access<'_>, node: Option<NodeId>) -> Attrs {
+        let mut visible: Attrs = attrs.iter().filter(|(name, _)| is_shared_field(kind, name, root.unwrap_or_default())).filter_map(|(name, value)| {
             let value = if name == attr::CALL && has_call_reference(kind) { self.visible_call(call_id(value)?, access)?.into() } else { value.clone() };
             Some((name.clone(), value))
-        }).collect()
+        }).collect();
+        if node.is_some_and(|id| self.hides_legacy_session(id)) {
+            visible.remove(attr::SESSION);
+        }
+        visible
+    }
+
+    /// A legacy session reference on a job names a local transcript. Only
+    /// nondelegated subagent jobs inside omp sessions carry such paths; hide
+    /// them everywhere a peer could read them while keeping delegated links
+    /// and other job fields public.
+    fn hides_legacy_session(&self, node: NodeId) -> bool {
+        let Some(node) = self.source.get(node) else { return false };
+        if node.kind != ElementKind::Job || node.str_attr(attr::KIND) != Some("subagent") { return false; }
+        if node.attr(attr::DELEGATED_ACCESS).is_some() { return false; }
+        self.source.ancestors(node.id).find(|n| n.kind == ElementKind::Session)
+            .and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp")
     }
 }
 
@@ -425,5 +444,52 @@ mod tests {
         }
         assert!(replica.iter().all(|node| node.attrs.keys().all(|name| !is_host_only_field(node.kind, name))));
         assert_eq!(replica.get(second.node).unwrap().text, format!("{} done", prompt.text));
+    }
+    #[test]
+    fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive() {
+        use omgui_contracts::agent_run::{Activity, RunDetails, RunTool};
+        let mut source = Dom::new();
+        let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
+        let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;
+        let turn = source.commit(Draft::insert(root, ElementKind::Turn, Attrs::new(), ""), 1).unwrap().node;
+        let private_path = "file:///owner/.omp/sessions/private-run.jsonl";
+        let details = RunDetails { activity: Some(Activity::RunningTool), current_tool: Some(RunTool { name: "bash".into(), preview: Some("file:///owner/private-preview".into()), ..Default::default() }), ..Default::default() };
+        let hidden = source.commit(Draft::insert(turn, ElementKind::Job, [
+            (attr::KIND, Value::from("subagent")), (attr::STATUS, "running".into()), (attr::SESSION, private_path.into()), (attr::RUN_DETAILS, details.encode().into()),
+        ], ""), 2).unwrap().node;
+        let delegated = source.commit(Draft::insert(turn, ElementKind::Job, [
+            (attr::KIND, Value::from("subagent")), (attr::STATUS, "running".into()), (attr::SESSION, "shared-delegated-id".into()), (attr::DELEGATED_ACCESS, "read".into()),
+        ], ""), 3).unwrap().node;
+        let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
+        for patch in &seed {
+            assert!(!format!("{patch:?}").contains("private-"));
+        }
+        let visible_hidden = projection.ids[&hidden];
+        let visible_delegated = projection.ids[&delegated];
+        let hidden_node = projection.visible.get(visible_hidden).unwrap();
+        assert!(hidden_node.str_attr(attr::SESSION).is_none());
+        assert!(hidden_node.attr(attr::RUN_DETAILS).is_none());
+        assert_eq!(hidden_node.str_attr(attr::STATUS), Some("running"));
+        assert_eq!(projection.visible.get(visible_delegated).unwrap().str_attr(attr::SESSION), Some("shared-delegated-id"));
+
+        // Live Set updates on the nondelegated job are dropped for both private attrs…
+        let set_path = source.commit(Draft::set(hidden, attr::SESSION, "file:///owner/new-private-run.jsonl"), 4).unwrap();
+        assert!(accepted(&mut projection, &set_path, &|_, _, _| true).is_none());
+        let set_details = source.commit(Draft::set(hidden, attr::RUN_DETAILS, details.encode()), 5).unwrap();
+        assert!(accepted(&mut projection, &set_details, &|_, _, _| true).is_none());
+        // …while authorized fields still flow.
+        let set_tool = source.commit(Draft::set(hidden, attr::CURRENT_TOOL, "bash"), 6).unwrap();
+        let patch = accepted(&mut projection, &set_tool, &|_, _, _| true).unwrap();
+        assert_eq!(patch.op, Op::Set { name: attr::CURRENT_TOOL.into(), value: Some("bash".into()) });
+        // Delegated jobs keep updating their visible session link.
+        let set_delegated = source.commit(Draft::set(delegated, attr::SESSION, "shared-new-id"), 7).unwrap();
+        let patch = accepted(&mut projection, &set_delegated, &|_, _, _| true).unwrap();
+        assert_eq!(patch.op, Op::Set { name: attr::SESSION.into(), value: Some("shared-new-id".into()) });
+
+        // A re-seed after all updates still hides both private attrs.
+        let (reseed, _) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
+        let reseen_hidden = reseed.visible.get(reseed.ids[&hidden]).unwrap();
+        assert!(reseen_hidden.str_attr(attr::SESSION).is_none());
+        assert!(reseen_hidden.attr(attr::RUN_DETAILS).is_none());
     }
 }
