@@ -95,7 +95,11 @@ pub enum Msg {
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     PluginsRefresh,
-    PluginsListed(&'static str, u64, omgui_harness::plugins::Inventory),
+    PluginsListed(&'static str, u64, omgui_harness::plugins::Listing),
+    PluginsLoadCatalogs(&'static str),
+    PluginsCatalogs(&'static str, u64, std::path::PathBuf, omgui_harness::plugins::Listing),
+    PluginsToggleCatalog(&'static str, String),
+    PluginsMoreCatalog(&'static str, String),
     ServersChanged,
     PromptsChanged,
     Scanned(Vec<Found>, Vec<String>),
@@ -415,8 +419,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tools.section = section;
             return if section == Section::Plugins { plugins::refresh(app) } else { load_omp_tools(app) };
         }
-        Msg::PluginsRefresh => return plugins::refresh(app),
-        Msg::PluginsListed(id, generation, inventory) => plugins::listed(app, id, generation, inventory),
+        Msg::PluginsRefresh => return plugins::refetch(app),
+        Msg::PluginsListed(id, generation, listing) => plugins::listed(app, id, generation, listing),
+        Msg::PluginsLoadCatalogs(id) => return plugins::load(app, id),
+        Msg::PluginsCatalogs(id, generation, cwd, listing) => plugins::catalogs(app, id, generation, cwd, listing),
+        Msg::PluginsToggleCatalog(id, catalog) => plugins::toggle(app, id, &catalog),
+        Msg::PluginsMoreCatalog(id, catalog) => plugins::more(app, id, &catalog),
         Msg::Filter(filter) => (tools.query, tools.filter) = (filter.trim().to_lowercase(), filter),
         Msg::Project(project) => {
             tools.project = Some(project);

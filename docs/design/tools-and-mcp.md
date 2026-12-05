@@ -27,7 +27,7 @@ The panel separates tools, MCP servers, and harness plugins.
 
 ## Plugins
 
-Open Tools → Plugins to see the current workspace's installed plugins and available catalog entries. Refresh updates the listing; it does not install or execute plugins or change their configuration. Catalog and discovery errors appear beside that harness's results.
+Open Tools → Plugins to see the current workspace's installed plugins. Installed plugins load when the page opens; available catalogs load only when asked for, are grouped by catalog and collapse by default, and are cached per workspace until Refresh. Refresh reloads the installed listings and any catalog this workspace had already loaded; it does not install or execute plugins or change their configuration. Catalog and discovery errors appear beside that harness's results.
 
 ## Remote hosts (SSH)
 

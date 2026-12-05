@@ -369,22 +369,57 @@ fn plugins_view(app: &App, wide: bool) -> Element<'_, Message> {
 }
 
 fn plugin_harness<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
-    let slot = app.tools().plugins.slot(id);
+    let plugins = &app.tools().plugins;
+    let slot = plugins.slot(id);
     let name = app.services.harnesses.label(id);
     let status = slot.filter(|slot| slot.loading).map(|_| label("Reading…", T::Caption, Tone::Muted));
     let head = row![label(name, T::Label, Tone::Normal).wrapping(text::Wrapping::None), space().width(Fill), status].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-    let body = match slot {
+    let mut body: Vec<Element<'a, Message>> = match slot {
         Some(slot) if slot.loading => vec![note_row("Reading plugins…")],
-        Some(slot) => match &slot.inventory {
-            Some(inventory) => vec![
-                plugin_listing("Installed", &inventory.installed, "No plugins installed"),
-                plugin_listing("Available", &inventory.available, "No plugins available"),
-            ],
+        Some(slot) => match &slot.installed {
+            Some(listing) => vec![plugin_listing("Installed", listing, "No plugins installed")],
             None => vec![note_row("Plugins have not been read yet")],
         },
         None => vec![note_row("Plugins have not been read yet")],
     };
+    body.push(plugin_catalogs(app, id));
     card(std::iter::once(head.into()).chain(body))
+}
+
+fn plugin_catalogs<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
+    let plugins = &app.tools().plugins;
+    if plugins.fetching(id) {
+        let rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Reading catalogs…")];
+        return card(rows);
+    }
+    let Some(catalogs) = plugins.shown_catalogs(id) else {
+        let action: Element<'a, Message> = container(ghost("Show catalogs", None).on_press(m(Msg::PluginsLoadCatalogs(id)))).padding(row_pad()).width(Fill).into();
+        let rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Catalogs load on request."), action];
+        return card(rows);
+    };
+    let mut rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", Some(catalogs.total()))];
+    for group in &catalogs.groups {
+        let open = plugins.shown(id, &group.name);
+        let chevron = tinted(if open.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, T::Caption, Tone::Muted);
+        let count = match group.rows.len() { 1 => "1 plugin".to_owned(), count => format!("{count} plugins") };
+        let line = row![chevron, plain(group.name.as_str(), T::Label).wrapping(text::Wrapping::None), label(count, T::Caption, Tone::Faint)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
+        rows.push(row_button(line.into(), Some(m(Msg::PluginsToggleCatalog(id, group.name.clone())))));
+        let Some(shown) = open.map(|shown| shown.min(group.rows.len())) else { continue };
+        rows.extend(group.rows[..shown].iter().map(plugin_row));
+        let left = group.rows.len() - shown;
+        if left > 0 {
+            let more = ghost(format!("Show {} more ({left} left)", super::plugins::PAGE.min(left)), None).on_press(m(Msg::PluginsMoreCatalog(id, group.name.clone())));
+            rows.push(container(more).padding(row_pad()).width(Fill).into());
+        }
+    }
+    rows.extend(catalogs.notices.iter().map(|notice| note_row(notice.clone())));
+    if catalogs.groups.is_empty() && catalogs.notices.is_empty() { rows.push(note_row("No plugins available")); }
+    card(rows)
+}
+
+fn plugin_header(title: &'static str, count: Option<usize>) -> Element<'static, Message> {
+    let count = count.map(|count| label(count.to_string(), T::Caption, Tone::Faint));
+    container(row![label(title, T::Caption, Tone::Muted), count].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill).into()
 }
 
 fn plugin_listing<'a>(title: &'static str, listing: &'a Listing, empty: &'static str) -> Element<'a, Message> {

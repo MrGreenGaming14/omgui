@@ -79,10 +79,11 @@ impl TestApp {
         harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, Some(dir.path().join("omp-usage")));
         let identity = NodeIdentity::from_secret_bytes(&[name.len() as u8; 32]);
         let node = NodeServices::open(identity, name.to_owned(), omgui_trust::KeySource::Memory { reason: "test".into() }, &dirs.data).expect("the node");
-        let launch = OmpLaunch { executable: dir.path().join("no-omp"), cwd: None, env: Vec::new() };
+        let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
+        let launch = OmpLaunch { executable: omp_program.clone(), cwd: None, env: Vec::new() };
         let models = omgui_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
         let summarize: omgui_contracts::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
-        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
+        let parts = Parts { harnesses, models, omp_program, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
         let (app, startup) = build(services);
