@@ -328,6 +328,14 @@ async fn grants_wait_for_offline_holders_renew_over_tcp_and_stop_after_revocatio
     assert_eq!(guest.node.peers()[0].transport, Some(TransportKind::Tcp));
     owner.node.remove_peer(&guest_key).unwrap();
     owner.node.add_peer(&guest_key, Some(&addresses(&guest.node).0.to_string())).await.unwrap();
+    // add_peer probes once; a holder that just restarted can miss it (Windows CI), and the
+    // grant then stays waiting for the next probe that reaches it, as presence refreshes do.
+    for _ in 0..5 {
+        if !guest.node.grants().is_empty() {
+            break;
+        }
+        owner.node.refresh_presence().await;
+    }
     assert_eq!(guest.node.grants().iter().map(|g| &g.id).collect::<Vec<_>>(), [&id], "the waiting grant was delivered once the holder answered");
     let first = guest.node.grants()[0].expires_ms.unwrap();
     tokio::time::sleep(Duration::from_millis(5)).await;
