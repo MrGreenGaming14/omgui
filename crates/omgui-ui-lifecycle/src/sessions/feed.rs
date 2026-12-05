@@ -7,7 +7,7 @@ use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts::harness::SessionEvent;
 use omgui_ui_session::sessions::{Feed, Msg};
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_core::watch::{PtrKey, Source, watch};
+use omgui_ui_core::watch::{Source, watch};
 
 const FRAME: Duration = Duration::from_millis(16);
 const FEED_CAPACITY: usize = 4096;
@@ -99,11 +99,9 @@ impl Source for Events {
 pub fn events(app: &App) -> Subscription<Message> {
     Subscription::batch(app.sessions().open.iter().filter_map(|(id, session)| {
         let events = session.events.as_ref()?;
-        let token = Arc::as_ptr(events) as usize;
-        let rx = Arc::clone(events);
-        let key = PtrKey(events);
+        let (token, rx) = (events.id, Arc::clone(&events.rx));
         let open = move || Events { rx, ended: false };
-        Some(watch(key, open, Some).with((id.clone(), token)).map(|((id, token), event)| Message::from(match event {
+        Some(watch(("session events", token), open, Some).with((id.clone(), token)).map(|((id, token), event)| Message::from(match event {
             QueueEvent::Event(event) => Msg::Event(token, id, event),
             QueueEvent::Ended => Msg::QueueEnded(token, id),
         })))

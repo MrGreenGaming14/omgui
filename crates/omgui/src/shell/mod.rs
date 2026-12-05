@@ -3,7 +3,7 @@ pub mod picker;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;
-pub(crate) mod quit;
+pub mod quit;
 #[cfg(windows)]
 pub mod tray;
 pub mod workspace;

@@ -21,7 +21,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
     let events = (config.delegated_access.is_none() && (capabilities.has(Feature::SessionExtras) || capabilities.has(Feature::NativeTitles))).then(|| {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         config.session_events = Some(sender);
-        Arc::new(tokio::sync::Mutex::new(receiver))
+        super::Events::new(receiver)
     });
     app.sessions_mut().starting_hooks = if config.delegated_access.is_none() { hooks::start(app, &mut config, harness) } else { None };
     (config, events)
@@ -442,8 +442,6 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
         if let Some(delivery) = take_draft_delivery(app, &id) { return super::rewind::reject_before_send(delivery, app, &id, reason); }
         return refuse(app, Some(&id), reason, prompt);
     };
-    // Keep the previous feed identity allocated until any new feed is created.
-    let _retired_events = session.events.clone();
     let dictated = session.dictation.is_some();
     let retired = if session.harness.is_some() { detach_harness(session) } else { None };
     // A retired harness may still hold the microphone; release it through the guarded path.

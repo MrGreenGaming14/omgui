@@ -28,7 +28,7 @@ fn main() -> ExitCode {
         return code;
     }
     #[cfg(windows)]
-    let _instance = match primary() {
+    let instance = match primary() {
         Ok(Launch::Primary(instance)) => instance,
         Ok(Launch::Handled) => return ExitCode::SUCCESS,
         Ok(Launch::Unresponsive) => {
@@ -47,6 +47,10 @@ fn main() -> ExitCode {
         .subscription(app::subscription)
         .default_font(Font::with_name("Noto Sans"))
         .run();
+    // The single-instance lock must be free before a restart starts the next process.
+    #[cfg(windows)]
+    drop(instance);
+    omgui::shell::quit::relaunch_if_requested();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -67,6 +71,9 @@ fn hand_off() -> Option<ExitCode> {
     let exe = omgui_updater::app_handoff(&root, &running)?;
     let mut command = std::process::Command::new(&exe);
     command.args(std::env::args_os().skip(1)).env(omgui_updater::HANDOFF_ENV, "1");
+    if let Ok(launcher) = std::env::current_exe() {
+        command.env(omgui::shell::quit::LAUNCHER_ENV, launcher);
+    }
     #[cfg(unix)]
     let error = std::os::unix::process::CommandExt::exec(&mut command);
     #[cfg(not(unix))]
