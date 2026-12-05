@@ -297,7 +297,7 @@ fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
     session.harness = Some(old.clone());
     session.sent = true; // The old process exited before reporting the send.
     let (_event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
-    session.events = Some(Arc::new(tokio::sync::Mutex::new(event_rx)));
+    session.events = Some(sessions::Events::new(event_rx));
     let old_events = session.events_id().unwrap();
     let writer = session.writer.clone().unwrap();
     let original_turn = sessions::turns(&session.dom).next().unwrap().id;
