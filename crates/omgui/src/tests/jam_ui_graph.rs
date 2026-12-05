@@ -135,7 +135,7 @@ fn select_in_canvas(test: &mut TestApp, label: &str) {
 fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     let mut test = TestApp::test("omp");
     let root = test.session("Run integration checks");
-    test.app.services.boards.create(&root, "lead").unwrap();
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
     let run = demo_run(&mut test, &root);
     capture(&test, NARROW, "27-graph-narrow");
     click(&mut test, NARROW, "Review");
@@ -232,7 +232,7 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     test.harness = test.harness.clone().capabilities(Capabilities::builder().host_tools().build())
         .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(test.dir.path().join("no-omp")));
-    test.app.services.boards.create(&root, "lead").unwrap();
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
     let source = "[[node]]\nid = 'first'\nprompt = 'Begin'\noutcomes = ['ok']\n";
     let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false).unwrap();
     test.run(task);

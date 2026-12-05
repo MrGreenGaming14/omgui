@@ -66,6 +66,7 @@ pub struct Board {
     pub posts: Vec<Post>,
     pub runs: Vec<RunEntry>,
     pub approved: Vec<String>,
+    pub permissions: Option<String>,
     read: HashMap<String, HashSet<String>>,
 }
 
@@ -141,7 +142,8 @@ impl Board {
 
     fn project(dom: &Dom, root: &Node) -> Self {
         let mut out = Self { root: field(root, attr::ID).to_owned(), members: vec![], channels: vec![], posts: vec![], runs: vec![],
-            approved: strings(root, attr::APPROVED).map(str::to_owned).collect(), read: HashMap::new() };
+            approved: strings(root, attr::APPROVED).map(str::to_owned).collect(),
+            permissions: root.str_attr(attr::PERMISSIONS).map(str::to_owned), read: HashMap::new() };
         let mut posts = Vec::new();
         for node in dom.children(root.id) {
             match node.kind {
@@ -208,6 +210,7 @@ pub enum Event {
     Status { root: String, member: String },
     Run { root: String, run: String },
     Approved { root: String },
+    Permissions { root: String },
 }
 
 impl Event {
@@ -215,7 +218,7 @@ impl Event {
         match self {
             Self::Created { root } | Self::Joined { root, .. } | Self::Posted { root, .. } | Self::Replied { root, .. }
             | Self::Edited { root, .. } | Self::Deleted { root, .. } | Self::Channel { root, .. } | Self::Status { root, .. }
-            | Self::Run { root, .. } | Self::Approved { root } => root,
+            | Self::Run { root, .. } | Self::Approved { root } | Self::Permissions { root } => root,
         }
     }
 }

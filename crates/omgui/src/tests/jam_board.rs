@@ -1,8 +1,8 @@
 use iced::Size;
 use iced_test::Simulator;
 use omgui_bus::SessionWriter;
-use omgui_contracts::{harness::{AccessLevel, Adapter, Answer, Capabilities, HarnessSession, SessionConfig}, tools::{CallCtx, ToolOutput}};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, PatchSink, TurnStatus, Value, attr};
+use omgui_contracts::{harness::{AccessLevel, Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig}, tools::{CallCtx, ToolOutput}};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{HttpHost, Manager, ServerSpec, allow_all, to_output};
 use omgui_ui_core::app::{App, Message};
@@ -375,4 +375,114 @@ fn claude_uses_its_authenticated_loa_board_tools() {
     assert!(read.contains("@lead: Claude handoff"));
     assert!(read.contains("MCP body marker"));
     assert_eq!(test.app.services.boards.load(&root).unwrap().post(id).unwrap().author, root);
+}
+
+struct ApprovalTool(ScriptedAdapter, &'static str);
+struct ApprovalCall(Arc<dyn PatchSink>, &'static str);
+
+impl PatchSink for ApprovalCall {
+    fn commit_at(&self, mut draft: Draft, ts: i64) -> Result<Patch> {
+        // ScriptedAdapter's "ask" emits a standalone approval; attach it to a tool call.
+        if let Draft::Insert { parent, kind: ElementKind::Decision, .. } = &mut draft {
+            *parent = self.0.commit_at(Draft::insert(*parent, ElementKind::Call, [(attr::TOOL, self.1)], ""), ts)?.node;
+        }
+        self.0.commit_at(draft, ts)
+    }
+}
+
+#[async_trait::async_trait]
+impl Adapter for ApprovalTool {
+    fn harness(&self) -> &'static str { self.0.harness() }
+    fn capabilities(&self) -> Capabilities { Adapter::capabilities(&self.0) }
+    async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        self.0.start(config, Arc::new(ApprovalCall(sink, self.1))).await
+    }
+    async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        self.0.resume(config, dom, Arc::new(ApprovalCall(sink, self.1))).await
+    }
+}
+
+fn approval_jam(tool: &'static str) -> (TestApp, String) {
+    let mut test = omp_app();
+    let adapter = test.harness.clone().capabilities(Capabilities::builder().host_tools().build());
+    add_omp(&mut test, ApprovalTool(adapter, tool));
+    let root = test.session("jammin");
+    (test, root)
+}
+
+fn raise_approval(test: &TestApp, root: &str) {
+    let harness = test.app.sessions().get(root).unwrap().harness.as_ref().unwrap();
+    test.runtime.block_on(harness.send(Prompt { text: "ask".into(), ..Default::default() })).unwrap();
+}
+
+fn jam_mode(test: &mut TestApp, root: &str, mode: &str) {
+    let task = {
+        let _entered = test.runtime.enter();
+        omgui_ui_session::hooks::jam_permissions(&mut test.app, root, mode)
+    };
+    test.run(task);
+}
+
+fn approval_status(dom: &Dom) -> Option<DecisionStatus> {
+    let decision = dom.iter().find(|node| node.kind == ElementKind::Decision)?;
+    DecisionStatus::parse(decision.str_attr(attr::STATUS)?)
+}
+
+fn expect_waiting(test: &mut TestApp, root: &str) {
+    test.until("the approval reaches the UI", |app| approval_status(&app.sessions().get(root).unwrap().dom).is_some());
+    assert_eq!(writer(&test.app, root).with_dom(approval_status), Some(DecisionStatus::Waiting));
+}
+
+fn expect_allowed_once(test: &mut TestApp, root: &str) {
+    test.until("the approval is answered", |app| {
+        approval_status(&app.sessions().get(root).unwrap().dom) == Some(DecisionStatus::Answered)
+    });
+    let session = test.app.sessions().get(root).unwrap();
+    let decision = session.dom.iter().find(|node| node.kind == ElementKind::Decision).unwrap();
+    assert_eq!(decision.attr(attr::ANSWER), Some(&Value::List(vec![answer::ALLOW_ONCE.into()])));
+}
+
+#[test]
+fn raising_jam_permissions_sweeps_a_waiting_delegate_approval() {
+    let (mut test, root) = approval_jam("delegate");
+    raise_approval(&test, &root);
+    expect_waiting(&mut test, &root);
+    jam_mode(&mut test, &root, "tools");
+    expect_allowed_once(&mut test, &root);
+}
+
+#[test]
+fn agent_modes_auto_answer_new_app_tool_approvals() {
+    for (mode, tool) in [("tools", "delegate"), ("full", "mcp__loa__delegate")] {
+        let (mut test, root) = approval_jam(tool);
+        jam_mode(&mut test, &root, mode);
+        raise_approval(&test, &root);
+        expect_allowed_once(&mut test, &root);
+    }
+}
+
+#[test]
+fn jam_permissions_never_answer_a_harness_tool_approval() {
+    for mode in ["ask", "tools", "full"] {
+        let (mut test, root) = approval_jam("bash");
+        jam_mode(&mut test, &root, mode);
+        raise_approval(&test, &root);
+        expect_waiting(&mut test, &root);
+        jam_mode(&mut test, &root, "full");
+        assert_eq!(writer(&test.app, &root).with_dom(approval_status), Some(DecisionStatus::Waiting));
+    }
+}
+
+#[test]
+fn jam_permissions_persist_and_seed_new_boards_without_changing_old_ones() {
+    let mut test = omp_app();
+    let first = test.session("jammin");
+    let second = test.session("jammin");
+    jam_mode(&mut test, &first, "tools");
+    let mut test = test.reopen();
+    let third = test.session("jammin");
+    let boards = &test.app.services.boards;
+    assert_eq!(boards.load(&first).unwrap().permissions.as_deref(), Some("tools"));
+    assert_eq!(boards.load(&second).unwrap().permissions.as_deref(), Some("ask"));
+    assert_eq!(boards.load(&third).unwrap().permissions.as_deref(), Some("tools"));
 }

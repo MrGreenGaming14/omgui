@@ -27,6 +27,11 @@ struct Live {
     view: Mutex<Option<(u64, Arc<Board>)>>,
 }
 
+fn validate_permissions(mode: &str) -> Result<()> {
+    if matches!(mode, "ask" | "tools" | "full") { Ok(()) }
+    else { fail(Errc::InvalidArgument, format!("Unknown jam permission mode {mode:?}.")) }
+}
+
 struct OwnerOnly;
 
 impl Authorize for OwnerOnly {
@@ -64,7 +69,7 @@ impl Boards {
         }).collect())
     }
 
-    pub fn create(&self, root: &str, root_label: &str) -> Result<bool> {
+    pub fn create(&self, root: &str, root_label: &str, permissions: &str) -> Result<bool> {
         let mut live = self.0.live.locked();
         if live.contains_key(root) { return Ok(false); }
         let (journal, dom) = match self.0.store.open(root) {
@@ -74,6 +79,7 @@ impl Boards {
             }
             Err(error) if error.code == Errc::NotFound => {
                 validate_label(root_label)?;
+                validate_permissions(permissions)?;
                 match self.0.store.create(root) {
                     Ok(journal) => (journal, Dom::new()),
                     Err(error) if error.code == Errc::AlreadyExists => {
@@ -91,10 +97,12 @@ impl Boards {
         let board = self.live(root, journal, dom);
         if is_new {
             validate_label(root_label)?;
+            validate_permissions(permissions)?;
             let id = board.writer.with_dom(Dom::next_id);
             let now = now_ms();
             let mut drafts = vec![
-                Draft::insert(NodeId::DOCUMENT, K::Board, [(attr::ID, Value::from(root)), (attr::CREATED, now.into())], ""),
+                Draft::insert(NodeId::DOCUMENT, K::Board,
+                    [(attr::ID, Value::from(root)), (attr::CREATED, now.into()), (attr::PERMISSIONS, permissions.into())], ""),
                 new_member(id, USER, USER, now),
                 Draft::insert(id, K::Channel, [(attr::NAME, Value::from(MAIN)), (attr::CREATED, now.into())], ""),
             ];
@@ -329,6 +337,14 @@ impl Boards {
             if approved.clone().any(|key| key == command) { return Ok(Change::unchanged(())); }
             let keys = Value::List(approved.chain(std::iter::once(command)).map(Value::from).collect());
             Ok(Change::one((), Draft::set(board, attr::APPROVED, keys), Event::Approved { root: root.into() }))
+        })
+    }
+
+    pub fn set_permissions(&self, root: &str, mode: &str) -> Result<()> {
+        validate_permissions(mode)?;
+        self.change(root, |dom, board| {
+            if dom.get(board).expect("board root").str_attr(attr::PERMISSIONS) == Some(mode) { return Ok(Change::unchanged(())); }
+            Ok(Change::one((), Draft::set(board, attr::PERMISSIONS, mode), Event::Permissions { root: root.into() }))
         })
     }
 

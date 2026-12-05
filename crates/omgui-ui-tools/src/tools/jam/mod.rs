@@ -9,13 +9,13 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Prompt;
+use omgui_contracts::harness::{Answer, Prompt};
 use omgui_contracts::tools::{ToolOutput, ToolSpec};
-use omgui_core::TurnStatus;
+use omgui_core::{Dom, ElementKind, Node, NodeId, TurnStatus, answer, attr};
 use omgui_jam::board::{AutoState, Board};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::watch::{PtrKey, Source, watch};
-use omgui_ui_session::sessions::Change;
+use omgui_ui_session::{hooks, sessions::{Change, StateAccess as _}};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
@@ -198,7 +198,9 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     let root = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
         let Ok(mut lineage) = interop::ancestors(app, id) else { return };
         let Some(root) = lineage.pop() else { return };
-        match app.services.boards.create(&root, "lead") {
+        let config = app.read_config("jam defaults").unwrap_or_default();
+        let mode = match config.jam.permissions.as_str() { mode @ ("tools" | "full") => mode, _ => "ask" };
+        match app.services.boards.create(&root, "lead", mode) {
             Ok(created) => first = created,
             Err(error) => { app.notify(format!("Can't attach the jam board: {error}")); return; }
         }
@@ -226,6 +228,44 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     }
 }
 
+pub fn set_permissions(app: &mut App, root: &str, mode: &str) -> Task<Message> {
+    let saved = app.services.boards.set_permissions(root, mode);
+    if app.report("Can't save jam permissions", saved).is_none() { return Task::none(); }
+    let _ = app.edit_config("jam default", |config| config.jam.permissions = mode.to_owned());
+    permissions_changed(app, root, mode)
+}
+
+fn app_approval(dom: &Dom, decision: &Node) -> bool {
+    if !decision.is_waiting_approval() { return false; }
+    let parent = dom.get(decision.parent);
+    let named = decision.int_attr(attr::CALL).and_then(|id| dom.get(NodeId(u64::try_from(id).ok()?)))
+        .filter(|call| call.kind == ElementKind::Call && call.parent == decision.parent);
+    let Some(tool) = named.or(parent).filter(|call| call.kind == ElementKind::Call)
+        .and_then(|call| call.str_attr(attr::TOOL)) else { return false };
+    matches!(tool.strip_prefix("mcp__loa__").unwrap_or(tool),
+        "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
+        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write")
+}
+
+fn allow_once(app: &mut App, session: SessionId, decision: NodeId) -> Task<Message> {
+    hooks::answer(app, session, decision, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "jam".into(), ..Default::default() })
+}
+
+fn permissions_changed(app: &mut App, root: &str, mode: &str) -> Task<Message> {
+    if !matches!(mode, "tools" | "full") { return Task::none(); }
+    let Ok(board) = app.services.boards.load(root) else { return Task::none(); };
+    let mut tasks = Vec::new();
+    for member in &board.members {
+        let Some(open) = app.sessions().get(&member.id).filter(|open| open.is_local() && open.harness.is_some()) else { continue };
+        let decisions = open.with_journal(|dom| dom.iter()
+            .filter(|node| app_approval(dom, node) && hooks::decision_open(app, open, node.id))
+            .map(|node| node.id).collect::<Vec<_>>());
+        tasks.extend(decisions.into_iter().map(|decision| allow_once(app, SessionId::from(member.id.as_str()), decision)));
+    }
+    if mode == "full" { tasks.push(runner::release_held(app, root)); }
+    Task::batch(tasks)
+}
+
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let status = match change {
         Change::TurnStarted { session, .. } => Some((session, AutoState::Working)),
@@ -244,6 +284,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         }
         _ => None,
     };
+    let mut approval = Task::none();
     if let Some((id, state)) = status {
         let caller = id.as_str();
         let root = if matches!(change, Change::Closed(_)) {
@@ -251,14 +292,23 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             root_of(app, caller).or(cached).or_else(|| app.services.boards.exists(caller).then(|| caller.to_owned()))
         } else { root_of(app, caller) };
         if let Some(root) = root
-            && app.services.boards.load(&root).is_ok_and(|board| board.member(caller).is_some())
+            && let Ok(board) = app.services.boards.load(&root)
+            && board.member(caller).is_some()
         {
             let _ = app.services.boards.status(&root, caller, None, Some(state));
+            if let Change::DecisionWaiting { decision, .. } = change
+                && matches!(board.permissions.as_deref(), Some("tools" | "full"))
+                && let Some(open) = app.sessions().get(caller).filter(|open| open.is_local() && open.harness.is_some())
+                && hooks::decision_open(app, open, *decision)
+                && open.with_journal(|dom| dom.get(*decision).is_some_and(|node| app_approval(dom, node)))
+            {
+                approval = allow_once(app, id.clone(), *decision);
+            }
         }
     }
     let runner = runner::changed(app, change);
     if let Change::Closed(id) = change { return Task::batch([runner, pings::release_blocked(app, id)]); }
-    runner
+    Task::batch([runner, approval])
 }
 
 pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { pings::release(app, id) }

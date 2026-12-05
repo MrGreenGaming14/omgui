@@ -100,6 +100,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         jam_configs: tools::jam::runner::configs,
         jam_save_config: tools::jam::runner::save_config,
         jam_approve: tools::jam::exec::approve,
+        jam_permissions: tools::jam::set_permissions,
         jam_chip: omgui_ui_jam::chip,
         changed_chat: &[chat::changed],
         changed_decisions: &[decisions::changed],

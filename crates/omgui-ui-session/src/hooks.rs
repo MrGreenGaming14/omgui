@@ -100,6 +100,7 @@ pub struct Hooks {
     pub jam_control: fn(&mut App, &str, &str, omgui_jam::run::Control) -> Task<Message>,
     pub jam_graph_apply: fn(&mut App, &str, Option<&str>, &str, bool) -> Result<Task<Message>, String>,
     pub jam_approve: fn(&mut App, &str, &str, &str, bool) -> Task<Message>,
+    pub jam_permissions: fn(&mut App, &str, &str) -> Task<Message>,
     pub jam_chip: Chip,
     pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
     pub jam_start_source: fn(&mut App, &str, &str, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
@@ -234,6 +235,10 @@ pub fn jam_graph_apply(app: &mut App, root: &str, run: Option<&str>, source: &st
 pub fn jam_approve(app: &mut App, root: &str, run: &str, path: &str, approved: bool) -> Task<Message> {
     let approve = hooks(app).jam_approve;
     approve(app, root, run, path, approved)
+}
+pub fn jam_permissions(app: &mut App, root: &str, mode: &str) -> Task<Message> {
+    let set = hooks(app).jam_permissions;
+    set(app, root, mode)
 }
 pub fn jam_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).jam_chip)(app) }
 

@@ -17,8 +17,12 @@ fn surface(app: &App, size: Size) -> Simulator<'_, Message> {
 }
 
 fn click(test: &mut TestApp, label: &str) {
+    click_at(test, label, Size::new(1180.0, 760.0));
+}
+
+fn click_at(test: &mut TestApp, label: &str, size: Size) {
     let messages = {
-        let mut ui = surface(&test.app, Size::new(1180.0, 760.0));
+        let mut ui = surface(&test.app, size);
         ui.click(label).unwrap();
         ui.into_messages()
     };
@@ -161,12 +165,32 @@ fn jam_shell_empty_action_drafts_jammin_without_sending() {
 }
 
 #[test]
+fn jam_shell_permissions_picker_updates_board_mode() {
+    let mut test = TestApp::test("fake");
+    let root = test.session("hello");
+    let boards = test.app.services.boards.clone();
+    boards.create(&root, "lead", "ask").unwrap();
+    test.command("jam.open");
+    let narrow = Size::new(420.0, 320.0);
+    capture(&test, "perm-wide", 1180.0, 320.0);
+    capture(&test, "perm-narrow", narrow.width, narrow.height);
+    click_at(&mut test, "Ask first", narrow);
+    capture(&test, "perm-wide-menu", 1180.0, 320.0);
+    capture(&test, "perm-narrow-menu", narrow.width, narrow.height);
+    click_at(&mut test, "Full access", narrow);
+    assert_eq!(boards.load(&root).unwrap().permissions.as_deref(), Some("full"));
+    let mut ui = surface(&test.app, narrow);
+    assert!(ui.find("Full access").is_ok());
+    assert!(ui.find("Auto agents").is_err());
+}
+
+#[test]
 fn jam_shell_escape_only_intercepts_when_the_jam_tile_is_focused() {
     let mut test = TestApp::test("fake");
     let root = test.session("hello");
     test.prompt("ask");
     test.until("the approval waits", |app| app.sessions().active().and_then(|s| sessions::turn_status(&s.dom)) == Some("Waiting"));
-    test.app.services.boards.create(&root, "lead").unwrap();
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
     test.command("jam.open");
     key(&mut test, Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 0);

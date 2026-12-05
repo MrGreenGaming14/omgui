@@ -13,7 +13,7 @@ use crate::app::tests::TestApp;
 fn jam() -> (TestApp, String) {
     let mut test = TestApp::test("omp");
     let root = test.session("Set up deterministic checks");
-    test.app.services.boards.create(&root, "lead").unwrap();
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
     (test, root)
 }
 
@@ -131,6 +131,35 @@ fn agent_commands_are_held_until_approved_and_deny_never_runs() {
     });
     let repeated = record(&test.app, &root);
     assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", repeated.id));
+}
+
+#[test]
+fn tools_mode_holds_programs_and_full_access_releases_them_without_trusting_the_command() {
+    let (mut test, root) = jam();
+    let set_mode = |test: &mut TestApp, mode| {
+        let task = {
+            let _entered = test.runtime.enter();
+            hooks::jam_permissions(&mut test.app, &root, mode)
+        };
+        test.run(task);
+    };
+    set_mode(&mut test, "tools");
+    write_graph(&mut test, &root, &single("'echo held'"));
+    assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held);
+    set_mode(&mut test, "full");
+    let resumed = record(&test.app, &root);
+    assert_eq!(resumed.nodes[0].summary.as_deref(), Some("held"));
+    assert_eq!(resumed.nodes[0].approval.as_deref(), Some("Approved by jam mode"));
+    write_graph(&mut test, &root, &single("'echo immediate'"));
+    test.until("the next program finishes without approval", |app| {
+        record(app, &root).nodes[0].summary.as_deref() == Some("immediate")
+    });
+    let immediate = record(&test.app, &root);
+    assert_eq!(immediate.nodes[0].approval.as_deref(), Some("Approved by jam mode"));
+    assert!(test.app.services.boards.load(&root).unwrap().approved.is_empty());
+    set_mode(&mut test, "ask");
+    write_graph(&mut test, &root, &single("'echo held'"));
+    assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held);
 }
 
 #[test]

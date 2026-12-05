@@ -4,6 +4,8 @@ use iced::widget::{Space, button, column, container, row, scrollable, text_input
 use iced::{Center, Element, Fill, FillPortion, Task};
 use omgui_jam::{graph::{self, ConfigInfo}, run::{Control, NodeState, Run, RunStatus}};
 use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::picker::{self, Choice};
+use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::{style::{self, ButtonKind as B, Surface, Tone}, text::format_clock, theme::{ColorRole as C, LayoutRole as L, SpaceRole as S, TextRole as T, for_theme, sp, tokens, width}, widgets::{self as w, popover}};
 use omgui_ui_session::hooks;
 
@@ -19,6 +21,12 @@ pub(super) struct State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Menu { Configs, More }
+
+const PERMISSIONS: [(&str, &str, &str); 3] = [
+    ("ask", "Ask first", "Programs and agent actions ask"),
+    ("tools", "Auto agents", "Agent actions run; programs ask"),
+    ("full", "Full access", "Everything runs without asking"),
+];
 
 #[derive(Clone, Debug)]
 pub(super) enum Start { Config(String), Blank, Again(String) }
@@ -37,7 +45,7 @@ enum Prompt {
 pub(super) enum Msg {
     Page(Page), Menu(Option<Menu>), Pick(Start), Arg(String, String), Start, Cancel(String), ConfirmCancel,
     Control(String, Control), SaveAs(String), SaveName(String), SaveWhere, Save, Dismiss, History(Option<String>),
-    MarkAllRead, NewTile(Page),
+    MarkAllRead, NewTile(Page), Permissions(&'static str),
 }
 
 fn send(tile: Tile, msg: Msg) -> Message { Message::from(super::Msg::Header(tile, msg)) }
@@ -171,6 +179,11 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; }
             return mark_read(app);
         }
+        Msg::Permissions(mode) => {
+            let task = hooks::jam_permissions(app, &root, mode);
+            refresh(app, root);
+            return task;
+        }
         Msg::NewTile(page) => {
             if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; }
             let new = match page { Page::Board => Tile::Board, Page::Graph => Tile::Graph };
@@ -204,7 +217,22 @@ fn menu<'a>(body: impl Into<Element<'a, Message>>, menu_width: f32) -> Element<'
     container(scrollable(body).height(iced::Shrink)).width(menu_width).padding(sp(S::Xs)).style(style::container(Surface::Popup)).into()
 }
 
-pub(super) fn top(ui: &JamUi, tile: Tile, available: f32) -> Element<'_, Message> {
+fn permissions<'a>(app: &'a App, ui: &JamUi, tile: Tile, narrow: bool, popup_limit: f32) -> Element<'a, Message> {
+    let current = ui.snapshot.as_ref().and_then(|board| board.permissions.as_deref()).unwrap_or("ask");
+    let label = PERMISSIONS.iter().find(|(id, ..)| *id == current).map_or("Ask first", |(_, label, _)| *label);
+    let choices = PERMISSIONS.iter().map(|&(id, label, detail)| Choice {
+        label: label.to_owned(), detail: Some(detail.to_owned()), current: id == current, on: Some(send(tile, Msg::Permissions(id))),
+    }).collect();
+    let id = match tile { Tile::Jam => "jam.permissions", Tile::Board => "jam.board.permissions", Tile::Graph => "jam.graph.permissions" };
+    if narrow {
+        let menu = picker::menu(choices, true, width(L::ListWidth).min(popup_limit));
+        picker::toggle(app, id, w::label(label, T::Label, Tone::Normal).into(), false, menu)
+    } else {
+        picker::picker(app, id, Icon::Shield, label.to_owned(), false, true, choices)
+    }
+}
+
+pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -> Element<'a, Message> {
     let state = &ui.headers[tile.index()];
     let page = ui.pages[tile.index()];
     let run = if page == Page::Board { ui.primary_run() } else { ui.selected_run() };
@@ -282,7 +310,7 @@ pub(super) fn top(ui: &JamUi, tile: Tile, available: f32) -> Element<'_, Message
     });
     let own_row = narrow || matches!(&state.prompt, Some(Prompt::Start { args, .. }) if !args.is_empty());
     let inline = if own_row { inline } else { head = head.push(inline); None };
-    head = head.push(Space::new().width(Fill)).push(more);
+    head = head.push(Space::new().width(Fill)).push(permissions(app, ui, tile, narrow, popup_limit)).push(more);
     strip(column![head, inline, state.error.as_deref().map(|error| w::label(error, T::Caption, Tone::Danger))].spacing(sp(S::Xs)))
 }
 

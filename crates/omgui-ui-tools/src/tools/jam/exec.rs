@@ -93,8 +93,9 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
         .map_or_else(|| runner::root_cwd(app, &key.0), |invocation| Ok(invocation.cwd.clone().into()));
     if let Ok(cwd) = &cwd {
         let cwd = cwd.to_string_lossy();
-        let command = approval_key(&exec, &cwd);
-        let trusted = app.services.boards.load(&key.0).is_ok_and(|board| board.approved.contains(&command));
+        let board = app.services.boards.load(&key.0);
+        let full = board.as_ref().is_ok_and(|board| board.permissions.as_deref() == Some("full"));
+        let trusted = full || board.is_ok_and(|board| board.approved.contains(&approval_key(&exec, &cwd)));
         if !trusted {
             let task = runner::advance(app, key, |run| {
                 run.hold(&exec.path, &cwd);
@@ -105,7 +106,7 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
         }
         let approved = node.is_some_and(|node| node.approval.is_some());
         let _ = runner::advance(app, key, |run| {
-            if !approved { run.program_approved(&exec.path, USER); }
+            if !approved { run.program_approved(&exec.path, if full { "jam mode" } else { USER }); }
             run.program_dispatched(&exec.path, &cwd);
             Vec::new()
         });

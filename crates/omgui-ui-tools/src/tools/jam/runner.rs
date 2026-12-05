@@ -11,7 +11,7 @@ use omgui_core::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Graph, Loaded, LoadError, Roots};
-use omgui_jam::run::{Action, Control, Run, RunStatus, Start, approval_key_for};
+use omgui_jam::run::{Action, Control, NodeState, Run, RunStatus, Start, approval_key_for};
 use omgui_settings::app::InteropSettings;
 use omgui_settings::models::agents::{self, AgentDefinition, AgentSource};
 use omgui_ui_core::app::{App, Message};
@@ -335,6 +335,18 @@ pub fn send_failed(app: &mut App, id: &str) -> Task<Message> {
     Task::batch([effect, drive(app)])
 }
 
+pub(super) fn release_held(app: &mut App, root: &str) -> Task<Message> {
+    let keys: Vec<_> = app.tools().jam.runs.active.iter()
+        .filter(|(key, active)| key.0 == root && active.run.nodes.iter().any(|node| node.state == NodeState::Held))
+        .map(|(key, _)| key.clone()).collect();
+    Task::batch(keys.iter().map(|key| advance(app, key, release_held_programs)))
+}
+
+fn release_held_programs(run: &mut Run) -> Vec<Action> {
+    let paths: Vec<_> = run.nodes.iter().filter(|node| node.state == NodeState::Held).map(|node| node.path.clone()).collect();
+    paths.iter().flat_map(|path| run.release(path)).collect()
+}
+
 pub fn boot(app: &mut App) -> Task<Message> {
     let boards = app.services.boards.clone();
     let roots = boards.roots();
@@ -351,7 +363,11 @@ pub fn boot(app: &mut App) -> Task<Message> {
                 .map(|cwd| agent_definitions(app, &cwd)).unwrap_or_default()));
             let key = (root.clone(), run.id.clone());
             app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents: Arc::clone(agents) });
-            tasks.push(advance(app, &key, Run::restarted));
+            tasks.push(advance(app, &key, |run| {
+                let mut actions = run.restarted();
+                if board.permissions.as_deref() == Some("full") { actions.extend(release_held_programs(run)); }
+                actions
+            }));
         }
     }
     tasks.push(drive(app));

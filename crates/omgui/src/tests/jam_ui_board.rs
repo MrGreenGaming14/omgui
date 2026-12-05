@@ -49,7 +49,7 @@ fn png(test: &TestApp, folder: Option<&Path>, size: Size, name: &str) {
 
 pub(super) fn seed_empty_board(test: &TestApp, root: &str) {
     let boards = &test.app.services.boards;
-    boards.create(root, "lead").unwrap();
+    boards.create(root, "lead", "ask").unwrap();
     boards.status(root, root, Some("wiring check → fix loop"), Some(A::Working)).unwrap();
     for (name, state, status, node) in [
         ("rtl-lead", A::Error, "write denied: rtl/uart.sv", None), ("impl[2]", A::Waiting, "needs FIFO depth", Some("impl")),

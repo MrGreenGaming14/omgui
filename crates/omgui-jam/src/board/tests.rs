@@ -10,7 +10,7 @@ const OTHER: &str = "session-other";
 fn setup() -> (tempfile::TempDir, Boards) {
     let dir = tempfile::tempdir().unwrap();
     let boards = Boards::open(dir.path()).unwrap();
-    boards.create(ROOT, "lead").unwrap();
+    boards.create(ROOT, "lead", "ask").unwrap();
     boards.join(ROOT, WORKER, "worker").unwrap();
     boards.join(ROOT, OTHER, "other").unwrap();
     (dir, boards)
@@ -185,9 +185,9 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
     let (post, reply) = {
         let boards = Boards::open(dir.path()).unwrap();
         let mut events = boards.subscribe();
-        assert!(boards.create(ROOT, USER).unwrap());
+        assert!(boards.create(ROOT, USER, "ask").unwrap());
         assert_eq!(events.try_recv().unwrap(), Event::Created { root: ROOT.into() });
-        assert!(!boards.create(ROOT, "other label").unwrap());
+        assert!(!boards.create(ROOT, "other label", "full").unwrap());
         assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(boards.join(ROOT, WORKER, USER).unwrap(), "user-3");
         assert_eq!(boards.join(ROOT, WORKER, "another").unwrap(), "user-3");
@@ -234,7 +234,7 @@ fn mentions_accept_scoped_labels_and_ignore_punctuation_duplicates_and_addresses
 #[test]
 fn command_approval_is_idempotent_and_scoped_to_the_board() {
     let (dir, boards) = setup();
-    boards.create("separate", "lead").unwrap();
+    boards.create("separate", "lead", "ask").unwrap();
     let mut events = boards.subscribe();
     let command = r#"["project","argv","test-tool","arg with space"]"#;
     boards.approve_command(ROOT, command).unwrap();

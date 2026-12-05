@@ -197,6 +197,6 @@ fn view_tile(app: &App, tile: Tile) -> Element<'_, Message> {
             Page::Graph if ui.selected_run().is_none() => empty::no_graph(),
             Page::Graph => graph::view(app, size.width),
         };
-        column![header::top(ui, tile, size.width), header::status(ui, tile, size.width), body].height(Fill).into()
+        column![header::top(app, ui, tile, size.width), header::status(ui, tile, size.width), body].height(Fill).into()
     }).into()
 }
