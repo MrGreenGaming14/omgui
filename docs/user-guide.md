@@ -36,6 +36,10 @@ Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcut
 | Ctrl/Cmd+B | Toggle the dock. |
 | Enter / Shift+Enter in the composer | Send / insert a newline. |
 
+## Next-prompt prediction
+
+After a turn finishes in the session you're viewing, a small model (OMP's `@smol` role) guesses your next message, and the empty composer shows it in place of the placeholder. **Tab** or **→** inserts it without sending; **Esc** dismisses it. Typing the start of it shows the rest as ghost text. Each finished turn makes one extra small-model request; turn it off with **Predict my next prompt** in **Settings → General**. **Prediction alternatives** (off by default) asks for up to four different guesses, most likely first: a draft shows the first one it begins, and after inserting one, **Tab** swaps in the next (the composer shows how many more there are).
+
 ## Files and Surfaces
 
 - **Files** browses the working folder. Open a text file in the editor and save with Ctrl/Cmd+S. Text files over 1 MiB are read-only; binary files and files over 8 MiB don't get a text view. If the disk file changes while you have edits, choose **Reload** or **Keep mine**. Save or discard explicitly when closing an edited file.

@@ -224,6 +224,10 @@ pub struct KeyContext {
     pub busy: bool,
     pub selection: bool,
     pub ghost: bool,
+    /// The empty composer offers a predicted prompt.
+    pub prediction: bool,
+    /// The draft is one of several predicted prompts, and Tab swaps in the next.
+    pub alternative: bool,
 }
 
 pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
@@ -255,10 +259,12 @@ pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_
         Some(Named::Enter) => Message::Submit,
         Some(Named::Tab) if ctx.popup_open && !m.shift() => Message::PopupAccept(None),
         Some(Named::Tab) if ctx.ghost && m.is_empty() => Message::GhostAccept,
+        Some(Named::Tab | Named::ArrowRight) if ctx.prediction && m.is_empty() => Message::GhostAccept,
+        Some(Named::Tab) if ctx.alternative && m.is_empty() => Message::GhostAccept,
         Some(Named::ArrowUp) if ctx.popup_open => Message::PopupStep(-1),
         Some(Named::ArrowDown) if ctx.popup_open => Message::PopupStep(1),
         Some(Named::Escape) if ctx.popup_open => Message::PopupClose,
-        Some(Named::Escape) if ctx.ghost => Message::GhostDismiss,
+        Some(Named::Escape) if ctx.ghost || ctx.prediction => Message::GhostDismiss,
         Some(Named::Escape) if ctx.busy => Message::Interrupt,
         Some(Named::Backspace | Named::Delete) if ctx.selection && (m.jump() || m.macos_command()) => {
             return Some(if named == Some(Named::Backspace) { Binding::Backspace } else { Binding::Delete });

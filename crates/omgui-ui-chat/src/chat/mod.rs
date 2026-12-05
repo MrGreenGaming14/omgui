@@ -55,6 +55,8 @@ pub struct State {
     now: i64,
     bar_width: Cell<f32>,
     line_length: Option<u16>,
+    predictions: bool,
+    alternatives: bool,
     audio: audio::State,
 }
 
@@ -73,6 +75,8 @@ impl StateAccess for omgui_ui_core::app::App {
 impl State {
     /// The configured chat transcript line length in characters; `None` uses the theme default.
     pub fn line_length(&self) -> Option<u16> { self.line_length }
+    /// Whether finished turns ask for a predicted next prompt, and for alternatives.
+    pub fn prompt_predictions(&self) -> (bool, bool) { (self.predictions, self.alternatives) }
 }
 
 pub fn boot(app: &mut App) { app.chat_mut().convs.entry(None).or_default(); }
@@ -245,7 +249,11 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
             let key = Some(id.clone());
             ensure(app, &key);
             let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
-            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&key), sessions.get(id.as_str())) { conv.transcript.load(&session.dom) }
+            if let (Some(conv), Some(session)) = (chat.convs.get_mut(&key), sessions.get(id.as_str())) {
+                conv.transcript.load(&session.dom);
+                // A resync derives no turn changes, so the prediction may be for a turn that is gone.
+                conv.composer.prediction = None;
+            }
             if app.sessions().is_active(id.as_str()) { return shown(app, &key) }
         }
         Change::Patch(id, patch) => {
@@ -269,6 +277,8 @@ fn changed_composer(app: &mut App, change: &Change) -> Task<Message> {
             }
         }
         Change::Closed(id) => drop(app.chat_mut().convs.remove(&Some(id.clone()))),
+        Change::TurnStarted { session, .. } => if let Some(conv) = app.chat_mut().convs.get_mut(&Some(session.clone())) { conv.composer.prediction = None },
+        Change::TurnEnded { session, turn, status: omgui_core::TurnStatus::Done } => return composer::request_prediction(app, session, *turn),
         _ => {}
     }
     Task::none()
@@ -390,6 +400,11 @@ pub fn set_line_length(app: &mut App, length: Option<u16>) {
         let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
         conv.transcript.set_line_length(length, dom);
     }
+}
+
+pub fn set_prompt_predictions(app: &mut App, on: bool, alternatives: bool) {
+    (app.chat_mut().predictions, app.chat_mut().alternatives) = (on, alternatives);
+    if !on { app.chat_mut().convs.values_mut().for_each(|conv| conv.composer.prediction = None) }
 }
 
 pub const COMMANDS: &[Command] = &[

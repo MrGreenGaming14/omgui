@@ -41,6 +41,7 @@ pub fn sync_config(app: &mut App) {
     app.decisions_mut().policy = config.unattended;
     profiles::configured(app, &config.profile);
     chat::set_line_length(app, config.chat_line_length);
+    chat::set_prompt_predictions(app, config.prompt_predictions, config.prediction_alternatives);
 }
 
 pub fn boot() -> (App, Task<Message>) {
@@ -229,6 +230,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.harness_mut().access = saved.harness.approval_modes;
     app.decisions_mut().policy = saved.unattended;
     chat::set_line_length(&mut app, saved.chat_line_length);
+    chat::set_prompt_predictions(&mut app, saved.prompt_predictions, saved.prediction_alternatives);
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
