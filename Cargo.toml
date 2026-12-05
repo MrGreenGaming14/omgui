@@ -45,6 +45,8 @@ opt-level = 0
 inherits = "dev"
 opt-level = 0
 debug = false
+# sccache refuses incremental builds; CI never reuses incremental state anyway (#657).
+incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0

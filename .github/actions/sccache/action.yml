@@ -1,0 +1,35 @@
+name: sccache
+description: >-
+  Route rustc through sccache backed by the GitHub Actions cache, so workspace
+  crates whose inputs are unchanged are not recompiled (#657). Run it after
+  Swatinem/rust-cache so RUSTC_WRAPPER does not enter rust-cache's key. Fails
+  the job if the server cannot start; set the repository variable
+  SCCACHE_DISABLE=true to skip it instead.
+inputs:
+  write:
+    description: "'true' lets this run write cache entries; only trusted refs should."
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.21.0
+        disable_annotations: "true"
+    - name: Start sccache
+      shell: bash
+      env:
+        WRITE: ${{ inputs.write }}
+      run: |
+        set -euo pipefail
+        mode=READ_ONLY
+        if [ "$WRITE" = true ]; then mode=READ_WRITE; fi
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_GHA_ENABLED=on"
+          echo "SCCACHE_GHA_RW_MODE=$mode"
+          # Bump to purge every entry.
+          echo "SCCACHE_GHA_VERSION=1"
+        } >> "$GITHUB_ENV"
+        SCCACHE_GHA_ENABLED=on SCCACHE_GHA_RW_MODE=$mode SCCACHE_GHA_VERSION=1 sccache --start-server
+        echo "sccache: GitHub Actions cache, $mode"
