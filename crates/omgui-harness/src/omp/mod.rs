@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 
 pub const HARNESS: &str = "omp";
 
+const MENTION_GUARD: &str = "@\u{200B}";
+
 pub const MEMORY_OFF: &str = "memory:\n  backend: \"off\"\n";
 
 #[derive(Clone, Debug)]
@@ -56,11 +58,17 @@ impl OneShot {
         model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.model)
     }
 
+    /// The input is untrusted text, but omp expands `@path` mentions in the prompt
+    /// (reading local files, and aborting on `@local://…` in 18.x). A zero-width
+    /// space after each `@` keeps the input literal; it is taken out of the reply.
     pub fn summarize(&self) -> omgui_contracts::Summarize {
         let this = self.clone();
         Arc::new(move |instructions: String, input: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let this = this.clone();
-            Box::pin(async move { this.ask(&this.model, &format!("{instructions}{input}")).await })
+            Box::pin(async move {
+                let reply = this.ask(&this.model, &format!("{instructions}{}", input.replace('@', MENTION_GUARD))).await?;
+                Ok(reply.replace(MENTION_GUARD, "@"))
+            })
         })
     }
 

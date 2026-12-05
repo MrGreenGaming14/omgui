@@ -27,17 +27,8 @@ pub fn adapters() -> Adapters {
         config_keys: ask(config_keys),
         protocol_versions: ask(protocol_versions),
         contract: ask(contract),
-        reviewer: Arc::new(|exe: &Path| {
-            // Low thinking: `@smol` roles often run at max effort, which takes minutes per chunk of notes.
-            let oneshot = OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").with_thinking("low");
-            let summarize = oneshot.summarize();
-            // omp expands `@path` mentions in the prompt, and 18.x aborts on `@local://…`, which omp's own release notes quote;
-            // a zero-width space after each `@` keeps the notes literal, and comes out of the quoted entries again.
-            Arc::new(move |instructions, notes: String| {
-                let reply = summarize(instructions, notes.replace('@', "@\u{200B}"));
-                Box::pin(async move { Ok(reply.await?.replace("@\u{200B}", "@")) })
-            })
-        }),
+        // Low thinking: `@smol` roles often run at max effort, which takes minutes per chunk of notes.
+        reviewer: Arc::new(|exe: &Path| OneShot::new(exe, std::env::temp_dir()).with_timeout(Duration::from_secs(180)).with_model("@smol").with_thinking("low").summarize()),
     }
 }
 
