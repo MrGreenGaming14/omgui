@@ -195,6 +195,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::ChatLineApply => chat_line_apply(app),
         Msg::ChatLineReset => chat_line_reset(app),
+        Msg::SetPredictions(on, alternatives) => {
+            if app.edit_config("settings", |config| (config.prompt_predictions, config.prediction_alternatives) = (on, alternatives)).is_some() {
+                omgui_ui_chat::chat::set_prompt_predictions(app, on, alternatives)
+            }
+            Task::none()
+        }
         Msg::OpenUsage => {
             replace_overlay(app, Overlay::Usage);
             usage::refresh(app)
@@ -707,7 +713,20 @@ fn general_settings(app: &App) -> Element<'_, Message> {
             text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
         ].spacing(sp(SpaceRole::L)).align_y(Alignment::Center)
     };
-    let settings = column![setting, appearance, profiles, chat_line];
+    let predictions = {
+        let (on, alternatives) = app.chat().prompt_predictions();
+        let setting = |title, help, current: bool, message: fn(bool) -> Msg| {
+            let option = |text, value| text_button(text, if current == value { ButtonKind::Primary } else { ButtonKind::Secondary }, Some(own(message(value))));
+            let help = column![label(title, TextRole::Body, Tone::Normal), label(help, TextRole::Label, Tone::Faint)].width(Fill);
+            row![help, option("On", true), option("Off", false)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+        };
+        let help = "After a turn finishes, a small model guesses your next message and the empty composer shows it: Tab or → inserts it. Each finished turn makes one extra small-model request.";
+        let predict = setting("Predict my next prompt", help, on, if alternatives { |on| Msg::SetPredictions(on, true) } else { |on| Msg::SetPredictions(on, false) });
+        let help = "Ask for up to four distinct predictions instead of one, most likely first. A draft shows the first one it begins; after inserting one, press Tab again for the next. The same single request returns a few more output tokens.";
+        let alternatives = on.then(|| setting("Prediction alternatives", help, alternatives, |alternatives| Msg::SetPredictions(true, alternatives)));
+        column![predict].push(alternatives).spacing(sp(SpaceRole::M))
+    };
+    let settings = column![setting, appearance, profiles, chat_line, predictions];
     #[cfg(windows)]
     let settings = settings.push({
         let keep = close_to_tray(app);

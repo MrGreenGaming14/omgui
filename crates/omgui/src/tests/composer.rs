@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use iced::widget::text_editor::{Action, Edit};
 use omgui_bus::SessionId;
@@ -214,4 +215,73 @@ fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
     omgui_ui_kit::motion::set_preference(Some(true));
     assert_eq!(subscription(&test.app).units(), 0, "Reduce motion schedules no ticks");
     omgui_ui_kit::motion::set_preference(None);
+}
+
+/// A session whose second turn just finished, with the small model answering `reply`.
+fn predicting(reply: &'static str, alternatives: bool) -> (crate::app::tests::TestApp, Key, Arc<AtomicUsize>) {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let model: omgui_contracts::Summarize = {
+        let asked = asked.clone();
+        Arc::new(move |_: String, _: String| -> futures::future::BoxFuture<'static, omgui_util::error::Result<String>> {
+            asked.fetch_add(1, SeqCst);
+            Box::pin(async move { Ok(reply.to_owned()) })
+        })
+    };
+    test.app.services.summarizer = Arc::new(move |_: Option<&str>| (model.clone(), None));
+    set_predictions(&mut test, true, alternatives);
+    let key = Some(SessionId::from(test.session("fix the build")));
+    test.prompt("and lint it");
+    turns(&mut test, 2);
+    (test, key, asked)
+}
+
+fn set_predictions(test: &mut crate::app::tests::TestApp, on: bool, alternatives: bool) {
+    test.send(AppMessage::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::SetPredictions(on, alternatives))));
+}
+
+fn turns(test: &mut crate::app::tests::TestApp, count: usize) {
+    test.until("the turn finished", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).count() == count && !s.busy()));
+}
+
+#[test]
+fn finished_turns_offer_a_predicted_prompt_that_tab_inserts() {
+    let (mut test, key, asked) = predicting("`now run the tests`", false);
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), Some("now run the tests"));
+    let asked_before = asked.load(SeqCst);
+    test.send(own(&key, Message::GhostAccept));
+    assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "now run the tests", "Tab inserts the prediction without sending it");
+    test.send(own(&key, Message::Undo));
+    for c in "now r".chars() {
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Insert(c)))));
+    }
+    let state = composer(&mut test.app, &key).unwrap();
+    assert_eq!((state.draft(), state.content.text()), ("now r".to_owned(), "now run the tests".to_owned()), "a draft that starts the prediction shows its rest");
+    test.send(own(&key, Message::Submit));
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), None, "sending drops the prediction");
+    turns(&mut test, 3);
+    assert_eq!(asked.load(SeqCst), asked_before + 1, "each finished turn asks again");
+    assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("now r"), "the painted rest is not sent");
+    set_predictions(&mut test, false, false);
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), None);
+    test.prompt("thanks");
+    turns(&mut test, 4);
+    assert_eq!(asked.load(SeqCst), asked_before + 1, "turned off, finished turns ask nothing");
+}
+
+#[test]
+fn prediction_alternatives_follow_the_draft_and_tab_cycles_them() {
+    let (mut test, key, _) = predicting("1. run the tests\n2. open a PR\n3. ship it", true);
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), Some("run the tests"), "the empty composer offers the most likely");
+    for c in "op".chars() {
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Insert(c)))));
+    }
+    assert_eq!(composer(&mut test.app, &key).unwrap().content.text(), "open a PR", "a draft shows the first alternative it begins");
+    let drafts: Vec<String> = (0..3).map(|_| {
+        test.send(own(&key, Message::GhostAccept));
+        composer(&mut test.app, &key).unwrap().draft()
+    }).collect();
+    assert_eq!(drafts, ["open a PR", "ship it", "run the tests"], "Tab inserts it, then swaps in the next");
+    test.send(own(&key, Message::Undo));
+    assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "ship it");
 }

@@ -16,6 +16,7 @@ use iced::widget::{self as w, button, column, container, row, scrollable, space,
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
+use omgui_core::NodeId;
 use omgui_session::rewind::DraftAttachments;
 use omgui_settings::app::Place;
 use omgui_util::error::{Errc, Error};
@@ -73,6 +74,7 @@ pub enum Message {
     RemoveImage(u32),
     Predicted(u64, String, Option<String>),
     PredictDue(u64),
+    PromptPredicted(NodeId, Vec<String>),
     GhostAccept,
     GhostDismiss,
     RemoveQueued(QueueKind, String),
@@ -151,6 +153,7 @@ pub struct State {
     ghost: Option<Ghost>,
     #[doc(hidden)]
     pub ghost_gen: u64,
+    pub(super) prediction: Option<Prediction>,
     #[doc(hidden)]
     pub file_picker: Option<u64>,
     pub(super) editor: w::Id,
@@ -161,13 +164,25 @@ pub struct State {
 struct Ghost {
     suffix: String,
     at: Position,
+    /// Painted from the predicted prompt rather than a word completion, so no word feedback.
+    predicted: bool,
+}
+
+/// omp's composer prediction: the user's likely next prompt after a finished turn, or with
+/// alternatives on, up to four of them, most likely first.
+pub(super) struct Prediction {
+    /// The finished turn it was asked after.
+    turn: NodeId,
+    choices: Vec<String>,
+    /// Stops the small-model call when the prediction is dropped before it answers.
+    _request: iced::task::Handle,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, file_picker: None, editor: w::Id::unique(),
+            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, prediction: None, file_picker: None, editor: w::Id::unique(),
         }
     }
 }
@@ -272,6 +287,7 @@ impl State {
 
     pub(super) fn restore_draft(&mut self, recovered: &str, files: DraftAttachments, submitted: &str, workspace_files: &[String]) -> Task<AppMessage> {
         self.clear_ghost();
+        self.prediction = None;
         let mut existing = self.snapshot();
         let incoming: BTreeSet<_> = highlight::image_tokens(recovered).chain(highlight::image_tokens(submitted))
             .map(|(_, n)| n).chain(files.images.keys().copied()).collect();
@@ -362,7 +378,7 @@ impl State {
         let at = self.content.cursor().position;
         self.content.perform(Action::Edit(Edit::Paste(Arc::new(suffix.clone()))));
         self.content.move_to(Cursor { position: at, selection: None });
-        self.ghost = Some(Ghost { suffix, at });
+        self.ghost = Some(Ghost { suffix, at, predicted: false });
         true
     }
 
@@ -373,7 +389,7 @@ impl State {
         self.content.move_to(Cursor { position: end, selection: Some(ghost.at) });
         self.content.perform(Action::Edit(Edit::Delete));
         self.content.move_to(Cursor { position: ghost.at, selection: None });
-        Some((self.content.text(), ghost.suffix))
+        (!ghost.predicted).then(|| (self.content.text(), ghost.suffix))
     }
 
     fn accept_ghost(&mut self) -> Option<(String, String)> {
@@ -383,11 +399,38 @@ impl State {
         self.history.begin(EditKind::Other, Snapshot { text: draft.clone(), cursor, mentions: self.selected_mentions.clone() });
         let ghost = self.ghost.take()?;
         self.content.perform(Action::Move(text_editor::Motion::DocumentEnd));
-        Some((draft, ghost.suffix))
+        (!ghost.predicted).then_some((draft, ghost.suffix))
     }
 
     fn ghost_span(&self) -> Option<(usize, usize, usize)> {
         self.ghost.as_ref().map(|ghost| (ghost.at.line, ghost.at.column, ghost.at.column + ghost.suffix.len()))
+    }
+
+    fn choices(&self) -> &[String] { self.prediction.as_ref().map_or(&[], |prediction| &prediction.choices) }
+
+    /// The most likely next prompt, until the next turn starts.
+    #[doc(hidden)]
+    pub fn predicted(&self) -> Option<&str> { self.choices().first().map(String::as_str) }
+
+    /// The predicted prompt the empty composer offers in place of its placeholder.
+    fn offered(&self) -> Option<&str> { self.predicted().filter(|_| self.content.is_empty()) }
+
+    /// The alternative after the one the draft is, which Tab swaps in.
+    fn next_choice(&self) -> Option<&str> {
+        let choices = self.choices();
+        if choices.len() < 2 || self.ghost.is_some() { return None }
+        let at = choices.iter().position(|choice| *choice == self.content.text())?;
+        Some(&choices[(at + 1) % choices.len()])
+    }
+
+    /// Paints the rest of the first predicted prompt a draft begins.
+    fn continue_prediction(&mut self) -> bool {
+        let text = self.content.text();
+        let Some(rest) = self.choices().iter().find_map(|choice| choice.strip_prefix(text.as_str()).filter(|rest| !rest.is_empty())).map(str::to_owned) else { return false };
+        self.ghost_gen += 1;
+        let shown = self.show_ghost(self.ghost_gen, &text, rest);
+        if let Some(ghost) = self.ghost.as_mut().filter(|_| shown) { ghost.predicted = true }
+        shown
     }
 
     fn insert_word(&mut self, word: &str) {
@@ -721,6 +764,7 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     }
     if let Some(state) = composer(app, key) {
         state.content = Content::new();
+        state.prediction = None;
         state.reset_editing();
     }
     let task = if recovered { dispatch_text(app, key, &message, false, true) } else { script_prompt(app, key, &message) };
@@ -842,7 +886,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
-    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::PromptPredicted(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
     let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
     let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
     let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
@@ -869,9 +913,18 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             }
             Task::none()
         }
-        Message::GhostDismiss => Task::none(),
+        Message::GhostDismiss => {
+            // Esc on a word suggestion keeps the prompt prediction.
+            if cleared.is_none() { state.prediction = None }
+            Task::none()
+        }
         Message::GhostAccept => {
+            if let Some(choice) = state.offered().or_else(|| state.next_choice()).map(str::to_owned) { state.set_text(&choice) }
             feedback = state.accept_ghost().map(|(draft, suffix)| (draft, suffix, true));
+            Task::none()
+        }
+        Message::PromptPredicted(turn, choices) => {
+            if let Some(pending) = &mut state.prediction && pending.turn == turn { pending.choices = choices }
             Task::none()
         }
         Message::Predicted(generation, text, suggestion) => {
@@ -1024,11 +1077,9 @@ fn settled(app: &App, key: &Key) -> Option<Arc<dyn HarnessSession>> {
 }
 
 fn schedule(app: &mut App, key: &Key) -> Task<AppMessage> {
-    if app.chat().composing || settled(app, key).is_none() {
-        return Task::none();
-    }
+    let (composing, settled) = (app.chat().composing, settled(app, key).is_some());
     let Some(state) = composer(app, key) else { return Task::none() };
-    if !state.can_predict() {
+    if composing || !state.can_predict() || state.continue_prediction() || !settled {
         return Task::none();
     }
     state.ghost_gen += 1;
@@ -1071,6 +1122,22 @@ fn feedback_task(app: &App, key: &Key, draft: String, suggestion: String, accept
     let Some(harness) = settled(app, key) else { return Task::none() };
     let cursor = draft.encode_utf16().count() as u32;
     Task::perform(async move { drop(harness.predict_word_feedback(draft, cursor, suggestion, accepted).await) }, |()| AppMessage::Tick)
+}
+
+/// After a finished turn of the session on screen, asks the small model for the user's likely next
+/// prompt (or alternatives), as omp's composer predictions do; the empty composer offers it until the
+/// next turn starts.
+pub(super) fn request_prediction(app: &mut App, id: &SessionId, turn: NodeId) -> Task<AppMessage> {
+    let key = Some(id.clone());
+    let (on, alternatives) = (app.chat().predictions, app.chat().alternatives);
+    if !on || !app.sessions().is_active(id.as_str()) || composer(app, &key).is_none_or(|state| !state.is_idle()) {
+        return Task::none();
+    }
+    let model = (app.services.summarizer)(Some(omgui_session::hooks::SMALL_MODEL)).0;
+    let Some(predict) = app.sessions().get(id.as_str()).filter(|session| session.is_local() && !session.is_delegated()).and_then(|session| omgui_session::hooks::predict_prompt(model, &session.dom, alternatives)) else { return Task::none() };
+    let (task, request) = Task::perform(predict, move |choices| own(&key, Message::PromptPredicted(turn, choices))).abortable();
+    if let Some(state) = composer(app, &Some(id.clone())) { state.prediction = Some(Prediction { turn, choices: Vec::new(), _request: request.abort_on_drop() }) }
+    task
 }
 
 #[doc(hidden)]
@@ -1117,12 +1184,14 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat();
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some() };
-    let placeholder = match harness::current(app) {
+    let next = state.next_choice().filter(|_| !is_busy);
+    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
+    let placeholder = match (state.predicted(), harness::current(app)) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
-        Some(h) => format!("Ask {} anything. Type / for commands", app.services.harnesses.label(h)),
-        None => "Ask anything. Type / for commands".to_owned(),
+        (Some(prediction), _) => prediction.to_owned(),
+        (None, Some(h)) => format!("Ask {} anything. Type / for commands", app.services.harnesses.label(h)),
+        (None, None) => "Ask anything. Type / for commands".to_owned(),
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
@@ -1171,7 +1240,8 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     } else {
         row![].align_y(Center)
     };
-    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
+    let more = next.map(|_| label(format!("Tab: {} more", state.choices().len() - 1), T::Caption, Tone::Faint));
+    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal()).push(more);
     let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
     let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
     let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
