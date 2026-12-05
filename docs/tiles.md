@@ -93,7 +93,7 @@ A node is `#{type, id, props, children}`; no other keys. Shared enums:
 | `spacer` | `()`, `(props)` | width, height | — | |
 | `divider` | `()`, `(props)` | — | — | |
 | `section` *id* | `(id, title, children)`, `(id, title, props, children)` | `title` R, `open` bool | many | `toggle` (bool) |
-| `card` | same as column | `surface` card/raised/well/attention, spacing, `padding` (default: the surface's own), align, width (default `"fill"`), height; with an `id`: `label` R, `selected` bool | many | `press` (null), only with an `id` |
+| `card` | same as column | `surface` card/raised/well/attention/none (no background), spacing, `padding` (default: the surface's own), align, width (default `"fill"`), height; with an `id`: `label` R, `selected` bool | many | `press` (null), only with an `id` |
 | `text` | `(text)`, `(text, props)` | `text` R, role, tone, `wrap` bool, `width` (clips to that width) | — | |
 | `markdown` | `(text)`, `(text, props)` | `text` R | — | |
 | `code` | `(text)`, `(text, props)` | `text` R, `lang` | — | |
@@ -105,7 +105,7 @@ A node is `#{type, id, props, children}`; no other keys. Shared enums:
 | `toggle` *id* | same as button | `label` R, `on` | — | `toggle` (bool) |
 | `radio` *id* | same as button | `label` R, `options` R `[{value, label}]`, `selected` | — | `select` (value) |
 | `select` *id* | same as button | radio props + `placeholder` | — | `select` (value) |
-| `input` *id* | same as button | `label` R, `value`, `placeholder`, `secret` | — | `change` (string), `submit` (string) |
+| `input` *id* | same as button | `label` R, `value`, `placeholder`, `secret`, `inline` bool (no caption; the label is the placeholder) | — | `change` (string), `submit` (string) |
 | `textarea` *id* | same as button | `label` R, `value`, `placeholder` | — | `change` (string) |
 | `number` *id* | same as button | `label` R, `value`, `min`, `max`, `step` | — | `change` (number) |
 | `slider` *id* | same as button | `label` R, `value` R, `min` R, `max` R, `step` | — | `change` (number) |

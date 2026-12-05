@@ -170,8 +170,9 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
             collapsible(str_prop(p, "title"), flag(p, "open"), Input::Section { id: id.to_owned() }, body)
         }
         "card" => {
-            let surface = match str_prop(p, "surface") { "raised" => Surface::Raised, "well" => Surface::Well, "attention" => Surface::Attention, _ => Surface::Card };
-            let pad = if p.contains_key("padding") { Padding::new(space(p, "padding")) } else { kit::surface_padding(surface, sp(Sp::M)) };
+            // `none` draws no background: a flat (optionally pressable) row.
+            let surface = match str_prop(p, "surface") { "raised" => Some(Surface::Raised), "well" => Some(Surface::Well), "attention" => Some(Surface::Attention), "none" => None, _ => Some(Surface::Card) };
+            let pad = if p.contains_key("padding") { Padding::new(space(p, "padding")) } else { surface.map_or(Padding::new(sp(Sp::S)), |s| kit::surface_padding(s, sp(Sp::M))) };
             let body = Column::with_children(children()).spacing(space(p, "spacing")).align_x(align(p)).width(Fill);
             let inner: Element<'a, Input> = match node.id.as_deref() {
                 Some(id) => {
@@ -183,7 +184,8 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
             };
             // Cards fill the row by default; `width: "shrink"` opts out.
             let w = if p.contains_key("width") { length(p, "width") } else { Fill };
-            let mut c = container(inner).style(kit::container(surface)).width(w).clip(true);
+            let mut c = container(inner).width(w).clip(true);
+            if let Some(s) = surface { c = c.style(kit::container(s)) }
             if let Some(h) = opt_length(p, "height") { c = c.height(h) }
             c.into()
         }
@@ -241,11 +243,14 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
         "input" => {
             let draft = cx.local.drafts.get(id).and_then(|d| d.text.as_deref());
             let value = draft.unwrap_or(str_prop(p, "value"));
-            let input = field(str_prop(p, "placeholder"), value, move |v| Input::Draft { id: id.to_owned(), value: v })
+            // Inline inputs show their label as the placeholder instead of a caption.
+            let inline = flag(p, "inline");
+            let hint = match str_prop(p, "placeholder") { "" if inline => str_prop(p, "label"), h => h };
+            let input = field(hint, value, move |v| Input::Draft { id: id.to_owned(), value: v })
                 .id(cx.wid(&[id]))
                 .secure(flag(p, "secret"))
                 .on_submit(event("submit", id, Value::String(value.to_owned())));
-            titled(str_prop(p, "label"), input)
+            if inline { input.into() } else { titled(str_prop(p, "label"), input) }
         }
         "textarea" => match cx.local.editors.get(id) {
             Some(e) => titled(str_prop(p, "label"), editor(&e.content, str_prop(p, "placeholder"), Some(move |a| Input::Edit { id: id.to_owned(), action: a }))),

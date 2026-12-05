@@ -260,7 +260,8 @@
               "card",
               "raised",
               "well",
-              "attention"
+              "attention",
+              "none"
             ]
           },
           "required": false
@@ -653,6 +654,10 @@
           "required": false
         },
         "secret": {
+          "type": "bool",
+          "required": false
+        },
+        "inline": {
           "type": "bool",
           "required": false
         }

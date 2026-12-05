@@ -34,7 +34,7 @@ const TONE: &[&str] = &["normal", "muted", "faint", "ok", "warn", "danger", "acc
 const BUTTON_TONE: &[&str] = &["primary", "secondary", "danger", "ghost"];
 const ALIGN: &[&str] = &["start", "center", "end"];
 const DIRECTION: &[&str] = &["vertical", "horizontal", "both"];
-const SURFACE: &[&str] = &["card", "raised", "well", "attention"];
+const SURFACE: &[&str] = &["card", "raised", "well", "attention", "none"];
 
 /// The type of a prop or effect/subscription field.
 #[derive(Clone, Copy)]
@@ -348,6 +348,7 @@ pub(crate) const NODES: &[NodeSpec] = &[
             ("value", Ty::Str, false),
             ("placeholder", Ty::Str, false),
             ("secret", Ty::Bool, false),
+            ("inline", Ty::Bool, false),
         ],
         events: &[CHANGE_STR, ("submit", "string")],
         helper: Helper::Labeled("label"),
