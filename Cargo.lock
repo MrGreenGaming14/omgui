@@ -5309,6 +5309,7 @@ name = "omgui-ui-chat"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "chrono",
  "futures",
  "iced",
  "iced_runtime",
@@ -5379,6 +5380,7 @@ name = "omgui-ui-kit"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "iced",
  "iced_graphics",
  "iced_test",
