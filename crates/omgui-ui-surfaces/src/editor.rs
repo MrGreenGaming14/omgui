@@ -356,8 +356,8 @@ pub fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
             (Body::Text { editable: true, .. }, dirty) => Some(text_button(if dirty { "Save" } else { "Saved" }, ButtonKind::Primary, dirty.then(|| own(Msg::Save(id.clone()))))),
             (Body::Text { .. }, _) => {
                 let full = format!("Read only, over {}", format_bytes(EDITABLE_MAX));
-                let label = |s| label(s, T::Caption, Tone::Muted).wrapping(text::Wrapping::None).into();
-                Some(if compact { tip_if_cut("Read only".into(), &full, label) } else { label(full) })
+                let label = |s: std::borrow::Cow<'static, str>| label(s, T::Caption, Tone::Muted).wrapping(text::Wrapping::None).into();
+                Some(if compact { tip_if_cut(label("Read only".into()), "Read only", &full) } else { label(full.into()) })
             }
             _ => None,
         };
@@ -369,7 +369,7 @@ pub fn view<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         let path = width_responsive(move |available| {
             let full = doc.path.to_string_lossy();
             let shown = ellipsize_text(&full, available, ts(T::Caption), tokens().font(T::Caption), EllipsisMode::Path);
-            tip_if_cut(shown, &full, |path| label(path, T::Caption, Tone::Muted).wrapping(text::Wrapping::None).width(Fill).into())
+            tip_if_cut(label(shown.clone(), T::Caption, Tone::Muted).wrapping(text::Wrapping::None).width(Fill).into(), &shown, &full)
         });
         row![].push((!compact).then(|| tinted(Icon::FileText, T::Body, Tone::Muted))).push(path).push(toggle).push(status)
             .spacing(sp(if compact { Sp::Xs } else { Sp::S })).align_y(Alignment::Center).into()
