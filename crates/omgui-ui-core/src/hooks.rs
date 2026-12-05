@@ -56,6 +56,7 @@ pub struct Hooks {
     pub clear_project: fn(&mut App),
     /// Forgets a project's tab, pin and activation: [`crate::shell::workspace::forget_project`].
     pub forget_project: fn(&mut App, &str),
+    pub rename_project: fn(&mut App, &str, &str),
     /// The profile's button controls for a place: [`crate::shell::button_bars::controls`].
     pub button_controls: fn(&App, Place) -> Vec<Element<'_, Message>>,
     /// Opens a shell on a remote host: [`crate::shell::open_remote`].

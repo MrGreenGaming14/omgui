@@ -29,6 +29,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::sessions::{Change, Events, Feed, How, Msg, Queue, Session, Source, Spawn, Started, State, Stored, Target, TurnRows, allows_cancel, busy, folder, harness_instance, new_session_id, running_jobs, turns};
 use crate::harness;
 use ops::{activate, close, delete, interrupt, interrupt_and_close, load_child, open, open_copy, read_turns, release_worker, replace, reserve_notice, restart_for_access, resume, send_notice, send_recovered, spawn, start, start_from_center};
+pub use ops::rename;
 
 fn derive(session: &SessionId, dom: &Dom, patch: &Patch) -> Option<Change> {
     let session = session.clone();

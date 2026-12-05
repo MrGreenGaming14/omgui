@@ -269,6 +269,13 @@ pub fn project_activated(app: &mut App, project: &str) {
     refresh_projects(app);
 }
 
+pub fn project_renamed(app: &mut App, from: &str, to: &str) {
+    if app.tools().project.as_deref() == Some(from) {
+        app.tools_mut().project = Some(to.to_owned());
+    }
+    refresh_projects(app);
+}
+
 pub fn hosts(app: &App) -> impl Iterator<Item = &String> {
     app.tools().hosts.keys()
 }

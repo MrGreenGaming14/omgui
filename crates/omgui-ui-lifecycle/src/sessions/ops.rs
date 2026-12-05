@@ -3,7 +3,7 @@ use omgui_ui_session::harness::StateAccess as _;
 use std::sync::{Arc, Weak};
 
 use iced::Task;
-use omgui_bus::{Listing, SessionId};
+use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, attr};
 use omgui_util::error::{Errc, Error};
@@ -51,6 +51,9 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_ses
 pub fn start_from_center(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { start_session(app, prompt, true) }
 
 fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Task<Message> {
+    if app.shell.workspace.project.as_deref().is_some_and(|project| app.shell.sidebar.renaming_project(project)) {
+        return refuse(app, None, "Wait for the project rename to finish".to_owned(), prompt);
+    }
     if app.sessions().starting.is_some() { return refuse(app, None, "A session is already starting".to_owned(), prompt) }
     let Some(harness) = app.harness().default.clone() else { return refuse(app, None, "No harness is available on this machine".to_owned(), prompt) };
     let Some(adapter) = app.services.harnesses.runnable(&harness) else {
@@ -112,9 +115,11 @@ fn spawn_with(app: &mut App, spawn: Spawn, how: How) -> Task<Message> {
     };
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = omgui_ui_session::hooks::installation(app, &harness);
-    Task::perform(launch_session(updater, config, async move |config| {
-        start(config).await.map_err(|e| Error::new(Errc::Io, e))
-    }), move |result| {
+    let renaming = config.project.as_deref().is_some_and(|project| app.shell.sidebar.renaming_project(project));
+    Task::perform(async move {
+        if renaming { return Err(Error::new(Errc::Busy, "Wait for the project rename to finish")); }
+        launch_session(updater, config, async move |config| start(config).await.map_err(|e| Error::new(Errc::Io, e))).await
+    }, move |result| {
         own(Msg::Started { id: id.clone(), attempt, how, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
     })
 }
@@ -225,29 +230,67 @@ pub(super) fn rename_active(app: &mut App, name: &str) -> Task<Message> {
         app.notify("Name the session: /rename <name>");
         return Task::none();
     }
-    let Some(session) = app.sessions().active() else { return Task::none() };
-    if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
-    let native_titles = session.harness_id().is_some_and(|h| app.services.harnesses.has(h, Feature::NativeTitles));
-    let (writer, root, harness) = (session.writer.clone(), session.dom.root().map(|r| r.id), session.live_harness().cloned());
-    let name = name.to_owned();
-    if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename()).cloned() {
-        let id = app.sessions().active.clone().expect("the active session");
-        return super::title::rename(app, id, native, name, None);
-    }
-    if native_titles && harness.is_none() && let Some(writer) = &writer {
-        app.report("Can't rename session", super::title::store_offline(writer, &name));
+    let Some(id) = app.sessions().active.clone() else { return Task::none() };
+    rename(app, &id, name)
+}
+
+pub fn rename(app: &mut App, id: &SessionId, name: &str) -> Task<Message> {
+    let name = name.trim();
+    let session = app.sessions().get(id.as_str());
+    if omgui_ui_session::sessions::remote::is_remote(id.as_str()) || session.is_some_and(|s| !s.is_local()) {
+        app.notify("Can't rename a read-only session");
         return Task::none();
     }
-    if let (Some(writer), Some(root)) = (writer, root) {
-        app.report("Can't rename session", writer.commit(Draft::set(root, attr::TITLE, name.clone())).map(drop));
+    let Some(session) = session else { return rename_unopened(app, id.clone(), name.to_owned()) };
+    if let Some(reason) = session.rewind_block() { return refuse(app, None, reason.to_owned(), None) }
+
+    let harness = session.live_harness().cloned();
+    if let Some(native) = harness.as_ref().filter(|h| h.publishes_rename()) {
+        return super::title::rename(app, id.clone(), Arc::clone(native), name.to_owned(), None);
     }
+
+    let Some(writer) = session.writer.clone() else {
+        app.notify("Can't rename a read-only session");
+        return Task::none();
+    };
+    let renamed = store_title(&writer, name, |harness_id| {
+        harness.is_none() && app.services.harnesses.has(harness_id, Feature::NativeTitles)
+    });
+    if app.report("Can't rename session", renamed).is_none() { return Task::none(); }
     let Some(harness) = harness else { return Task::none() };
+    let name = name.to_owned();
     fallible(async move {
         match harness.rename(name).await {
             Err(error) if error.code == Errc::Unsupported => Ok(()),
             other => other,
         }
     })
+}
+
+fn store_title(writer: &SessionWriter, name: &str, native_titles: impl FnOnce(&str) -> bool) -> omgui_util::error::Result<()> {
+    let (root, offline) = writer.with_dom(|dom| {
+        let root = dom.root().ok_or_else(|| Error::new(Errc::Closed, "The session has no root"))?;
+        Ok::<_, Error>((root.id, root.str_attr(attr::HARNESS).is_some_and(native_titles)))
+    })?;
+    if offline {
+        super::title::store_offline(writer, name)
+    } else {
+        writer.commit(Draft::set(root, attr::TITLE, name)).map(drop)
+    }
+}
+
+fn rename_unopened(app: &App, id: SessionId, name: String) -> Task<Message> {
+    let library = Arc::clone(&app.services.library);
+    let native: Vec<_> = app.services.harnesses.list.iter()
+        .filter(|h| h.adapter.capabilities().has(Feature::NativeTitles)).map(|h| h.id.clone()).collect();
+    let target = id.clone();
+    let rename = async move {
+        tokio::task::spawn_blocking(move || {
+            library.edit(target.as_str(), |writer| store_title(writer, &name, |h| native.iter().any(|id| id == h)))?;
+            Ok(name)
+        }).await?
+    };
+    Task::perform(rename, move |result: omgui_util::error::Result<String>| own(Msg::RenamedStored(id.clone(), result.map_err(|error| error.to_string()))))
 }
 
 pub(super) fn clear_context(app: &mut App) -> Task<Message> {
@@ -709,6 +752,16 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             super::rewind::finish_delivery(delivery, app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
+        Msg::RenamedStored(id, result) => {
+            if let Some(name) = app.report("Can't rename session", result)
+                && app.sessions().get(id.as_str()).is_none()
+                && let Some(stored) = app.sessions_mut().stored.get_mut(&id)
+            {
+                stored.summary.title = name;
+                shell::sidebar::reorder(app);
+            }
+            Task::none()
+        }
         Msg::NoticeReady(id, binding) if has_binding(app, &id, &binding) => {
             app.sessions_mut().get_mut(id.as_str()).unwrap().waiting_to_notify = false;
             omgui_ui_session::hooks::release_delegation_results(app, &id)

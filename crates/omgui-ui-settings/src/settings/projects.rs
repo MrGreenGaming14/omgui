@@ -65,6 +65,7 @@ pub enum Msg {
     Created(String, Answer<Option<PathBuf>>),
     FolderChosen(Option<String>, Option<PathBuf>),
     FolderSet(String, Answer<PathBuf>),
+    Renamed(String, String, Answer<()>),
     Moved(Answer<()>),
     HistoryLoaded(u64, Answer<Vec<ProjectSession>>),
     OpenHistory(String),
@@ -228,6 +229,7 @@ pub fn new(app: &mut App) -> Task<Message> {
 }
 
 pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
+    if app.shell.sidebar.renaming_project(&project) { return Task::none() }
     let cwd = folder(app, &project);
     app.projects_mut().new_chat = Some((project, cwd));
     let started = sessions::start(app, None);
@@ -244,7 +246,62 @@ pub fn ask_delete(app: &mut App, project: String) -> Task<Message> {
 }
 
 pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<Message> {
+    let renaming = |p: &str| app.shell.sidebar.renaming_project(p);
+    if project.as_deref().is_some_and(renaming) || app.sessions().summary(&id).and_then(|s| s.project.as_deref()).is_some_and(renaming) {
+        app.notify("Wait for the project rename to finish");
+        return Task::none();
+    }
     call(app, move |s| s.move_session(&id, project.as_deref()), Msg::Moved)
+}
+
+pub fn rename(app: &mut App, from: String, to: String) -> Task<Message> {
+    if from == to {
+        app.shell.sidebar.rename = None;
+        return Task::none();
+    }
+    if app.sessions().starting.is_some() {
+        app.notify("Wait for the session to finish starting before renaming a project");
+        return Task::none();
+    }
+    if notes::has_changes(app, &from) || app.projects().page.as_ref().is_some_and(|p| p.project == from && p.saving) {
+        app.notify("Save or revert the project's notes and wait for any saves before renaming");
+        return Task::none();
+    }
+    if app.projects().service.is_none() || !claim(app, &from) { return Task::none() }
+    if let Some(draft) = &mut app.shell.sidebar.rename { draft.saving = true; }
+    let (source, destination) = (from.clone(), to.clone());
+    let grants = Arc::clone(&app.services.node.grants);
+    call(app, move |s| {
+        let now = omgui_util::time::now_ms();
+        if grants.issued()?.into_iter().any(|grant| grant.revoked_ms.is_none() && grant.until_ms.is_none_or(|until| now < until)
+            && grant.scopes.is_some_and(|scopes| scopes.iter().any(|scope| matches!(&scope.resource,
+                omgui_trust::Resource::Project { id } if id == &source || id == &destination))))
+        {
+            return fail(Errc::PermissionDenied, "Revoke peer grants for both project names before renaming");
+        }
+        s.rename(&source, &destination)
+    }, move |r| Msg::Renamed(from, to, r))
+}
+
+fn renamed(app: &mut App, from: String, to: String, result: Answer<()>) -> Task<Message> {
+    app.projects_mut().busy.remove(&from);
+    if app.report("Can't rename project", result).is_none() {
+        if let Some(draft) = &mut app.shell.sidebar.rename { draft.saving = false; }
+        return Task::none();
+    }
+    app.shell.sidebar.rename = None;
+    shell::rename_project(app, &from, &to);
+    for stored in app.sessions_mut().stored.values_mut() {
+        if stored.summary.project.as_deref() == Some(from.as_str()) {
+            stored.summary.project = Some(to.clone());
+        }
+    }
+    sidebar::reorder(app);
+    let s = app.projects_mut();
+    s.contexts.remove(&from);
+    if let Some(page) = s.page.as_mut().filter(|p| p.project == from) { page.project.clone_from(&to); }
+    let notes = notes::renamed(app, &from, &to);
+    Task::batch([list(app), reload_page(app), notes])
 }
 
 fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
@@ -254,6 +311,7 @@ fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
 fn save(app: &mut App) -> Task<Message> {
     let s = app.projects_mut();
     let Some(page) = s.page.as_mut() else { return Task::none() };
+    if s.busy.contains(&page.project) { return Task::none() }
     let Some(settings) = page.save() else { return Task::none() };
     s.save_request += 1;
     let request = s.save_request;
@@ -492,6 +550,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             return Task::batch([activated, list(app), reload_page(app)]);
         }
+        Renamed(from, to, result) => return renamed(app, from, to, result),
         Moved(result) => if app.report("Can't move the session", result).is_some() { return list(app) },
         HistoryLoaded(scan, result) if scan == app.projects().history_scan && app.projects().page.is_some() => {
             let folder = app.projects_mut().history_folder.take();
@@ -544,7 +603,8 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             Task::none()
         }
         Change::Activated(_) | Change::Closed(_) => list(app),
-        Change::Patch(_, patch) if matches!(&patch.op, Op::Set { name, .. } if name == attr::PROJECT) => list(app),
+        Change::Patch(_, patch) if matches!(&patch.op, Op::Set { name, value } if name == attr::PROJECT
+            && !value.as_ref().and_then(omgui_core::Value::as_str).is_some_and(|p| app.shell.sidebar.renaming_project(p))) => list(app),
         _ => Task::none(),
     }
 }

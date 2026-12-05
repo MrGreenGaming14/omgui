@@ -9,6 +9,62 @@ use omgui_ui_core::app::Message;
 use omgui_ui_settings::settings::projects::*;
 
 #[test]
+fn sidebar_project_rename_preserves_settings_and_refuses_active_peer_grants() {
+    use omgui_ui_core::shell::{self, sidebar};
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let send = |msg| Message::Shell(shell::Msg::Sidebar(msg));
+    let folder = test.app.services.dirs.data.clone();
+    for name in ["before", "taken"] {
+        test.send(send(sidebar::Msg::NewProject));
+        test.send(own(Msg::Form(FormEdit::Name(name.into()))));
+        test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+        test.send(own(Msg::Create));
+    }
+    test.send(own(Msg::Open("before".into())));
+    let chat = test.session("Chat that stays with the project");
+    let close = omgui_ui_session::sessions::close(&mut test.app, &chat, false);
+    test.run(close);
+    assert_eq!(test.app.sessions().summary(&chat).unwrap().project.as_deref(), Some("before"));
+    test.command("projects.pin:before");
+    let tools = omgui_settings::app::ProjectTools { disabled_tools: ["bash".into()].into(), disabled_mcp_tools: [("server".into(), ["write".into()].into())].into() };
+    test.app.services.config.edit(|config| config.projects.insert("before".into(), tools.clone())).unwrap();
+    std::fs::write(folder.join("projects/before.ideas.md"), "Saved project notes").unwrap();
+    test.send(send(sidebar::Msg::OpenNotes("before".into())));
+    test.send(send(sidebar::Msg::StartRename(sidebar::RenameTarget::Project("before".into()))));
+    test.send(send(sidebar::Msg::RenameInput("taken".into())));
+    test.send(send(sidebar::Msg::SaveRename));
+    assert_eq!(test.app.shell.workspace.project.as_deref(), Some("before"));
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with("Can't rename project")));
+    test.send(send(sidebar::Msg::RenameInput("  after  ".into())));
+    for name in ["before", "after"] {
+        use omgui_trust::{Action, GrantSpec, NodeIdentity, Resource, Scope};
+        let node = &test.app.services.node;
+        let now = omgui_util::time::now_ms();
+        let scope = Scope::new(Resource::Project { id: name.into() }, [Action::View]).unwrap();
+        let grant = node.grants.issue(&node.identity, NodeIdentity::from_secret_bytes(&[9; 32]).public_key(),
+            GrantSpec { scopes: vec![scope], ttl_ms: omgui_trust::DEFAULT_TTL_MS, reshare: false, until_ms: None }, now).unwrap();
+        test.send(send(sidebar::Msg::SaveRename));
+        assert_eq!(test.app.shell.workspace.project.as_deref(), Some("before"));
+        assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Revoke peer grants")));
+        let node = &test.app.services.node;
+        node.grants.revoke(&node.identity.public_key(), &grant.id, now).unwrap();
+    }
+    test.send(send(sidebar::Msg::SaveRename));
+    assert_eq!(test.app.shell.workspace.project.as_deref(), Some("after"));
+    assert_eq!(test.app.shell.workspace.cwd, folder);
+    assert_eq!(test.app.shell.workspace.open_projects, ["after", "taken"]);
+    assert!(!names(&test.app).iter().any(|n| n == "before"));
+    assert_eq!(test.app.sessions().summary(&chat).unwrap().project.as_deref(), Some("after"));
+    assert_eq!(notes::page(&test.app).map(notes::Page::project), Some("after"));
+    assert_eq!(notes::page(&test.app).and_then(notes::Page::stored_text), Some("Saved project notes"));
+    let saved = test.app.services.config.load().unwrap();
+    assert!(saved.pinned_projects.contains("after") && !saved.pinned_projects.contains("before"));
+    assert_eq!(saved.projects.get("after"), Some(&tools));
+    assert!(!saved.projects.contains_key("before"));
+    assert_eq!(saved.active_project.unwrap().name, "after");
+}
+
+#[test]
 fn notes_open_for_the_sidebar_or_active_project_without_discarding_drafts() {
     use omgui_ui_core::shell::{self, sidebar};
     let mut test = crate::app::tests::TestApp::test("omp");

@@ -80,6 +80,7 @@ fn core_hooks() -> Hooks {
         activate_project: shell::workspace::activate_project,
         clear_project: shell::workspace::clear_project,
         forget_project: shell::workspace::forget_project,
+        rename_project: shell::workspace::rename_project,
         button_controls: |app, place| shell::button_bars::controls(app, place).collect(),
         open_remote: terminal::open_remote,
         close_overlay: script::close_overlay,
