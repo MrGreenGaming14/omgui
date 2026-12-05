@@ -2,7 +2,7 @@
 
 use omgui_ui_tools::tools::StateAccess as _;
 use omgui_ui_tools::tools::{self, Msg, Section, page};
-use omgui_harness::plugins::{Listing, Plugin};
+use omgui_harness::plugins::{Action, ActionKind, Installed, Listing, Outcome, Plugin};
 
 use crate::app::tests::TestApp;
 
@@ -11,7 +11,7 @@ fn generations(test: &TestApp) -> [u64; 3] { tools::plugins::HARNESSES.map(|id| 
 fn fetch(test: &TestApp, id: &str, cwd: &std::path::Path) -> Option<u64> { test.app.tools().plugins.fetch(id, cwd) }
 fn listing(rows: &[&str], notices: &[&str]) -> Listing {
     Listing {
-        rows: rows.iter().map(|id| Plugin { id: (*id).into(), name: (*id).into(), catalog: None, version: None, scope: None }).collect(),
+        rows: rows.iter().map(|id| Plugin { id: (*id).into(), name: (*id).into(), ..Plugin::default() }).collect(),
         notices: notices.iter().map(|notice| (*notice).into()).collect(),
     }
 }
@@ -21,6 +21,7 @@ fn catalog(rows: &[&str]) -> Listing {
         ..Listing::default()
     }
 }
+fn section(test: &mut TestApp) { drop(tools::update(&mut test.app, Msg::Section(Section::Plugins))); }
 
 #[test]
 fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
@@ -143,10 +144,10 @@ fn plugin_catalogs_are_cached_per_workspace_and_stale_results_are_dropped() {
 #[test]
 fn plugin_view_keeps_installed_empty_and_available_partial_states_distinct() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    drop(tools::update(&mut test.app, Msg::Section(Section::Plugins)));
+    section(&mut test);
     let plugin = |version: &str, scope| Plugin {
         id: "review@team".into(), name: "review".into(), catalog: Some("team".into()),
-        version: Some(version.into()), scope,
+        version: Some(version.into()), scope, ..Plugin::default()
     };
     let mut omp = listing(&[], &[]);
     omp.rows.push(plugin("1", Some("user".into())));
@@ -160,8 +161,7 @@ fn plugin_view_keeps_installed_empty_and_available_partial_states_distinct() {
     let stamp = fetch(&test, "claude", &cwd).expect("the catalog fetch runs");
     tools::plugins::catalogs(&mut test.app, "claude", stamp, cwd, available);
     drop(tools::update(&mut test.app, Msg::PluginsToggleCatalog("claude", "team".to_owned())));
-    let view = page::view(&test.app);
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), view);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
     for text in ["catalog team · version 1 · scope user", "catalog team · version 2", "No plugins installed", "Another catalog could not be read."] {
         assert!(ui.find(text).is_ok(), "missing {text}");
     }
@@ -170,7 +170,7 @@ fn plugin_view_keeps_installed_empty_and_available_partial_states_distinct() {
 #[test]
 fn plugin_catalogs_start_collapsed_and_page_fifty_rows() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    drop(tools::update(&mut test.app, Msg::Section(Section::Plugins)));
+    section(&mut test);
     tools::plugins::listed(&mut test.app, "omp", 1, Listing::default());
     drop(tools::plugins::load(&mut test.app, "omp"));
     let rows = (0..120).map(|i| Plugin { id: format!("plugin-{i:03}@team"), name: format!("plugin-{i:03}"), catalog: Some("team".into()), ..Plugin::default() }).collect();
@@ -189,4 +189,255 @@ fn plugin_catalogs_start_collapsed_and_page_fifty_rows() {
     assert!(ui.find("plugin-049").is_ok());
     assert!(ui.find("plugin-050").is_err(), "only 50 rows are shown");
     assert!(ui.find("Show 50 more (70 left)").is_ok(), "the rest waits behind one more button");
+}
+
+#[test]
+fn search_matches_description_and_publisher_across_collapsed_catalogs_and_keeps_names_apart() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    tools::plugins::listed(&mut test.app, "omp", 1, Listing::default());
+    drop(tools::plugins::load(&mut test.app, "omp"));
+    let rows = vec![
+        Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), description: Some("Runs formal code reviews".into()), publisher: Some("Acme".into()), ..Plugin::default() },
+        Plugin { id: "deploy@team".into(), name: "deploy".into(), catalog: Some("team".into()), description: Some("Ships releases".into()), ..Plugin::default() },
+        Plugin { id: "review@other".into(), name: "review".into(), catalog: Some("other".into()), description: Some("A different review".into()), ..Plugin::default() },
+    ];
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let stamp = fetch(&test, "omp", &cwd).expect("the catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "omp", stamp, cwd, Listing { rows, ..Listing::default() });
+    drop(tools::update(&mut test.app, Msg::Filter("formal".to_owned())));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("review@team").is_ok(), "a description match appears from a collapsed catalog");
+        assert!(ui.find("deploy").is_err(), "a non-matching row hides");
+    }
+    drop(tools::update(&mut test.app, Msg::Filter("acme".to_owned())));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("review@team").is_ok(), "a publisher match appears too");
+        assert!(ui.find("deploy").is_err(), "a non-matching publisher hides");
+    }
+    drop(tools::update(&mut test.app, Msg::Filter("review".to_owned())));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("review@team").is_ok(), "same-named plugins in two catalogs keep their native ids");
+    assert!(ui.find("review@other").is_ok(), "the other catalog's review is a different plugin");
+}
+
+#[test]
+fn state_and_harness_filters_narrow_the_gallery() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let installed = Plugin { id: "kept@team".into(), name: "kept".into(), catalog: Some("team".into()), installed: Installed::Yes { enabled: None }, ..Plugin::default() };
+    tools::plugins::listed(&mut test.app, "codex", 1, Listing { rows: vec![installed], ..Listing::default() });
+    tools::plugins::listed(&mut test.app, "claude", 1, listing(&["claude-only"], &[]));
+    drop(tools::plugins::load(&mut test.app, "codex"));
+    let rows = vec![Plugin { id: "available@team".into(), name: "available".into(), catalog: Some("team".into()), ..Plugin::default() }];
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let stamp = fetch(&test, "codex", &cwd).expect("the catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "codex", stamp, cwd, Listing { rows, ..Listing::default() });
+    drop(tools::update(&mut test.app, Msg::PluginsState(tools::plugins::StateFilter::Installed)));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("kept").is_ok(), "an installed row stays");
+        assert!(ui.find("available").is_err(), "an available catalog row hides");
+    }
+    drop(tools::update(&mut test.app, Msg::PluginsState(tools::plugins::StateFilter::Any)));
+    drop(tools::update(&mut test.app, Msg::PluginsHarness(Some("codex".to_owned()))));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("kept").is_ok(), "the chosen harness card stays");
+    assert!(ui.find("claude-only").is_err(), "another harness card hides");
+}
+
+#[test]
+fn opening_details_reads_nothing_and_cancelling_a_preview_runs_nothing() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let plugin = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), scope: Some("user".into()), ..Plugin::default() };
+    tools::plugins::listed(&mut test.app, "claude", 1, Listing { rows: vec![plugin.clone()], ..Listing::default() });
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let before = generations(&test);
+    drop(tools::update(&mut test.app, Msg::PluginsDetails("claude", plugin.id.clone(), plugin.scope.clone())));
+    let opened = test.app.tools().plugins.opened.clone().expect("the details panel opens");
+    assert!(matches!(test.app.tools().plugins.detail(&opened), Some(tools::plugins::DetailState::Loading)), "details read once, in the background");
+    assert_eq!(generations(&test), before, "opening details reloads no listing");
+    assert_eq!(fetch(&test, "claude", &cwd), None, "opening details fetches no catalog");
+    assert_eq!(fetch(&test, "omp", &cwd), None, "opening details fetches no omp catalog");
+
+    let action = Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None };
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action)));
+    assert!(test.app.tools().plugins.action.preview.is_some(), "the preview is planned");
+    drop(tools::update(&mut test.app, Msg::PluginsCancel));
+    let plugins = &test.app.tools().plugins;
+    assert!(plugins.action.preview.is_none() && plugins.action.running.is_none() && plugins.action.outcome.is_none(), "cancel clears the preview and leaves no run state");
+}
+
+#[test]
+fn a_failed_outcome_renders_as_failure_and_an_ok_outcome_reloads_native_state() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let action = Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None };
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action)));
+    let id = test.app.tools().plugins.action.id;
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
+    let failed = Outcome {
+        action: Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None }, ok: false, summary: "omp could not add the marketplace (exit 1).".into(), code: Some(1),
+        stdout: String::new(), stderr: "error: not a git repository".into(), reload: None,
+    };
+    drop(tools::update(&mut test.app, Msg::PluginsRan(id, failed)));
+    assert_eq!(generations(&test), [2, 2, 2], "a result reloads the installed listings");
+    assert!(fetch(&test, "omp", &cwd).is_some(), "a result refetches omp's catalogs");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("✗").is_ok(), "a failure is marked as one");
+    assert!(ui.find("omp could not add the marketplace (exit 1).").is_ok(), "the failure summary shows");
+    assert!(ui.find("error: not a git repository").is_ok(), "stderr shows");
+    assert!(ui.find("✓").is_err(), "a failure never renders as success");
+}
+
+#[test]
+fn an_ok_outcome_also_reloads_native_state() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let action = Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None };
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action)));
+    let id = test.app.tools().plugins.action.id;
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
+    drop(tools::update(&mut test.app, Msg::PluginsRan(id, Outcome {
+        action: Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None },
+        ok: true, summary: "Added marketplace team.".into(), code: Some(0),
+        stdout: String::new(), stderr: String::new(), reload: None,
+    })));
+    assert_eq!(generations(&test), [2, 2, 2]);
+    assert!(fetch(&test, "omp", &cwd).is_some(), "an ok result refetches omp's catalogs");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("✓").is_ok());
+    assert!(ui.find("Added marketplace team.").is_ok());
+}
+
+#[test]
+fn omp_without_marketplaces_explains_itself_and_offers_add_marketplace() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    tools::plugins::listed(&mut test.app, "omp", 1, Listing::default());
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("Add marketplace").is_ok(), "the harness action shows before catalogs load");
+        assert!(ui.find("omp has no central plugin store. Add a marketplace you trust to browse its plugins.").is_err(), "nothing claims omp is empty before its catalogs load");
+    }
+    drop(tools::plugins::load(&mut test.app, "omp"));
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let stamp = fetch(&test, "omp", &cwd).expect("the catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "omp", stamp, cwd, Listing { notices: vec![tools::plugins::NO_MARKETPLACES.into()], ..Listing::default() });
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("omp has no central plugin store. Add a marketplace you trust to browse its plugins.").is_ok());
+    assert!(ui.find("Add marketplace").is_ok());
+}
+
+#[test]
+fn a_running_action_rejects_new_actions_and_completions_from_another_id() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let action = |target: &str| Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: target.into(), scope: None };
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action("owner/repo"))));
+    let id = test.app.tools().plugins.action.id;
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
+    assert!(test.app.tools().plugins.action.running.is_some(), "the action is running");
+
+    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceOpen));
+    assert!(!test.app.tools().plugins.marketplace.open, "Add marketplace is rejected while running");
+    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSource("other/repo".into())));
+    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSubmit));
+    assert!(test.app.tools().plugins.action.preview.is_none(), "no second preview while running");
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action("other/repo"))));
+    assert!(test.app.tools().plugins.action.preview.is_none(), "a new capability preview is rejected while running");
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id + 1)));
+    assert!(test.app.tools().plugins.action.running.is_some(), "a confirm for another id changes nothing");
+    drop(tools::update(&mut test.app, Msg::PluginsRan(id + 1, Outcome {
+        action: action("owner/repo"), ok: true, summary: "stale".into(), code: Some(0),
+        stdout: String::new(), stderr: String::new(), reload: None,
+    })));
+    assert!(test.app.tools().plugins.action.running.is_some() && test.app.tools().plugins.action.outcome.is_none(), "another action's completion is ignored");
+}
+
+#[test]
+fn a_workspace_change_invalidates_a_preview_even_when_plugins_are_hidden() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let action = Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None };
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action)));
+    assert!(test.app.tools().plugins.action.preview.is_some());
+    let before = generations(&test);
+    test.app.tools_mut().section = Section::Builtin;
+    test.app.shell.workspace.cwd = test.dir.path().join("elsewhere");
+    drop(tools::plugins::cwd_changed(&mut test.app));
+    assert!(test.app.tools().plugins.action.preview.is_none(), "a hidden Plugins section still drops the stale preview");
+    assert_eq!(generations(&test), before, "the hidden section starts no listing refresh");
+}
+
+#[test]
+fn confirm_rejects_a_preview_from_another_cwd_and_completion_reloads_the_live_cwd() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let first = test.app.tools().plugins.cwd.clone();
+    tools::plugins::listed(&mut test.app, "omp", 1, Listing::default());
+    drop(tools::plugins::load(&mut test.app, "omp"));
+    let stamp = fetch(&test, "omp", &first).expect("the first catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "omp", stamp, first.clone(), Listing::default());
+    let action = || Action { harness: "omp".into(), kind: ActionKind::AddMarketplace, target: "owner/repo".into(), scope: None };
+
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action())));
+    let stale = test.app.tools().plugins.action.id;
+    test.app.shell.workspace.cwd = test.dir.path().join("moved");
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(stale)));
+    assert!(test.app.tools().plugins.action.preview.is_none() && test.app.tools().plugins.action.running.is_none(), "a preview from another cwd never runs");
+    assert!(test.app.tools().plugins.action.error.is_some(), "the mismatch explains itself");
+
+    let live = test.dir.path().join("live");
+    test.app.tools_mut().section = Section::Plugins;
+    test.app.shell.workspace.cwd = live.clone();
+    drop(tools::plugins::refresh(&mut test.app));
+    tools::plugins::listed(&mut test.app, "omp", 2, Listing::default());
+    drop(tools::plugins::load(&mut test.app, "omp"));
+    let stamp = fetch(&test, "omp", &live).expect("the live catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "omp", stamp, live.clone(), Listing::default());
+
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(action())));
+    let id = test.app.tools().plugins.action.id;
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
+    let generations_before = generations(&test);
+    test.app.shell.workspace.cwd = test.dir.path().join("moved-again");
+    drop(tools::update(&mut test.app, Msg::PluginsRan(id, Outcome {
+        action: action(), ok: true, summary: "Added.".into(), code: Some(0), stdout: String::new(), stderr: String::new(), reload: None,
+    })));
+    let now = test.app.shell.workspace.cwd.clone();
+    assert_eq!(test.app.tools().plugins.cwd, now, "the refresh follows the live workspace");
+    assert_ne!(generations(&test), generations_before, "the live workspace's installed listings reload");
+    assert!(fetch(&test, "omp", &now).is_some(), "the live workspace's omp catalogs reload");
+    assert!(test.app.tools().plugins.catalogs("omp", &live).is_none(), "the confirm workspace's omp catalog cache is dropped too");
+}
+
+#[test]
+fn show_more_extends_a_search_auto_expanded_catalog_from_its_first_page() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    tools::plugins::listed(&mut test.app, "omp", 1, Listing::default());
+    drop(tools::plugins::load(&mut test.app, "omp"));
+    let rows = (0..120).map(|i| Plugin { id: format!("plugin-{i:03}@team"), name: format!("plugin-{i:03}"), catalog: Some("team".into()), ..Plugin::default() }).collect();
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let stamp = fetch(&test, "omp", &cwd).expect("the catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "omp", stamp, cwd, Listing { rows, ..Listing::default() });
+    drop(tools::update(&mut test.app, Msg::Filter("plugin".to_owned())));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("plugin-049").is_ok());
+        assert!(ui.find("plugin-050").is_err(), "the auto-expanded page starts at 50");
+        assert!(ui.find("Show 50 more (70 left)").is_ok());
+    }
+    drop(tools::update(&mut test.app, Msg::PluginsMoreCatalog("omp", "team".to_owned())));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("plugin-050").is_ok(), "Show more opens the next page");
+    assert!(ui.find("plugin-099").is_ok());
+    assert!(ui.find("plugin-100").is_err());
+    assert!(ui.find("Show 20 more (20 left)").is_ok());
 }
