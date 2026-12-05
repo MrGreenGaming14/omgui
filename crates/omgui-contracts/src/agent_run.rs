@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(base.pending, Some(false));
         // Empty vector is unreported; the old tool list survives.
         assert_eq!(base.recent_tools[0].name, "old");
-        assert_eq!(base.recent_output, vec!["line".into()]);
+        assert_eq!(base.recent_output, ["line"]);
     }
 
     #[test]
@@ -316,9 +316,9 @@ mod tests {
         base.merge(incoming);
         assert_eq!(base.retry, Some(RunRetry { attempt: Some(2), max_attempts: Some(3), delay_ms: Some(200), reason: Some("again".into()) }));
         let result = base.result.unwrap();
-        assert_eq!(result.output, Some("partial"));
+        assert_eq!(result.output.as_deref(), Some("partial"));
         assert_eq!(result.truncated, Some(true));
-        assert_eq!(result.error, Some("boom"));
+        assert_eq!(result.error.as_deref(), Some("boom"));
         assert_eq!(result.aborted, Some(true));
     }
 
@@ -328,7 +328,7 @@ mod tests {
         let incoming = RunDetails { result: Some(RunResult { output: Some("done".into()), isolated: Some(true), ..Default::default() }), ..Default::default() };
         base.merge(incoming);
         let result = base.result.unwrap();
-        assert_eq!(result.output, Some("done"));
+        assert_eq!(result.output.as_deref(), Some("done"));
         assert_eq!(result.isolated, Some(true));
     }
 }
