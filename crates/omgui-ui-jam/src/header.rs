@@ -190,7 +190,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let new = if new == tile { Tile::Jam } else { new };
             if !app.shell.layout_locked && !app.shell.tiles.holds(new.id()) {
                 if let Some(pane) = app.shell.tiles.find(tile.id()).map(|(pane, _)| pane) {
-                    app.shell.tiles.add(pane, new.id(), Some(iced::widget::pane_grid::Axis::Vertical));
+                    app.shell.tiles.add(pane, new.id(), Some(iced::widget::pane_grid::Direction::Right));
                 }
             }
             return super::open(app, new, page);
