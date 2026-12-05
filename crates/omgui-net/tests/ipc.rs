@@ -12,9 +12,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const EXE_NAME: &str = if cfg!(windows) { "omgui-netd.exe" } else { "omgui-netd" };
 
-/// Builds the daemon once per test-binary process; panics with go's stderr on failure.
+/// `OMGUI_NETD` (a daemon built with `-tags omgui_netd_test`), else builds one once per
+/// test-binary process; panics with go's stderr on failure.
 fn build_daemon() -> &'static Path {
     static EXE: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        if let Some(exe) = std::env::var_os("OMGUI_NETD") { return PathBuf::from(exe); }
         let out_dir = std::env::temp_dir().join(format!("omgui-netd-test-{}", std::process::id()));
         std::fs::create_dir_all(&out_dir).expect("create daemon build dir");
         let out = out_dir.join(EXE_NAME);
