@@ -15,6 +15,8 @@ use omgui_ui_session::sessions::StateAccess as _;
 use super::{canvas::{self, Positions}, editor::{self, Edit, Editor, Kind}, graph::{Mode, Msg, Zoom, detail, message}};
 
 const NARROW: f32 = 600.0;
+pub(crate) const MIN_SCALE: f32 = 0.05;
+pub(crate) const MAX_SCALE: f32 = 3.0;
 
 #[derive(Default)]
 pub(crate) struct RunUi {
@@ -126,7 +128,8 @@ impl RunUi {
         match zoom {
             Zoom::Fit => { self.scale = None; self.pan = Vector::ZERO; }
             Zoom::Actual => { self.scale = Some(1.0); self.pan = Vector::ZERO; }
-            Zoom::Scale(scale) => self.scale = Some(scale.clamp(0.05, 3.0)),
+            Zoom::Scale(scale) => self.scale = Some(scale.clamp(MIN_SCALE, MAX_SCALE)),
+            Zoom::At(scale, pan) => { self.scale = Some(scale.clamp(MIN_SCALE, MAX_SCALE)); self.pan = pan; }
         }
     }
 

@@ -22,8 +22,9 @@ impl State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode { Canvas, Outline }
 
+/// `At(scale, pan)`: an explicit scale and pan, e.g. zooming around the cursor.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Zoom { Fit, Actual, Scale(f32) }
+pub(crate) enum Zoom { Fit, Actual, Scale(f32), At(f32, Vector) }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Msg {

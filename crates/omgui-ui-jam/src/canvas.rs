@@ -14,6 +14,10 @@ use super::{editor::Edit, graph::{Msg, Zoom, message}, runs::{self, RunUi}};
 
 pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
 
+/// Scale factor per wheel notch; trackpads report pixels, folded into notches of this many pixels.
+const ZOOM_STEP: f32 = 1.1;
+const WHEEL_PIXELS: f32 = 40.0;
+
 pub(crate) fn view<'a>(run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
     responsive(move |size| {
         let metrics = Metrics::new(&tokens());
@@ -157,16 +161,29 @@ struct Drag { hit: Hit, start: Point, delta: Vector }
 #[derive(Clone, PartialEq)]
 enum Hit { Node(String), Edge(usize), Space }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Transform { origin: Point, scale: f32 }
 
+impl Transform {
+    /// Scales by `steps` wheel notches around `at`, keeping the graph point under it fixed. `None` at a scale limit.
+    fn zoomed(self, at: Point, steps: f32) -> Option<Self> {
+        let scale = (self.scale * ZOOM_STEP.powf(steps)).clamp(runs::MIN_SCALE, runs::MAX_SCALE);
+        (scale != self.scale).then(|| Self { origin: at - (at - self.origin) * (scale / self.scale), scale })
+    }
+}
+
 impl Canvas<'_> {
-    fn transform(&self, size: Size) -> Transform {
+    fn base(&self, size: Size) -> Point {
         let m = &self.metrics;
         let pad = m.pad * 2.0;
-        let top = if size.height >= m.step.height * 4.0 { m.step.height } else { pad };
-        let pan = self.ui.pan;
-        if let Some(scale) = self.ui.scale { return Transform { origin: Point::new(pad, top) + pan, scale }; }
+        Point::new(pad, if size.height >= m.step.height * 4.0 { m.step.height } else { pad })
+    }
+
+    fn transform(&self, size: Size) -> Transform {
+        let m = &self.metrics;
+        let (base, pan) = (self.base(size), self.ui.pan);
+        let (pad, top) = (base.x, base.y);
+        if let Some(scale) = self.ui.scale { return Transform { origin: base + pan, scale }; }
         let ext = self.scene.nodes.iter().fold(Rectangle::with_size(Size::ZERO), |ext, node| ext.union(&node.rect));
         let height = (size.height - top - m.size.height).max(m.pad);
         let width = (size.width - 2.0 * pad).max(m.pad);
@@ -267,6 +284,12 @@ impl canvas::Program<Msg> for Canvas<'_> {
                 Some(msg.map_or_else(canvas::Action::request_redraw, canvas::Action::publish).and_capture())
             }
             Event::Window(iced::window::Event::Unfocused) if state.drag.take().is_some() => Some(canvas::Action::request_redraw()),
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let at = cursor.position_in(bounds)?;
+                let steps = match delta { mouse::ScrollDelta::Lines { y, .. } => *y, mouse::ScrollDelta::Pixels { y, .. } => *y / WHEEL_PIXELS };
+                let Some(zoomed) = t.zoomed(at, steps) else { return Some(canvas::Action::capture()) };
+                Some(canvas::Action::publish(Msg::Zoom(Zoom::At(zoomed.scale, zoomed.origin - self.base(bounds.size())))).and_capture())
+            }
             _ => None,
         }
     }
@@ -515,4 +538,24 @@ fn text_at(frame: &mut Frame, t: &TokenSet, content: &str, role: T, tone: C, pos
         TextAlign::Right => iced::advanced::text::Alignment::Right,
     };
     frame.fill_text(canvas::Text { content, position, max_width, color: t.color(tone).scale_alpha(dim), size: size.into(), font, align_x, ..Default::default() });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_zoom_keeps_the_point_under_the_cursor_and_stops_at_the_limits() {
+        let t = Transform { origin: Point::new(40.0, 30.0), scale: 1.0 };
+        let at = Point::new(300.0, 200.0);
+        let graph = |t: Transform| (at - t.origin) * (1.0 / t.scale);
+        for steps in [1.0, -1.0, 2.5] {
+            let zoomed = t.zoomed(at, steps).unwrap();
+            assert!((zoomed.scale > t.scale) == (steps > 0.0));
+            let (before, after) = (graph(t), graph(zoomed));
+            assert!((before.x - after.x).abs() < 1e-3 && (before.y - after.y).abs() < 1e-3, "{before:?} vs {after:?}");
+        }
+        assert_eq!(Transform { scale: runs::MAX_SCALE, ..t }.zoomed(at, 1.0), None);
+        assert_eq!(Transform { scale: runs::MIN_SCALE, ..t }.zoomed(at, -1.0), None);
+    }
 }
