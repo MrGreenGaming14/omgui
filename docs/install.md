@@ -15,6 +15,8 @@ Oh My GUI publishes nightly prereleases, not stable installers. Use the archive 
 
 These are the known [CI environments](../.github/workflows/ci.yml), not minimum system requirements. No older distro or Windows version, minimum GPU/driver, or minimum RAM is established by those jobs. A packaged launch does not require Git, Rust, Go, or a source tree. Chat requires a separately installed [harness and model provider](first-run.md).
 
+On Linux, install `zenity` or `kdialog` if you want to use the app's file and folder pickers. You can enter the project folder path directly in [First run](first-run.md#2-open-a-disposable-project) without a picker.
+
 ## Download and verify a nightly
 
 Open the [GitHub releases list](https://github.com/MrGreenGaming14/omp-gui/releases), choose a published nightly, and copy its exact tag (for example, `v0.1.1-nightly.22`, the reference nightly from commit `7e2434ce`). The table shows the six assets published for that reference build. Choose the archive and both sidecars for your platform from the **same tag**; GitHub's automatic **Source code** downloads are not desktop builds.
