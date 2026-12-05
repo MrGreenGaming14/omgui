@@ -208,7 +208,7 @@ fn graph_roots(app: &App, root: &str) -> Result<(Roots, Agents), String> {
 }
 
 fn config_roots(app: &App, cwd: &Path, agents: Vec<String>) -> Roots {
-    Roots { project: Some(cwd.join(".omp/jams")), global: app.services.dirs.jams.clone(), agents }
+    Roots { project: Some(cwd.join(".omp").join("jams")), global: app.services.dirs.jams.clone(), agents }
 }
 
 pub fn configs(app: &App, root: &str) -> Vec<graph::ConfigInfo> {
@@ -224,7 +224,7 @@ pub fn save_config(app: &App, root: &str, name: &str, source: &str, global: bool
     if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
         return Err("Enter a valid jam config name without a path.".into());
     }
-    let dir = if global { app.services.dirs.jams.clone() } else { root_cwd(app, root)?.join(".omp/jams") };
+    let dir = if global { app.services.dirs.jams.clone() } else { root_cwd(app, root)?.join(".omp").join("jams") };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{name}.toml"));
     let mut file = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;

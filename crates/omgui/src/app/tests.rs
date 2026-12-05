@@ -68,10 +68,10 @@ impl TestApp {
 
 impl TestApp {
     fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>) -> Self {
-        Self::open_with_boot(runtime, harness, name, dir, opener, false)
+        Self::open_with(runtime, harness, name, dir, opener, false)
     }
 
-    fn open_with_boot(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>, boot: bool) -> Self {
+    fn open_with(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>, boot: bool) -> Self {
         let dirs = Dirs::new(dir.path().join("omgui"));
         let config = omgui_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
@@ -91,27 +91,44 @@ impl TestApp {
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
         let (app, startup) = build(services);
-        let startup = boot.then_some(startup);
         drop(entered);
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        if let Some(startup) = startup {
-            test.run(startup);
+        if boot {
+            test.spawn(startup);
         } else {
+            drop(startup);
             let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
             test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
         }
         test
     }
 
-    pub(crate) fn reopen(self) -> Self {
-        self.reopen_with_boot(false)
+    /// Runs `task` in the background and feeds its messages to `until`, for tasks that may outlast `run`'s patience
+    /// (the whole app startup does on slow runners).
+    fn spawn(&mut self, task: Task<Message>) {
+        let Some(stream) = iced_runtime::task::into_stream(task) else { return };
+        let feed = self.feed.0.clone();
+        self.runtime.spawn(stream.for_each(move |action| {
+            let mut feed = feed.clone();
+            async move {
+                match action {
+                    RuntimeAction::Output(message) => { let _ = feed.try_send(message); }
+                    RuntimeAction::LoadFont { bytes, channel } => {
+                        iced_graphics::text::font_system().write().unwrap().load_font(bytes);
+                        let _ = channel.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        }));
     }
 
-    pub(crate) fn reopen_booted(self) -> Self {
-        self.reopen_with_boot(true)
-    }
+    pub(crate) fn reopen(self) -> Self { self.reopen_with(false) }
 
-    fn reopen_with_boot(self, boot: bool) -> Self {
+    /// Reopens and starts the whole app startup, which resumes unfinished jam runs; wait for its effects with `until`.
+    pub(crate) fn reopen_booted(self) -> Self { self.reopen_with(true) }
+
+    fn reopen_with(self, boot: bool) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
@@ -121,7 +138,7 @@ impl TestApp {
         // The old runtime owns subscription tasks that can still hold journal handles.
         drop(runtime);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        Self::open_with_boot(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser), boot)
+        Self::open_with(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser), boot)
     }
 
     pub(crate) fn send(&mut self, message: Message) {

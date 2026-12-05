@@ -308,7 +308,8 @@ fn running_program_is_relaunched_from_the_saved_record() {
     let saved = record(&test.app, &root);
     assert_eq!(saved.nodes[0].state, NodeState::Running);
     drop(task);
-    let test = test.reopen_booted();
+    let mut test = test.reopen_booted();
+    test.until("the relaunched program finishes the run", |app| matches!(record(app, &root).status, RunStatus::Finished { .. }));
     let finished = record(&test.app, &root);
     assert_eq!(finished.id, saved.id);
     assert_eq!(finished.status, RunStatus::Finished { outcome: Some("pass".into()) });
