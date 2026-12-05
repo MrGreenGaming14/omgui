@@ -374,6 +374,8 @@ pub const COMMANDS: &[Command] = &[
         shell::update(app, omgui_ui_core::shell::Msg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
     })
     .each(|_| omgui_ui_kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
+    // Internal: the Updates screen sends it once no work is running, to start the installed update.
+    Command::new(omgui_ui_settings::settings::updates::RESTART_COMMAND, "", "Commands", |app, _| shell::quit::restart(app)),
     Command::new("appearance.open", "Appearance settings", "Commands", |app, _| screens::appearance::open(app)),
     Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| screens::appearance::update(app, screens::appearance::Msg::Export)),
     Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| screens::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
