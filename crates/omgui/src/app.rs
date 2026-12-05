@@ -330,9 +330,9 @@ const SHIFT: Modifiers = Modifiers::SHIFT;
 const CTRL: Modifiers = Modifiers::CTRL;
 const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
 
-fn tile_menu(app: &mut App, axis: Option<pane_grid::Axis>) -> Task<Message> {
+fn tile_menu(app: &mut App, side: Option<pane_grid::Direction>) -> Task<Message> {
     let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Menu(pane, axis))
+    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Menu(pane, side))
 }
 
 fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
@@ -349,8 +349,10 @@ pub const COMMANDS: &[Command] = &[
         let active = stack.active;
         tiles::update(app, omgui_ui_core::shell::tiles::Msg::Close(pane, active))
     }),
-    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Vertical))),
-    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Horizontal))),
+    Command::new("tile.split.left", "Split pane left", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Left))).keys(&[(N(Named::ArrowLeft), PRIMARY)]),
+    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Right))).keys(&[(N(Named::ArrowRight), PRIMARY)]),
+    Command::new("tile.split.up", "Split pane up", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Up))).keys(&[(N(Named::ArrowUp), PRIMARY)]),
+    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Down))).keys(&[(N(Named::ArrowDown), PRIMARY)]),
     Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
     Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
         let Some(pane) = app.shell.tiles.focus else { return Task::none() };
