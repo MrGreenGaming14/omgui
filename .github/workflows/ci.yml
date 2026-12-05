@@ -7,11 +7,11 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# setup ─┬─ linux   ─┬─ precheck ───────────────────────┐
-#        │           ├─ build (workspace, remote-video) ┴─ test 1/2, 2/2
+# setup ─┬─ linux   ─┬─ precheck ─────────────────────────────┐
+#        │           ├─ build (lib, rest, remote-video) ──────┴─ test 1/2, 2/2
 #        │           └─ package
-#        └─ windows ─┬─ precheck ───────────────────────┐
-#                    ├─ build (workspace) ──────────────┴─ test 1/3, 2/3, 3/3
+#        └─ windows ─┬─ precheck ─────────────────────────────┐
+#                    ├─ build (lib, rest) ────────────────────┴─ test 1/3, 2/3, 3/3
 #                    └─ package
 # Each OS runs ci-platform.yml independently. build publishes nextest archives
 # that test shards run without a compiler; package stages the release payload.
@@ -29,7 +29,7 @@ jobs:
     with:
       os: linux
       runner: ubuntu-24.04
-      variants: '["workspace", "remote-video"]'
+      variants: '["lib", "rest", "remote-video"]'
       shards: "[1, 2]"
 
   windows:
@@ -38,5 +38,5 @@ jobs:
     with:
       os: windows
       runner: windows-latest
-      variants: '["workspace"]'
+      variants: '["lib", "rest"]'
       shards: "[1, 2, 3]"
