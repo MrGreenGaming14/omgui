@@ -20,6 +20,7 @@ use omgui_bus::{Event, SessionId};
 use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
+use omgui_session::hooks::SMALL_MODEL;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
@@ -304,8 +305,6 @@ fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) ->
     let restored = omgui_ui_session::hooks::unsent_prompt(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
 }
-
-const SMALL_MODEL: &str = "@smol";
 
 fn small_model_available() -> bool { !cfg!(any(test, feature = "testing")) && omgui_util::exec::which("omp").is_some() }
 

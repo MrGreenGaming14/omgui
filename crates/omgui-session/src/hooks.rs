@@ -8,6 +8,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const ADVISOR: &str = "advisor";
+/// The model role for the app's own side calls: advisor notes, compaction, prompt predictions.
+pub const SMALL_MODEL: &str = "@smol";
+/// The reply the prediction prompt asks for when the model has no confident guess.
+const NO_PREDICTION: &str = "NO_PREDICTION";
+/// How much of the conversation's end, in bytes, a prediction sees; it stops at the turn that crosses it.
+const PREDICTION_CONTEXT: usize = 16_000;
+/// The end of each message a prediction keeps, in bytes: long replies end with what the user answers.
+const PREDICTION_MESSAGE: usize = 4_000;
+/// Longer replies ramble; they are not a message the user would type.
+const PREDICTION_MAX_CHARS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -152,6 +162,61 @@ pub fn record_note(sink: &dyn PatchSink, turn: NodeId, note: &str) -> Result<Nod
     Ok(sink.commit(Draft::insert(turn, ElementKind::Message, attrs, note))?.node)
 }
 
+/// omp's composer prediction, for any harness: asks `model` for the message the user will most likely
+/// send next. Reads the typed prompts and the final reply of the newest turns of `dom` now, so only that
+/// text moves into the future; `None` when there is nothing to go on. The future yields `None` when the
+/// model has no confident guess or fails, as a prediction is only ever a hint.
+pub fn predict_prompt(model: Summarize, dom: &Dom) -> Option<impl Future<Output = Option<String>> + Send + 'static> {
+    let root = dom.root()?;
+    let turns: Vec<NodeId> = dom.children_of_kind(root.id, ElementKind::Turn).map(|turn| turn.id).collect();
+    let (mut chunks, mut size) = (Vec::new(), 0);
+    for turn in turns.into_iter().rev() {
+        if size >= PREDICTION_CONTEXT { break }
+        let (mut chunk, mut reply) = (String::new(), None);
+        for item in dom.children(turn).filter(|item| item.kind == ElementKind::Message && !item.is_thinking()) {
+            match (item.str_attr(attr::ROLE), item.str_attr(attr::BY)) {
+                // Prompts another agent relayed are not the user's own words.
+                (Some("user"), by) if !by.is_some_and(|by| by.starts_with("delegate")) => chunk.push_str(&format!("user: {}\n", tail(&item.text))),
+                (Some("assistant"), _) => reply = Some(item.text.as_str()),
+                _ => {}
+            }
+        }
+        if let Some(reply) = reply { chunk.push_str(&format!("assistant: {}\n", tail(reply))) }
+        size += chunk.len();
+        chunks.push(chunk);
+    }
+    let conversation: String = chunks.into_iter().rev().collect();
+    if conversation.is_empty() { return None }
+    let instructions = format!(
+        "Predict the user's next message in this conversation with a coding agent.\n\
+         - Write as the user: their voice, language, tone and typical length, judged only from the lines marked user. Mirror how they phrase requests.\n\
+         - Follow up on the latest assistant reply: approve, redirect, ask for the next step, or report a result.\n\
+         - One line, usually under 20 words. No quotes, preamble or markdown.\n\
+         - No confident guess: reply exactly {NO_PREDICTION}\n\n<conversation>\n"
+    );
+    let input = format!("{conversation}</conversation>\n\nReply with the user's next message only, exactly as they would type it, or {NO_PREDICTION}.\n");
+    Some(async move {
+        let reply = model(instructions, input).await.inspect_err(|error| tracing::debug!(%error, "prompt prediction failed")).ok()?;
+        parse_prediction(&reply)
+    })
+}
+
+fn tail(text: &str) -> &str {
+    let text = text.trim();
+    let cut = text.len().saturating_sub(PREDICTION_MESSAGE);
+    &text[(cut..).find(|&at| text.is_char_boundary(at)).unwrap_or(text.len())..]
+}
+
+/// The reply as the one line the composer offers: whitespace collapsed, one pair of wrapping quotes
+/// dropped; `None` for a skip, an empty reply or rambling.
+fn parse_prediction(reply: &str) -> Option<String> {
+    let text = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let unquoted = [('"', '"'), ('\u{201C}', '\u{201D}'), ('`', '`')].into_iter()
+        .find_map(|(open, close)| text.strip_prefix(open)?.strip_suffix(close).filter(|inner| !inner.contains([open, close])))
+        .map_or(text.as_str(), str::trim);
+    (!unquoted.is_empty() && !unquoted.contains(NO_PREDICTION) && unquoted.chars().count() <= PREDICTION_MAX_CHARS).then(|| unquoted.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +228,57 @@ mod tests {
         assert!(rule.always);
         assert_eq!(rule.description.as_deref(), Some("Style: Rust"));
         assert_eq!(rule.body, "Use rustfmt.");
+    }
+
+    #[test]
+    fn predictions_drop_quotes_skips_and_rambling() {
+        for (reply, want) in [
+            ("  run the tests\n", Some("run the tests")),
+            ("\"ship it\"", Some("ship it")),
+            ("\u{201C}looks good, merge\u{201D}", Some("looks good, merge")),
+            ("`cargo test`", Some("cargo test")),
+            ("say \"hi\" to them", Some("say \"hi\" to them")),
+            ("NO_PREDICTION", None),
+            ("\"\"", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_prediction(reply).as_deref(), want, "{reply:?}");
+        }
+        assert_eq!(parse_prediction(&"word ".repeat(120)), None, "rambling is not a prompt");
+    }
+
+    #[test]
+    fn predictions_see_typed_prompts_and_final_replies_of_the_newest_turns() {
+        let mut dom = Dom::new();
+        let session = [(attr::ID, Value::from("s")), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))];
+        let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, session, ""), 0).unwrap().node;
+        let long_reply = format!("{} Done.", "x".repeat(3 * PREDICTION_CONTEXT));
+        let add_turn = |dom: &mut Dom, messages: [(&str, &str, &str); 4]| {
+            let turn = dom.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, "done")], ""), 0).unwrap().node;
+            for (role, extra, text) in messages {
+                let attrs = [(attr::ROLE, role), (if extra == "thinking" { attr::KIND } else { attr::BY }, extra)];
+                dom.commit(Draft::insert(turn, ElementKind::Message, attrs, text), 0).unwrap();
+            }
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let model: Summarize = {
+            let seen = seen.clone();
+            std::sync::Arc::new(move |_: String, input: String| -> futures::future::BoxFuture<'static, Result<String>> {
+                *seen.lock().unwrap() = input;
+                Box::pin(async { Ok("open a PR".to_owned()) })
+            })
+        };
+        let ask = |dom: &Dom| {
+            assert_eq!(futures::executor::block_on(predict_prompt(model.clone(), dom).expect("a conversation")).as_deref(), Some("open a PR"));
+            seen.lock().unwrap().clone()
+        };
+        add_turn(&mut dom, [("user", "", "fix the build"), ("assistant", "", "Looking at the build"), ("assistant", "thinking", "hmm"), ("assistant", "", "Fixed; tests pass.")]);
+        assert!(ask(&dom).starts_with("user: fix the build\nassistant: Fixed; tests pass.\n</conversation>"), "a turn's final reply, no thinking");
+        add_turn(&mut dom, [("user", "", "now the docs"), ("user", "delegate", "relayed note"), ("assistant", "", long_reply.as_str()), ("system", "", "advisor note")]);
+        let reply = &long_reply[long_reply.len() - PREDICTION_MESSAGE..];
+        let input = ask(&dom);
+        assert!(input.starts_with("user: fix the build\n") && input.contains(&format!("\nuser: now the docs\nassistant: {reply}\n</conversation>")), "a long reply keeps its end");
+        let silent: Summarize = std::sync::Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { Ok(String::new()) }) });
+        assert!(predict_prompt(silent, &Dom::new()).is_none());
     }
 }

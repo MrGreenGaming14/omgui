@@ -59,6 +59,9 @@ pub struct Config {
     /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
+    /// After a finished turn, a small model guesses the user's next prompt and the empty composer offers it.
+    #[serde(default = "yes", skip_serializing_if = "yes_value")]
+    pub prompt_predictions: bool,
     #[serde(default)]
     pub harness: HarnessSettings,
     #[serde(default)]

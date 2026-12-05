@@ -195,6 +195,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::ChatLineApply => chat_line_apply(app),
         Msg::ChatLineReset => chat_line_reset(app),
+        Msg::SetPromptPredictions(on) => {
+            if app.edit_config("settings", |config| config.prompt_predictions = on).is_some() { omgui_ui_chat::chat::set_prompt_predictions(app, on) }
+            Task::none()
+        }
         Msg::OpenUsage => {
             replace_overlay(app, Overlay::Usage);
             usage::refresh(app)
@@ -707,7 +711,16 @@ fn general_settings(app: &App) -> Element<'_, Message> {
             text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
         ].spacing(sp(SpaceRole::L)).align_y(Alignment::Center)
     };
-    let settings = column![setting, appearance, profiles, chat_line];
+    let predictions = {
+        let on = app.chat().prompt_predictions();
+        let option = |text, value| text_button(text, if on == value { ButtonKind::Primary } else { ButtonKind::Secondary }, Some(own(Msg::SetPromptPredictions(value))));
+        let help = column![
+            label("Predict my next prompt", TextRole::Body, Tone::Normal),
+            label("After a turn finishes, a small model guesses your next message and the empty composer shows it: Tab or → inserts it. Each finished turn makes one extra small-model request.", TextRole::Label, Tone::Faint),
+        ].width(Fill);
+        row![help, option("On", true), option("Off", false)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
+    };
+    let settings = column![setting, appearance, profiles, chat_line, predictions];
     #[cfg(windows)]
     let settings = settings.push({
         let keep = close_to_tray(app);

@@ -215,3 +215,42 @@ fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
     assert_eq!(subscription(&test.app).units(), 0, "Reduce motion schedules no ticks");
     omgui_ui_kit::motion::set_preference(None);
 }
+
+#[test]
+fn finished_turns_offer_a_predicted_prompt_that_tab_inserts() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let model: omgui_contracts::Summarize = {
+        let asked = asked.clone();
+        Arc::new(move |_: String, _: String| -> futures::future::BoxFuture<'static, omgui_util::error::Result<String>> {
+            asked.fetch_add(1, SeqCst);
+            Box::pin(async { Ok("`now run the tests`".to_owned()) })
+        })
+    };
+    test.app.services.summarizer = Arc::new(move |_: Option<&str>| (model.clone(), None));
+    let key = Some(SessionId::from(test.session("fix the build")));
+    let turns = |test: &mut crate::app::tests::TestApp, count: usize| test.until("the turn finished", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).count() == count && !s.busy()));
+    test.prompt("and lint it");
+    turns(&mut test, 2);
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), Some("now run the tests"));
+    let asked_before = asked.load(SeqCst);
+    test.send(own(&key, Message::GhostAccept));
+    assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "now run the tests", "Tab inserts the prediction without sending it");
+    test.send(own(&key, Message::Undo));
+    for c in "now r".chars() {
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Insert(c)))));
+    }
+    let state = composer(&mut test.app, &key).unwrap();
+    assert_eq!((state.draft(), state.content.text()), ("now r".to_owned(), "now run the tests".to_owned()), "a draft that starts the prediction shows its rest");
+    test.send(own(&key, Message::Submit));
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), None, "sending drops the prediction");
+    turns(&mut test, 3);
+    assert_eq!(asked.load(SeqCst), asked_before + 1, "each finished turn asks again");
+    assert_eq!(test.harness.seen().prompts.last().map(String::as_str), Some("now r"), "the painted rest is not sent");
+    omgui_ui_chat::chat::set_prompt_predictions(&mut test.app, false);
+    assert_eq!(composer(&mut test.app, &key).unwrap().predicted(), None);
+    test.prompt("thanks");
+    turns(&mut test, 4);
+    assert_eq!(asked.load(SeqCst), asked_before + 1, "turned off, finished turns ask nothing");
+}
