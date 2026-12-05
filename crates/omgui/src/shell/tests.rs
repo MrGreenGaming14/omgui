@@ -35,3 +35,17 @@ fn dismissed_font_notice_stays_hidden_across_identical_refreshes_and_clears_on_c
     assert!(second.contains("Missing Layout Font B"));
     assert!(shows(&test.app, second));
 }
+
+#[test]
+fn sidebar_new_session_label_fits_beside_its_shortcut() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.session("hi");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(640.0, 480.0), view(&test.app));
+    let keymap = &test.app.shell.keymap;
+    let shortcut = keymap.chord_for(&omgui_ui_core::shell::palette::CommandId::from_static("session.new")).unwrap().label(keymap.platform());
+    let title = ui.find("New session").unwrap().bounds(); // lint:allow
+    assert!(title.height <= ts(T::Body) * tokens().line_height, "the sidebar label must fit on one line: {title:?}");
+    if let Ok(hint) = ui.find(shortcut.as_str()) {
+        assert!(title.x + title.width <= hint.bounds().x);
+    }
+}
