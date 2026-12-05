@@ -73,6 +73,7 @@ pub struct Lifecycle {
     pub remember_draft: fn(&mut App, &SessionId),
     pub fork_at: fn(&mut App, &str, NodeId) -> Task<Message>,
     pub plan_chip: View,
+    pub goal_chip: Chip,
     pub answer_plan: fn(&mut App, SessionId, NodeId, Answer) -> Task<Message>,
     pub transfer_screen: View,
     pub mcp_auth_view: McpAuthView,
@@ -147,7 +148,9 @@ pub struct Hooks {
     pub context_changed: fn(&mut App),
 
     pub installation: fn(&App, &str) -> Option<(Updater, String)>,
-    pub set_model: fn(&mut App, &str) -> Task<Message>,
+    pub set_model: fn(&mut App, &str, Option<&str>) -> Task<Message>,
+    /// The `provider/model[:thinking]` strings the `/model` argument completes from.
+    pub model_completions: fn(&App) -> Vec<String>,
     pub model_chip: Chip,
     pub effort_chip: Chip,
     pub workflow_chip: Chip,
@@ -262,7 +265,8 @@ pub fn session_cancelled(app: &mut App) { let f = hooks(app).session_cancelled; 
 pub fn context_changed(app: &mut App) { let f = hooks(app).context_changed; f(app) }
 
 pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> { (hooks(app).installation)(app, harness) }
-pub fn set_model(app: &mut App, model: &str) -> Task<Message> { let f = hooks(app).set_model; f(app, model) }
+pub fn set_model(app: &mut App, model: &str, thinking: Option<&str>) -> Task<Message> { let f = hooks(app).set_model; f(app, model, thinking) }
+pub fn model_completions(app: &App) -> Vec<String> { (hooks(app).model_completions)(app) }
 pub fn model_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).model_chip)(app) }
 pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).effort_chip)(app) }
 pub fn workflow_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).workflow_chip)(app) }

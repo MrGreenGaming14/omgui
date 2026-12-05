@@ -351,3 +351,63 @@ fn regrouping_keeps_inspected_details_on_the_visible_page() {
         assert!(ui.find("inspected input").is_ok());
     }
 }
+
+#[test]
+fn thoughts_and_calls_between_messages_fold_into_one_timed_run() {
+    use chrono::{Local, TimeZone};
+    use omgui_core::{CallStatus, MessageKind, MessageStatus};
+    let start = Local.from_local_datetime(&Local::now().date_naive().and_hms_opt(14, 2, 31).unwrap()).single().unwrap().timestamp_millis();
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    fn at(dom: &mut Dom, state: &mut State, draft: Draft, ts: i64) -> NodeId {
+        let patch = dom.commit(draft, ts).unwrap();
+        state.apply(&patch, dom);
+        patch.node
+    }
+    let session = at(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""), start);
+    let turn = at(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""), start);
+    let user = at(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "numbers?"), start);
+    let thought = |status: MessageStatus| Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::Assistant)), (attr::KIND, MessageKind::Thinking.into()), (attr::STATUS, status.into()),
+    ], "pondering the numbers");
+    let first = at(&mut dom, &mut state, thought(MessageStatus::Streaming), start + 1_000);
+    {
+        let mut ui = iced_test::simulator(rows::view(&state.items[1], &state.cx(&dom, &state.items[1], false, false, None).unwrap(), &[]));
+        assert!(ui.find("Thinking…").is_ok(), "a lone thought still reads as a thought");
+    }
+    at(&mut dom, &mut state, Draft::set(first, attr::STATUS, MessageStatus::Done), start + 2_000);
+    let call = || Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::STATUS, CallStatus::Done.into()), (attr::STARTED, (start + 3_000).into()), (attr::ENDED, (start + 4_000).into()),
+    ], "");
+    at(&mut dom, &mut state, call(), start + 3_000);
+    let second = at(&mut dom, &mut state, thought(MessageStatus::Done), start + 5_000);
+    at(&mut dom, &mut state, call(), start + 6_000);
+    let reply = at(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Here they are."), start + 7_000);
+
+    assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [user, first, reply], "one run between the two messages");
+    assert_eq!(state.items[1].entries.len(), 4);
+    let mut reloaded = State::default();
+    reloaded.load(&dom);
+    assert_eq!(reloaded.items, state.items);
+
+    let run = &state.items[1];
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    assert!(ui.find("14:02:32").is_ok(), "the run shows when it began");
+    assert!(ui.find("pondering the numbers").is_err());
+    ui.click("Ran 2 commands · 2 thoughts").unwrap();
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Toggle(first)]);
+    let _ = state.update(Message::Toggle(first));
+
+    let run = &state.items[1];
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    assert!(ui.find("14:02:36").is_ok(), "each thought inside the run shows its own time");
+    assert!(ui.find("pondering the numbers").is_err(), "thoughts stay folded individually");
+    ui.click("Thought").unwrap();
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::ToggleActivityEntry(first)]);
+    let _ = state.update(Message::ToggleActivityEntry(second));
+    let run = &state.items[1];
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    assert!(ui.find("pondering the numbers").is_ok());
+}

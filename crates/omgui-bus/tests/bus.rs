@@ -51,10 +51,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn checked_in_journals_open_and_rewrite_byte_for_byte() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal");
+    // Format 1 snapshots predate node insert times; opening them must still match a full replay.
+    let v1 = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal-v1");
     let bytes = |root: &Path| ["s", "f"].map(|id| files(&root.join(id)).iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>());
     let old = tempfile::tempdir().unwrap();
-    for path in ["s", "f"].iter().flat_map(|id| files(&fixtures.join(id))) {
-        let to = old.path().join(path.strip_prefix(&fixtures).unwrap());
+    for path in ["s", "f"].iter().flat_map(|id| files(&v1.join(id))) {
+        let to = old.path().join(path.strip_prefix(&v1).unwrap());
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::copy(&path, to).unwrap();
     }

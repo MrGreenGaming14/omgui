@@ -52,7 +52,7 @@ pub enum Message {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ItemKind { User, Assistant, Thinking, System, Activity, Decision, Todo, Surface, Compaction, Ext }
+enum ItemKind { User, Assistant, System, Activity, Decision, Todo, Surface, Compaction, Ext }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Item {
@@ -405,10 +405,11 @@ impl State {
         let kind = match node.kind {
             ElementKind::Turn => return dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out)),
             ElementKind::Call | ElementKind::Job => return self.emit_activity(dom, top, node, out),
+            // Thoughts join the surrounding tool calls, so a run between two messages folds as one row.
+            ElementKind::Message if node.is_thinking() => return self.emit_activity(dom, top, node, out),
             ElementKind::Message => match node.str_attr(attr::ROLE).and_then(Role::parse) {
                 Some(Role::User) => ItemKind::User,
                 Some(Role::System) => ItemKind::System,
-                _ if node.is_thinking() => ItemKind::Thinking,
                 _ => ItemKind::Assistant,
             },
             ElementKind::Decision => ItemKind::Decision,
@@ -565,7 +566,7 @@ impl State {
         }
         if matches!((node.kind, name),
             (ElementKind::Call | ElementKind::Job, attr::STATUS | attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
-            | (ElementKind::Result, attr::IS_ERROR))
+            | (ElementKind::Result, attr::IS_ERROR) | (ElementKind::Message, attr::STATUS))
             && let Some(key) = self.owner.get(&id)
             && let Some(activity) = self.activities.get_mut(key)
         {

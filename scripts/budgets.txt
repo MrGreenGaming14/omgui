@@ -6,7 +6,7 @@
 budget omgui-util          900
 budget omgui-core         1300
 budget omgui-contracts    1103
-budget omgui-bus          1450
+budget omgui-bus          1457
 budget omgui-settings     4020
 budget omgui-session      1050
 budget omgui-models        750
@@ -17,11 +17,11 @@ budget omgui-sandbox      2450
 budget omgui-sandbox-stub  250
 budget omgui-surfaces    18937
 budget omgui-trust        1500
-budget omgui-p2p          3300
+budget omgui-p2p          3308
 budget omgui-net           650
 budget omgui-projects     1700
 budget omgui-updater      2757
-budget omgui            31555
+budget omgui            31679
 map    omgui-ui-kit      omgui
 map    omgui-ui-core     omgui
 map    omgui-ui-session  omgui

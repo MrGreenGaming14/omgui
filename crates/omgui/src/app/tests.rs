@@ -56,6 +56,14 @@ impl TestApp {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         Self::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
     }
+
+    /// An omp session double that lists two models with different thinking levels and accepts effort switches.
+    pub(crate) fn model_test() -> Self {
+        let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let harness = ScriptedAdapter::new("omp").capabilities(capabilities).models(&[("anthropic/sonnet", &["low", "high"]), ("anthropic/opus", &["low"])]).effort();
+        Self::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
+    }
 }
 
 impl TestApp {

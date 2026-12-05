@@ -44,6 +44,7 @@ pub struct LogoutAccount {
 pub trait OmpRpc: Send + Sync {
     async fn get_login_providers(&self) -> Result<Vec<LoginProvider>>;
     async fn get_available_models(&self) -> Result<Vec<ModelInfo>>;
+    async fn model_efforts(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>>;
     async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<LogoutAccount>>;
     async fn logout(&self, provider_id: &str, credential_id: i64) -> Result<Option<String>>;
 }

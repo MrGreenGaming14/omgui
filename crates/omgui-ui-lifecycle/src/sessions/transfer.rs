@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Length, Task};
 use omgui_bus::SessionId;
+use omgui_contracts::harness::Prompt;
 use omgui_harness::native::{self, NativeSession};
 use omgui_util::time::ago;
 
@@ -21,11 +22,11 @@ const LISTED: usize = 200;
 fn own(msg: Msg) -> Message { Message::from(session::Msg::Transfer(msg)) }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)),
-    Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).shown(omgui_ui_session::sessions::has_active).slash("export", "Export the session as a native file"),
+    Command::new("sessions.import", "Import native session…", "Session", |app, _| show(app)).slash("import", "Import a native session"),
+    Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).shown(omgui_ui_session::sessions::has_active),
+    Command::new("sessions.export.native", "", "", export_slash).slash_only().slash("export", "Export the session the way omp does; other harnesses write a native session file"),
     Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).shown(omgui_ui_session::sessions::has_active).slash("export-xml", "Export the session as XML for debugging"),
     Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions().active().and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
-    Command::new("sessions.import", "", "", |app, _| show(app)).hidden().slash("import", "Import a native session"),
 ];
 
 fn show(app: &mut App) -> Task<Message> {
@@ -74,6 +75,20 @@ fn import(app: &mut App, path: &Path) -> Task<Message> {
             app.notify(format!("Can't import: {error}"));
             Task::none()
         }
+    }
+}
+
+/// omp advertises `/export` and runs it from prompt text; the app's own export stays the fallback.
+fn export_slash(app: &mut App, arg: &str) -> Task<Message> {
+    let id = app.sessions().active.clone();
+    let native = id.as_ref().and_then(|id| app.sessions().get(id.as_str()))
+        .is_some_and(|session| omgui_ui_session::sessions::harness_commands(&session.dom).iter().any(|(name, _)| name == "export"));
+    match id.filter(|_| native) {
+        Some(id) => {
+            let text = if arg.is_empty() { "/export".to_owned() } else { format!("/export {arg}") };
+            super::send(app, id, Prompt { text, ..Prompt::default() })
+        }
+        None => export(app, false, None),
     }
 }
 

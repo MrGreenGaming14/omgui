@@ -33,3 +33,4 @@ omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
 tempfile.workspace = true
 iced_runtime = "0.14"
 iced_test = "0.14"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

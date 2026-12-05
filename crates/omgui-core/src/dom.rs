@@ -24,6 +24,9 @@ pub struct Node {
     pub children: Vec<NodeId>,
     pub attrs: Attrs,
     pub text: String,
+    /// When the node was inserted: its insert patch's timestamp in Unix ms (0 when unknown).
+    #[serde(default)]
+    pub created: i64,
 }
 
 impl Node {
@@ -209,7 +212,7 @@ impl Dom {
                     None => self.root = Some(id),
                 }
                 let (kind, parent, attrs, text) = (*kind, *parent, attrs.clone(), text.clone());
-                self.nodes.insert(id, Node { id, kind, parent, children: Vec::new(), attrs, text });
+                self.nodes.insert(id, Node { id, kind, parent, children: Vec::new(), attrs, text, created: patch.ts });
                 self.last_id = id.0;
             }
             Op::Set { name, value } => {

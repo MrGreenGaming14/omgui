@@ -1,5 +1,6 @@
 pub mod branch;
 pub mod btw;
+pub mod goal;
 pub mod delegation;
 pub mod jobs;
 pub mod mcp_auth;
@@ -161,6 +162,7 @@ pub enum Msg {
     RecoverRewind { session: SessionId, fork: bool },
     ResolveDraftDelivery { session: SessionId, restore: bool },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
+    GoalLoaded { session: SessionId, announce: bool, result: Result<Option<omgui_contracts::harness::GoalInfo>, String> },
     StopSubagents(SessionId),
     Notify(Result<String, String>),
 }
@@ -503,16 +505,39 @@ pub fn rewindable(app: &App, session: &Session) -> impl Fn(NodeId) -> bool {
 
 pub const COMMANDS_EXT: &str = "available_commands_update";
 
-pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
+struct Advertised { name: String, aliases: Vec<String>, description: String }
+
+/// The newest `available_commands_update` of an omp session, whose RPC prompt dispatch executes skill,
+/// builtin, extension, custom and file commands.
+fn advertised(dom: &Dom) -> Vec<Advertised> {
     let Some(listed) = dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some(COMMANDS_EXT)).max_by_key(|node| node.id) else { return Vec::new() };
-    let harness = listed.str_attr(attr::HARNESS).unwrap_or("harness");
+    if listed.str_attr(attr::HARNESS) != Some(omgui_harness::omp::HARNESS) { return Vec::new() }
     let json = serde_json::from_str::<serde_json::Value>(&listed.text).unwrap_or_default();
     let list = json.get("commands").or_else(|| json.get("availableCommands")).and_then(serde_json::Value::as_array);
     list.into_iter().flatten().filter_map(|command| {
         let name = command.get("name")?.as_str()?;
-        let description = command.get("description").and_then(serde_json::Value::as_str).unwrap_or_default();
-        Some((name.to_owned(), format!("{harness}: {description}")))
+        let aliases = command.get("aliases").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|alias| alias.as_str().map(str::to_owned)).collect();
+        let description = command.get("description").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+        Some(Advertised { name: name.to_owned(), aliases, description })
     }).collect()
+}
+
+/// The advertised `/` names and their descriptions, for the composer's list.
+pub fn harness_commands(dom: &Dom) -> Vec<(String, String)> {
+    advertised(dom).into_iter().map(|command| (command.name, format!("{}: {}", omgui_harness::omp::HARNESS, command.description))).collect()
+}
+
+/// The advertised names and aliases, for deciding collisions with the app's wrappers.
+pub fn native_command_names(dom: &Dom) -> Vec<String> {
+    advertised(dom).into_iter().flat_map(|command| std::iter::once(command.name).chain(command.aliases)).collect()
+}
+
+/// Whether `text` starts with a `/` name (or alias) that omp executes itself from prompt text. Skill
+/// names may contain `/`, so only whitespace ends the name.
+pub fn native_command(dom: &Dom, text: &str) -> bool {
+    let Some(rest) = text.trim_start().strip_prefix('/') else { return false };
+    let name = rest.split(char::is_whitespace).next().unwrap_or_default();
+    !name.is_empty() && advertised(dom).iter().any(|command| command.name == name || command.aliases.iter().any(|alias| alias == name))
 }
 
 pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfig {
@@ -540,4 +565,46 @@ pub fn mcp_app_harness(session: &Session) -> Option<&Arc<dyn HarnessSession>> {
 /// The tool results that carry a session's MCP apps.
 pub fn mcp_app_results(session: &Session) -> Vec<NodeId> {
     mcp_app_harness(session).and_then(|h| h.mcp_apps()).map_or_else(Vec::new, |apps| apps.borrow().iter().map(|app| app.result).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{DomWriter, MemorySink, Value};
+
+    fn advertised(harness: &str) -> Dom {
+        let sink = MemorySink::new();
+        let writer = DomWriter::new(&sink);
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("s1")), (attr::HARNESS, Value::from(harness)),
+            (attr::NODE, Value::from("n1")), (attr::CREATED, Value::from(1i64)),
+            (attr::SCHEMA, Value::from(omgui_core::SCHEMA_VERSION as i64)),
+        ], "").unwrap();
+        let raw = r#"{"commands":[
+            {"name":"frobnicate","aliases":["frob"],"description":"Does a thing"},
+            {"name":"skill:docs/write","description":"Writes"}
+        ]}"#;
+        writer.ext(root, harness, COMMANDS_EXT, raw).unwrap();
+        sink.dom()
+    }
+
+    #[test]
+    fn only_an_omp_command_list_is_advertised_in_the_popup() {
+        let omp = advertised(omgui_harness::omp::HARNESS);
+        assert_eq!(harness_commands(&omp), vec![("frobnicate".to_owned(), "omp: Does a thing".to_owned()), ("skill:docs/write".to_owned(), "omp: Writes".to_owned())]);
+        assert!(harness_commands(&advertised("acp")).is_empty());
+    }
+
+    #[test]
+    fn native_commands_match_advertised_names_aliases_and_namespaced_skills() {
+        let omp = advertised(omgui_harness::omp::HARNESS);
+        for text in ["/frobnicate a b", "/frob a b", "/skill:docs/write now"] {
+            assert!(native_command(&omp, text), "{text}");
+        }
+        for text in ["/tmp/x y", "/frobnicatex", "frobnicate", "/"] {
+            assert!(!native_command(&omp, text), "{text}");
+        }
+        assert!(!native_command(&advertised("acp"), "/frobnicate"));
+        assert_eq!(native_command_names(&omp), vec!["frobnicate", "frob", "skill:docs/write"]);
+    }
 }

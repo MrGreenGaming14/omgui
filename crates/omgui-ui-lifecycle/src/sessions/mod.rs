@@ -1,6 +1,7 @@
 //! The session behaviour: starting, sending, feeding, closing and the slash commands; the root registers [`lifecycle`].
 pub mod branch;
 mod feed;
+mod goal;
 mod hooks;
 mod mcp_auth;
 mod ops;
@@ -243,6 +244,7 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.notify(match result { Ok(msg) | Err(msg) => msg });
             Task::none()
         }
+        Msg::GoalLoaded { session, announce, result } => goal::loaded(app, &session, announce, result),
         msg => ops::update(app, msg),
     }
 }
@@ -313,23 +315,26 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 pub const COMMANDS: &[Command] = &[
     Command::new("sessions.model", "", "", |app, model| {
-        if model.is_empty() {
-            app.notify("Name the model: /model <provider/model>, or pick one in the model picker");
-            return Task::none();
+        if model.trim().is_empty() {
+            return omgui_ui_core::commands::run(app, "models.model");
         }
-        omgui_ui_session::hooks::set_model(app, model)
+        match omgui_settings::models::selector::Selector::parse(model) {
+            Ok(omgui_settings::models::selector::Selector::Model { model, thinking }) => omgui_ui_session::hooks::set_model(app, &model, thinking.as_deref()),
+            Ok(omgui_settings::models::selector::Selector::Role { role, thinking }) => roles::role_with_effort(app, role, thinking),
+            Err(_) => omgui_ui_session::hooks::set_model(app, model.trim(), None),
+        }
     })
-    .hidden()
-    .slash("model", "Switch this session's model: /model <provider/model>"),
-    Command::new("sessions.rename", "", "", ops::rename_active).hidden().slash("rename", "Rename this session: /rename <name>"),
+    .slash_only()
+    .slash("model", "Switch this session's model: /model <provider/model[:thinking]>"),
+    Command::new("sessions.rename", "", "", ops::rename_active).slash_only().native().slash("rename", "Rename this session: /rename <name>"),
     Command::new("sessions.clear", "Clear context", "Session", |app, _| ops::clear_context(app))
         .shown(|app| ops::active_has(app, Feature::ClearContext))
         .slash("clear", "Clear the conversation context in place"),
-    Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).hidden().slash("role", "Switch to one of omp's model roles: /role <name>"),
+    Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).slash_only().slash("role", "Switch to one of omp's model roles: /role <name>"),
     Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).shown(omgui_ui_session::sessions::has_active),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
     Command::new("sessions.btw.", "", "", omgui_ui_session::hooks::btw_ask)
-        .hidden()
+        .slash_only()
         .when(omgui_ui_session::sessions::btw::available)
         .slash("btw", "Ask a side question about this session: /btw <question>"),
     Command::new("sessions.option.", "", "Session options", ops::set_option).each(ops::option_rows),
@@ -347,6 +352,7 @@ pub fn lifecycle() -> Lifecycle {
         remember_draft: rewind::remember_draft,
         fork_at: branch::fork_at,
         plan_chip: plan::chip,
+        goal_chip: goal::chip,
         answer_plan: plan::answer_plan,
         transfer_screen: transfer::view_screen,
         mcp_auth_view: mcp_auth::view,
