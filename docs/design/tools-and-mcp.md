@@ -29,6 +29,14 @@ The panel separates tools, MCP servers, and harness plugins.
 
 Open Tools → Plugins to see the current workspace's installed plugins. Installed plugins load when the page opens; available catalogs load only when asked for, are grouped by catalog and collapse by default, and are cached per workspace until Refresh. Refresh reloads the installed listings and any catalog this workspace had already loaded; it does not install or execute plugins or change their configuration. Catalog and discovery errors appear beside that harness's results.
 
+The shared search box matches a plugin's name, id, publisher, description and catalog across installed rows and every loaded catalog, including collapsed ones. While a search or filter is active, matching plugin rows show automatically (still 50 per catalog), non-matching rows and catalogs hide, and each harness whose catalogs are not loaded is listed under "Catalogs not loaded". Filters narrow by harness, installed state, catalog and component kind; the component filter only matches plugins whose details were already inspected and reports how many were not.
+
+Clicking a plugin opens its details inline under the row: id, publisher, description, catalog, source, version, scope, installed and enabled state, homepage, native facts, the components the bundle adds (skills, commands, agents, MCP servers, hooks, LSP servers, extensions), warnings such as hooks or MCP servers that run, and the actions available for it. Actions the app can preview and run show a button; actions that belong to the harness show the exact native command to run elsewhere; actions that make no sense for the row say why. Opening details reads bounded local files only and never installs, downloads or executes anything.
+
+A native action first shows a preview: the harness, action, exact command, workspace, effects and warnings, with Confirm and Cancel. Cancel runs nothing. Confirm runs the command without a shell, then shows the result — success or failure, exit code, stderr and any reload — and reloads the installed listings and that harness's catalogs from native state, so a failed or rejected operation never looks successful.
+
+omp has no central plugin store. When omp reports no configured marketplaces, the card explains that and offers **Add marketplace** for a GitHub `owner/repo`, a git URL, a `.json` catalog URL or a local directory. The same preview/confirm/result flow applies; adding a marketplace registers it with omp and fetches its catalog, installs nothing, and does not change Claude Code or any other harness.
+
 ## Remote hosts (SSH)
 
 A Remote hosts section in the same panel lets the agent reach boxes that don't run the app, to read a file, copy something over or run a command.
