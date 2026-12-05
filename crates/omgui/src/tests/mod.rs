@@ -5,6 +5,7 @@ mod composer;
 mod decisions;
 mod editor;
 mod harness;
+mod jam_ui;
 mod profiles;
 mod script;
 mod sessions;

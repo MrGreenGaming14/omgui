@@ -236,7 +236,7 @@ impl Boards {
                 None => Draft::insert(board, K::Channel, [(attr::NAME, Value::from(name)), (attr::MEMBERS, members),
                     (attr::BY, by.into()), (attr::CREATED, now_ms().into())], ""),
             };
-            let event = Event::Channel { root: root.into(), name: name.into(), added: added.clone() };
+            let event = Event::Channel { root: root.into(), name: name.into(), by: by.into(), added: added.clone() };
             Ok(Change::one(added, draft, event))
         })
     }

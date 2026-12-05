@@ -186,7 +186,7 @@ pub enum Event {
     Replied { root: String, post: String, reply: String, channel: String, author: String, post_author: String, mentions: Vec<String> },
     Edited { root: String, post: String, reply: Option<String> },
     Deleted { root: String, post: String, reply: Option<String> },
-    Channel { root: String, name: String, added: Vec<String> },
+    Channel { root: String, name: String, by: String, added: Vec<String> },
     Status { root: String, member: String },
     Run { root: String, run: String },
 }

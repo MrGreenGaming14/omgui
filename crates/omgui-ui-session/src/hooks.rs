@@ -95,6 +95,9 @@ pub struct Lifecycle {
 pub struct Hooks {
     /// The session behaviour, implemented by the lifecycle leaf.
     pub lifecycle: Lifecycle,
+    pub jam_root: fn(&App, &str) -> Option<String>,
+    pub jam_control: fn(&mut App, &str, &str, omgui_jam::run::Control) -> Task<Message>,
+    pub jam_chip: Chip,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
     /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
@@ -109,7 +112,7 @@ pub struct Hooks {
     pub contribute: &'static [fn(&App, &mut SessionConfig, &Target<'_>)],
     /// A feature's host tools for a starting session.
     pub host_tools: &'static [HostTools],
-    /// Adjusts a prompt right before it is sent, after the session's own adjustments.
+    /// Adjusts an outgoing prompt before the session's own adjustments.
     pub before_send: &'static [fn(&mut App, &SessionId, &mut Prompt)],
 
     pub contribute_delegated: fn(&App, &mut SessionConfig, &Target<'_>, Option<String>),
@@ -210,6 +213,13 @@ fn hooks(app: &App) -> &Hooks { app.state::<Hooks>() }
 
 /// The lifecycle row, for the same-path wrappers over the session behaviour.
 pub(crate) fn lifecycle(app: &App) -> &Lifecycle { &hooks(app).lifecycle }
+
+pub fn jam_root(app: &App, session: &str) -> Option<String> { (hooks(app).jam_root)(app, session) }
+pub fn jam_control(app: &mut App, root: &str, run: &str, control: omgui_jam::run::Control) -> Task<Message> {
+    let send = hooks(app).jam_control;
+    send(app, root, run, control)
+}
+pub fn jam_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).jam_chip)(app) }
 
 pub fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
 pub fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }

@@ -91,6 +91,9 @@ fn core_hooks() -> Hooks {
 fn session_hooks() -> omgui_ui_session::hooks::Hooks {
     omgui_ui_session::hooks::Hooks {
         lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
+        jam_root: tools::jam::root_of,
+        jam_control: tools::jam::runner::control,
+        jam_chip: omgui_ui_jam::chip,
         changed_chat: &[chat::changed],
         changed_decisions: &[decisions::changed],
         changed_appended: &[panels::subagents::changed],
@@ -98,7 +101,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         changed: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
         contribute: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
         host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
-        before_send: &[settings::updates::before_send],
+        before_send: &[tools::jam::before_send, settings::updates::before_send],
         contribute_delegated: tools::contribute_delegated,
         finish_delegation: tools::finish_delegation,
         release_delegation_results: tools::release_delegation_results,
@@ -124,7 +127,13 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         in_transition: script::in_transition,
         session_starting: script::session_starting,
         current_session_attempt: script::current_session_attempt,
-        session_started: |app, id, commit| script::session_started(app, id, commit),
+        session_started: |app, id, commit| {
+            let started = id.clone();
+            script::session_started(app, id, move |app| {
+                let (task, result) = commit(app);
+                (Task::batch([task, tools::jam::runner::launch_settled(app, &started, result.is_ok())]), result)
+            })
+        },
         session_cancelled: script::session_cancelled,
         context_changed: script::context_changed,
         installation: settings::updates::installation,
@@ -212,6 +221,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(panels::subagents::State::default());
     app.insert_state(panels::tree::State::default());
     app.insert_state(decisions::State::default());
+    app.insert_state(omgui_ui_jam::State::default());
     app.insert_state(harness);
     app.insert_state(settings::models::State::default());
     app.insert_state(settings::agents::State::default());
@@ -240,6 +250,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
         tools::boot(&mut app),
+        tools::jam::runner::boot(&mut app),
         surfaces::boot(&mut app),
         settings::models::boot(&mut app),
         settings::projects::boot(&mut app),
@@ -296,6 +307,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         panels::agents::subscription(app),
         panels::subagents::subscription(app),
         decisions::subscription(app),
+        omgui_ui_jam::subscription(app),
         settings::models::subscription(app),
         settings::peers::subscription(app),
         settings::updates::subscription(app),

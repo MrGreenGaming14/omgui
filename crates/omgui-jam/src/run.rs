@@ -132,10 +132,18 @@ impl Run {
         }
     }
 
+    pub fn outcomes(&self, path: &str) -> Option<&[String]> {
+        self.agent_row(path).map(|row| self.agent_outcomes(row))
+    }
+
+    fn agent_outcomes(&self, row: usize) -> &[String] {
+        let group = &self.groups[self.agents[&row].group];
+        &self.graph(group.scope).nodes[group.node].outcomes
+    }
+
     pub fn done(&mut self, path: &str, outcome: &str, summary: &str, items: Vec<String>) -> Result<(), String> {
         let row = self.agent_row(path).ok_or_else(|| format!("{path} is not a running agent node"))?;
-        let group = &self.groups[self.agents[&row].group];
-        let allowed = &self.graph(group.scope).nodes[group.node].outcomes;
+        let allowed = self.agent_outcomes(row);
         if !allowed.iter().any(|value| value == outcome) {
             return Err(format!("Invalid outcome {outcome:?} for {path}; use one of: {}", allowed.join(", ")));
         }
@@ -149,16 +157,31 @@ impl Run {
     pub fn ended(&mut self, path: &str) -> Vec<Action> {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
         let node = &mut self.nodes[row];
-        let state = if node.outcome.is_some() {
-            NodeState::Done
-        } else if node.state == NodeState::Running {
+        if node.outcome.is_some() {
+            return self.finish_agent(row, NodeState::Done);
+        }
+        if node.state == NodeState::Running {
             let Some(session) = node.session.clone() else { return Vec::new() };
             node.state = NodeState::Asked;
             return vec![Action::Ask { path: path.into(), session }];
-        } else {
-            node.outcome = Some("failed".into());
-            NodeState::Failed
-        };
+        }
+        self.fail_agent(row)
+    }
+
+    pub fn failed(&mut self, path: &str) -> Vec<Action> {
+        let Some(row) = self.agent_row(path) else { return Vec::new() };
+        self.fail_agent(row)
+    }
+
+    fn fail_agent(&mut self, row: usize) -> Vec<Action> {
+        let node = &mut self.nodes[row];
+        node.outcome = Some("failed".into());
+        node.summary = None;
+        node.items.clear();
+        self.finish_agent(row, NodeState::Failed)
+    }
+
+    fn finish_agent(&mut self, row: usize, state: NodeState) -> Vec<Action> {
         let group = self.agents.remove(&row).unwrap().group;
         self.count_live(self.groups[group].scope, false);
         self.complete(row, group, state);

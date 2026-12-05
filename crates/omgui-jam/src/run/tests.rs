@@ -124,6 +124,19 @@ fn asks_once_then_follows_the_failed_edge() {
 }
 
 #[test]
+fn launch_failure_releases_capacity_and_follows_failed_branch_without_asking() {
+    let top = graph("top", vec![agent("worker", "", &["ok"]), agent("recovery", "", &["saved"])],
+        vec![edge("worker", "failed", "recovery")]);
+    let mut run = run(top, vec![], 1);
+    assert_eq!(paths(&run.start()), ["worker"]);
+    assert_eq!(run.outcomes("worker"), Some(strings(&["ok"]).as_slice()));
+    assert_eq!(paths(&run.failed("worker")), ["recovery"]);
+    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.outcomes("worker"), None);
+    assert_eq!(finish(&mut run, "recovery", "saved", "", &[]), finished("saved"));
+}
+
+#[test]
 fn pause_holds_queue_resume_refills_and_cancel_stops_asked_agents() {
     let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"]), agent("c", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["a"]);

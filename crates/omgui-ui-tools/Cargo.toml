@@ -14,6 +14,8 @@ iced.workspace = true
 omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-bus = { path = "../omgui-bus" }
+omgui-jam = { path = "../omgui-jam" }
+omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
 omgui-projects = { path = "../omgui-projects" }

@@ -4951,6 +4951,7 @@ dependencies = [
  "omgui-ui-chat",
  "omgui-ui-core",
  "omgui-ui-decisions",
+ "omgui-ui-jam",
  "omgui-ui-kit",
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
@@ -5422,6 +5423,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-jam"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-jam",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-workspace-hack",
+]
+
+[[package]]
 name = "omgui-ui-kit"
 version = "0.1.0"
 dependencies = [
@@ -5546,6 +5559,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-harness",
+ "omgui-jam",
  "omgui-p2p",
  "omgui-remote",
  "omgui-sandbox",
@@ -5645,11 +5659,13 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-harness",
+ "omgui-jam",
  "omgui-mcp",
  "omgui-p2p",
  "omgui-projects",
  "omgui-remote",
  "omgui-sandbox",
+ "omgui-session",
  "omgui-settings",
  "omgui-trust",
  "omgui-ui-core",
