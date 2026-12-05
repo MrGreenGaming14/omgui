@@ -1,19 +1,16 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-pub(super) async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
+pub(crate) async fn run(cwd: PathBuf, script: String) -> Result<Option<String>, String> {
     run_with_timeout(cwd, script, Duration::from_secs(600)).await
 }
 
-async fn run_with_timeout(
-    cwd: PathBuf,
-    script: String,
-    timeout: Duration,
-) -> Result<Option<String>, String> {
+/// `sh -c script` (`cmd /C` on Windows) in `cwd`: null stdin, piped output, the whole tree killed on drop.
+pub(crate) fn shell(cwd: &Path, script: &str) -> Result<Box<dyn process_wrap::tokio::ChildWrapper>, String> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -24,14 +21,23 @@ async fn run_with_timeout(
     #[cfg(not(windows))]
     let mut command = {
         let mut command = Command::new("sh");
-        command.args(["-c", &script]);
+        command.args(["-c", script]);
         command
     };
     command.current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut command = process_wrap::tokio::CommandWrap::from(command);
     omgui_util::exec::tree(&mut command);
-    let mut child = command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))?;
+    command.wrap(process_wrap::tokio::KillOnDrop);
+    command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))
+}
+
+async fn run_with_timeout(
+    cwd: PathBuf,
+    script: String,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    let mut child = shell(&cwd, &script)?;
     let mut stdout = child.stdout().take().expect("piped stdout");
     let mut stderr = child.stderr().take().expect("piped stderr");
     let (mut out, mut err) = (Tail::default(), Tail::default());

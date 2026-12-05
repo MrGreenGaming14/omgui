@@ -12,6 +12,9 @@ use std::time::SystemTime;
 use toml::{Table, Value};
 
 mod archive;
+mod tiles;
+
+pub use tiles::{TileInstance, next_tile_tab, parse_tile_tab, tile_tab};
 
 /// The file name of a profile's serialized state inside its directory.
 pub const PROFILE_FILE: &str = "profile.toml";
@@ -57,6 +60,20 @@ mod slash_path {
             .collect::<Vec<_>>()
             .join("/")
     }
+
+    /// The same encoding for a required path.
+    pub mod required {
+        use serde::{Deserialize, Deserializer, Serializer};
+        use std::path::PathBuf;
+
+        pub fn serialize<S: Serializer>(file: &PathBuf, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_str(&super::slash(file))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+            String::deserialize(deserializer).map(|s| PathBuf::from(s.replace('\\', "/")))
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +103,53 @@ pub struct Bar {
     pub buttons: Vec<String>,
 }
 
+/// Whether a tile definition opens one tab (`tile.<id>`) or many (`tile.<id>#<n>`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Instances {
+    #[default]
+    Single,
+    Multi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamType {
+    String,
+    Number,
+    Bool,
+}
+
+/// A per-instance parameter a tile asks for; `default` must match `type`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParamSpec {
+    pub r#type: ParamType,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+/// A scripted tile (#606): a Rhai file under `scripts/` implementing tile API `api`.
+/// Capabilities stay strings here; the host parses them against its API version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TileDef {
+    pub id: String,
+    pub api: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(with = "slash_path::required")]
+    pub file: PathBuf,
+    #[serde(default)]
+    pub instances: Instances,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, ParamSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+}
+
 /// A saved layout, appearance and button set, serialized at `<slug>/profile.toml`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -103,6 +167,8 @@ pub struct Profile {
     pub bars: Vec<Bar>,
     #[serde(default)]
     pub buttons: Vec<Button>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<TileDef>,
 }
 
 impl Default for Profile {
@@ -115,6 +181,7 @@ impl Default for Profile {
             layout: Layout::default(),
             bars: Vec::new(),
             buttons: Vec::new(),
+            tiles: Vec::new(),
         }
     }
 }
@@ -235,12 +302,15 @@ impl ProfileStore {
         let mut warnings = Vec::new();
         let buttons = decode_controls::<Button>(&mut doc, "buttons", "Button", &mut warnings)?;
         let bars = decode_controls::<Bar>(&mut doc, "bars", "Bar", &mut warnings)?;
+        let mut tiles = decode_controls::<TileDef>(&mut doc, "tiles", "Tile", &mut warnings)?;
+        warnings.extend(super::button_validation::retain_valid_tiles(&mut tiles));
         let mut profile: Profile = serde_path_to_error::deserialize(doc).map_err(|e| {
             let key = e.path().to_string();
             invalid(if key == "." { "(top level)".to_owned() } else { key }, e.into_inner().message().to_owned())
         })?;
         profile.buttons = buttons;
         profile.bars = bars;
+        profile.tiles = tiles;
         Ok((profile, warnings))
     }
 
@@ -650,5 +720,78 @@ buttons = ["ok"]
         assert!(err.to_string().contains("version"), "{err}");
         let err = ProfileStore::decode(b"version = 1\nname = \"X\"\nbuttons = \"oops\"\n").unwrap_err();
         assert!(err.to_string().contains("buttons"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+
+    #[test]
+    fn decode_keeps_valid_tiles_and_skips_bad_ones_with_reasons() {
+        let text = r#"name = "X"
+[[tiles]]
+id = "actions"
+api = 1
+title = "GitHub Actions"
+icon = "play"
+file = 'sub\actions.rhai'
+instances = "multi"
+capabilities = ["shell", "timer"]
+[tiles.params.limit]
+type = "number"
+label = "Runs to show"
+default = 10
+[[tiles]]
+id = "actions"
+api = 1
+title = "Dup"
+file = "a.rhai"
+[[tiles]]
+id = "Bad"
+api = 1
+title = "B"
+file = "a.rhai"
+[[tiles]]
+id = "zero"
+api = 0
+title = "Z"
+file = "a.rhai"
+[[tiles]]
+id = "abs"
+api = 1
+title = "A"
+file = "../a.rhai"
+[[tiles]]
+id = "param"
+api = 1
+title = "P"
+file = "a.rhai"
+params.flag = { type = "bool", label = "F", default = "yes" }
+[[tiles]]
+id = "extra"
+api = 1
+title = "E"
+file = "a.rhai"
+bogus = 1
+[[tiles]]
+id = "nofile"
+api = 1
+title = "N"
+"#;
+        let (profile, warnings) = ProfileStore::decode(text.as_bytes()).unwrap();
+        let [tile] = profile.tiles.as_slice() else { panic!("{:?}", profile.tiles) };
+        assert_eq!((tile.file.to_str(), tile.instances, tile.capabilities.len()), (Some("sub/actions.rhai"), Instances::Multi, 2));
+        assert_eq!(tile.params["limit"], ParamSpec { r#type: ParamType::Number, label: "Runs to show".into(), default: Some(10.into()) });
+        for expect in ["Tile `actions` skipped: duplicate id", "Tile `Bad` skipped: invalid id", "Tile `zero` skipped: api must be at least 1",
+            "Tile `abs` skipped: script file", "Tile `param` skipped: param `flag`", "Tile #6 `extra` skipped", "Tile #7 `nofile` skipped"] {
+            assert!(warnings.iter().any(|w| w.starts_with(expect)), "{expect}: {warnings:?}");
+        }
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
+
+        let encoded = ProfileStore::encode(&profile).unwrap();
+        assert_eq!(ProfileStore::decode(encoded.as_bytes()).unwrap(), (profile, vec![]));
+        let err = ProfileStore::decode(b"name = \"X\"\ntiles = 3\n").unwrap_err();
+        assert!(err.to_string().contains("tiles"), "{err}");
     }
 }

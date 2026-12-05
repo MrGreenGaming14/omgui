@@ -177,6 +177,11 @@ pub(super) fn export(store: &ProfileStore, slug: &str, profile: &Profile, dest: 
                 }
             }
         }
+        for tile in &profile.tiles {
+            if !bundled_scripts.contains(&tile.file) {
+                notices.push(format!("Script `{}` referenced by tile `{}` is not bundled", tile.file.display(), tile.id));
+            }
+        }
 
         let theme_id = profile.appearance.theme.0.as_str();
         if !BUILTIN_THEMES.contains(&theme_id) {

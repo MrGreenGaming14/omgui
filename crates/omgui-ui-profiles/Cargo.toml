@@ -15,9 +15,11 @@ omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
+omgui-tile-api = { path = "../omgui-tile-api" }
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio.workspace = true
 futures.workspace = true
-process-wrap = { version = "10", default-features = false, features = ["tokio1"] }
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"] }
 rhai = { version = "1", features = ["no_module"] }
 sha2 = "0.11"
 toml = "1.2"
@@ -26,3 +28,4 @@ arboard = "3"
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
 tempfile.workspace = true
+iced_test = "0.14"

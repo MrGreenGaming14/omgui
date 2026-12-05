@@ -1,0 +1,62 @@
+{
+  "capabilities": ["shell", "timer", "app"],
+  "steps": [
+    { "init": { "params": { "interval": 2000 } },
+      "expect": { "files": [], "sort": { "column": "path", "desc": false }, "loading": false, "interval": 2000 } },
+    { "subscriptions": {}, "expect": [{ "sub": "timer", "id": "poll", "ms": 2000 }] },
+    { "event": { "kind": "timer", "id": "poll", "value": 1700000000000 },
+      "expect": { "state": { "files": [], "sort": { "column": "path", "desc": false }, "loading": true, "interval": 2000 },
+                  "effects": [{ "effect": "task", "req": "status", "cmd": "git status --porcelain" }] } },
+    { "view": {},
+      "expect": { "type": "column", "props": { "spacing": "s" }, "children": [
+        { "type": "row", "props": { "align": "center" }, "children": [
+          { "type": "text", "props": { "text": "Changes", "role": "heading" } },
+          { "type": "spinner", "props": { "label": "Refreshing" } },
+          { "type": "spacer", "props": { "width": "fill" } },
+          { "type": "button", "id": "refresh", "props": { "label": "Refresh", "tone": "ghost", "icon": "refresh" } }
+        ] },
+        { "type": "table", "id": "files", "props": { "label": "Changed files",
+          "columns": [{ "id": "status", "title": "St", "sortable": true }, { "id": "path", "title": "Path", "sortable": true }],
+          "rows": [], "sort": { "column": "path", "desc": false } } }
+      ] } },
+    { "event": { "kind": "effect_result", "id": "status", "value": { "ok": true, "code": 0, "stdout": " M src/b.rs\n?? a.txt\nA  c.rs\n", "stderr": "" } },
+      "expect": { "state": { "files": [
+          { "status": "M", "path": "src/b.rs" }, { "status": "??", "path": "a.txt" }, { "status": "A", "path": "c.rs" }
+        ], "sort": { "column": "path", "desc": false }, "loading": false, "interval": 2000 }, "effects": [] } },
+    { "view": {},
+      "expect": { "type": "column", "props": { "spacing": "s" }, "children": [
+        { "type": "row", "props": { "align": "center" }, "children": [
+          { "type": "text", "props": { "text": "Changes", "role": "heading" } },
+          { "type": "badge", "props": { "text": "3", "tone": "accent" } },
+          { "type": "spacer", "props": { "width": "fill" } },
+          { "type": "button", "id": "refresh", "props": { "label": "Refresh", "tone": "ghost", "icon": "refresh" } }
+        ] },
+        { "type": "table", "id": "files", "props": { "label": "Changed files",
+          "columns": [{ "id": "status", "title": "St", "sortable": true }, { "id": "path", "title": "Path", "sortable": true }],
+          "rows": [{ "id": "a.txt", "cells": ["??", "a.txt"] }, { "id": "c.rs", "cells": ["A", "c.rs"] }, { "id": "src/b.rs", "cells": ["M", "src/b.rs"] }],
+          "sort": { "column": "path", "desc": false } } }
+      ] } },
+    { "event": { "kind": "sort", "id": "files", "value": { "column": "status", "desc": true } },
+      "expect": { "state": { "files": [
+          { "status": "M", "path": "src/b.rs" }, { "status": "??", "path": "a.txt" }, { "status": "A", "path": "c.rs" }
+        ], "sort": { "column": "status", "desc": true }, "loading": false, "interval": 2000 }, "effects": [] } },
+    { "view": {},
+      "expect": { "type": "column", "props": { "spacing": "s" }, "children": [
+        { "type": "row", "props": { "align": "center" }, "children": [
+          { "type": "text", "props": { "text": "Changes", "role": "heading" } },
+          { "type": "badge", "props": { "text": "3", "tone": "accent" } },
+          { "type": "spacer", "props": { "width": "fill" } },
+          { "type": "button", "id": "refresh", "props": { "label": "Refresh", "tone": "ghost", "icon": "refresh" } }
+        ] },
+        { "type": "table", "id": "files", "props": { "label": "Changed files",
+          "columns": [{ "id": "status", "title": "St", "sortable": true }, { "id": "path", "title": "Path", "sortable": true }],
+          "rows": [{ "id": "src/b.rs", "cells": ["M", "src/b.rs"] }, { "id": "c.rs", "cells": ["A", "c.rs"] }, { "id": "a.txt", "cells": ["??", "a.txt"] }],
+          "sort": { "column": "status", "desc": true } } }
+      ] } },
+    { "event": { "kind": "select", "id": "files", "value": "c.rs" },
+      "expect": { "state": { "files": [
+          { "status": "M", "path": "src/b.rs" }, { "status": "??", "path": "a.txt" }, { "status": "A", "path": "c.rs" }
+        ], "sort": { "column": "status", "desc": true }, "loading": false, "interval": 2000 },
+        "effects": [{ "effect": "copy", "text": "c.rs" }, { "effect": "open", "tile": "tile.diff" }] } }
+  ]
+}

@@ -4,3 +4,4 @@
 pub mod profiles;
 pub mod script;
 pub mod screens;
+pub mod tiles;

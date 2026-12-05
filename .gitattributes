@@ -2,3 +2,4 @@
 /crates/omgui-view/api.txt text eol=lf
 /crates/omgui-harness/fixtures/** -text
 scripts/stage-release.sh text eol=lf
+/crates/omgui-tile-api/schema/*.json text eol=lf
