@@ -18,6 +18,8 @@ jobs:
         with:
           shared-key: ci
           cache-on-failure: true
+          # Only main writes; PRs read main's entries instead of uploading their own copy (#657).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
       - name: Install OMP for bridge integration tests
@@ -94,6 +96,7 @@ jobs:
         with:
           shared-key: ci
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add Git for Windows Bash for test fixtures
         shell: pwsh
         run: |
