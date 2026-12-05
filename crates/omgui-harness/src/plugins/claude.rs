@@ -22,7 +22,7 @@ fn list_at(config: &Path, plugins: &Path, cwd: &Path) -> Inventory {
             .notices
             .push("Plugins synced from claude.ai are not listed: Claude keeps no local install records for them.".into());
     }
-    read_catalogs(&plugins.join("known_marketplaces.json"), &inventory.installed.rows, &mut inventory.available);
+    read_catalogs(&plugins.join("known_marketplaces.json"), &mut inventory.installed.rows, &mut inventory.available);
     inventory
 }
 
@@ -40,7 +40,9 @@ fn read_installed(path: &Path, cwd: &Path, out: &mut Listing) {
                 for (id, installs) in registry.plugins {
                     for install in installs {
                         if visible(&install, &cwd, git) {
-                            out.rows.push(Plugin::qualified(id.clone(), install.version, install.scope));
+                            let mut plugin = Plugin::qualified(id.clone(), install.version, install.scope);
+                            plugin.installed_at(install.install_path.and_then(|path| super::proven_dir(&path)));
+                            out.rows.push(plugin);
                         }
                     }
                 }
@@ -50,7 +52,9 @@ fn read_installed(path: &Path, cwd: &Path, out: &mut Listing) {
         Some(1) => match serde_json::from_value::<LegacyRegistry>(value) {
             Ok(registry) => {
                 out.rows.extend(registry.plugins.into_iter().map(|(id, install)| {
-                    Plugin::qualified(id, install.version, Some("user".into()))
+                    let mut plugin = Plugin::qualified(id, install.version, Some("user".into()));
+                    plugin.installed_at(install.install_path.and_then(|path| super::proven_dir(&path)));
+                    plugin
                 }));
             }
             Err(err) => out.notices.push(format!("Invalid Claude plugin registry: {err}")),
@@ -60,7 +64,7 @@ fn read_installed(path: &Path, cwd: &Path, out: &mut Listing) {
     }
 }
 
-fn read_catalogs(path: &Path, installed: &[Plugin], out: &mut Listing) {
+fn read_catalogs(path: &Path, installed: &mut [Plugin], out: &mut Listing) {
     let marketplaces = match read_json::<BTreeMap<String, Value>>(path) {
         Ok(Some(marketplaces)) if !marketplaces.is_empty() => marketplaces,
         Ok(_) => return out.notices.push("No Claude plugin marketplaces are cached.".into()),
@@ -82,7 +86,8 @@ fn read_catalogs(path: &Path, installed: &[Plugin], out: &mut Listing) {
             }
             location.join(manifest)
         };
-        catalog(out, &path, &name, installed);
+        let root = if location.is_dir() { location.to_owned() } else { path.parent().map_or_else(|| location.to_owned(), Path::to_owned) };
+        catalog(out, &path, &name, installed, Some(&root));
     }
 }
 
@@ -116,6 +121,8 @@ struct Install {
     scope: Option<String>,
     project_path: Option<PathBuf>,
     version: Option<String>,
+    #[serde(rename = "installPath", default)]
+    install_path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +133,8 @@ struct LegacyRegistry {
 #[derive(Deserialize)]
 struct LegacyInstall {
     version: Option<String>,
+    #[serde(rename = "installPath", default)]
+    install_path: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -238,5 +247,108 @@ mod tests {
         assert!(inventory.installed.rows.is_empty());
         assert!(inventory.installed.notices.iter().any(|notice| notice.contains("unsupported version 3")));
         assert!(inventory.installed.notices.iter().any(|notice| notice.contains("synced from claude.ai")));
+    }
+
+    #[test]
+    fn catalog_entries_carry_metadata_and_resolve_sources_inside_the_checkout() {
+        use crate::plugins::Source;
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let plugins = config.join("plugins");
+        let checkout = temp.path().join("checkout");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::create_dir_all(checkout.join("plugins").join("good")).unwrap();
+        fs::create_dir_all(checkout.join(".claude-plugin")).unwrap();
+        let manifest = json!({"name": "market", "plugins": [
+            {"name": "good", "version": "1.0", "description": "Nice", "author": {"name": "Ada"},
+             "category": "review", "homepage": "https://example.com/good", "source": "./plugins/good"},
+            {"name": "escape", "source": "../escape"}
+        ]});
+        fs::write(checkout.join(".claude-plugin/marketplace.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let marketplaces = json!({"market": {
+            "installLocation": checkout.to_string_lossy(),
+            "source": {"source": "git", "path": ".claude-plugin/marketplace.json"}
+        }});
+        fs::write(plugins.join("known_marketplaces.json"), serde_json::to_vec(&marketplaces).unwrap()).unwrap();
+
+        let inventory = list_at(&config, &plugins, temp.path());
+        let row = |name: &str| inventory.available.rows.iter().find(|plugin| plugin.name == name).unwrap();
+        let good = row("good");
+        assert_eq!(
+            (good.description.as_deref(), good.publisher.as_deref(), good.category.as_deref(), good.homepage.as_deref()),
+            (Some("Nice"), Some("Ada"), Some("review"), Some("https://example.com/good"))
+        );
+        assert_eq!(good.source, Some(Source::Path("./plugins/good".into())));
+        assert_eq!(good.local, Some(omgui_util::fs::canonicalize(checkout.join("plugins/good")).unwrap()));
+        assert_eq!(row("escape").local, None);
+    }
+
+    #[test]
+    fn absolute_catalog_sources_are_shown_but_never_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let plugins = config.join("plugins");
+        let checkout = temp.path().join("checkout");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(checkout.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&plugins).unwrap();
+        let manifest = json!({"plugins": [{"name": "outside", "source": outside.to_string_lossy()}]});
+        fs::write(checkout.join(".claude-plugin/marketplace.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let marketplaces = json!({"market": {"installLocation": checkout.to_string_lossy(), "source": {"source": "git"}}});
+        fs::write(plugins.join("known_marketplaces.json"), serde_json::to_vec(&marketplaces).unwrap()).unwrap();
+
+        let inventory = list_at(&config, &plugins, temp.path());
+        let row = &inventory.available.rows[0];
+        assert_eq!(row.source, Some(crate::plugins::Source::Path(outside.clone())));
+        assert_eq!(row.local, None);
+    }
+
+    #[test]
+    fn catalog_metadata_enriches_every_scope_of_an_installed_plugin() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let plugins = config.join("plugins");
+        let checkout = temp.path().join("checkout");
+        fs::create_dir_all(checkout.join(".claude-plugin")).unwrap();
+        fs::create_dir_all(&plugins).unwrap();
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let registry = json!({"version": 2, "plugins": {
+            "alpha@market": [
+                {"scope": "user", "version": "1.0"},
+                {"scope": "project", "projectPath": project.to_string_lossy(), "version": "1.0"}
+            ]
+        }});
+        fs::write(plugins.join("installed_plugins.json"), serde_json::to_vec(&registry).unwrap()).unwrap();
+        let manifest = json!({"plugins": [{"name": "alpha", "description": "Nice"}]});
+        fs::write(checkout.join(".claude-plugin/marketplace.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let marketplaces = json!({"market": {"installLocation": checkout.to_string_lossy(), "source": {"source": "git"}}});
+        fs::write(plugins.join("known_marketplaces.json"), serde_json::to_vec(&marketplaces).unwrap()).unwrap();
+
+        let inventory = list_at(&config, &plugins, &project);
+        assert_eq!(inventory.installed.rows.len(), 2);
+        assert!(inventory.installed.rows.iter().all(|plugin| plugin.description.as_deref() == Some("Nice")));
+        assert!(inventory.available.rows.is_empty());
+    }
+
+    #[test]
+    fn the_same_name_in_two_catalogs_stays_two_plugins() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let plugins = config.join("plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        let mut marketplaces = serde_json::Map::new();
+        for name in ["one", "two"] {
+            let checkout = temp.path().join(name);
+            fs::create_dir_all(checkout.join(".claude-plugin")).unwrap();
+            fs::write(checkout.join(".claude-plugin/marketplace.json"), br#"{"plugins":[{"name":"dup","source":"./dup"}]}"#).unwrap();
+            marketplaces.insert(name.into(), json!({"installLocation": checkout.to_string_lossy(), "source": {"source": "git"}}));
+        }
+        fs::write(plugins.join("known_marketplaces.json"), serde_json::to_vec(&marketplaces).unwrap()).unwrap();
+
+        let inventory = list_at(&config, &plugins, temp.path());
+        let ids: Vec<_> = inventory.available.rows.iter().map(|plugin| plugin.id.as_str()).collect();
+        assert_eq!(ids, ["dup@one", "dup@two"]);
     }
 }

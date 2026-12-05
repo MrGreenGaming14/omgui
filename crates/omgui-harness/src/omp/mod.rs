@@ -48,7 +48,7 @@ impl OmpProgram {
         changed
     }
 
-    fn path(&self) -> Arc<Path> {
+    pub fn path(&self) -> Arc<Path> {
         self.managed.locked().as_ref().unwrap_or(&self.fallback).clone()
     }
 }

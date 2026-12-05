@@ -1,10 +1,10 @@
 use crate::tools::StateAccess as _;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use iced::Task;
 use omgui_harness::plugins as harness;
-use omgui_harness::plugins::{Listing, Plugin};
+use omgui_harness::plugins::{Action, ActionKind, ComponentKind, Details, Installed, Listing, Outcome, Plugin, Preview};
 
 use super::{Msg, Section};
 use omgui_ui_core::app::{App, Message};
@@ -15,18 +15,57 @@ pub const HARNESSES: [&str; 3] = ["codex", "claude", "omp"];
 pub const PAGE: usize = 50;
 /// Catalog groups that hold plugins without a catalog name.
 const OTHER: &str = "Other";
+const OMP: &str = "omp";
+/// omp's available listing notice when no marketplace is registered.
+pub const NO_MARKETPLACES: &str = "No omp plugin marketplaces are configured.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StateFilter { #[default] Any, Installed, Missing }
+
+impl StateFilter {
+    pub fn label(self) -> &'static str {
+        match self { Self::Any => "Any", Self::Installed => "Installed", Self::Missing => "Not installed" }
+    }
+}
+
+/// The gallery filters. None means every value.
+#[derive(Clone, Debug, Default)]
+pub struct Filters {
+    pub harness: Option<String>,
+    pub state: StateFilter,
+    pub catalog: Option<String>,
+    pub component: Option<ComponentKind>,
+}
+
+impl Filters {
+    /// Whether any filter (not the search) narrows the gallery.
+    pub fn any(&self) -> bool { self.harness.is_some() || self.state != StateFilter::Any || self.catalog.is_some() || self.component.is_some() }
+
+    /// State and catalog filters, which every row answers from its own fields.
+    pub fn row(&self, plugin: &Plugin) -> bool {
+        let state = match self.state {
+            StateFilter::Any => true,
+            StateFilter::Installed => matches!(plugin.installed, Installed::Yes { .. }),
+            StateFilter::Missing => !matches!(plugin.installed, Installed::Yes { .. }),
+        };
+        state && self.catalog.as_ref().is_none_or(|catalog| plugin.catalog.as_ref() == Some(catalog))
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Slot {
     pub generation: u64,
     pub loading: bool,
     pub installed: Option<Listing>,
+    /// One lowercase search haystack per installed row, built once when the listing arrives.
+    pub search: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Group {
     pub name: String,
     pub rows: Vec<Plugin>,
+    pub search: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,8 +82,9 @@ impl Catalogs {
             groups.entry(plugin.catalog.clone().unwrap_or_else(|| OTHER.to_owned())).or_default().push(plugin);
         }
         let groups = groups.into_iter().map(|(name, mut rows)| {
-            rows.sort_by(|a, b| a.name.cmp(&b.name));
-            Group { name, rows }
+            rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            let search = rows.iter().map(hay).collect();
+            Group { name, rows, search }
         }).collect();
         Self { groups, notices: listing.notices }
     }
@@ -52,10 +92,55 @@ impl Catalogs {
     pub fn total(&self) -> usize { self.groups.iter().map(|group| group.rows.len()).sum() }
 }
 
+/// The lowercase haystack search matches against.
+fn hay(plugin: &Plugin) -> String {
+    let mut text = String::new();
+    for value in [Some(plugin.name.as_str()), Some(plugin.id.as_str()), plugin.publisher.as_deref(), plugin.description.as_deref(), plugin.catalog.as_deref()].into_iter().flatten() {
+        if !text.is_empty() { text.push(' '); }
+        text.push_str(value);
+    }
+    text.to_lowercase()
+}
+
 /// A harness and the workspace its catalogs were read for.
 type Key = (&'static str, PathBuf);
 
+/// The identity a details panel belongs to, and the workspace that read it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DetailKey {
+    pub harness: &'static str,
+    pub id: String,
+    pub scope: Option<String>,
+    pub cwd: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub enum DetailState { Loading, Ready(Details) }
+
+/// Details of one row id, keyed by scope, at one workspace and harness.
+type DetailsByRow = HashMap<String, Vec<(Option<String>, DetailState)>>;
+
+/// The shared preview/run surface: at most one action is planned or running.
+#[derive(Default)]
+pub struct ActionState {
+    /// The id of the planned or running action; results from another id are ignored.
+    pub id: u64,
+    pub error: Option<String>,
+    pub preview: Option<Preview>,
+    /// The command shown while it runs.
+    pub running: Option<String>,
+    pub outcome: Option<Outcome>,
+}
+
+/// The Add marketplace source form for omp.
 #[derive(Clone, Debug, Default)]
+pub struct Marketplace {
+    pub open: bool,
+    pub source: String,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
 pub struct Plugins {
     pub cwd: PathBuf,
     slots: [Slot; 3],
@@ -64,6 +149,17 @@ pub struct Plugins {
     fetches: HashMap<Key, u64>,
     catalogs: HashMap<Key, Catalogs>,
     open: HashMap<(Key, String), usize>,
+    pub filters: Filters,
+    /// Per harness and workspace: row id -> (scope, details).
+    details: HashMap<&'static str, Vec<(PathBuf, DetailsByRow)>>,
+    /// Last action id handed out.
+    next_action: u64,
+    /// Workspace the running action was confirmed in.
+    running_cwd: Option<PathBuf>,
+    /// The row whose details are open.
+    pub opened: Option<DetailKey>,
+    pub action: ActionState,
+    pub marketplace: Marketplace,
 }
 
 impl Plugins {
@@ -84,6 +180,90 @@ impl Plugins {
 
     /// How many rows an expanded catalog shows in this workspace, or `None` while collapsed.
     pub fn shown(&self, id: &str, catalog: &str) -> Option<usize> { self.open.get(&(self.key(id, &self.cwd)?, catalog.to_owned())).copied() }
+
+    /// A current installed listing with its search haystacks, if it was read.
+    pub fn installed_search(&self, id: &str) -> Option<(&Listing, &[String])> {
+        let slot = self.slot(id)?;
+        Some((slot.installed.as_ref()?, &slot.search))
+    }
+
+    /// A catalog group at the shown workspace and its search haystacks.
+    pub fn catalog_search(&self, id: &str, catalog: &str) -> Option<(&Group, &[String])> {
+        self.shown_catalogs(id)?.groups.iter().find(|group| group.name == catalog).map(|group| (group, group.search.as_slice()))
+    }
+
+    /// Every catalog name the installed or loaded rows mention in this workspace.
+    pub fn catalog_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for id in HARNESSES {
+            if let Some((listing, _)) = self.installed_search(id) {
+                names.extend(listing.rows.iter().filter_map(|plugin| plugin.catalog.clone()));
+            }
+            if let Some(catalogs) = self.shown_catalogs(id) {
+                names.extend(catalogs.groups.iter().map(|group| group.name.clone()));
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// The details key of a row at the shown workspace.
+    pub fn detail_key(&self, id: &str, plugin: &Plugin) -> DetailKey {
+        let harness = HARNESSES.get(index(id).unwrap_or(0)).copied().unwrap_or("");
+        DetailKey { harness, id: plugin.id.clone(), scope: plugin.scope.clone(), cwd: self.cwd.clone() }
+    }
+
+    fn details_at(&self, harness: &'static str, cwd: &Path) -> Option<&DetailsByRow> {
+        self.details.get(harness)?.iter().find(|(at, _)| at == cwd).map(|(_, rows)| rows)
+    }
+
+    fn details_rows(&mut self, harness: &'static str, cwd: &Path) -> &mut DetailsByRow {
+        let entries = self.details.entry(harness).or_default();
+        let index = match entries.iter().position(|(at, _)| at == cwd) {
+            Some(index) => index,
+            None => { entries.push((cwd.to_path_buf(), DetailsByRow::new())); entries.len() - 1 }
+        };
+        &mut entries[index].1
+    }
+
+    fn action_id(&mut self) -> u64 { self.next_action += 1; self.next_action }
+
+    pub fn detail(&self, key: &DetailKey) -> Option<&DetailState> {
+        let rows = self.details_at(key.harness, &key.cwd)?;
+        rows.get(key.id.as_str())?.iter().find(|(scope, _)| scope == &key.scope).map(|(_, state)| state)
+    }
+
+    /// Whether a row was inspected and its bundle lists a component of this kind.
+    pub fn has_component(&self, id: &str, plugin: &Plugin, kind: ComponentKind) -> Option<bool> {
+        let harness = HARNESSES.get(index(id)?)?;
+        let rows = self.details_at(harness, &self.cwd)?;
+        let entries = rows.get(plugin.id.as_str())?;
+        let (_, state) = entries.iter().find(|(scope, _)| scope.as_deref() == plugin.scope.as_deref())?;
+        match state {
+            DetailState::Ready(details) => match &details.components {
+                Ok(components) => Some(components.iter().any(|component| component.kind == kind)),
+                Err(_) => None,
+            },
+            DetailState::Loading => None,
+        }
+    }
+
+    /// Finds a plugin in this workspace's installed or loaded catalog rows.
+    pub fn find(&self, id: &str, plugin_id: &str, scope: Option<&str>) -> Option<Plugin> {
+        let same = |plugin: &&Plugin| plugin.id == plugin_id && plugin.scope.as_deref() == scope;
+        if let Some((listing, _)) = self.installed_search(id) {
+            if let Some(plugin) = listing.rows.iter().find(same) { return Some(plugin.clone()); }
+        }
+        self.shown_catalogs(id)?.groups.iter().flat_map(|group| group.rows.iter()).find(same).cloned()
+    }
+
+    /// Whether a row passes the state, catalog, component and search filters.
+    pub fn visible(&self, id: &str, plugin: &Plugin, haystack: &str, query: &str) -> bool {
+        if !self.filters.row(plugin) || !haystack.contains(query) { return false; }
+        self.filters.component.is_none_or(|kind| self.has_component(id, plugin, kind) == Some(true))
+    }
+
+    /// Whether any filter or the search narrows the gallery.
+    pub fn narrowing(&self, query: &str) -> bool { !query.is_empty() || self.filters.any() }
 }
 
 pub fn index(id: &str) -> Option<usize> { HARNESSES.iter().position(|harness| *harness == id) }
@@ -122,6 +302,7 @@ fn restart(app: &mut App, cwd: PathBuf) -> Task<Message> {
         slot.generation += 1;
         slot.loading = true;
         slot.installed = None;
+        slot.search.clear();
         let (generation, cwd) = (slot.generation, cwd.clone());
         Task::perform(async move { harness::installed(id, &program, &cwd).await }, move |listing| Message::from(Msg::PluginsListed(id, generation, listing)))
     });
@@ -132,6 +313,7 @@ pub fn listed(app: &mut App, id: &str, generation: u64, listing: Listing) {
     let Some(slot) = index(id).and_then(|index| app.tools_mut().plugins.slots.get_mut(index)) else { return };
     if slot.generation != generation { return }
     slot.loading = false;
+    slot.search = listing.rows.iter().map(hay).collect();
     slot.installed = Some(listing);
 }
 
@@ -165,10 +347,153 @@ pub fn toggle(app: &mut App, id: &'static str, catalog: &str) {
 
 pub fn more(app: &mut App, id: &'static str, catalog: &str) {
     let plugins = &mut app.tools_mut().plugins;
-    if let Some(shown) = plugins.open.get_mut(&((id, plugins.cwd.clone()), catalog.to_owned())) { *shown += PAGE }
+    let key = ((id, plugins.cwd.clone()), catalog.to_owned());
+    *plugins.open.entry(key).or_insert(PAGE) += PAGE;
+}
+
+pub fn filter_harness(app: &mut App, harness: Option<String>) { app.tools_mut().plugins.filters.harness = harness; }
+pub fn filter_state(app: &mut App, state: StateFilter) { app.tools_mut().plugins.filters.state = state; }
+pub fn filter_catalog(app: &mut App, catalog: Option<String>) { app.tools_mut().plugins.filters.catalog = catalog; }
+pub fn filter_component(app: &mut App, kind: Option<ComponentKind>) { app.tools_mut().plugins.filters.component = kind; }
+
+/// Opens or closes a row's details. The first open reads `details()` once per
+/// (harness, id, scope, workspace); later opens reuse the cached result.
+pub fn toggle_details(app: &mut App, id: &'static str, plugin_id: String, scope: Option<String>) -> Task<Message> {
+    let Some(plugin) = app.tools().plugins.find(id, &plugin_id, scope.as_deref()) else { return Task::none() };
+    let key = app.tools().plugins.detail_key(id, &plugin);
+    let plugins = &mut app.tools_mut().plugins;
+    if plugins.opened.as_ref() == Some(&key) {
+        plugins.opened = None;
+        return Task::none();
+    }
+    plugins.opened = Some(key.clone());
+    if plugins.detail(&key).is_some() { return Task::none(); }
+    let (cwd, row, scope) = (key.cwd.clone(), key.id.clone(), key.scope.clone());
+    plugins.details_rows(key.harness, &cwd).entry(row).or_default().push((scope, DetailState::Loading));
+    Task::perform(async move { harness::details(id, &plugin).await }, move |details| Message::from(Msg::PluginsDetailsLoaded(key, details)))
+}
+
+pub fn details_loaded(app: &mut App, key: DetailKey, details: Details) {
+    let cwd = key.cwd.clone();
+    let plugins = &mut app.tools_mut().plugins;
+    let entries = plugins.details_rows(key.harness, &cwd).entry(key.id.clone()).or_default();
+    match entries.iter_mut().find(|(scope, _)| scope == &key.scope) {
+        Some((_, state)) => *state = DetailState::Ready(details),
+        None => entries.push((key.scope, DetailState::Ready(details))),
+    }
+}
+
+/// The program an action for a harness runs: omp's updater-managed binary, or the adapter's.
+fn program(app: &App, harness: &str) -> PathBuf {
+    if harness == OMP { app.services.omp_program.path().to_path_buf() } else { app.services.harnesses.program(harness) }
+}
+
+pub fn marketplace_open(app: &mut App) {
+    if app.tools().plugins.action.running.is_some() { return }
+    let plugins = &mut app.tools_mut().plugins;
+    plugins.marketplace = Marketplace { open: true, ..Marketplace::default() };
+    plugins.action.error = None;
+}
+
+pub fn marketplace_source(app: &mut App, source: String) {
+    let plugins = &mut app.tools_mut().plugins;
+    plugins.marketplace.source = source;
+    plugins.marketplace.error = None;
+}
+
+/// Plans `omp plugin marketplace add <source>` and shows its preview; nothing runs yet.
+pub fn marketplace_submit(app: &mut App) -> Task<Message> {
+    if app.tools().plugins.action.running.is_some() { return Task::none() }
+    let source = app.tools().plugins.marketplace.source.trim().to_owned();
+    let cwd = app.tools().plugins.cwd.clone();
+    let action = Action { harness: OMP.to_owned(), kind: ActionKind::AddMarketplace, target: source, scope: None };
+    let preview = harness::preview(action, &program(app, OMP), &cwd);
+    let plugins = &mut app.tools_mut().plugins;
+    match preview {
+        Ok(preview) => {
+            let id = plugins.action_id();
+            plugins.marketplace = Marketplace::default();
+            plugins.action = ActionState { id, preview: Some(preview), ..ActionState::default() };
+        }
+        Err(error) => plugins.marketplace.error = Some(error),
+    }
+    Task::none()
+}
+
+/// Plans a native action from a capability and shows its preview.
+pub fn preview(app: &mut App, action: Action) {
+    if app.tools().plugins.action.running.is_some() { return }
+    let cwd = app.tools().plugins.cwd.clone();
+    let planned = harness::preview(action.clone(), &program(app, &action.harness), &cwd);
+    let plugins = &mut app.tools_mut().plugins;
+    match planned {
+        Ok(preview) => {
+            let id = plugins.action_id();
+            plugins.action = ActionState { id, preview: Some(preview), ..ActionState::default() };
+        }
+        Err(error) => plugins.action.error = Some(error),
+    }
+}
+
+/// Cancels the form or preview without running anything.
+pub fn cancel(app: &mut App) {
+    let plugins = &mut app.tools_mut().plugins;
+    plugins.marketplace = Marketplace::default();
+    if plugins.action.running.is_none() {
+        plugins.action.preview = None;
+        plugins.action.error = None;
+    }
+}
+
+/// Runs the planned action (no shell) and keeps its result.
+pub fn confirm(app: &mut App, id: u64) -> Task<Message> {
+    let live = app.shell.workspace.cwd.clone();
+    let plugins = &mut app.tools_mut().plugins;
+    if plugins.action.running.is_some() || plugins.action.id != id { return Task::none() }
+    let Some(preview) = plugins.action.preview.take() else { return Task::none() };
+    if preview.cwd() != live.as_path() {
+        plugins.action.error = Some("The workspace changed while the action was planned. Plan it again.".to_owned());
+        return Task::none();
+    }
+    plugins.action.running = Some(preview.command());
+    plugins.running_cwd = Some(live);
+    Task::perform(harness::run(preview), move |outcome| Message::from(Msg::PluginsRan(id, outcome)))
+}
+
+/// Shows the result, then reloads the installed listings and omp's catalogs from
+/// native state so the CTA never leaves the gallery claiming stale state.
+pub fn ran(app: &mut App, id: u64, outcome: Outcome) -> Task<Message> {
+    let live = app.shell.workspace.cwd.clone();
+    {
+        let plugins = &mut app.tools_mut().plugins;
+        if plugins.action.running.is_none() || plugins.action.id != id { return Task::none() }
+        plugins.action.running = None;
+        plugins.action.outcome = Some(outcome);
+        plugins.marketplace = Marketplace::default();
+        let old = plugins.running_cwd.take().unwrap_or_else(|| live.clone());
+        for cwd in [live.clone(), old] {
+            plugins.catalogs.remove(&(OMP, cwd.clone()));
+            plugins.fetches.remove(&(OMP, cwd.clone()));
+            plugins.open.retain(|((harness, at), _), _| *harness != OMP || *at != cwd);
+        }
+        plugins.cwd = live.clone();
+    }
+    let installed = restart(app, live);
+    Task::batch([installed, load(app, OMP)])
+}
+
+pub fn done(app: &mut App) {
+    let plugins = &mut app.tools_mut().plugins;
+    plugins.action = ActionState::default();
+    plugins.marketplace = Marketplace::default();
 }
 
 pub fn cwd_changed(app: &mut App) -> Task<Message> {
+    {
+        let action = &mut app.tools_mut().plugins.action;
+        action.preview = None;
+        action.error = None;
+    }
     if app.tools().section != Section::Plugins { return Task::none() }
     refresh(app)
 }
