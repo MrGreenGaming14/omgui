@@ -5061,6 +5061,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-jam"
+version = "0.1.0"
+dependencies = [
+ "omgui-bus",
+ "omgui-core",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "omgui-mcp"
 version = "0.1.0"
 dependencies = [
@@ -5372,6 +5387,7 @@ dependencies = [
  "omgui-bus",
  "omgui-contracts",
  "omgui-harness",
+ "omgui-jam",
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
