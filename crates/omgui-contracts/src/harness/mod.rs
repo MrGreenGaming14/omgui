@@ -237,6 +237,10 @@ impl Attachment {
 
 pub fn is_inline_image(mime: &str) -> bool { mime.starts_with("image/") && mime != "image/svg+xml" }
 
+pub fn mention(path: &str) -> String {
+    if path.contains(|c: char| c.is_whitespace() || c == '@') { format!("@\"{path}\"") } else { format!("@{path}") }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
     pub text: String,

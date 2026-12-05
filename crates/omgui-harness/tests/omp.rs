@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
@@ -363,6 +363,32 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
 }
 
 #[tokio::test]
+async fn omp_rewind_matches_background_file_mentions_without_restoring_them_as_text() {
+    let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    let tree = |leaf| rewind_tree(leaf).replace(r#""target""#, r#""target\n\n@notes.txt @\"my report.pdf\"""#);
+    script.push_str(&reply("get_tree", &tree(json!("e1"))));
+    script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+    script.push_str(&reply("get_tree", &tree(Value::Null)));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let writer = DomWriter::new(&sink.inner);
+    let root = sink.inner.dom().root().unwrap().id;
+    let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
+    let target = writer.insert(turn, ElementKind::Message, [
+        (attr::ROLE, "user"),
+        (attr::EDITOR_FILES, r#"{"mentions":[],"images":{},"files":["notes.txt","my report.pdf"]}"#),
+    ], "target").unwrap();
+    let source = sink.inner.dom();
+    let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };
+    let outcome = session.rewind_in_place(&binding, &source, 0, "target", &|_| Ok(())).await;
+    assert!(matches!(outcome, RewindOutcome::Confirmed(receipt) if receipt.editor_text == "target"));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
     for (initial_leaf, restored_leaf, verified) in [
         (json!("e1"), Some(Value::Null), true),
@@ -500,7 +526,8 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let session = adapter(dir.path(), &fake).start(start, sink.clone()).await.unwrap();
     assert!(!session.supports_live_voice());
     assert!(matches!(session.audio_request(AudioCommand::StartLive), Err(error) if error.code == Errc::Unsupported));
-    session.send(Prompt { text: "Please read".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    let editor_files = DraftAttachments { files: vec!["a.rs".into(), "my notes.txt".into()], ..Default::default() };
+    session.send(Prompt { text: "Please read".into(), by: "owner".into(), editor_files: editor_files.clone(), ..Default::default() }).await.unwrap();
     let waiting = |dom: &Dom| dom.iter().find(|n| n.kind == ElementKind::Decision).map(|n| n.id);
     sink.until("the approval", |dom| waiting(dom).is_some()).await;
     assert_eq!(session.state(), SessionState::Waiting);
@@ -517,6 +544,9 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let root = dom.root().unwrap();
     assert_eq!((root.str_attr(attr::TITLE), root.str_attr(attr::NATIVE_ID)), (Some("Read a file"), Some("native-1")));
     assert!(!dom.iter().any(|n| n.text.contains("Session renamed") || n.text == "/rename"), "the rename stays out of the transcript");
+    let user = dom.iter().find(|n| n.is_user_message()).unwrap();
+    assert_eq!(user.text, "Please read");
+    assert_eq!(DraftAttachments::from_message(user).unwrap(), editor_files);
     assert!(dom.iter().any(|n| n.kind == ElementKind::Message && n.text == "Working"));
     assert!(dom.iter().any(|n| n.kind == ElementKind::Result && n.text == "file text"));
     assert!(dom.iter().any(|n| n.kind == ElementKind::Turn && n.str_attr(attr::STATUS) == Some("done")));
@@ -524,7 +554,7 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
     let frames = fake.received();
     assert_eq!(frames.iter().find(|frame| frame["id"] == "approval").unwrap()["confirmed"], json!(true));
     let prompts: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").map(|frame| frame["message"].as_str().unwrap()).collect();
-    assert_eq!(prompts, ["Please read", "/rename"]);
+    assert_eq!(prompts, ["Please read\n\n@a.rs @\"my notes.txt\"", "/rename"]);
     let args = fake.args();
     let file = |flag: &str| std::fs::read_to_string(&args[args.iter().position(|arg| arg == flag).unwrap() + 1]).unwrap();
     assert_eq!((&args[..2], file("--config"), file("--append-system-prompt")), (&["--mode".to_owned(), "rpc-ui".to_owned()][..], MEMORY_OFF.to_owned(), "Digest\n\nRole".to_owned()));

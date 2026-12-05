@@ -7,7 +7,7 @@ use super::{HARNESS, MEMORY_OFF};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -15,6 +15,7 @@ use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -508,6 +509,16 @@ struct SubagentMessages {
     entries: Vec<Json>,
 }
 
+fn prompt_message<'a>(text: impl Into<Cow<'a, str>>, files: &[String]) -> Cow<'a, str> {
+    let mut text = text.into();
+    for (index, path) in files.iter().enumerate() {
+        let text = text.to_mut();
+        text.push_str(if index == 0 { "\n\n" } else { " " });
+        text.push_str(&mention(path));
+    }
+    text
+}
+
 impl OmpSession {
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         Ok(self.client.request(command).await?)
@@ -593,7 +604,8 @@ impl OmpSession {
         }
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
-        let command = Command::Prompt { message: prompt.text, images, streaming_behavior: Some("steer") };
+        let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
+        let command = Command::Prompt { message, images, streaming_behavior: Some("steer") };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
             Err(error) => {
@@ -865,7 +877,12 @@ impl HarnessSession for OmpSession {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, text).await {
+        let files = match DraftAttachments::from_message(selected) {
+            Ok(files) => files.files,
+            Err(error) => return RewindOutcome::Unchanged(error),
+        };
+        let message = prompt_message(text, &files);
+        let (entry_id, before) = match self.rewind_entry(entry.as_deref(), user_index, &message).await {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
