@@ -320,7 +320,7 @@ pub fn update_draft(live: &Live, operation: NodeId, text: &str) -> Result<bool> 
 pub fn draft_attachments(live: &Live, operation: NodeId) -> Result<DraftAttachments> {
     let draft = editor_draft(live, operation)?;
     let mut attachments = draft.attachments;
-    if let Some(submission) = draft.submission { attachments.include(submission.attachments); }
+    if let Some(submission) = draft.submission { attachments.include(DraftAttachments { files: Vec::new(), ..submission.attachments }); }
     Ok(attachments)
 }
 
@@ -333,7 +333,7 @@ pub fn update_editor(live: &Live, operation: NodeId, text: &str, attachments: Op
 pub fn save_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>, keep_empty: bool) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
-    if text.is_empty() && saved.submission.is_none() && !keep_empty {
+    if text.is_empty() && attachments.as_ref().unwrap_or(&saved.attachments).files.is_empty() && saved.submission.is_none() && !keep_empty {
         write(live, None, None)?;
         return Ok(false);
     }
@@ -395,7 +395,7 @@ fn settle_draft(live: &Live, mut saved: EditorDraft, restore: bool) -> Result<Op
         saved.attachments.include(submission.attachments);
         saved.text = if saved.text.is_empty() { submission.text } else { format!("{}\n\n{}", submission.text, saved.text) };
     }
-    if saved.text.is_empty() {
+    if saved.text.is_empty() && saved.attachments.files.is_empty() {
         write(live, None, None)?;
         return Ok(None);
     }
@@ -436,7 +436,7 @@ pub fn resolve_delivery(live: &Live, operation: NodeId, id: NodeId, restore: boo
 fn recover_draft(live: &Live, saved: EditorDraft) -> Result<Option<Recovery>> {
     let operation = saved.operation;
     let Some(submission) = &saved.submission else {
-        return if saved.text.is_empty() {
+        return if saved.text.is_empty() && saved.attachments.files.is_empty() {
             settle_draft(live, saved, false).map(|_| None)
         } else {
             Ok(Some(Recovery::Completed { operation, draft: saved.text }))

@@ -131,7 +131,8 @@ pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
     recovery: omgui_util::error::Result<Option<journal::Recovery>>, reason: Option<String>, expected: bool,
 ) -> Task<Message> {
     match recovery {
-        Ok(Some(journal::Recovery::Completed { operation, draft })) if draft.is_empty() => {
+        Ok(Some(journal::Recovery::Completed { operation, draft })) if draft.is_empty()
+            && journal::draft_attachments(live, operation).is_ok_and(|attachments| attachments.files.is_empty()) => {
             if let Err(error) = journal::consume(live, operation) {
                 return notify(app, format!("Can't clear the empty recovered draft: {error}"));
             }
