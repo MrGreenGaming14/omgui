@@ -139,7 +139,8 @@ impl Mapper {
             job.status = JobStatus::Cancelled;
             set_job_attr(w, job, attr::STATUS, Some(JobStatus::Cancelled.into()))?;
             set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-            merge_details(w, job, RunDetails::default(), |_| {})?;
+            merge_details(job, RunDetails::default(), true, |_| {});
+            persist_details(w, job)?;
             sync_current_tool(w, job)?;
         }
         Ok(())
@@ -570,10 +571,13 @@ impl Mapper {
                 job.status = status;
                 set_job_attr(w, job, attr::STATUS, Some(status.into()))?;
                 set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
-                merge_details(w, job, l.snapshot().details, |_| {})?;
+                merge_details(job, l.snapshot().details, true, |_| {});
+                persist_details(w, job)?;
                 sync_current_tool(w, job)
             }
             Action::Create => {
+                // A start can be the first frame of a turn on older omp versions.
+                if status == JobStatus::Running { self.ensure_turn(w)?; }
                 let mut details = l.snapshot().details;
                 details.pending = None;
                 self.create_subagent_job(w, &l.id, &l.agent, status, owner, l.parent_tool_call_id.as_deref(), l.session_file.as_deref(), details)
@@ -642,10 +646,10 @@ impl Mapper {
         // the last known history (empty vectors in the normalizer are not "reported").
         let explicit_output = update.progress.get("recentOutput").and_then(Json::as_array).map(|_| take(&mut details.recent_output));
         let explicit_tools = update.progress.get("recentTools").and_then(Json::as_array).map(|_| take(&mut details.recent_tools));
-        merge_details(w, job, details, |merged| {
+        let changed = merge_details(job, details, true, |merged| {
             if let Some(output) = explicit_output { merged.recent_output = output; }
             if let Some(tools) = explicit_tools { merged.recent_tools = tools; }
-        })?;
+        });
         if let Some(model) = &snap.model {
             set_job_attr(w, job, attr::MODEL, Some(model.clone().into()))?;
         }
@@ -660,10 +664,8 @@ impl Mapper {
         if let Some(duration) = snap.duration_ms {
             usage.push((attr::DURATION_MS, duration.into()));
         }
-        if patch_usage(w, job, usage, job.status != JobStatus::Running)? {
-            job.details.last_update_ms = Some(w.now());
-            persist_details(w, job)?;
-        }
+        let usage_changed = patch_usage(w, job, usage, job.status != JobStatus::Running)?;
+        if changed || usage_changed { persist_details(w, job)?; }
         Ok(())
     }
 
@@ -766,32 +768,16 @@ impl Mapper {
         if let Some(code) = update.exit_code {
             set_job_attr(w, job, attr::EXIT_CODE, Some(code.into()))?;
         }
-        // A metadata-only final partial result arrives while the run is still live; keep
-        // the visible tool/activity instead of blanking it. Terminal results clear the
-        // transients as part of settling the card.
-        let live = (
-            job.details.activity.take(),
-            job.details.current_tool.take(),
-            job.details.retry.take(),
-            job.details.pending.take(),
-        );
-        merge_details(w, job, update.details.clone(), |merged| {
-            if !terminal {
-                if merged.activity.is_none() { merged.activity = live.0; }
-                if merged.current_tool.is_none() { merged.current_tool = live.1; }
-                if merged.retry.is_none() { merged.retry = live.2; }
-                if merged.pending.is_none() { merged.pending = live.3; }
-            }
-        })?;
+        // Metadata-only results must leave live activity intact on a running job.
+        let settled = job.status != JobStatus::Running;
+        let changed = merge_details(job, update.details.clone(), settled, |_| {});
         sync_current_tool(w, job)?;
         let mut usage = update.usage.clone();
         if let Some(duration) = update.duration_ms {
             usage.push((attr::DURATION_MS, duration.into()));
         }
-        if patch_usage(w, job, usage, true)? {
-            job.details.last_update_ms = Some(w.now());
-            persist_details(w, job)?;
-        }
+        let usage_changed = patch_usage(w, job, usage, true)?;
+        if changed || usage_changed { persist_details(w, job)?; }
         Ok(())
     }
 
@@ -1094,6 +1080,7 @@ fn sync_current_tool(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
 
 /// Persist a single encoded snapshot when the effective details changed.
 fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
+    job.details.last_update_ms = Some(w.now());
     let encoded = job.details.encode();
     if job.last_encoded.as_deref() != Some(encoded.as_str()) {
         w.set(job.node, attr::RUN_DETAILS, encoded.as_str())?;
@@ -1124,26 +1111,19 @@ fn patch_usage(w: &DomWriter, job: &mut SubagentJob, usage: Vec<(&'static str, V
     Ok(true)
 }
 
-/// Merge a reported update into the typed job details. Transient fields are cleared before
-/// every nonterminal progress and on terminal transitions; `extra` applies reported
-/// overrides (e.g. explicit empty arrays) after the contract merge. The effective change
-/// (typed compare, ignoring our own `last_update_ms` stamp) decides whether `last_update_ms`
-/// advances, so timestamp-only and heartbeat ticks journal nothing. One clone + one encode.
-fn merge_details(w: &DomWriter, job: &mut SubagentJob, incoming: RunDetails, extra: impl FnOnce(&mut RunDetails)) -> Result<()> {
-    let mut before = job.details.clone();
-    before.last_update_ms = None;
-    job.details.activity = None;
-    job.details.current_tool = None;
-    job.details.retry = None;
-    job.details.pending = None;
+/// Compare once after replacing live fields on progress or settlement. Publish after
+/// usage also merges, so one frame updates the snapshot at most once.
+fn merge_details(job: &mut SubagentJob, incoming: RunDetails, replace_live: bool, extra: impl FnOnce(&mut RunDetails)) -> bool {
+    let before = job.details.clone();
+    if replace_live {
+        job.details.activity = None;
+        job.details.current_tool = None;
+        job.details.retry = None;
+        job.details.pending = None;
+    }
     job.details.merge(incoming);
     extra(&mut job.details);
-    let old_stamp = job.details.last_update_ms;
-    job.details.last_update_ms = None;
-    let changed = before != job.details;
-    job.details.last_update_ms = if changed { Some(w.now()) } else { old_stamp };
-    persist_details(w, job)?;
-    Ok(())
+    before != job.details
 }
 
 /// Most recently active candidate (by last_update_ms), or `None` when tied/unknown so an
