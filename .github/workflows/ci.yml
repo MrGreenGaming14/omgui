@@ -6,192 +6,37 @@ on:
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# setup ─┬─ linux   ─┬─ precheck ─────────────────────────────┐
+#        │           ├─ build (lib, rest, remote-video) ──────┴─ test 1/2, 2/2
+#        │           └─ package
+#        └─ windows ─┬─ precheck ─────────────────────────────┐
+#                    ├─ build (lib, rest) ────────────────────┴─ test 1/3, 2/3, 3/3
+#                    └─ package
+# Each OS runs ci-platform.yml independently. build publishes nextest archives
+# that test shards run without a compiler; package stages the release payload.
+# Only main saves caches (#657, #661).
 jobs:
-  test:
+  setup:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          cache-on-failure: true
-          # Only main writes; PRs read main's entries instead of uploading their own copy (#657).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: vars.SCCACHE_DISABLE != 'true'
-        uses: ./.github/actions/sccache
-        with:
-          write: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
-      - name: Install OMP for bridge integration tests
-        shell: bash
-        run: |
-          dir="$RUNNER_TEMP/omgui-ci-omp"
-          mkdir -p "$dir"
-          cd "$dir"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/omp-linux-x64 -o omp
-          echo 'c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf  omp' | sha256sum --check
-          chmod +x omp
-          echo "$dir" >> "$GITHUB_PATH"
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: netd/go.mod
-          cache-dependency-path: netd/go.sum
-      - name: Test omgui-netd with the race detector
-        working-directory: netd
-        run: go test -race -count=1 -tags omgui_netd_test ./...
-      - name: Enforce SSH agent-only authentication
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.13
-          working-directory: netd
-          args: --enable-only=forbidigo --build-tags=omgui_netd_test
-      - name: Build omgui-netd for workspace tests
-        run: |
-          go build -C netd -tags omgui_netd_test -o "$GITHUB_WORKSPACE/target/ci/omgui-netd" ./cmd/omgui-netd
-          echo "OMGUI_NETD=$GITHUB_WORKSPACE/target/ci/omgui-netd" >> "$GITHUB_ENV"
-      - run: cargo build --workspace --all-targets --profile ci
-      - run: xvfb-run -a cargo test --workspace --no-fail-fast --profile ci
-      - name: Remote video (default-off feature)
-        run: |
-          cargo test -p omgui-surfaces --features remote-video --profile ci
-          xvfb-run -a cargo test -p omgui-ui-surfaces --features remote-video --profile ci
-          xvfb-run -a cargo test -p omgui --features remote-video --profile ci surface
 
-      - name: Stage and validate app release archive
-        shell: bash
-        env:
-          OMGUI_RELEASE_PROFILE: ci
-        run: bash scripts/stage-release.sh
-      - name: Upload staged app release archive (linux-x64)
-        uses: actions/upload-artifact@v4
-        with:
-          name: omgui-release-linux-x64-${{ github.run_attempt }}
-          path: |
-            target/release/omgui-linux-x64.tar.gz
-            target/release/omgui-linux-x64.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 14
-      - name: sccache stats
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        shell: bash
-        run: bash scripts/sccache-stats.sh
-      - name: Upload sccache stats (linux-x64)
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sccache-stats-linux-x64-${{ github.run_attempt }}
-          path: target/sccache-stats.json
-          retention-days: 14
+  linux:
+    needs: setup
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      os: linux
+      runner: ubuntu-24.04
+      variants: '["lib", "rest", "remote-video"]'
+      shards: "[1, 2]"
+
   windows:
-    runs-on: windows-latest
-    env:
-      ICED_TEST_BACKEND: tiny-skia
-      CARGO_HTTP_CHECK_REVOKE: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Configure rust-lld linker for Windows CI
-        shell: pwsh
-        run: |
-          $sysroot = (rustc --print sysroot).Trim()
-          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          if (Test-Path $lld) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            Write-Host "Using Windows linker: $lld"
-          } else {
-            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
-          }
-      - id: rust-cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: vars.SCCACHE_DISABLE != 'true'
-        uses: ./.github/actions/sccache
-        with:
-          write: ${{ github.ref == 'refs/heads/main' }}
-      - name: Add Git for Windows Bash for test fixtures
-        shell: pwsh
-        run: |
-          $git = (Get-Command git.exe).Source
-          $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
-          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
-          Add-Content $env:GITHUB_PATH $bin
-      - name: Install OMP for bridge integration tests
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'omgui-ci-omp'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $omp = Join-Path $dir 'omp.exe'
-          Invoke-WebRequest https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/omp-windows-x64.exe -OutFile $omp
-          $hash = (Get-FileHash $omp -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne '36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941') { throw "omp.exe checksum mismatch: $hash" }
-          Add-Content $env:GITHUB_PATH $dir
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: netd/go.mod
-          cache-dependency-path: netd/go.sum
-      - name: Test omgui-netd with the race detector
-        working-directory: netd
-        run: go test -race -count=1 -tags omgui_netd_test ./...
-      - name: Enforce SSH agent-only authentication
-        uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.13
-          working-directory: netd
-          args: --enable-only=forbidigo --build-tags=omgui_netd_test
-      - name: Build omgui-netd for workspace tests
-        shell: pwsh
-        run: |
-          $exe = Join-Path $env:GITHUB_WORKSPACE 'target\ci\omgui-netd.exe'
-          go build -C netd -tags omgui_netd_test -o $exe ./cmd/omgui-netd
-          if ($LASTEXITCODE -ne 0) { throw "go build failed" }
-          "OMGUI_NETD=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Build workspace test targets
-        run: cargo test --workspace --lib --tests --no-run --profile ci --timings --locked
-      - name: Build desktop release companions
-        run: cargo build -p omgui -p omgui-sandbox-stub --profile ci --locked --offline
-      - name: Check workspace binaries
-        shell: pwsh
-        run: cargo check --workspace --bins --profile ci --locked --offline
-      - name: Run workspace tests
-        run: cargo test --workspace --lib --tests --no-fail-fast --profile ci --locked --offline
-
-      - name: Stage and validate app release archive
-        shell: bash
-        env:
-          OMGUI_RELEASE_PROFILE: ci
-        run: bash scripts/stage-release.sh
-      - name: Upload staged app release archive (windows-x64)
-        uses: actions/upload-artifact@v4
-        with:
-          name: omgui-release-windows-x64-${{ github.run_attempt }}
-          path: |
-            target/release/omgui-windows-x64.tar.gz
-            target/release/omgui-windows-x64.tar.gz.sha256
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload Windows Cargo build timings
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-cargo-build-timings-${{ github.run_attempt }}
-          path: target/cargo-timings/cargo-timing.html
-          retention-days: 14
-      - name: sccache stats
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        shell: bash
-        run: bash scripts/sccache-stats.sh
-      - name: Upload sccache stats (windows-x64)
-        if: always() && vars.SCCACHE_DISABLE != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sccache-stats-windows-x64-${{ github.run_attempt }}
-          path: target/sccache-stats.json
-          retention-days: 14
+    needs: setup
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      os: windows
+      runner: windows-latest
+      variants: '["lib", "rest"]'
+      shards: "[1, 2, 3]"
