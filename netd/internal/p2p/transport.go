@@ -128,7 +128,9 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 		return nil, fmt.Errorf("p2p: bad address %q: %w", addr, err)
 	}
 
-	// A hint names both transports, even when the OS picks the port.
+	// A hint names both transports, even when the OS picks the port. Each OS
+	// allocator skips only its own protocol's excluded ranges, and Windows
+	// reserves far more TCP ranges than UDP (Hyper-V, WSL, Docker), so TCP picks.
 	ephemeral := port == "" || port == "0"
 	attempts := 1
 	if ephemeral {
@@ -137,25 +139,25 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 	var ql *quic.Listener
 	var tl net.Listener
 	for range attempts {
-		ql, err = quic.ListenAddr(addr, config, qcfg)
+		tl, err = net.Listen("tcp", addr)
 		if err != nil {
-			return nil, fmt.Errorf("p2p: bind QUIC: %w", err)
+			return nil, fmt.Errorf("p2p: bind TCP: %w", err)
 		}
-		tcpAddr := addr
+		udpAddr := addr
 		if ephemeral {
-			tcpAddr = net.JoinHostPort(host, strconv.Itoa(ql.Addr().(*net.UDPAddr).Port))
+			udpAddr = net.JoinHostPort(host, strconv.Itoa(tl.Addr().(*net.TCPAddr).Port))
 		}
-		tl, err = net.Listen("tcp", tcpAddr)
+		ql, err = quic.ListenAddr(udpAddr, config, qcfg)
 		if err == nil {
 			break
 		}
-		_ = ql.Close()
+		_ = tl.Close()
 		if !ephemeral || !pairedPortTaken(err) {
 			break
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("p2p: bind TCP: %w", err)
+		return nil, fmt.Errorf("p2p: bind QUIC: %w", err)
 	}
 
 	t := &Transport{
@@ -174,7 +176,7 @@ func Bind(ctx context.Context, addr string, config *tls.Config) (*Transport, err
 	return t, nil
 }
 
-// pairedPortTaken reports whether TCP can't have the port the OS gave QUIC, so
+// pairedPortTaken reports whether QUIC can't have the port the OS gave TCP, so
 // an ephemeral bind should try another: the port is in use, or on Windows it
 // lies in an excluded port range reserved by Hyper-V, WSL or Docker (WSAEACCES).
 func pairedPortTaken(err error) bool {
