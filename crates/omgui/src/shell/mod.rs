@@ -13,7 +13,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_profiles::screens::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
+use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text};
 use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
 use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
@@ -23,7 +23,7 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, width_responsive};
+use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, tip_if_cut, width_responsive};
 use omgui_ui_chat::chat;
 use omgui_ui_decisions::decisions;
 use omgui_ui_panels::panels;
@@ -397,12 +397,12 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
     match (settings::projects::shown(app), session) {
         (Some(project), _) => {
             let shown = fit(project, (budget - measure_text_width("Projects", body_size, body_font) - 2.0 * gap - label_size).max(0.0), bold_font);
-            let title = tip_if_cut(strong(shown.clone()).into(), &shown, project);
+            let title = tip_if_cut(shown, project, |shown| strong(shown).into());
             left = left.push(label("Projects", T::Body, Tone::Muted).wrapping(text::Wrapping::None)).push(chevron()).push(title);
         }
         (None, None) => {
             let shown = fit("New session", budget, body_font);
-            left = left.push(tip_if_cut(label(shown.clone(), T::Body, Tone::Muted).wrapping(text::Wrapping::None).into(), &shown, "New session"));
+            left = left.push(tip_if_cut(shown, "New session", |shown| label(shown, T::Body, Tone::Muted).wrapping(text::Wrapping::None).into()));
         }
         (None, Some(session)) => {
             let node = omgui_ui_settings::settings::peers::node(app, &session.node);
@@ -421,29 +421,25 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
                 Some((project, full_place)) => {
                     let reserve = measure_text_width(&session.title, body_size, bold_font).min(content * 0.55);
                     let shown = fit(&full_place, (content - reserve).min(measure_text_width(&full_place, body_size, body_font)).max(0.0), body_font);
-                    let crumb = label(shown.clone(), T::Body, Tone::Muted).wrapping(text::Wrapping::None);
-                    let crumb: Element<'_, Message> = match project {
-                        Some(project) => button(crumb).on_press(sidebar::open_project(project)).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::Xs)]).into(),
-                        None => crumb.into(),
-                    };
-                    left = left.push(tip_if_cut(crumb, &shown, &full_place)).push(chevron());
-                    (content - measure_text_width(&shown, body_size, body_font)).max(0.0)
+                    let remaining = (content - measure_text_width(&shown, body_size, body_font)).max(0.0);
+                    let crumb = tip_if_cut(shown, &full_place, |shown| {
+                        let crumb = label(shown, T::Body, Tone::Muted).wrapping(text::Wrapping::None);
+                        match project {
+                            Some(project) => button(crumb).on_press(sidebar::open_project(project)).style(style::button(ButtonKind::Ghost)).padding([sp(Sp::Xs) / 2.0, sp(Sp::Xs)]).into(),
+                            None => crumb.into(),
+                        }
+                    });
+                    left = left.push(crumb).push(chevron());
+                    remaining
                 }
                 None => content,
             };
             let shown = fit(&session.title, title_budget, bold_font);
-            let title = tip_if_cut(strong(shown.clone()).into(), &shown, &session.title);
+            let title = tip_if_cut(shown, &session.title, |shown| strong(shown).into());
             left = left.push(title).push(session.waiting.then(|| label("· Needs you", T::Label, Tone::Warn).wrapping(text::Wrapping::None)));
         }
     }
     container(left).width(Fill).clip(true).into()
-}
-
-fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<'a, Message> {
-    if shown == full {
-        return el;
-    }
-    omgui_ui_kit::widgets::tip(el, full.to_owned(), tooltip::Position::Bottom)
 }
 
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
