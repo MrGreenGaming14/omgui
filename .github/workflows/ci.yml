@@ -23,7 +23,7 @@ jobs:
       - if: vars.SCCACHE_DISABLE != 'true'
         uses: ./.github/actions/sccache
         with:
-          write: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/sccache' }}
+          write: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
       - name: Install OMP for bridge integration tests
@@ -115,7 +115,7 @@ jobs:
       - if: vars.SCCACHE_DISABLE != 'true'
         uses: ./.github/actions/sccache
         with:
-          write: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/sccache' }}
+          write: ${{ github.ref == 'refs/heads/main' }}
       - name: Add Git for Windows Bash for test fixtures
         shell: pwsh
         run: |
