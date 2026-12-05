@@ -232,7 +232,21 @@ pub struct Dictation {
     pub cancelled: bool,
 }
 
-pub type Events = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>>;
+/// A harness start's event queue. `id` is unique per start: an address would be
+/// reused once the previous queue is freed, letting a restarted harness inherit
+/// the ended subscription of the one it replaced and lose its events.
+#[derive(Clone, Debug)]
+pub struct Events {
+    pub id: usize,
+    pub rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<SessionEvent>>>,
+}
+
+impl Events {
+    pub fn new(rx: tokio::sync::mpsc::UnboundedReceiver<SessionEvent>) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        Self { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), rx: Arc::new(tokio::sync::Mutex::new(rx)) }
+    }
+}
 
 impl Queue {
     pub fn is_empty(&self) -> bool { self.steering.is_empty() && self.follow_up.is_empty() }
@@ -311,7 +325,7 @@ impl Session {
         }
     }
     pub fn harness_id(&self) -> Option<&str> { self.harness.as_ref().map(|h| h.harness()).or_else(|| self.dom.root()?.str_attr(attr::HARNESS)) }
-    pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| Arc::as_ptr(events) as usize) }
+    pub fn events_id(&self) -> Option<usize> { self.events.as_ref().map(|events| events.id) }
     pub fn turn_busy(&self) -> bool { dom_busy(&self.dom) }
     pub fn live_harness(&self) -> Option<&Arc<dyn HarnessSession>> {
         self.harness.as_ref().filter(|harness| harness.state() != SessionState::Closed)
