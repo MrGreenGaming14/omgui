@@ -87,6 +87,9 @@ impl TestApp {
         let mut harnesses = Harnesses::default();
         let id = harness.harness();
         harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, Some(dir.path().join("omp-usage")));
+        // The updater probes omp at its configured path, else whatever `omp` is on PATH, and then runs the
+        // omp it found. Point it at the test's absent program so a test never runs the machine's real omp.
+        if let Some(omp) = harnesses.list.iter_mut().find(|h| h.id == omgui_harness::omp::HARNESS) { omp.configured = Some(dir.path().join("no-omp")) }
         let identity = NodeIdentity::from_secret_bytes(&[name.len() as u8; 32]);
         let node = NodeServices::open(identity, name.to_owned(), omgui_trust::KeySource::Memory { reason: "test".into() }, &dirs.data).expect("the node");
         let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
