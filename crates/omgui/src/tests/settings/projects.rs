@@ -65,6 +65,39 @@ fn sidebar_project_rename_preserves_settings_and_refuses_active_peer_grants() {
 }
 
 #[test]
+fn shared_instructions_are_written_without_a_save_click_and_survive_a_restart() {
+    use omgui_ui_core::shell::{self, sidebar};
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let folder = test.app.services.dirs.data.clone();
+    for name in ["keep", "other"] {
+        test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject)));
+        test.send(own(Msg::Form(FormEdit::Name(name.into()))));
+        test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+        test.send(own(Msg::Create));
+    }
+    let stored = |project: &str| std::fs::read_to_string(folder.join(format!("projects/{project}.json"))).unwrap();
+    let type_in = |test: &mut crate::app::tests::TestApp, text: &str| {
+        test.send(own(Msg::Edit(Edit::Instructions(Action::Edit(TextEdit::Paste(Arc::new(text.into())))))));
+    };
+
+    test.send(own(Msg::Open("keep".into())));
+    type_in(&mut test, "Use rustls.");
+    test.until("the instructions are autosaved", |_| stored("keep").contains("Use rustls."));
+
+    // Leaving the page before the autosave delay still writes the draft.
+    test.send(own(Msg::Open("other".into())));
+    type_in(&mut test, "Pending edit.");
+    test.send(own(Msg::Open("keep".into())));
+    assert!(stored("other").contains("Pending edit."));
+
+    // The restarted app loads the saved text into the editor, so a further edit keeps it.
+    let mut test = test.reopen();
+    test.send(own(Msg::Open("keep".into())));
+    type_in(&mut test, "Prefer ");
+    test.until("the edit is autosaved", |_| { let saved = stored("keep"); saved.contains("Prefer") && saved.contains("Use rustls.") });
+}
+
+#[test]
 fn notes_open_for_the_sidebar_or_active_project_without_discarding_drafts() {
     use omgui_ui_core::shell::{self, sidebar};
     let mut test = crate::app::tests::TestApp::test("omp");

@@ -4,6 +4,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iced::widget::{Column, Space, button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
@@ -37,6 +38,9 @@ const PIN_COMMAND: &str = "pin:";
 const SHOWN_DECISIONS: usize = 3;
 const NAME_ID: &str = "omgui-new-project-name";
 const NO_PROJECT: &str = "No project";
+/// How long an edit to the project page must settle before it is written.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
+const AUTOSAVE_TICK: Duration = Duration::from_millis(200);
 
 type Answer<T> = std::result::Result<T, String>;
 
@@ -46,8 +50,8 @@ pub enum Msg {
     Listed(Answer<Vec<ProjectSummary>>),
     Overview(u64, String, Answer<ProjectOverview>),
     Edit(Edit),
-    Save,
-    Saved(u64, String, Answer<ProjectSettings>),
+    /// Ticks while the project page has unsaved edits.
+    Autosave,
     SetIncluded { session: String, included: bool },
     Excluded(String, Answer<bool>),
     OpenSession(String),
@@ -91,7 +95,6 @@ pub struct State {
     page: Option<Page>,
     notes: notes::State,
     overview_request: u64,
-    save_request: u64,
     creating: Option<NewProject>,
     contexts: HashMap<String, Option<String>>,
     new_chat: Option<(String, Option<PathBuf>)>,
@@ -212,14 +215,19 @@ fn open_in(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message
 }
 
 fn show(app: &mut App, project: String) -> Task<Message> {
-    let s = app.projects_mut();
-    s.creating = None;
-    if s.page.as_ref().is_none_or(|page| page.project != project) {
-        s.page = Some(Page::new(project.clone()));
+    app.projects_mut().creating = None;
+    let mut flushed = Task::none();
+    if app.projects().page.as_ref().is_none_or(|page| page.project != project) {
+        flushed = flush(app);
+        if let Some(page) = app.projects().page.as_ref().filter(|page| page.edited.is_some()) {
+            let notice = format!("Edits to project {} weren't saved: {}", page.project, page.error.as_deref().unwrap_or("it's busy"));
+            app.notify(notice);
+        }
+        app.projects_mut().page = Some(Page::new(project.clone()));
     }
     let screen = shell::show_screen(app, "projects");
     set_history(app, None, None);
-    Task::batch([screen, load_overview(app, project.clone()), refresh_context(app, project)])
+    Task::batch([flushed, screen, load_overview(app, project.clone()), refresh_context(app, project)])
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
@@ -263,11 +271,12 @@ pub fn rename(app: &mut App, from: String, to: String) -> Task<Message> {
         app.notify("Wait for the session to finish starting before renaming a project");
         return Task::none();
     }
-    if notes::has_changes(app, &from) || app.projects().page.as_ref().is_some_and(|p| p.project == from && p.saving) {
-        app.notify("Save or revert the project's notes and wait for any saves before renaming");
-        return Task::none();
+    let flushed = if app.projects().page.as_ref().is_some_and(|p| p.project == from) { flush(app) } else { Task::none() };
+    if notes::has_changes(app, &from) || app.projects().page.as_ref().is_some_and(|p| p.project == from && p.edited.is_some()) {
+        app.notify("Save or revert the project's notes and its unsaved edits before renaming");
+        return flushed;
     }
-    if app.projects().service.is_none() || !claim(app, &from) { return Task::none() }
+    if app.projects().service.is_none() || !claim(app, &from) { return flushed }
     if let Some(draft) = &mut app.shell.sidebar.rename { draft.saving = true; }
     let (source, destination) = (from.clone(), to.clone());
     let grants = Arc::clone(&app.services.node.grants);
@@ -308,15 +317,22 @@ fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
     omgui_ui_core::app::task(omgui_ui_kit::dialogs::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
 }
 
-fn save(app: &mut App) -> Task<Message> {
+/// Writes the page's pending edits once they have settled for [`AUTOSAVE_DELAY`].
+fn autosave(app: &mut App) -> Task<Message> {
+    let settled = app.projects().page.as_ref().and_then(|page| page.edited).is_some_and(|at| at.elapsed() >= AUTOSAVE_DELAY);
+    if settled { flush(app) } else { Task::none() }
+}
+
+/// Writes the project page's pending edits now. The write is synchronous, so nothing is left in
+/// flight when the page is replaced or the app quits; a failed or blocked write stays pending.
+pub fn flush(app: &mut App) -> Task<Message> {
     let s = app.projects_mut();
-    let Some(page) = s.page.as_mut() else { return Task::none() };
-    if s.busy.contains(&page.project) { return Task::none() }
+    let (Some(service), Some(page)) = (s.service.clone(), s.page.as_mut()) else { return Task::none() };
+    if page.edited.is_none() || s.busy.contains(&page.project) { return Task::none() }
     let Some(settings) = page.save() else { return Task::none() };
-    s.save_request += 1;
-    let request = s.save_request;
-    let (project, name) = (page.project.clone(), page.project.clone());
-    call(app, move |s| s.save_settings(&name, settings), move |result| Msg::Saved(request, project, result))
+    let project = page.project.clone();
+    page.saved(service.save_settings(&project, settings).map_err(|e| e.to_string()));
+    Task::batch([reload_page(app), refresh_context(app, project)])
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -420,15 +436,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Edit(edit) => if let Some(page) = &mut app.projects_mut().page { page.edit(edit) },
-        Save => return save(app),
-        Saved(request, project, result) => {
-            let latest = app.projects().save_request;
-            if let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project && p.saving && request == latest) {
-                page.saved(result);
-                return Task::batch([reload_page(app), refresh_context(app, project)]);
-            }
-            return refresh_context(app, project);
-        }
+        Autosave => return autosave(app),
         SetIncluded { session, included } => {
             let Some(page) = &mut app.projects_mut().page else { return Task::none() };
             if page.set_included(&session, included) {
@@ -636,7 +644,10 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     }
     let outcomes = Arc::clone(&app.projects().outcomes);
     let open = move || outcomes.locked().take().unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
-    watch(PtrKey(&app.projects().outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))))
+    let rebuilds = watch(PtrKey(&app.projects().outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))));
+    let pending = app.projects().page.as_ref().is_some_and(|page| page.edited.is_some());
+    let autosave = pending.then(|| iced::time::every(AUTOSAVE_TICK).map(|_| own(Msg::Autosave)));
+    Subscription::batch([Some(rebuilds), autosave].into_iter().flatten())
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
@@ -664,7 +675,6 @@ pub enum Edit {
     PinNote(String),
     AddPin,
     RemovePin(usize),
-    Revert,
     AskDelete(bool),
     AskDeleteHistory(Option<String>),
 }
@@ -678,7 +688,8 @@ struct Page {
     pinned: Vec<PinnedFile>,
     digest_model: String,
     new_pin: (String, String),
-    saving: bool,
+    /// When the draft last changed and has not been written yet.
+    edited: Option<Instant>,
     error: Option<String>,
     confirm_delete: bool,
     confirm_delete_history: Option<String>,
@@ -688,19 +699,20 @@ impl Page {
     pub fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
     fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let keep = self.is_dirty();
+        // Rebuilding the editor drops the caret, so only do it when the stored settings changed.
+        let keep = self.is_dirty() || self.overview.as_ref().is_some_and(|o| o.settings == overview.settings);
         (self.overview, self.now) = (Some(overview), now);
         if !keep { self.reset() }
     }
 
+    /// Takes in the result of writing [`Page::save`]'s draft; a failed write stays pending and retries.
     pub fn saved(&mut self, result: Answer<ProjectSettings>) {
-        self.saving = false;
         match result {
             Ok(settings) => {
                 self.error = None;
                 if let Some(o) = &mut self.overview { o.settings = settings; }
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => (self.error, self.edited) = (Some(error), Some(Instant::now())),
         }
     }
 
@@ -731,6 +743,9 @@ impl Page {
     }
 
     pub fn edit(&mut self, edit: Edit) {
+        if matches!(edit, Edit::Instructions(_) | Edit::DigestModel(_) | Edit::AddPin | Edit::RemovePin(_)) {
+            self.edited = Some(Instant::now());
+        }
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
             Edit::DigestModel(model) => self.digest_model = model,
@@ -745,21 +760,15 @@ impl Page {
             }
             Edit::RemovePin(i) if i < self.pinned.len() => drop(self.pinned.remove(i)),
             Edit::RemovePin(_) => {}
-            Edit::Revert => {
-                self.reset();
-                self.error = None;
-            }
             Edit::AskDelete(ask) => self.confirm_delete = ask,
             Edit::AskDeleteHistory(id) => self.confirm_delete_history = id,
         }
     }
 
+    /// The draft to write, or `None` when there are no unsaved edits.
     pub fn save(&mut self) -> Option<ProjectSettings> {
-        if self.saving || !self.is_dirty() {
-            return None;
-        }
-        (self.saving, self.error) = (true, None);
-        Some(self.draft())
+        self.edited = None;
+        self.is_dirty().then(|| self.draft())
     }
 
     pub fn set_included(&mut self, session: &str, included: bool) -> bool {
@@ -837,14 +846,12 @@ impl Page {
         let note = field("Why it matters (optional)", &self.new_pin.1, |n| own(Msg::Edit(Edit::PinNote(n)))).on_submit(own(Msg::Edit(Edit::AddPin)));
         let empty = self.pinned.is_empty().then(|| hint("No pinned files. Type the path of a file every chat should know about."));
         let digest = column![hint("Model or role that writes session digests. Empty uses omp's smol role."), field("@smol", &self.digest_model, |m| own(Msg::Edit(Edit::DigestModel(m)))).width(width(LayoutRole::LabelColumn) * 2.0)];
-        let dirty = self.is_dirty();
         let status = match &self.error {
-            Some(error) => Some(label(error.as_str(), TextRole::Caption, Tone::Danger)),
-            None => (!dirty && !self.saving).then(|| label("All changes saved", TextRole::Caption, Tone::Muted)),
+            Some(error) => label(error.as_str(), TextRole::Caption, Tone::Danger),
+            None if self.is_dirty() => label("Saving…", TextRole::Caption, Tone::Muted),
+            None => label("All changes saved", TextRole::Caption, Tone::Muted),
         };
-        let revert = dirty.then(|| action("Revert", ButtonKind::Ghost, (!self.saving).then_some(own(Msg::Edit(Edit::Revert)))));
-        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving).then_some(own(Msg::Save)));
-        let actions = row![status, Space::new().width(Fill), revert, save].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+        let actions = row![status, Space::new().width(Fill)].align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
         column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
     }
