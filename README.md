@@ -36,4 +36,4 @@ To build the app and both companions from a checkout instead of downloading a re
 - [User guide](docs/user-guide.md) — chats, files, terminals, tiles, themes, profiles, and settings
 - [Contributing](docs/contributing.md)
 - [Release runbook](docs/release-runbook.md)
-- [GitHub Wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) (optional) · [Wiki drafts](wiki-docs/Home.md) until the Wiki is published.
+- [GitHub Wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) — quick links and FAQ.

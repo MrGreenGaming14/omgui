@@ -37,7 +37,7 @@ Choose the page that matches what you are doing. User docs describe shipped beha
 
 ## Wiki
 
-The [GitHub wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) is enabled but not yet initialized; release-critical instructions live in these repository files and never only in the wiki. A local draft of the wiki pages is kept at [wiki-docs/Home.md](../wiki-docs/Home.md) until the wiki has pages.
+Use the [GitHub Wiki](https://github.com/MrGreenGaming14/omp-gui/wiki) for navigation and the FAQ. Release-critical instructions live in these versioned repository docs. The [Wiki source pages](../wiki-docs/Home.md) are also kept in the repository.
 
 ## Repository
 
