@@ -234,6 +234,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
+        settings::updates::boot(&mut app),
         omgui_ui_lifecycle::harness::boot(&mut app),
         omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
@@ -242,7 +243,6 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         settings::models::boot(&mut app),
         settings::projects::boot(&mut app),
         settings::peers::boot(&mut app),
-        settings::updates::boot(&mut app),
         sandbox::boot(&mut app),
         settings::agents::boot(&mut app),
         settings::workflows::boot(&mut app),
@@ -364,11 +364,12 @@ pub const COMMANDS: &[Command] = &[
         .keys(&[(C('l'), PRIMARY.union(SHIFT))])
         .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
     Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
+    Command::new(settings::projects::notes::COMMAND, "Open notes", "Commands", |app, _| settings::projects::notes::open_active(app)),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(omgui_ui_core::shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|app| tiles::kinds(app).filter(|(id, ..)| id.as_ref() != "agents").map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);

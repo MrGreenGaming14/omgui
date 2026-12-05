@@ -24,7 +24,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P4 | `session.interrupt` | Interrupt session | Esc (Esc is intercepted first by `app.rs::escape`, see §2) | — | Always | app | app/keys.rs:49 |
 | P5 | `project.tabs.toggle` | "Show project tabs" / "Hide project tabs"; toggles shell project tabs and saves `config.project_tabs` (notice `Can't save the settings: {error}`) | — | — | When (title by state) | app | app/keys.rs:50 |
 | P6 | `palette.toggle` | Command palette | Primary+K (runs even while palette open) | — | Always | app | app/keys.rs:57 |
-| P7 | `tab.<id>` | "Open {title} tab" per listed-able panel tab except `agents`; hint = Primary+Alt+n by tab position | (hinted Primary+Alt+n) | — | Each | app | app/keys.rs:58 |
+| P7 | `tab.<id>` | "Open {title} tab" per listed-able panel tab except `agents` and `notes`; hint = Primary+Alt+n by tab position | (hinted Primary+Alt+n) | — | Each | app | app/keys.rs:58 |
 | P8 | `theme.<key>` | "Theme: {label}" per `kit::theme::THEMES`; sets theme + saves `appearance.theme`; bad key → notice `Unknown command theme.{arg}` | — | — | Each | app | app/keys.rs:60 |
 | P9 | `session.next` | Next session (wraps; empty → notice `No sessions yet`) | Ctrl+Tab | — | Always | app | app/keys.rs:67 |
 | P10 | `session.previous` | Previous session | Ctrl+Shift+Tab | — | Always | app | app/keys.rs:68 |
@@ -502,11 +502,11 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P467 | Projects screen | Concurrent op on same project | Notice `Wait for the current project operation to finish` | areas/projects/mod.rs:241 |
 | P468 | Projects screen | "New chat" button | New chat in this project | settings/projects/mod.rs:268 |
 | P469 | Projects screen | Shared instructions editor | Edits instructions (placeholder "Conventions, constraints, where things live…") | settings/projects/mod.rs:274 |
-| P470 | Projects screen | Ideas editor (when readable, not reloading) | Edits notes; "Changed outside Oh My GUI — reload before saving" + "Reload"; "Reloading the notes…" | settings/projects/mod.rs:278 |
-| P471 | Projects screen | "Use ideas as agent context" checkbox | Toggles ideas_in_context | settings/projects/mod.rs:275 |
+| P470 | Notes tile | Notes editor (when readable, not reloading); "Save" / "Saving…", "Revert" | Edits and saves notes; "Changed outside Oh My GUI — reload before saving" + "Reload"; "Loading notes…" / "Reloading the notes…" | settings/projects/mod.rs:278 |
+| P471 | Notes tile | "Use notes as agent context" checkbox | Toggles notes_in_context | settings/projects/mod.rs:275 |
 | P472 | Projects screen | Pinned files list: path input + Enter / + ; "Why it matters (optional)" + Enter; X | Adds pin (trimmed, unique path, optional note) / removes | settings/projects/mod.rs:151 |
 | P473 | Projects screen | "Digest model" field (placeholder "@smol") | Edits digest model | settings/projects/mod.rs:288 |
-| P474 | Projects screen | "Save" / "Saving…" (enabled when dirty, not saving/reloading) | Saves settings+ideas; error shown in caption; notes changed on disk → reload banner; "All changes saved" when clean | areas/projects/mod.rs:187 |
+| P474 | Projects screen | "Save" / "Saving…" (enabled when dirty, not saving) | Saves instructions, pins and digest model; error shown in caption; "All changes saved" when clean | areas/projects/mod.rs:187 |
 | P475 | Projects screen | "Revert" (when dirty) | Resets draft, clears error | settings/projects/mod.rs:163 |
 | P476 | Projects screen: Sessions | Click session row | Closes screen, opens session | areas/projects/mod.rs:375 |
 | P477 | Projects screen: Sessions | "In context" checkbox | set_excluded async; failure page error `Can't change the session's context toggle: {error}` | areas/projects/mod.rs:371 |

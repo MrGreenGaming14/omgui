@@ -1,19 +1,23 @@
 use omgui_ui_session::sessions::StateAccess as _;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, Row, button, container, row, rule, scrollable, tooltip};
+use iced::widget::{Column, button, container, row, rule, scrollable, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
+use omgui_bus::SessionId;
+use omgui_contracts::agent_run::{RunDetails, transcript_ref};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
-use omgui_ui_kit::text::{format_count, format_duration};
+use omgui_ui_kit::text::format_duration;
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
 use omgui_ui_kit::widgets::{badge, code, label, plain, text_button, tip};
 use omgui_ui_session::sessions::{self, Change};
+
+mod details;
 
 const TAIL_LINES: usize = 200;
 /// Long commands / preview lines are cut here (≈ a few wrapped lines); the full title stays in a tooltip.
@@ -23,7 +27,7 @@ const TITLE_LINES: u16 = 3;
 const PREVIEW_LINES: u16 = 2;
 
 #[derive(Clone, Debug)]
-pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
+pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), ToggleDetails(SessionId, NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
@@ -31,7 +35,18 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 
 #[derive(Default)]
-pub struct State { expanded: HashSet<NodeId>, full: HashSet<NodeId>, now: i64 }
+pub struct State {
+    expanded: HashSet<NodeId>,
+    full: HashSet<NodeId>,
+    details: HashMap<SessionId, HashSet<NodeId>>,
+    now: i64,
+}
+
+impl State {
+    fn toggle_details(&mut self, session: SessionId, job: NodeId) {
+        toggle(self.details.entry(session).or_default(), job);
+    }
+}
 
 /// Reaches this feature's state in [`App`](omgui_ui_core::app::App).
 pub trait StateAccess {
@@ -72,6 +87,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Tick(now) => app.jobs_mut().now = now,
         Msg::Toggle(n) => toggle(&mut app.jobs_mut().expanded, n),
         Msg::ToggleFull(n) => toggle(&mut app.jobs_mut().full, n),
+        Msg::ToggleDetails(session, n) => app.jobs_mut().toggle_details(session, n),
         Msg::Open(n) => {
             if let Some(id) = node(app, n).and_then(|n| attr_of(n, attr::ID)).map(str::to_owned) {
                 return super::subagents::open_child(app, id);
@@ -85,7 +101,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::Transcript(n) => {
-            if let Some(reference) = node(app, n).and_then(|n| attr_of(n, attr::SESSION)).map(str::to_owned) {
+            if let Some(reference) = node(app, n).and_then(transcript_ref).map(str::to_owned) {
                 return super::subagents::detach(app, reference);
             }
         }
@@ -112,6 +128,9 @@ fn toggle(set: &mut HashSet<NodeId>, n: NodeId) {
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+    if let Change::Closed(id) = change {
+        app.jobs_mut().details.remove(id);
+    }
     let Change::Patch(id, patch) = change else { return Task::none() };
     if !matches!(patch.op, Op::Insert { kind: ElementKind::Job, .. }) || !app.sessions().is_active(id.as_str()) {
         return Task::none();
@@ -134,7 +153,9 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         "jobs" => (JobKind::Shell, "No background jobs"),
         _ => return None,
     };
-    let Some(dom) = app.sessions().active().map(|s| &s.dom) else { return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into()) };
+    let Some((parent, dom)) = app.sessions().active.as_ref().and_then(|id| Some((id, &app.sessions().get(id.as_str())?.dom))) else {
+        return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into());
+    };
     let state = &app.jobs();
     let wait = waiting(dom);
     let running = sessions::running_jobs(dom, kind).count();
@@ -142,43 +163,38 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
     let jobs = recent(dom, kind);
     let none = jobs.is_empty().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(jobs.into_iter().map(|job| job_view(state, dom, job, wait, attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local())))));
+    let list = Column::new().push(header).push(none).extend(jobs.into_iter().map(|job| {
+        let open_local = attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local()));
+        job_view(state, dom, job, (kind == JobKind::Subagent).then_some(parent), wait, open_local)
+    }));
     Some(scrollable(list.spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 
-/// One muted caption line of subagent usage: model, tokens, context fill, cost and the running tool. `None` when nothing is known.
-fn agent_details<'a>(dom: &'a Dom, job: &'a Node) -> Option<Element<'a, Message>> {
-    if job_kind(job) != Some(JobKind::Subagent) { return None }
-    let usage = dom.children_of_kind(job.id, ElementKind::Usage).next();
-    let model = job.str_attr(attr::MODEL).filter(|m| !m.is_empty()).map(|full| {
-        let name = full.rsplit_once('/').map_or(full, |(_, id)| id);
-        tip(label(name, T::Caption, Tone::Muted), full, tooltip::Position::Bottom)
-    });
-    let tokens = usage.and_then(|u| u.int_attr(attr::TOTAL_TOKENS)).map(|n| label(format!("{} tokens", format_count(n)), T::Caption, Tone::Muted).into());
-    let context = job.int_attr(attr::CONTEXT_TOKENS).zip(job.int_attr(attr::CONTEXT_WINDOW).filter(|&w| w > 0)).map(|(used, window)| {
-        let pct = used * 100 / window;
-        label(format!("{} / {} ({pct}%)", format_count(used), format_count(window)), T::Caption, if pct >= 80 { Tone::Warn } else { Tone::Muted }).into()
-    });
-    let cost = usage.and_then(|u| u.attr(attr::COST)?.as_float()).filter(|&c| c > 0.0).map(|c| label(format!("${c:.3}"), T::Caption, Tone::Muted).into());
-    let tool = (job_status(job) == JobStatus::Running).then(|| job.str_attr(attr::CURRENT_TOOL)).flatten().map(|t| label(t, T::Caption, Tone::Muted).into());
-    let parts: Vec<Element<'a, Message>> = [model, tokens, context, cost, tool].into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| Row::from_vec(parts).spacing(sp(Sp::M)).wrap().into())
-}
 
-fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, wait: bool, open_local: bool) -> Element<'a, Message> {
-    let (n, status, subagent) = (job.id, job_status(job), job_kind(job) == Some(JobKind::Subagent));
+fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, parent: Option<&SessionId>, wait: bool, open_local: bool) -> Element<'a, Message> {
+    let (n, status, subagent) = (job.id, job_status(job), parent.is_some());
+    let details = subagent.then(|| RunDetails::from_job(job)).flatten();
+    let run = subagent.then(|| details::Card::new(dom, job, details.as_ref()));
     let running = !detached(job) && status == JobStatus::Running;
     let waiting = running && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true);
-    let (state_label, tone) = match status { JobStatus::Running => ("Running", Tone::Accent), JobStatus::Cancelled => ("Stopped", Tone::Muted), JobStatus::Error => ("Failed", Tone::Danger), JobStatus::Done => ("Done", Tone::Ok) };
+    let (state_label, tone) = match status {
+        JobStatus::Running if running && details.as_ref().and_then(|d| d.pending) == Some(true) => ("Pending", Tone::Muted),
+        JobStatus::Running => ("Running", Tone::Accent),
+        JobStatus::Cancelled => ("Stopped", Tone::Muted),
+        JobStatus::Error => ("Failed", Tone::Danger),
+        JobStatus::Done => ("Done", Tone::Ok),
+    };
     let exit = job.int_attr(attr::EXIT_CODE).filter(|&c| c != 0 && !running).map(|c| label(format!("exit {c}"), T::Caption, Tone::Danger));
-    let elapsed = job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0));
+    let elapsed = run.as_ref().filter(|_| status != JobStatus::Running).and_then(details::Card::runtime).or_else(|| {
+        job.int_attr(attr::STARTED).zip(job.int_attr(attr::ENDED).or(running.then_some(state.now))).map(|(start, end)| (end - start).max(0))
+    });
     let can_open = subagent && attr_of(job, attr::ID).is_some();
-    let full_title = job_label(job);
+    let full_title = run.as_ref().and_then(details::Card::title).unwrap_or_else(|| job_label(job));
     let short = clip(full_title, TITLE_CHARS);
     let name = lines(plain(short.clone().unwrap_or_else(|| full_title.to_owned()), T::Body).wrapping(Wrapping::WordOrGlyph).width(Fill), T::Body, TITLE_LINES);
     let title = row![icon(if subagent { Icon::Cpu } else { Icon::Terminal }, ts(T::Body)), name].spacing(sp(Sp::S)).align_y(Center);
     let lead: Element<'a, Message> = if can_open { button(title).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::button(ButtonKind::Row { selected: false })).on_press(own(Msg::Open(n))).into() } else { title.into() };
-    let lead = if short.is_some() { tip(lead, full_title, tooltip::Position::Bottom) } else { lead };
+    let lead = if short.is_some() { tip(lead, full_title.to_owned(), tooltip::Position::Bottom) } else { lead };
     let action = |s: &'a str, m| text_button(s, ButtonKind::Ghost, Some(own(m)));
     let expanded = state.expanded.contains(&n);
     let status = row![
@@ -191,13 +207,19 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, wait: bool, open_
     ];
     let actions = row![
         can_open.then(|| action("Open", Msg::Open(n))),
-        (subagent && attr_of(job, attr::SESSION).is_some()).then(|| tip(action("Transcript", Msg::Transcript(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
+        (subagent && transcript_ref(job).is_some()).then(|| tip(action("Transcript", Msg::Transcript(n)), "Read-only copy in a window", tooltip::Position::Bottom)),
         (open_local && subagent && job.attr(attr::DELEGATED_ACCESS).is_some() && !detached(job))
             .then(|| tip(action("Detach", Msg::Detach(n)), "Keep this session open when its parent closes", tooltip::Position::Bottom)),
         (!detached(job) && sessions::can_stop_job(job)).then(|| action(if subagent { "Stop" } else { "Cancel" }, Msg::Cancel(n))),
         (!job.text.is_empty()).then(|| action(if expanded { "Collapse" } else { "Expand" }, Msg::Toggle(n))),
     ];
-    let footer = row![status.spacing(sp(Sp::S)).align_y(Center).width(Fill).wrap(), actions.spacing(sp(Sp::Xs)).align_y(Center).wrap()].spacing(sp(Sp::S)).align_y(Center);
+    let status = status.spacing(sp(Sp::S)).align_y(Center).width(Fill).wrap();
+    let actions = actions.spacing(sp(Sp::Xs)).align_y(Center).wrap();
+    let footer: Element<'a, Message> = if subagent {
+        Column::new().push(status).push(actions).spacing(sp(Sp::Xs)).into()
+    } else {
+        row![status, actions].spacing(sp(Sp::S)).align_y(Center).into()
+    };
     let output = job.text.as_str();
     let body: Option<Element<'a, Message>> = if expanded {
         let full = state.full.contains(&n);
@@ -214,7 +236,15 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, wait: bool, open_
     } else {
         output.rsplit('\n').map(str::trim).find(|l| !l.is_empty()).map(|l| lines(label(clip(l, PREVIEW_CHARS).unwrap_or_else(|| l.to_owned()), T::Caption, Tone::Muted).wrapping(Wrapping::WordOrGlyph).width(Fill), T::Caption, PREVIEW_LINES))
     };
-    let card = Column::new().push(lead).push(agent_details(dom, job)).push(body).push(rule::horizontal(1).style(kit::rule)).push(footer).spacing(sp(Sp::S)).width(Fill);
+    let (summary, details_view) = parent.zip(run).map(|(parent, run)| {
+        let summary = run.summary(running, waiting);
+        let view = run.has_details().then(|| {
+            let open = state.details.get(parent).is_some_and(|jobs| jobs.contains(&n));
+            omgui_ui_kit::widgets::collapsible("Details", open, own(Msg::ToggleDetails(parent.clone(), n)), || run.view(running, state.now))
+        });
+        (summary, view)
+    }).unwrap_or_default();
+    let card = Column::new().push(lead).push(summary).push(body).push(rule::horizontal(1).style(kit::rule)).push(footer).push(details_view).spacing(sp(Sp::S)).width(Fill);
     container(card).padding(kit::surface_padding(Surface::Card, sp(Sp::M))).width(Fill).style(kit::container(Surface::Card)).into()
 }
 
@@ -248,9 +278,97 @@ mod tests {
     #[test]
     fn footer_names_each_job_state() {
         let (state, dom, jobs) = (State::default(), Dom::new(), jobs());
-        let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, false, false)));
+        let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, None, false, false)));
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0), list);
         for word in ["Running", "Stopped", "Failed", "exit 2", "Done"] { assert!(ui.find(word).is_ok(), "{word}"); }
+    }
+
+    #[test]
+    fn details_without_output_wrap_and_follow_the_parent_session() {
+        use iced_test::selector::Candidate;
+        use omgui_bus::SessionId;
+        use omgui_contracts::agent_run::RunDetails;
+
+        let mut state = State::default();
+        let dom = Dom::new();
+        let first = SessionId::from("first-parent");
+        let second = SessionId::from("second-parent");
+        let mut agent = job(10, "running", "Inspect files", None, "");
+        agent.attrs.insert(attr::KIND.into(), Value::from("subagent"));
+        let description = "Describe reproducible observations without requiring a child transcript. ".repeat(4);
+        let snapshot = RunDetails { description: Some(description.trim_end().into()), requests: Some(0), ..Default::default() };
+        agent.attrs.insert(attr::RUN_DETAILS.into(), Value::from(snapshot.encode()));
+        fn render<'a>(state: &'a State, dom: &'a Dom, agent: &'a Node, parent: &SessionId) -> iced_test::Simulator<'a, omgui_ui_core::app::Message> {
+            iced_test::Simulator::with_size(
+                iced::Settings::default(), iced::Size::new(230.0, 650.0), job_view(state, dom, agent, Some(parent), false, false),
+            )
+        }
+
+        let mut ui = render(&state, &dom, &agent, &first);
+        assert!(ui.find("Expand").is_err(), "no output control for an empty job");
+        assert!(ui.find("Requests: 0").is_err(), "details begin collapsed");
+        ui.click("Details").unwrap();
+        let message = ui.into_messages().next().unwrap();
+        let super::Msg::ToggleDetails(parent, node) = message.into_feature().unwrap() else { panic!("expected a Details action") };
+        state.toggle_details(parent, node);
+
+        let mut view = render(&state, &dom, &agent, &second);
+        assert!(view.find("Requests: 0").is_err(), "same node number in another session is still collapsed");
+        drop(view);
+        let mut view = render(&state, &dom, &agent, &first);
+        assert!(view.find("Requests: 0").is_ok(), "opened card retains its own expansion and the reported zero");
+        let bounds = view.find(|candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. } if content.starts_with("Description: ") => Some(bounds),
+            _ => None,
+        }).unwrap();
+        assert!(bounds.x + bounds.width <= 230.0 && bounds.height > 50.0, "{bounds:?}");
+        assert!(view.find("Tool calls: 0").is_err(), "missing counts stay missing");
+    }
+
+    #[test]
+    fn finished_details_show_final_metrics_but_not_live_activity_or_transcript_path() {
+        use omgui_bus::SessionId;
+        use omgui_contracts::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
+        use omgui_core::Draft;
+
+        let path = "/private/native/child.jsonl";
+        let snapshot = RunDetails {
+            pending: Some(true),
+            activity: Some(Activity::RunningTool),
+            current_tool: Some(RunTool { name: "lookup".into(), ..Default::default() }),
+            retry: Some(RunRetry { attempt: Some(1), ..Default::default() }),
+            result: Some(RunResult { abort_reason: Some("Interrupted by user".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut dom = Dom::new();
+        let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+            [(attr::ID, Value::from("parent")), (attr::HARNESS, "omp".into()), (attr::NODE, "node".into()), (attr::CREATED, 0_i64.into())], ""), 0).unwrap().node;
+        let turn = dom.commit(Draft::insert(root, ElementKind::Turn, [] as [(&str, Value); 0], ""), 0).unwrap().node;
+        let call = dom.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "task")], ""), 0).unwrap().node;
+        dom.commit(Draft::insert(call, ElementKind::Job, [(attr::KIND, "subagent"), (attr::ID, "Oak"), (attr::TITLE, "Review")], ""), 0).unwrap();
+        let id = dom.commit(Draft::insert(call, ElementKind::Job, [
+            (attr::KIND, Value::from("subagent")), (attr::ID, "Oak.Elm".into()), (attr::STATUS, "cancelled".into()), (attr::CALL, call.into()),
+            (attr::SESSION, path.into()), (attr::RUN_DETAILS, snapshot.encode().into()),
+        ], ""), 0).unwrap().node;
+        dom.commit(Draft::insert(id, ElementKind::Usage,
+            [(attr::INPUT_TOKENS, Value::Int(0)), (attr::TOTAL_TOKENS, 0_i64.into()), (attr::COST, 0.0.into()),
+                (attr::DURATION_MS, 8_000_i64.into())], ""), 0).unwrap();
+        let parent = SessionId::from("parent");
+        let mut state = State::default();
+        state.toggle_details(parent.clone(), id);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(250.0, 750.0),
+            job_view(&state, &dom, dom.get(id).unwrap(), Some(&parent), false, false));
+        for text in ["Oak.Elm", "Stopped", "8s", "Parent tool call: task", "Parent agent: Review", "Input tokens: 0", "Cost: $0",
+            "Abort reason: Interrupted by user", "Transcript available: Yes", "Transcript"] {
+            assert!(ui.find(text).is_ok(), "{text}");
+        }
+        for text in ["Pending", "Running lookup", "Current tool: lookup", "Retry: attempt 1", "Output tokens: 0"] {
+            assert!(ui.find(text).is_err(), "{text}");
+        }
+        assert!(ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
+            iced_test::selector::Candidate::Text { content, .. } if content.contains(path) => Some(()),
+            _ => None,
+        }).is_err());
     }
 
     #[test]

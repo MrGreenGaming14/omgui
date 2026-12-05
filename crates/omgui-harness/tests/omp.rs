@@ -1,5 +1,6 @@
+use omgui_contracts::agent_run::{Activity, RunDetails};
 use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
-use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
@@ -16,6 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn feed(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, Dom) {
+    let (mapper, sink) = feed_into(mapper, lines);
+    (mapper, sink.dom())
+}
+
+fn feed_into(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, MemorySink) {
     let sink = MemorySink::new();
     let attrs: Vec<(&str, omgui_core::Value)> = vec![(attr::ID, "s".into()), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()), (attr::CREATED, 1_i64.into()), (attr::SCHEMA, 1_i64.into())];
     let mut mapper = mapper(sink.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap().node);
@@ -27,11 +33,46 @@ fn feed(mapper: impl FnOnce(NodeId) -> Mapper, lines: &[Value]) -> (Mapper, Dom)
         };
         mapper.apply(input, &w).unwrap();
     }
-    (mapper, sink.dom())
+    (mapper, sink)
 }
 
 fn turn(status: &str) -> Vec<Value> {
     vec![json!({"$": "send", "id": "p", "text": "read a.rs"}), json!({"type": "agent_start"}), json!({"type": "prompt_result", "id": "p", "agentInvoked": true, "status": status})]
+}
+
+const RUN_DETAILS: &str = attr::RUN_DETAILS;
+
+fn job<'a>(dom: &'a Dom, id: &str) -> &'a Node {
+    dom.iter().find(|n| n.kind == ElementKind::Job && n.str_attr(attr::ID) == Some(id)).expect("job card")
+}
+
+fn details<'a>(dom: &'a Dom, id: &str) -> (&'a Node, RunDetails) {
+    let node = job(dom, id);
+    (node, RunDetails::from_job(node).expect("run details snapshot"))
+}
+
+// Envelope and nested field names follow the pinned OMP task RPC types.
+fn lifecycle(id: &str, status: &str, owner: &[(&str, Value)]) -> Value {
+    let mut payload = json!({"id": id, "agent": "builder", "index": 0, "status": status});
+    for (key, value) in owner {
+        payload[key] = value.clone();
+    }
+    json!({"type": "subagent_lifecycle", "payload": payload})
+}
+
+fn progress(index: i64, id: &str, status: &str, owner: &[(&str, Value)], fields: &[(&str, Value)]) -> Value {
+    let mut payload = json!({
+        "index": index, "agent": "builder", "agentSource": "bundled", "task": "",
+        "progress": json!({"id": id, "agent": "builder", "status": status}),
+    });
+    for (key, value) in owner {
+        payload[key] = value.clone();
+    }
+    let p = payload.get_mut("progress").unwrap();
+    for (key, value) in fields {
+        p[key] = value.clone();
+    }
+    json!({"type": "subagent_progress", "payload": payload})
 }
 
 #[test]
@@ -281,6 +322,24 @@ async fn one_shot_runs_a_role_without_session_or_memory_and_reports_failures() {
     assert_eq!(read("stdin"), "echo mail@\u{200B}host and @\u{200B}local://x", "omp sees no `@path` mentions in the input");
     assert_eq!(echoed, "echo mail@host and @local://x", "the reply comes back without the guard");
     assert!(OneShot::new(dir.path().join("absent"), dir.path()).ask("@smol", "hi").await.unwrap_err().msg.contains("can't run"));
+}
+
+#[tokio::test]
+async fn an_existing_summarizer_follows_omp_activation_and_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = |name: &str| {
+        let path = dir.path().join(name);
+        omgui_util::exec::write_executable(&path, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{name}'\n")).unwrap();
+        omgui_util::exec::resolve(&path)
+    };
+    let program = omgui_harness::omp::OmpProgram::from(install("configured"));
+    let summarize = OneShot::with_program(program.clone(), dir.path()).summarize();
+    let ask = || summarize("Summarize: ".into(), "input".into());
+    assert_eq!(ask().await.unwrap(), "configured");
+    program.set_managed(Some(install("managed")));
+    assert_eq!(ask().await.unwrap(), "managed");
+    program.set_managed(None);
+    assert_eq!(ask().await.unwrap(), "configured");
 }
 
 fn reply(command: &str, data: &str) -> String {
@@ -769,7 +828,7 @@ async fn the_service_logs_in_lists_models_logs_out_and_dismisses_stray_dialogs()
     script.push_str(&reply("logout", "{}"));
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
-    let launch = OmpLaunch { executable: fake.executable().to_owned(), ..OmpLaunch::default() };
+    let launch = OmpLaunch { executable: fake.executable().to_owned().into(), ..OmpLaunch::default() };
     let service = Arc::new(OmpService::new(launch.clone()));
     let opener = Arc::new(Opener::default());
     let account = OmpAccount { rpc: service.clone(), opener: opener.clone(), launch };
@@ -808,7 +867,7 @@ fn the_account_edits_the_default_role_without_losing_other_candidates() {
     omgui_util::exec::write_executable(&program, body).unwrap();
     let config = dir.path().join("config.yml");
     std::fs::write(&config, "# keep\nmodelRoles:\n  default: old/model:low,other/model\n").unwrap();
-    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
+    let launch = OmpLaunch { executable: omgui_util::exec::resolve(&program).into(), cwd: None, env: vec![("TEST_AGENT_DIR".into(), dir.path().as_os_str().into())] };
     let account = OmpAccount { rpc: Arc::new(OmpService::new(launch.clone())), opener: Arc::new(Opener::default()), launch };
     assert_eq!(account.read_model().unwrap(), ModelSettings { model: Some("old/model".into()), effort: Some("low".into()) });
     let after = ModelSettings { model: Some("new/model".into()), effort: Some("high".into()) };
@@ -826,7 +885,7 @@ async fn the_validator_runs_omp_in_a_temporary_agent_dir_and_reports_refusals() 
                 if grep -q bad config.yml 2>/dev/null; then echo 'bad key' >&2; exit 1; fi\n\
                 printf '{\"modelRoles\":{\"value\":{\"smol\":\"openai/gpt\"}}}'\n";
     omgui_util::exec::write_executable(&dir.path().join("omp"), body).unwrap();
-    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")));
+    let validator = omgui_harness::omp::account::OmpSettingsValidator::new(omgui_util::exec::resolve(&dir.path().join("omp")).into());
     let roles = |smol: &str| [("modelRoles".to_owned(), json!({"smol": smol}))];
     validator.check_config("modelRoles:\n  smol: openai/gpt\n", &roles("openai/gpt")).await.unwrap();
     assert_eq!(validator.check_config("", &roles("x/y")).await.unwrap_err().code, Errc::Rejected);
@@ -846,4 +905,589 @@ async fn a_launch_missing_some_built_in_tools_retries_with_the_rest_and_never_pr
     assert!(tools.split(',').any(|tool| tool == "read"), "{tools}");
     assert!(!tools.split(',').any(|tool| tool == "wait" || tool == "todo"), "{tools}");
     assert!(!fake.received().iter().any(|frame| frame["type"] == "prompt"));
+}
+
+#[test]
+fn run_details_sparse_snapshot_preserves_real_zeros_and_omits_absent_fields() {
+    let old_style = json!({"type": "subagent_progress", "payload": {
+        "index": 0,
+        "progress": {"id": "sub-a", "agent": "builder", "status": "running",
+            "description": "build it", "tokens": 0, "cost": 0.0,
+            "requests": 0, "toolCount": 0, "completionPercent": 0},
+    }});
+    let frames = vec![lifecycle("sub-a", "started", &[]), old_style];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    let raw: Value = serde_json::from_str(node.str_attr(RUN_DETAILS).unwrap()).unwrap();
+    assert_eq!(d.index, Some(0), "batch position is real");
+    assert_eq!(d.description.as_deref(), Some("build it"));
+    assert_eq!(d.requests, Some(0), "reported zero requests stay a zero");
+    assert_eq!(d.tool_count, Some(0), "reported zero tool count stays a zero");
+    assert_eq!(d.completion_percent, Some(0), "reported zero completion stays a zero");
+    assert!(d.task.is_none(), "older payloads omit task instead of faking an empty one");
+    assert!(d.assignment.is_none());
+    assert!(d.source.is_none());
+    assert!(d.model_role.is_none());
+    assert!(d.thinking_level.is_none());
+    assert!(d.model_route.is_none());
+    assert!(d.stage.is_none());
+    assert!(d.last_intent.is_none());
+    assert!(d.background.is_none(), "detached was never reported");
+    assert!(!d.transcript_available.unwrap_or(false), "no session file was reported");
+    assert!(d.activity.is_none());
+    assert!(d.current_tool.is_none());
+    assert!(d.retry.is_none());
+    assert!(d.retry_failure.is_none());
+    assert!(d.result.is_none());
+    assert_eq!(d.pending, Some(false));
+    for key in ["modelOverride", "recentTools", "recentOutput"] {
+        assert!(raw.get(key).is_none(), "{key} must be omitted when absent");
+    }
+    let usage: Vec<_> = dom.children_of_kind(node.id, ElementKind::Usage).collect();
+    assert_eq!(usage.len(), 1, "a usage child exists for the reported zeros");
+    assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(0), "zero total tokens is stored, not dropped");
+    assert_eq!(usage[0].attr(attr::COST).and_then(|c| c.as_float()), Some(0.0));
+}
+
+#[test]
+fn run_details_rich_snapshot_maps_status_model_usage_and_activity() {
+    let frames = vec![
+        lifecycle("sub-a", "started", &[("index", json!(3)), ("parentToolCallId", json!("task-9")), ("sessionFile", json!("sessions/A.jsonl")), ("detached", json!(true))]),
+        progress(3, "sub-a", "pending", &[
+            ("task", json!("refactor bench")),
+            ("assignment", json!("Rewrite the bench harness")),
+            ("agentSource", json!("project")),
+            ("parentToolCallId", json!("task-9")),
+            ("detached", json!(true)),
+            ("sessionFile", json!("sessions/A.jsonl")),
+        ], &[
+            ("description", json!("bench builder")),
+            ("agentSource", json!("project")),
+            ("lastIntent", json!("tune hyperfine")),
+            ("stage", json!("editing cargo-bench")),
+            ("completionPercent", json!(42)),
+            ("resolvedModel", json!("anthropic/claude-sonnet-4-5:high")),
+            ("modelRole", json!("default")),
+            ("resolvedThinkingLevel", json!("medium")),
+            ("resolvedModelRoute", json!("pool:fallback")),
+            ("resolvedModelIsFallback", json!(true)),
+            ("advisor", json!(true)),
+            ("modelOverride", json!(["a/m1", "b/m2"])),
+            ("requests", json!(3)),
+            ("toolCount", json!(5)),
+            ("tokens", json!(1200)),
+            ("contextTokens", json!(900)),
+            ("contextWindow", json!(200000)),
+            ("cost", json!(0.042)),
+            ("durationMs", json!(1500)),
+        ]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.index, Some(3));
+    assert_eq!(d.task.as_deref(), Some("refactor bench"));
+    assert_eq!(d.assignment.as_deref(), Some("Rewrite the bench harness"));
+    assert_eq!(d.source.as_deref(), Some("project"));
+    assert_eq!(d.description.as_deref(), Some("bench builder"));
+    assert_eq!(d.last_intent.as_deref(), Some("tune hyperfine"));
+    assert_eq!(d.stage.as_deref(), Some("editing cargo-bench"));
+    assert_eq!(d.completion_percent, Some(42));
+    assert_eq!(d.model_role.as_deref(), Some("default"));
+    assert_eq!(d.thinking_level.as_deref(), Some("medium"));
+    assert_eq!(d.model_route.as_deref(), Some("pool:fallback"));
+    assert_eq!(d.model_fallback, Some(true));
+    assert_eq!(d.advisor, Some(true));
+    assert_eq!(d.model_override, ["a/m1", "b/m2"]);
+    assert_eq!(d.background, Some(true));
+    assert_eq!(d.transcript_available, Some(true));
+    assert_eq!(d.requests, Some(3));
+    assert_eq!(d.tool_count, Some(5));
+    assert_eq!(d.pending, Some(true));
+    assert_eq!(node.str_attr(attr::MODEL), Some("anthropic/claude-sonnet-4-5:high"));
+    assert_eq!(node.int_attr(attr::CONTEXT_TOKENS), Some(900));
+    assert_eq!(node.int_attr(attr::CONTEXT_WINDOW), Some(200000));
+    let usage: Vec<_> = dom.children_of_kind(node.id, ElementKind::Usage).collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(1200));
+    assert_eq!(usage[0].attr(attr::COST).and_then(|c| c.as_float()), Some(0.042));
+    assert_eq!(usage[0].int_attr(attr::DURATION_MS), Some(1500));
+    let raw = node.str_attr(RUN_DETAILS).unwrap();
+    assert!(!raw.contains("sessions/A.jsonl"), "session file path never enters the snapshot");
+}
+
+#[test]
+fn run_details_unchanged_and_duration_only_ticks_add_no_journal_entries() {
+    let tick = |duration: i64, tokens: i64| progress(0, "sub-a", "running", &[], &[
+        ("requests", json!(0)), ("tokens", json!(tokens)), ("cost", json!(0.042)), ("durationMs", json!(duration)),
+    ]);
+    let mut frames = vec![lifecycle("sub-a", "started", &[]), tick(1000, 1200)];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let base = dom.seq();
+    let nodes = dom.iter().count();
+    let usage = |dom: &Dom| {
+        let job = job(dom, "sub-a");
+        let mut rows = dom.children_of_kind(job.id, ElementKind::Usage);
+        let row = rows.next().expect("usage row");
+        assert!(rows.next().is_none());
+        (row.int_attr(attr::DURATION_MS), row.int_attr(attr::TOTAL_TOKENS))
+    };
+    assert_eq!(usage(&dom), (Some(1000), Some(1200)));
+    frames.push(tick(1000, 1200)); // identical tick
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.seq(), base, "identical tick journals nothing");
+    assert_eq!(dom.iter().count(), nodes);
+    assert_eq!(usage(&dom), (Some(1000), Some(1200)));
+    frames.push(tick(2000, 1200)); // duration-only heartbeat
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.seq(), base, "duration-only heartbeat journals nothing");
+    assert_eq!(usage(&dom), (Some(1000), Some(1200)));
+    frames.push(tick(3000, 5000)); // a real change publishes the latest duration with it
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert!(dom.seq() > base, "a changed tick journals");
+    assert_eq!(dom.iter().count(), nodes, "updates happen in place, no new nodes");
+    assert_eq!(usage(&dom), (Some(3000), Some(5000)));
+}
+
+#[test]
+fn run_details_tool_starts_and_clears_with_a_bounded_preview() {
+    let big = "x".repeat(10_000);
+    let mut frames = vec![lifecycle("sub-a", "started", &[])];
+    frames.push(progress(0, "sub-a", "running", &[], &[
+        ("streaming", json!({"kind": "call", "tool": "grep", "args": "TODO", "argsKey": "pattern", "intent": "find TODO"})),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (_, d) = details(&dom, "sub-a");
+    assert_eq!(d.activity, Some(Activity::WritingCall), "writing a call is its own activity");
+    let writing = d.current_tool.expect("tool being written");
+    assert_eq!(writing.name, "grep");
+    assert_eq!(writing.started_ms, None);
+    frames.push(progress(0, "sub-a", "running", &[], &[
+        ("currentTool", json!("grep")),
+        ("currentToolIntent", json!("find TODO")),
+        ("currentToolStartMs", json!(1234)),
+        ("currentToolArgs", json!(big)),
+        ("currentToolArgsKey", json!("pattern")),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.activity, Some(Activity::RunningTool));
+    let tool = d.current_tool.as_ref().expect("current tool");
+    assert_eq!(tool.name, "grep");
+    assert_eq!(tool.intent.as_deref(), Some("find TODO"));
+    assert_eq!(tool.started_ms, Some(1234));
+    let preview = tool.preview.as_deref().expect("bounded preview");
+    assert!(preview.len() < big.len(), "argument preview is bounded, not a raw copy");
+    assert_eq!(node.str_attr(attr::CURRENT_TOOL), Some("grep"));
+    frames.push(progress(0, "sub-a", "running", &[], &[
+        ("streaming", json!({"kind": "text"})),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.activity, Some(Activity::WritingResponse));
+    assert!(d.current_tool.is_none(), "tool clears when the run moves on");
+    assert_eq!(node.str_attr(attr::CURRENT_TOOL), None);
+}
+
+#[test]
+fn run_details_retry_backoff_and_failure_are_reported_then_cleared() {
+    let mut frames = vec![lifecycle("sub-a", "started", &[])];
+    frames.push(progress(0, "sub-a", "running", &[], &[
+        ("retryState", json!({"attempt": 2, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "503 rate limited", "startedAtMs": 99000})),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (_, d) = details(&dom, "sub-a");
+    assert_eq!(d.activity, Some(Activity::Retrying));
+    let retry = d.retry.unwrap();
+    assert_eq!(retry.attempt, Some(2));
+    assert_eq!(retry.max_attempts, Some(3));
+    assert_eq!(retry.delay_ms, Some(2000));
+    assert_eq!(retry.reason.as_deref(), Some("503 rate limited"));
+    assert!(d.retry_failure.is_none());
+    frames.push(progress(0, "sub-a", "running", &[], &[
+        ("streaming", json!({"kind": "text"})),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (_, d) = details(&dom, "sub-a");
+    assert_eq!(d.activity, Some(Activity::WritingResponse), "backoff clears when the retry resolves");
+    assert!(d.retry.is_none(), "transient retry state does not linger");
+    frames.push(progress(0, "sub-a", "failed", &[], &[
+        ("retryFailure", json!({"attempt": 3, "errorMessage": "exhausted"})),
+    ]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (_, d) = details(&dom, "sub-a");
+    let failure = d.retry_failure.as_ref().expect("retry failure");
+    assert_eq!(failure.attempt, Some(3));
+    assert_eq!(failure.reason.as_deref(), Some("exhausted"));
+}
+
+#[test]
+fn run_details_terminal_lifecycles_close_the_card_and_clear_transient_activity() {
+    let start = || vec![
+        lifecycle("sub-a", "started", &[]),
+        progress(0, "sub-a", "running", &[], &[
+            ("currentTool", json!("grep")),
+            ("tokens", json!(500)),
+            ("retryState", json!({"attempt": 1, "maxAttempts": 2, "delayMs": 500, "errorMessage": "429"})),
+        ]),
+    ];
+    for (end, expected) in [("completed", "done"), ("failed", "error"), ("aborted", "cancelled")] {
+        let mut frames = start();
+        frames.push(lifecycle("sub-a", end, &[]));
+        let (_, dom) = feed(Mapper::new, &frames);
+        let (node, d) = details(&dom, "sub-a");
+        assert_eq!(node.str_attr(attr::STATUS), Some(expected), "{end}");
+        assert!(node.int_attr(attr::ENDED).is_some(), "{end}: terminal cards are stamped");
+        assert!(d.activity.is_none(), "{end}: transient activity clears on the terminal transition");
+        assert!(d.current_tool.is_none(), "{end}: current tool clears on the terminal transition");
+        assert!(d.retry.is_none(), "{end}: retry state clears on the terminal transition");
+        assert!(d.pending != Some(true), "{end}: a closed card is never pending");
+        frames.push(progress(0, "sub-a", end, &[], &[("tokens", json!(999))]));
+        let (_, dom) = feed(Mapper::new, &frames);
+        let (node, d) = details(&dom, "sub-a");
+        assert_eq!(node.str_attr(attr::STATUS), Some(expected), "{end}: terminal totals do not revive the card");
+        assert!(d.activity.is_none() && d.current_tool.is_none() && d.retry.is_none(), "{end}: terminal progress re-introduces no transients");
+        let usage: Vec<_> = dom.children_of_kind(node.id, ElementKind::Usage).collect();
+        assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(999), "{end}: final totals land on the closed card");
+        assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 1, "{end}: one card");
+    }
+}
+
+#[test]
+fn run_details_concurrent_runs_share_the_parent_call_and_keep_distinct_index() {
+    let frames = vec![
+        json!({"type": "tool_execution_start", "toolCallId": "task-1", "toolName": "task", "args": {"items": [{"id": "sub-a"}, {"id": "sub-b"}]}}),
+        lifecycle("sub-a", "started", &[("index", json!(0)), ("parentToolCallId", json!("task-1"))]),
+        lifecycle("sub-b", "started", &[("index", json!(1)), ("parentToolCallId", json!("task-1"))]),
+        progress(0, "sub-a", "running", &[("parentToolCallId", json!("task-1"))], &[("description", json!("left")), ("tokens", json!(100))]),
+        progress(1, "sub-b", "running", &[("parentToolCallId", json!("task-1"))], &[("description", json!("right")), ("tokens", json!(200))]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let call = dom.iter().find(|n| n.kind == ElementKind::Call && n.str_attr(attr::CALL_ID) == Some("task-1")).expect("parent call");
+    let (ja, a) = details(&dom, "sub-a");
+    let (jb, b) = details(&dom, "sub-b");
+    assert_eq!(ja.attr(attr::CALL), Some(&call.id.into()));
+    assert_eq!(jb.attr(attr::CALL), Some(&call.id.into()));
+    assert_eq!(a.index, Some(0));
+    assert_eq!(b.index, Some(1));
+    assert_eq!(a.description.as_deref(), Some("left"));
+    assert_eq!(b.description.as_deref(), Some("right"));
+    let ua: Vec<_> = dom.children_of_kind(ja.id, ElementKind::Usage).collect();
+    let ub: Vec<_> = dom.children_of_kind(jb.id, ElementKind::Usage).collect();
+    assert_eq!(ua[0].int_attr(attr::TOTAL_TOKENS), Some(100));
+    assert_eq!(ub[0].int_attr(attr::TOTAL_TOKENS), Some(200));
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 2);
+}
+
+#[test]
+fn run_details_a_restarted_id_with_a_new_owner_blocks_late_progress_and_old_results() {
+    fn card<'a>(dom: &'a Dom, status: &str) -> &'a Node {
+        dom.iter().find(|n| n.kind == ElementKind::Job && n.str_attr(attr::ID) == Some("sub-a") && n.str_attr(attr::STATUS) == Some(status)).unwrap()
+    }
+    let mut frames = vec![
+        json!({"type":"tool_execution_start","toolCallId":"t1","toolName":"task"}),
+        lifecycle("sub-a", "started", &[("sessionFile", json!("sessions/A.jsonl")), ("parentToolCallId", json!("t1"))]),
+        progress(0, "sub-a", "running", &[("sessionFile", json!("sessions/A.jsonl")), ("parentToolCallId", json!("t1"))], &[("tokens", json!(100))]),
+        lifecycle("sub-a", "completed", &[("sessionFile", json!("sessions/A.jsonl")), ("parentToolCallId", json!("t1"))]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 1);
+    assert!(card(&dom, "done").int_attr(attr::ENDED).is_some());
+    frames.push(json!({"type":"tool_execution_start","toolCallId":"t2","toolName":"task"}));
+    frames.push(lifecycle("sub-a", "started", &[("sessionFile", json!("sessions/B.jsonl")), ("parentToolCallId", json!("t2"))]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 2, "a restart opens a second card");
+    let restarted = card(&dom, "running").clone();
+    frames.extend([
+        progress(0, "sub-a", "running", &[("sessionFile", json!("sessions/A.jsonl")), ("parentToolCallId", json!("t1"))], &[("tokens", json!(999)), ("description", json!("old run"))]),
+        lifecycle("sub-a", "completed", &[("sessionFile", json!("sessions/A.jsonl")), ("parentToolCallId", json!("t1"))]),
+        json!({"type":"tool_execution_end","toolCallId":"t1","result":{
+            "content":[{"type":"text","text":"Old run finished"}],
+            "details":{"projectAgentsDir":null,"totalDurationMs":1000,"results":[
+                {"id":"sub-a","index":0,"agent":"builder","agentSource":"bundled","task":"old task","exitCode":0,"output":"Old run finished","stderr":"","truncated":false,"durationMs":1000,"tokens":777,"requests":1}
+            ]}
+        }}),
+    ]);
+    let (_, dom) = feed(Mapper::new, &frames);
+    let newer = card(&dom, "running");
+    assert_eq!(newer.id, restarted.id);
+    assert_eq!(RunDetails::from_job(newer).and_then(|d| d.description), RunDetails::from_job(&restarted).and_then(|d| d.description));
+    assert!(RunDetails::from_job(newer).and_then(|d| d.result).is_none());
+    assert_eq!(dom.children_of_kind(newer.id, ElementKind::Usage).count(), 0);
+    frames.push(progress(0, "sub-a", "running", &[("sessionFile", json!("sessions/B.jsonl")), ("parentToolCallId", json!("t2"))], &[("tokens", json!(50)), ("description", json!("new run"))]));
+    let (_, dom) = feed(Mapper::new, &frames);
+    let restarted = card(&dom, "running");
+    let raw = restarted.str_attr(RUN_DETAILS).expect("new run snapshot");
+    let d: RunDetails = serde_json::from_str(raw).unwrap();
+    assert_eq!(d.description.as_deref(), Some("new run"));
+    let usage: Vec<_> = dom.children_of_kind(restarted.id, ElementKind::Usage).collect();
+    assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(50));
+    assert_eq!(card(&dom, "done").str_attr(attr::STATUS), Some("done"), "the original card keeps its terminal lifecycle");
+}
+
+#[test]
+fn run_details_matched_final_result_enriches_a_terminated_run_without_changing_lifecycle() {
+    let frames = [
+        json!({"type": "tool_execution_start", "toolCallId": "task-1", "toolName": "task"}),
+        lifecycle("sub-a", "started", &[("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))]),
+        progress(0, "sub-a", "running", &[("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))], &[
+            ("resolvedModel", json!("anthropic/claude-sonnet-4-5:high")),
+            ("tokens", json!(500)),
+            ("contextTokens", json!(400)),
+            ("contextWindow", json!(200000)),
+        ]),
+        lifecycle("sub-a", "completed", &[("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))]),
+    ];
+    let (mut mapper, sink) = feed_into(Mapper::new, &frames);
+    let before = sink.dom();
+    let original = job(&before, "sub-a");
+    let result = json!({"type": "tool_execution_end", "toolCallId": "task-1", "result": {
+        "content": [{"type":"text","text":"Batch finished"}],
+        "details": {
+        "projectAgentsDir": "/home/u/.omp/agent/agents",
+        "totalDurationMs": 123000,
+        "results": [{
+            "index": 0, "id": "sub-a", "agent": "builder", "agentSource": "bundled",
+            "task": "refactor bench", "exitCode": 0,
+            "output": "done ok\n", "stderr": "", "truncated": false,
+            "structuredOutput": {"source": "caller", "mode": "strict", "status": "valid", "data":{"secretSchemaField":"example"}},
+            "durationMs": 120000, "tokens": 1500, "requests": 4,
+            "usage": {"input":1200,"output":300,"cacheRead":0,"cacheWrite":0,"totalTokens":1500,"cost":{"total":0.025}},
+            "contextTokens": 800, "contextWindow": 200000,
+            "resolvedModel": "anthropic/claude-sonnet-4-5:high",
+            "aborted": false, "isolated": true,
+            "branchName": "agent/sub-a", "patchPath": "/tmp/omp/patch.diff",
+            "outputPath": "/tmp/omp/out.txt",
+            "nestedPatches": [{"relativePath":"nested","patch":"private-patch-body"}],
+        }],
+        "progress": [],
+        }
+    }});
+    mapper.apply(Input::Frame(Incoming::from_json(result)), &DomWriter::new(&sink)).unwrap();
+    let dom = sink.dom();
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 1, "enrichment reuses the card");
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(node.str_attr(attr::STATUS), Some("done"), "lifecycle is unchanged");
+    assert_eq!(node.id, original.id);
+    assert_eq!(node.int_attr(attr::STARTED), original.int_attr(attr::STARTED));
+    assert_eq!(node.int_attr(attr::ENDED), original.int_attr(attr::ENDED));
+    assert_eq!(node.int_attr(attr::EXIT_CODE), Some(0));
+    let usage: Vec<_> = dom.children_of_kind(node.id, ElementKind::Usage).collect();
+    assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(1500), "final totals merge into the usage child");
+    let r = d.result.as_ref().expect("terminal outcome");
+    assert_eq!(r.structured_status.as_deref(), Some("valid"));
+    assert!(r.output.as_deref().is_some_and(|s| s.contains("done ok")));
+    assert_eq!(r.aborted, Some(false));
+    assert_eq!(r.truncated, Some(false));
+    assert_eq!(r.isolated, Some(true));
+    assert_eq!(r.branch_available, Some(true));
+    assert_eq!(r.patch_available, Some(true));
+    assert_eq!(usage[0].int_attr(attr::INPUT_TOKENS), Some(1200));
+    assert_eq!(usage[0].int_attr(attr::OUTPUT_TOKENS), Some(300));
+    assert_eq!(usage[0].int_attr(attr::CACHE_READ_TOKENS), Some(0));
+    assert_eq!(usage[0].int_attr(attr::CACHE_WRITE_TOKENS), Some(0));
+    assert!(d.activity.is_none() && d.current_tool.is_none(), "transients stay cleared on terminal cards");
+    let raw = node.str_attr(RUN_DETAILS).unwrap();
+    for needle in ["/home/u/", "/tmp/omp/", "patch.diff", "sessions/A.jsonl", "secretSchemaField", "private-patch-body"] {
+        assert!(!raw.contains(needle), "{needle} must not leak into the snapshot");
+    }
+}
+
+#[test]
+fn run_details_privacy_keeps_paths_credentials_and_unknown_payloads_out() {
+    let secret = "sk-ant-0123456789abcdef";
+    let host_path = "/home/test/.omp/agent/sessions/priv/p.jsonl";
+    let patch_body = format!("diff --git a/src/lib.rs b/src/lib.rs\n{}\n+let x = {secret};\n", "context line repeated to pad well past any preview cap\n".repeat(1000));
+    let frames = vec![
+        lifecycle("sub-a", "started", &[("sessionFile", json!(host_path))]),
+        progress(0, "sub-a", "running", &[
+            ("sessionFile", json!(host_path)),
+            ("assignment", json!("fix secrets")),
+            ("debugPayload", json!({"rawBody": secret})),
+        ], &[
+            ("currentTool", json!("apply_patch")),
+            ("currentToolIntent", json!("patch")),
+            ("currentToolArgs", json!(patch_body)),
+            ("currentToolArgsKey", json!("patch")),
+            ("recentTools", json!([{"tool":"apply_patch","args":patch_body,"argsKey":"patch","added":12,"removed":0,"endMs":4500,"isError":false}])),
+            ("recentOutput", json!(["line one", format!("OPENAI_API_KEY={secret}"), "/private/etc/passwd"])),
+            ("extractedToolData", json!({"task": [{"schema": {"type": "object"}, "data": secret}]})),
+            ("internalSchema", json!({"schemaRef": "https://private.example/schema.json"})),
+            ("apiKey", json!(secret)),
+            ("tokens", json!(500)),
+        ]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.transcript_available, Some(true), "availability is shown, not a path");
+    let raw = node.str_attr(RUN_DETAILS).unwrap();
+    for needle in [secret, host_path, "/private/etc/passwd", "https://private.example", "internalSchema", "apiKey", "debugPayload", "diff --git", "context line repeated"] {
+        assert!(!raw.contains(needle), "{needle} must not appear in the run details snapshot");
+    }
+    assert_eq!(d.recent_tools.len(), 1);
+    let tool = &d.recent_tools[0];
+    assert_eq!(tool.preview, None);
+    assert_eq!(tool.added, Some(12));
+    assert_eq!(tool.removed, Some(0));
+    assert_eq!(tool.error, Some(false));
+    assert_eq!(tool.end_ms, Some(4500));
+    for n in dom.iter() {
+        assert!(!n.text.contains(secret), "credentials never enter journal text");
+        assert!(!n.text.contains(host_path), "host session paths never enter journal text");
+    }
+}
+
+#[test]
+fn run_details_restarted_id_without_parent_call_blocks_stale_transcript_progress_and_lifecycle() {
+    fn card<'a>(dom: &'a Dom, status: &str) -> &'a Node {
+        dom.iter().find(|n| n.kind == ElementKind::Job && n.str_attr(attr::ID) == Some("sub-a") && n.str_attr(attr::STATUS) == Some(status)).unwrap()
+    }
+    let frames = vec![
+        lifecycle("sub-a", "started", &[("sessionFile", json!("sessions/A.jsonl"))]),
+        progress(0, "sub-a", "running", &[("sessionFile", json!("sessions/A.jsonl"))], &[
+            ("description", json!("old run")), ("tokens", json!(100)),
+        ]),
+        lifecycle("sub-a", "completed", &[("sessionFile", json!("sessions/A.jsonl"))]),
+        lifecycle("sub-a", "started", &[("sessionFile", json!("sessions/B.jsonl"))]),
+        progress(0, "sub-a", "running", &[("sessionFile", json!("sessions/A.jsonl"))], &[
+            ("description", json!("old revised")), ("stage", json!("stale edit")),
+            ("completionPercent", json!(99)), ("currentTool", json!("grep")), ("tokens", json!(999)),
+        ]),
+        lifecycle("sub-a", "failed", &[("sessionFile", json!("sessions/A.jsonl"))]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 2, "the restart keeps its own card");
+    let older = card(&dom, "done");
+    let old_d = RunDetails::from_job(older).expect("old snapshot");
+    assert_eq!(old_d.description.as_deref(), Some("old run"));
+    assert_eq!(dom.children_of_kind(older.id, ElementKind::Usage).next().expect("old usage").int_attr(attr::TOTAL_TOKENS), Some(100));
+    let restarted = card(&dom, "running");
+    let d = RunDetails::from_job(restarted).expect("restarted snapshot");
+    assert!(d.description.is_none(), "stale old-path progress does not retitle the restarted card");
+    assert!(d.stage.is_none() && d.completion_percent.is_none() && d.current_tool.is_none(), "stale rich progress is not applied to the new path");
+    assert_eq!(restarted.str_attr(attr::CURRENT_TOOL), None);
+    assert!(restarted.int_attr(attr::ENDED).is_none(), "stale old-path lifecycle does not close the restarted card");
+    assert_eq!(dom.children_of_kind(restarted.id, ElementKind::Usage).count(), 0, "stale totals never land on the restarted card");
+}
+
+#[test]
+fn run_details_stray_progress_with_a_mismatched_owner_after_start_opens_no_second_row() {
+    let frames = vec![
+        json!({"type": "tool_execution_start", "toolCallId": "task-1", "toolName": "task"}),
+        lifecycle("sub-a", "started", &[("parentToolCallId", json!("task-1"))]),
+        progress(0, "sub-a", "running", &[("parentToolCallId", json!("task-9"))], &[
+            ("description", json!("intruder")), ("tokens", json!(9)),
+        ]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 1, "a contradictory owner never spawns a duplicate row");
+    let (node, d) = details(&dom, "sub-a");
+    assert!(d.description.is_none(), "the stray progress does not enrich the known run");
+    assert_eq!(dom.children_of_kind(node.id, ElementKind::Usage).count(), 0);
+    assert_eq!(node.str_attr(attr::STATUS), Some("running"));
+}
+
+#[test]
+fn run_details_contradictory_call_batch_index_progress_does_not_retarget_the_card() {
+    let frames = vec![
+        json!({"type": "tool_execution_start", "toolCallId": "task-1", "toolName": "task"}),
+        lifecycle("sub-a", "started", &[("index", json!(3)), ("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))]),
+        progress(3, "sub-a", "running", &[("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))], &[
+            ("description", json!("real run")), ("tokens", json!(500)),
+        ]),
+        progress(0, "sub-a", "running", &[("parentToolCallId", json!("task-1")), ("sessionFile", json!("sessions/A.jsonl"))], &[
+            ("description", json!("impostor")), ("tokens", json!(1)),
+        ]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 1);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.index, Some(3), "a contradictory batch index does not rewrite the established position");
+    assert_eq!(d.description.as_deref(), Some("real run"));
+    let call = dom.iter().find(|n| n.kind == ElementKind::Call && n.str_attr(attr::CALL_ID) == Some("task-1")).expect("parent call");
+    assert_eq!(node.attr(attr::CALL), Some(&call.id.into()), "the card stays linked to its original call");
+    let usage: Vec<_> = dom.children_of_kind(node.id, ElementKind::Usage).collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].int_attr(attr::TOTAL_TOKENS), Some(500));
+}
+
+#[test]
+fn run_details_progress_learns_transcript_availability_without_leaking_the_path_as_session() {
+    let host_path = "/home/u/.omp/agent/sessions/A.jsonl";
+    let frames = vec![
+        lifecycle("sub-a", "started", &[]),
+        progress(0, "sub-a", "running", &[("sessionFile", json!(host_path))], &[("tokens", json!(10))]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(d.transcript_available, Some(true), "progress teaches the availability");
+    assert!(node.str_attr(attr::SESSION).is_none(), "the host transcript path never becomes the legacy session attribute");
+    let raw = node.str_attr(RUN_DETAILS).unwrap();
+    assert!(!raw.contains(host_path), "the path stays out of the snapshot");
+}
+
+#[test]
+fn run_details_settle_clears_the_node_current_tool_attr() {
+    let frames = vec![
+        lifecycle("sub-a", "started", &[]),
+        progress(0, "sub-a", "running", &[], &[
+            ("currentTool", json!("grep")), ("currentToolIntent", json!("find TODO")), ("tokens", json!(5)),
+        ]),
+        lifecycle("sub-a", "completed", &[]),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    let (node, d) = details(&dom, "sub-a");
+    assert_eq!(node.str_attr(attr::STATUS), Some("done"));
+    assert!(d.current_tool.is_none() && d.activity.is_none());
+    assert_eq!(node.str_attr(attr::CURRENT_TOOL), None, "settling clears the DOM tool attr, not just the snapshot");
+}
+
+#[test]
+fn run_details_unrelated_tool_end_enriches_nothing_and_opens_no_turn() {
+    let frames = vec![
+        json!({"type": "tool_execution_end", "toolCallId": "ghost", "result": {
+            "content": [{"type": "text", "text": "Ghost finished"}],
+            "details": {"results": [
+                {"id": "sub-a", "index": 0, "agent": "builder", "agentSource": "bundled", "exitCode": 0, "output": "done ok", "tokens": 15},
+            ]},
+        }}),
+    ];
+    let (_, dom) = feed(Mapper::new, &frames);
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Job).count(), 0, "no run matches, so nothing to enrich");
+    assert_eq!(dom.iter().filter(|n| n.kind == ElementKind::Turn).count(), 0, "an unrelated result must not synthesize a blank turn");
+}
+
+#[test]
+fn run_details_and_sparse_final_usage_reopen_from_the_gui_journal() {
+    use omgui_bus::{JournalOptions, Store};
+    let frames = [
+        lifecycle("observed", "started", &[]),
+        progress(0, "observed", "running", &[], &[("currentTool", json!("read"))]),
+        progress(0, "observed", "completed", &[("assignment", json!("Check reported totals"))],
+            &[("tokens", json!(0)), ("durationMs", json!(0))]),
+    ];
+    let (mapper, sink) = feed_into(Mapper::new, &frames);
+    sink.commit(Draft::insert(mapper.session(), ElementKind::Job,
+        [(attr::KIND, "subagent"), (attr::ID, "legacy"), (attr::STATUS, "done")], "")).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path(), JournalOptions { snapshot_every: 2, keep_snapshots: 2 }).unwrap();
+    let journal = store.create("s").unwrap();
+    let mut saved = Dom::new();
+    for patch in sink.patches() {
+        saved.apply(&patch).unwrap();
+        journal.append_applied(&patch, &saved).unwrap();
+    }
+    journal.close().unwrap();
+
+    let dom = store.open("s").unwrap().load().unwrap();
+    let (observed, detail) = details(&dom, "observed");
+    assert_eq!(observed.str_attr(attr::STATUS), Some("done"));
+    assert_eq!(detail.assignment.as_deref(), Some("Check reported totals"));
+    assert!(detail.current_tool.is_none() && detail.activity.is_none());
+    let usage = dom.children_of_kind(observed.id, ElementKind::Usage).next().unwrap();
+    assert_eq!(usage.int_attr(attr::TOTAL_TOKENS), Some(0));
+    assert_eq!(usage.int_attr(attr::DURATION_MS), Some(0));
+    assert_eq!(usage.int_attr(attr::INPUT_TOKENS), None);
+    let legacy = job(&dom, "legacy");
+    assert!(RunDetails::from_job(legacy).is_none());
+    assert!(dom.children_of_kind(legacy.id, ElementKind::Usage).next().is_none());
 }

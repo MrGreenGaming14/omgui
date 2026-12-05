@@ -10,11 +10,12 @@ mod session;
 pub use native::OmpNative;
 pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 
+use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::NoWindow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
@@ -24,9 +25,37 @@ const MENTION_GUARD: &str = "@\u{200B}";
 
 pub const MEMORY_OFF: &str = "memory:\n  backend: \"off\"\n";
 
+/// The configured omp executable, overridden while an updater-managed version is active.
+#[derive(Clone, Debug)]
+pub struct OmpProgram {
+    fallback: Arc<Path>,
+    managed: Arc<Mutex<Option<Arc<Path>>>>,
+}
+
+impl From<PathBuf> for OmpProgram {
+    fn from(path: PathBuf) -> Self {
+        Self { fallback: path.into(), managed: Arc::default() }
+    }
+}
+
+impl OmpProgram {
+    pub fn set_managed(&self, path: Option<PathBuf>) -> bool {
+        let mut managed = self.managed.locked();
+        let changed = managed.as_deref().unwrap_or(&self.fallback) != path.as_deref().unwrap_or(&self.fallback);
+        if managed.as_deref() != path.as_deref() {
+            *managed = path.map(Arc::from);
+        }
+        changed
+    }
+
+    fn path(&self) -> Arc<Path> {
+        self.managed.locked().as_ref().unwrap_or(&self.fallback).clone()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OneShot {
-    executable: PathBuf,
+    program: OmpProgram,
     cwd: PathBuf,
     model: String,
     thinking: Option<String>,
@@ -35,7 +64,11 @@ pub struct OneShot {
 
 impl OneShot {
     pub fn new(executable: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
-        Self { executable: executable.into(), cwd: cwd.into(), model: "@smol".to_owned(), thinking: None, timeout: Duration::from_secs(180) }
+        Self::with_program(executable.into().into(), cwd)
+    }
+
+    pub fn with_program(program: OmpProgram, cwd: impl Into<PathBuf>) -> Self {
+        Self { program, cwd: cwd.into(), model: "@smol".to_owned(), thinking: None, timeout: Duration::from_secs(180) }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -75,7 +108,8 @@ impl OneShot {
     pub async fn ask(&self, model: &str, prompt: &str) -> Result<String> {
         let mut overlay = tempfile::Builder::new().prefix("omgui-oneshot-").suffix(".yml").tempfile().context("creating the memory overlay")?;
         std::io::Write::write_all(&mut overlay, MEMORY_OFF.as_bytes()).context("writing the memory overlay")?;
-        let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&self.executable));
+        let executable = self.program.path();
+        let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&executable));
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
@@ -83,7 +117,7 @@ impl OneShot {
             cmd.arg("--thinking").arg(level);
         }
         cmd.current_dir(&self.cwd);
-        let shown = self.executable.display();
+        let shown = executable.display();
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
         let mut stdin = child.stdin.take().ok_or_else(|| Error::new(Errc::Io, "no stdin pipe"))?;
         let feed = async move {

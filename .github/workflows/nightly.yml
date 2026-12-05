@@ -158,6 +158,10 @@ jobs:
             echo
             # shellcheck disable=SC2086
             git log --no-merges --format='- %s (%h)' $range
+            echo
+            docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs"
+            printf '%s\n' \
+              "[Install and verify](<$docs/install.md>) · [First run](<$docs/first-run.md>) · [Troubleshooting](<$docs/troubleshooting.md>)"
           } > notes.md
       - name: Create prerelease
         shell: bash

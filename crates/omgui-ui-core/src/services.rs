@@ -5,7 +5,7 @@ use std::sync::Arc;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, Store};
 use omgui_contracts::harness::{Adapter, Availability, AvailabilityStatus, Feature, HarnessTraits};
 use omgui_harness::account_support::SystemUrlOpener;
-use omgui_harness::omp::OneShot;
+use omgui_harness::omp::{OmpProgram, OneShot};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator};
 use omgui_harness::registry::{self, HARNESSES, HarnessEnv};
 use omgui_models::service::{Backend, FilesSource, OMP};
@@ -172,6 +172,7 @@ pub struct Services {
     pub library: Arc<Library>,
     pub harnesses: Harnesses,
     pub models: Backend,
+    pub omp_program: OmpProgram,
     pub summarizer: Summarizers,
     pub home: PathBuf,
     pub opener: Arc<dyn UrlOpener>,
@@ -182,6 +183,7 @@ pub struct Services {
 pub struct Parts {
     pub harnesses: Harnesses,
     pub models: omgui_models::service::Parts,
+    pub omp_program: OmpProgram,
     pub summarizer: Summarizers,
     pub home: PathBuf,
     pub opener: Arc<dyn UrlOpener>,
@@ -213,12 +215,12 @@ impl Services {
         if let Ok(config) = ConfigStore::in_dir(&dirs.data).load() {
             harnesses.set_executables(&config.harness.executables, &node.key, &dirs.omp);
         }
-        let roles = Some(harnesses.roles_id()).filter(|id| !id.is_empty()).unwrap_or(OMP);
-        let launch = OmpLaunch { executable: harnesses.program(roles), cwd: Some(workspace.clone()), env: Vec::new() };
+        let omp_program = OmpProgram::from(harnesses.program(OMP));
+        let launch = OmpLaunch { executable: omp_program.clone(), cwd: Some(workspace.clone()), env: Vec::new() };
         let models = models_parts(launch, &harnesses);
-        let summarizer = small_model(OneShot::new(harnesses.program(OMP), dirs.data.clone()));
+        let summarizer = small_model(OneShot::with_program(omp_program.clone(), dirs.data.clone()));
         let home = omgui_util::fs::home().unwrap_or_else(|| PathBuf::from("."));
-        let parts = Parts { harnesses, models, summarizer, home, opener: Arc::new(SystemUrlOpener) };
+        let parts = Parts { harnesses, models, omp_program, summarizer, home, opener: Arc::new(SystemUrlOpener) };
         Ok((Self::assemble(node, dirs, workspace, parts)?, warnings))
     }
 
@@ -227,9 +229,9 @@ impl Services {
         let peer = omgui_p2p::NodeSlot::default();
         let netd = omgui_p2p::NetdSlot::default();
         let library = Arc::new(Library::new(store, node.bus_key(), Arc::new(peer.authorizer()) as Arc<dyn Authorize>));
-        let Parts { harnesses, models, summarizer, home, opener } = parts;
+        let Parts { harnesses, models, omp_program, summarizer, home, opener } = parts;
         let config = ConfigStore::in_dir(&dirs.data);
-        Ok(Self { node, dirs, config, workspace, library, harnesses, models: Backend::new(models), summarizer, home, opener, peer, netd })
+        Ok(Self { node, dirs, config, workspace, library, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
     }
 }
 

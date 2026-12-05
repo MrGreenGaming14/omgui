@@ -110,9 +110,9 @@ fn estimate_tokens(text: &str) -> usize {
 
 pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project: &str, session: Option<&str>, query: &str, budget: usize) -> Result<Option<String>> {
     let settings = store.load(project)?;
-    let ideas = settings.ideas_in_context.then(|| store.load_ideas(project)).and_then(|ideas| {
-        let ideas = ideas.inspect_err(|error| tracing::warn!(project, %error, "leaving unreadable ideas notes out of the project context"));
-        ideas.ok().map(|ideas| ideas.text).filter(|text| !text.trim().is_empty())
+    let notes = settings.notes_in_context.then(|| store.load_notes(project)).and_then(|notes| {
+        notes.inspect_err(|error| tracing::warn!(project, %error, "leaving unreadable notes out of the project context"))
+            .ok().map(|notes| notes.text).filter(|text| !text.trim().is_empty())
     });
     let mut candidates = Vec::new();
     for (info, dom) in sessions.project(project)? {
@@ -120,24 +120,24 @@ pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project
             candidates.extend(Candidate::new(&info, &dom));
         }
     }
-    let header = estimate_tokens(&render_header(project, &settings, ideas.as_deref(), true));
+    let header = estimate_tokens(&render_header(project, &settings, notes.as_deref(), true));
     let digests = rank_and_pack(candidates, query, omgui_util::time::now_ms(), budget.saturating_sub(header));
-    if digests.is_empty() && settings.instructions.trim().is_empty() && settings.pinned.is_empty() && ideas.is_none() {
+    if digests.is_empty() && settings.instructions.trim().is_empty() && settings.pinned.is_empty() && notes.is_none() {
         return Ok(None);
     }
-    let mut out = render_header(project, &settings, ideas.as_deref(), !digests.is_empty());
+    let mut out = render_header(project, &settings, notes.as_deref(), !digests.is_empty());
     digests.iter().for_each(|(_, section)| out.push_str(section));
     Ok(Some(out))
 }
 
-fn render_header(project: &str, settings: &ProjectSettings, ideas: Option<&str>, with_digests: bool) -> String {
+fn render_header(project: &str, settings: &ProjectSettings, notes: Option<&str>, with_digests: bool) -> String {
     let mut out = format!("# Project context: {project}\n");
     let instructions = settings.instructions.trim();
     if !instructions.is_empty() {
         let _ = write!(out, "\n## Shared instructions\n\n{instructions}\n");
     }
-    if let Some(ideas) = ideas {
-        let _ = write!(out, "\n## Ideas and notes\n\nThe user's own development ideas and notes for this project.\n\n{}\n", ideas.trim());
+    if let Some(notes) = notes {
+        let _ = write!(out, "\n## Project notes\n\nThe user's own notes for this project.\n\n{}\n", notes.trim());
     }
     if !settings.pinned.is_empty() {
         out.push_str("\n## Pinned files\n\n");

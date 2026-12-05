@@ -1,4 +1,4 @@
-use crate::model::{Ideas, ProjectSettings};
+use crate::model::{Notes, ProjectSettings};
 use omgui_util::error::{Context, Errc, Error, Result};
 use omgui_util::fs::Snapshot;
 use std::io;
@@ -10,7 +10,7 @@ pub struct FileSettingsStore {
 }
 
 const SETTINGS: &str = ".json";
-const IDEAS: &str = ".ideas.md";
+const NOTES: &str = ".ideas.md";
 
 fn at(path: &Path, code: Errc, e: impl std::fmt::Display) -> Error {
     Error::new(code, format!("{}: {e}", path.display()))
@@ -62,21 +62,21 @@ impl FileSettingsStore {
     }
 
     pub(crate) fn remove(&self, project: &str) -> Result<()> {
-        remove_file(&self.file(project, IDEAS))?;
+        remove_file(&self.file(project, NOTES))?;
         remove_file(&self.file(project, SETTINGS))
     }
 
-    pub(crate) fn load_ideas(&self, project: &str) -> Result<Ideas> {
-        let path = self.file(project, IDEAS);
+    pub(crate) fn load_notes(&self, project: &str) -> Result<Notes> {
+        let path = self.file(project, NOTES);
         let file = Snapshot::load(&path).with_context(|| path.display())?;
         let text = file.text()?.to_owned();
-        Ok(Ideas { text, file })
+        Ok(Notes { text, file })
     }
 
-    pub(crate) fn save_ideas(&self, project: &str, mut seen: Snapshot, text: &str) -> Result<Snapshot> {
-        let path = self.file(project, IDEAS);
+    pub(crate) fn save_notes(&self, project: &str, mut seen: Snapshot, text: &str) -> Result<Snapshot> {
+        let path = self.file(project, NOTES);
         if seen.path() != path {
-            return Err(at(seen.path(), Errc::InvalidArgument, format_args!("not the ideas notes file of {project}")));
+            return Err(at(seen.path(), Errc::InvalidArgument, format_args!("not the notes file of {project}")));
         }
         seen.save_checked(text.as_bytes())?;
         Ok(seen)

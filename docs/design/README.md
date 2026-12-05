@@ -1,9 +1,10 @@
 # Design docs
 
-An all Rust desktop app on top of omp that looks and works like Claude Code, with a p2p network between instances on port 31415.
+> **Status: proposals and history.** These files are design proposals exported from the omp2 app docs project. They describe direction and are not a reference for shipped behavior — some describe features that have not been built, and some describe transport details that the implementation has since moved away from (for example, the networking stack is now a Go companion daemon, `omgui-netd`, not an in-process Rust/iroh endpoint). For what actually ships, see the [docs index](../README.md): user guides for behavior, maintainer runbooks for process.
 
-These files are the source of truth for every issue in this repo. Issue bodies name a tab like "Tai > GUI". The table below maps each tab to its file.
+The original vision was an all-Rust desktop app on top of omp that looks and works like Claude Code, with a p2p network between instances on port 31415.
 
+Issue bodies historically named a tab like "Tai > GUI". The table below maps each tab to its file.
 | Tab | File | Covers |
 | --- | --- | --- |
 | Overview | [overview.md](overview.md) | Architecture map, patterns, engineering practices, tech stack |
@@ -14,11 +15,13 @@ These files are the source of truth for every issue in this repo. Issue bodies n
 | Surfaces | [surfaces.md](surfaces.md) | Universal streamed views, latency budget, built in surfaces |
 | Models and providers | [models-and-providers.md](models-and-providers.md) | Sign in, model picker and settings through omp |
 | Projects | [projects.md](projects.md) | Session digests, project context, project_search and project_read |
-| Networking | [networking.md](networking.md) | iroh on 31415, ALPN split, UDP and TCP |
+| Networking | [networking.md](networking.md) | netd companion on 31415, QUIC/TCP, ALPN split, Tailscale modes; grants and revocation are also covered in the [permissions guide](../permissions.md) |
 | Feature ideas | [feature-ideas.md](feature-ideas.md) | P2P network and grants |
 | Updater | [updater.md](updater.md) | Keeping the app and omp in sync |
 
-## Decisions already made
+## Historical design assumptions
+
+These assumptions were recorded during the design phase; they are historical and may not match the current codebase.
 
 - Rust only. No TypeScript anywhere in this repo
 - UI is iced 0.14 (chosen over GPUI after building a mockup in each)
@@ -29,6 +32,8 @@ These files are the source of truth for every issue in this repo. Issue bodies n
 - Surface tools (`surface_*`) live only in surface MCP servers
 
 ## Open questions
+
+Questions left open when these proposals were written; some may have been resolved since.
 
 - [ ] Does Chrome's screencast fit the 50 ms budget, or do we need native capture
 - [ ] Is hayro good enough on our real PDFs, or do we keep PDFium as a fallback
