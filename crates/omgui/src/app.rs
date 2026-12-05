@@ -93,6 +93,8 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
         jam_root: tools::jam::root_of,
         jam_control: tools::jam::runner::control,
+        jam_graph_apply: |app, root, run, toml, paused| tools::jam::runner::apply_graph(app, root, run, toml, paused).map(|(_, task)| task),
+        jam_approve: tools::jam::exec::approve,
         jam_chip: omgui_ui_jam::chip,
         changed_chat: &[chat::changed],
         changed_decisions: &[decisions::changed],

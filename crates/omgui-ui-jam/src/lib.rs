@@ -1,4 +1,6 @@
 mod board;
+mod canvas;
+mod editor;
 mod runs;
 
 use std::collections::{HashMap, HashSet};
@@ -6,9 +8,10 @@ use std::sync::Arc;
 
 use iced::futures::{StreamExt, stream};
 use iced::widget::{markdown, text_editor};
-use iced::{Element, Subscription, Task};
+use iced::{Element, Subscription, Task, Vector};
 use omgui_jam::board::{Board, Event};
-use omgui_jam::run::{Control, Run};
+use omgui_jam::graph;
+use omgui_jam::run::{Control, NodeState, Run};
 use omgui_jam::{MAIN, USER};
 use omgui_ui_core::app::{App, FeatureMsg, Message};
 use omgui_ui_core::commands::Command;
@@ -63,6 +66,8 @@ struct BoardUi {
     empty: Draft,
     prose: HashMap<String, (Option<i64>, Vec<markdown::Item>)>,
     runs: Vec<Result<Run, String>>,
+    graphs: HashMap<String, runs::RunUi>,
+    graph_error: Option<String>,
 }
 
 impl BoardUi {
@@ -76,10 +81,18 @@ impl BoardUi {
         let mut old_runs = std::mem::take(&mut self.runs).into_iter();
         self.runs.extend(board.runs.iter().enumerate().map(|(index, entry)| {
             let prev = old_runs.next();
-            if prior.as_ref().and_then(|old| old.runs.get(index)).is_some_and(|old| old == entry) {
-                return prev.unwrap();
+            let old = prior.as_ref().and_then(|old| old.runs.get(index)).filter(|old| old.id == entry.id);
+            if old == Some(entry) { return prev.unwrap(); }
+            if old.is_some_and(|old| old.record == entry.record) {
+                let prev = prev.unwrap();
+                if let Ok(run) = &prev { self.graphs.get_mut(&entry.id).unwrap().refresh(entry, old, run, Some(run)); }
+                return prev;
             }
-            Run::from_record(&entry.record)
+            let run = Run::from_record(&entry.record);
+            if let Ok(run) = &run {
+                self.graphs.entry(entry.id.clone()).or_default().refresh(entry, old, run, prev.as_ref().and_then(|run| run.as_ref().ok()));
+            }
+            run
         }));
     }
 
@@ -107,6 +120,8 @@ enum Action {
     Title(DraftKey, String), Body(DraftKey, text_editor::Action), Submit(DraftKey),
     BeginEdit(String), CancelEdit(String), ConfirmDelete(Option<String>), Delete(String),
     Link(markdown::Uri), Session(String), Control(String, Control),
+    NewGraph, Graph(String, editor::Edit), Place(String, String, (f32, f32)), Pan(String, Vector), History(String),
+    Approve(String, String, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +210,38 @@ fn act(app: &mut App, root: String, action: Action) -> Task<Message> {
         Action::Link(uri) => { app.open_link(uri.as_str()); return Task::none(); }
         Action::Session(id) => return shell::open_session(app, id),
         Action::Control(id, control) => return hooks::jam_control(app, &root, &id, control),
+        Action::NewGraph => return apply_graph(app, root, None),
+        Action::Graph(run, editor::Edit::Apply) => return apply_graph(app, root, Some(run)),
+        Action::Graph(id, edit) => {
+            let Some(index) = ui.board.as_ref().unwrap().runs.iter().position(|entry| entry.id == id) else { return Task::none(); };
+            let Ok(run) = &ui.runs[index] else { return Task::none(); };
+            let state = ui.graphs.get_mut(&id).unwrap();
+            if matches!(&edit, editor::Edit::Discard) { state.draft_positions.clear(); }
+            if state.editor.edit(run.loaded.top(), edit) { state.arrange(run.loaded.top()); }
+            return Task::none();
+        }
+        Action::Place(run, node, position) => {
+            let Some(index) = ui.board.as_ref().unwrap().runs.iter().position(|entry| entry.id == run) else { return Task::none(); };
+            let Ok(record) = &ui.runs[index] else { return Task::none(); };
+            let state = ui.graphs.get_mut(&run).unwrap();
+            if record.loaded.top().nodes.iter().any(|n| n.id == node) {
+                let previous = state.positions.insert(node.clone(), position);
+                if let Err(error) = save_layout(&boards, &root, &run, &state.positions) {
+                    if let Some(previous) = previous { state.positions.insert(node, previous); } else { state.positions.remove(&node); }
+                    state.layout_error = Some(error);
+                } else { state.layout_error = None; }
+            } else if state.editor.graph(record.loaded.top()).nodes.iter().any(|n| n.id == node) {
+                state.draft_positions.insert(node, position);
+            }
+            return Task::none();
+        }
+        Action::Pan(run, pan) => { ui.graphs.get_mut(&run).unwrap().pan = pan; return Task::none(); }
+        Action::History(run) => {
+            let state = ui.graphs.get_mut(&run).unwrap();
+            state.history = !state.history;
+            return Task::none();
+        }
+        Action::Approve(run, path, yes) => return hooks::jam_approve(app, &root, &run, &path, yes),
         Action::Toggle(id) => {
             if ui.open.remove(&id) { ui.opened_unread.remove(&id); return Task::none(); }
             let Some(post) = ui.board.as_ref().and_then(|board| board.post(&id)) else { return Task::none(); };
@@ -240,6 +287,56 @@ fn act(app: &mut App, root: String, action: Action) -> Task<Message> {
     Task::none()
 }
 
+fn apply_graph(app: &mut App, root: String, id: Option<String>) -> Task<Message> {
+    let source = if let Some(id) = &id {
+        // Load the latest revision before committing a draft, even if its Run event is still queued.
+        refresh(app, root.clone());
+        let ui = app.jam_mut().boards.get_mut(&root).unwrap();
+        let state = ui.graphs.get_mut(id).unwrap();
+        if state.editor.conflict || !state.editor.dirty() { return Task::none(); }
+        let index = ui.board.as_ref().unwrap().runs.iter().position(|entry| entry.id == *id).unwrap();
+        let Ok(run) = &ui.runs[index] else { return Task::none(); };
+        let graph = state.editor.graph(run.loaded.top());
+        if let Some(error) = state.editor.program_error(graph) {
+            state.editor.error = Some(error);
+            return Task::none();
+        }
+        graph::to_toml(graph)
+    } else {
+        graph::to_toml(&editor::starter())
+    };
+    match hooks::jam_graph_apply(app, &root, id.as_deref(), &source, id.is_none()) {
+        Ok(task) => {
+            let boards = app.services.boards.clone();
+            let ui = app.jam_mut().boards.get_mut(&root).unwrap();
+            if let Some(id) = &id {
+                let state = ui.graphs.get_mut(id).unwrap();
+                let index = ui.board.as_ref().unwrap().runs.iter().position(|entry| entry.id == *id).unwrap();
+                let graph = state.editor.graph(ui.runs[index].as_ref().unwrap().loaded.top());
+                if !state.draft_positions.is_empty() {
+                    let mut positions = state.positions.clone();
+                    positions.extend(std::mem::take(&mut state.draft_positions).into_iter().filter(|(id, _)| graph.nodes.iter().any(|node| node.id == *id)));
+                    state.layout_error = save_layout(&boards, &root, id, &positions).err();
+                }
+                state.editor = editor::Editor::default();
+            } else { ui.graph_error = None; }
+            refresh(app, root);
+            task
+        }
+        Err(error) => {
+            let ui = app.jam_mut().boards.get_mut(&root).unwrap();
+            if let Some(id) = &id { ui.graphs.get_mut(id).unwrap().editor.error = Some(error); }
+            else { ui.graph_error = Some(error); }
+            Task::none()
+        }
+    }
+}
+
+fn save_layout(boards: &omgui_jam::board::Boards, root: &str, run: &str, positions: &canvas::Positions) -> Result<(), String> {
+    let json = serde_json::to_string(positions).map_err(|error| error.to_string())?;
+    boards.save_layout(root, run, &json).map_err(|error| error.to_string())
+}
+
 pub const COMMANDS: &[Command] = &[
     Command::new("jam.open", "Open Jam board", "Jam", |app, _| open(app, false)),
     Command::new("jam.runs", "Open Jam runs", "Jam", |app, _| open(app, true)),
@@ -262,6 +359,9 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
     if let Some(run) = ui.runs.iter().rev().filter_map(|run| run.as_ref().ok()).find(|run| runs::active(&run.status)) {
         label.push_str(" · run ");
         label.push_str(runs::status(&run.status));
+    }
+    if ui.runs.iter().filter_map(|run| run.as_ref().ok()).any(|run| run.nodes.iter().any(|node| node.state == NodeState::Held)) {
+        label.push_str(" · approval needed");
     }
     let choices = [("Open board", "jam.open"), ("Open runs", "jam.runs")].into_iter().map(|(label, id)| Choice {
         label: label.to_owned(), detail: None, current: false, on: Some(Message::Run(id.to_owned())),

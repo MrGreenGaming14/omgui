@@ -293,6 +293,25 @@ impl Boards {
         })
     }
 
+    pub fn save_layout(&self, root: &str, run: &str, layout: &str) -> Result<()> {
+        self.change(root, |dom, board| {
+            let node = find(dom, board, K::Run, attr::ID, run)
+                .ok_or_else(|| Error::new(Errc::NotFound, format!("Jam run {run} wasn't found.")))?;
+            if node.str_attr(attr::LAYOUT) == Some(layout) { return Ok(Change::unchanged(())); }
+            Ok(Change::one((), Draft::set(node.id, attr::LAYOUT, layout),
+                Event::Run { root: root.into(), run: run.into() }))
+        })
+    }
+
+    pub fn approve_command(&self, root: &str, command: &str) -> Result<()> {
+        self.change(root, |dom, board| {
+            let approved = strings(dom.get(board).expect("board root"), attr::APPROVED);
+            if approved.clone().any(|key| key == command) { return Ok(Change::unchanged(())); }
+            let keys = Value::List(approved.chain(std::iter::once(command)).map(Value::from).collect());
+            Ok(Change::one((), Draft::set(board, attr::APPROVED, keys), Event::Approved { root: root.into() }))
+        })
+    }
+
     fn attach(&self, root: &str) -> Result<Arc<Live>> {
         let mut live = self.0.live.locked();
         if let Some(board) = live.get(root) { return Ok(Arc::clone(board)); }

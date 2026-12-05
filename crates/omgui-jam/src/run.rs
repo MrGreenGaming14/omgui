@@ -4,11 +4,15 @@ use crate::graph::{Graph, Loaded, NodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
+mod program;
+pub use program::Exec;
+mod reconfigure;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control { Pause, Resume, Cancel }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeState { Waiting, Running, Asked, Done, Failed, Cancelled }
+pub enum NodeState { Waiting, Running, Asked, Held, Done, Failed, Cancelled }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunStatus { Running, Paused, Finished { outcome: Option<String> }, Failed, Cancelled }
@@ -44,8 +48,10 @@ pub struct Start {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Start(Start),
+    Exec(Exec),
     Ask { path: String, session: String },
     Stop { path: String, session: String },
+    Kill { path: String },
     Finished(RunStatus),
 }
 
@@ -61,6 +67,8 @@ pub struct Run {
     queue: VecDeque<Job>,
     settled: VecDeque<usize>,
     agents: BTreeMap<usize, Agent>,
+    #[serde(default)]
+    programs: BTreeMap<usize, program::LiveProgram>,
     terminal: Option<String>,
 }
 
@@ -75,7 +83,14 @@ struct Scope {
     live: u32,
     progress: Vec<Progress>,
     edge_visits: Vec<u32>,
-    triggers: VecDeque<usize>,
+    triggers: VecDeque<Trigger>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Trigger {
+    Edge { edge: usize },
+    LegacyTarget(usize), // wave 1 records stored only the destination
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -88,12 +103,16 @@ struct Progress {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Group {
     scope: usize,
-    node: usize,
+    node: Option<usize>,
     visit: u32,
     remaining: usize,
     rows: Vec<usize>, // in item order, regardless of completion order
     summary: String,
     items: Vec<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    outcomes: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,7 +134,7 @@ impl Run {
         Self {
             id: id.into(), loaded, status: RunStatus::Running, max_live, nodes: Vec::new(),
             scopes: Vec::new(), groups: Vec::new(), queue: VecDeque::new(),
-            settled: VecDeque::new(), agents: BTreeMap::new(), terminal: None,
+            settled: VecDeque::new(), agents: BTreeMap::new(), programs: BTreeMap::new(), terminal: None,
         }
     }
 
@@ -138,7 +157,7 @@ impl Run {
 
     fn agent_outcomes(&self, row: usize) -> &[String] {
         let group = &self.groups[self.agents[&row].group];
-        &self.graph(group.scope).nodes[group.node].outcomes
+        group.outcomes.as_deref().unwrap_or_else(|| &self.graph(group.scope).nodes[group.node.unwrap()].outcomes)
     }
 
     pub fn done(&mut self, path: &str, outcome: &str, summary: &str, items: Vec<String>) -> Result<(), String> {
@@ -214,7 +233,11 @@ impl Run {
         if !self.active() { return Vec::new() }
         for (&row, agent) in &mut self.agents {
             self.nodes[row].session = None;
+            self.nodes[row].state = NodeState::Running;
             agent.restart = true;
+        }
+        for (&row, program) in &mut self.programs {
+            program.restart = self.nodes[row].state == NodeState::Running;
         }
         self.start()
     }
@@ -288,17 +311,31 @@ impl Run {
         !automatic || fresh
     }
 
+    fn activate_new(&mut self, scope: usize) { self.activate_with(scope, false); }
+
     fn activate(&mut self, scope: usize) {
+        self.activate_with(scope, true);
+    }
+
+    fn activate_with(&mut self, scope: usize, revisit: bool) {
         if self.scopes[scope].closed { return }
         for _ in 0..self.scopes[scope].triggers.len() {
-            let node = self.scopes[scope].triggers.pop_front().unwrap();
+            let trigger = self.scopes[scope].triggers.pop_front().unwrap();
+            let node = match trigger {
+                Trigger::LegacyTarget(node) => node,
+                Trigger::Edge { edge } => {
+                    let graph = self.graph(scope);
+                    graph.nodes.iter().position(|node| node.id == graph.edges[edge].to).unwrap()
+                }
+            };
             if self.ready(scope, node, false) {
                 self.enqueue(scope, node);
             } else {
-                self.scopes[scope].triggers.push_back(node);
+                self.scopes[scope].triggers.push_back(trigger);
             }
         }
         for node in 0..self.graph(scope).nodes.len() {
+            if !revisit && self.scopes[scope].progress[node].latest.is_some() { continue }
             let graph = self.graph(scope);
             if !graph.edges.iter().any(|edge| edge.to == graph.nodes[node].id) && self.ready(scope, node, true) {
                 self.enqueue(scope, node);
@@ -316,8 +353,8 @@ impl Run {
         progress.latest = Some(group);
         progress.unfinished += 1;
         self.groups.push(Group {
-            scope, node, visit: progress.visit, remaining, rows: Vec::with_capacity(remaining),
-            summary: String::new(), items: Vec::new(),
+            scope, node: Some(node), visit: progress.visit, remaining, rows: Vec::with_capacity(remaining),
+            summary: String::new(), items: Vec::new(), outcome: None, outcomes: None,
         });
         if let Some(items) = items {
             self.queue.extend(items.into_iter().enumerate().map(|(slot, item)| Job { group, slot: Some(slot), item: Some(item) }));
@@ -327,11 +364,11 @@ impl Run {
         if remaining == 0 { self.settled.push_back(group); }
     }
 
-    fn launch(&mut self, job: Job) -> Option<Start> {
+    fn launch(&mut self, job: Job) -> Option<Action> {
         let group = &self.groups[job.group];
         let scope = group.scope;
         let context = &self.scopes[scope];
-        let model = &self.graph(scope).nodes[group.node];
+        let model = &self.graph(scope).nodes[group.node.unwrap()];
         let mut path = qualify(&context.prefix, &model.id);
         use std::fmt::Write as _;
         if let Some(slot) = job.slot { let _ = write!(path, "[{slot}]"); }
@@ -358,7 +395,20 @@ impl Run {
                 self.groups[job.group].rows.push(row);
                 self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false });
                 self.count_live(scope, true);
-                Some(start)
+                Some(Action::Start(start))
+            }
+            NodeKind::Program(program) => {
+                let exec = Exec {
+                    label: path.clone(), argv: program.argv.as_ref().map(|argv| argv.iter().map(|arg| expand(arg)).collect()),
+                    shell: program.shell.clone(), env: self.program_env(scope, &path, job.item.as_deref()), path,
+                    timeout_ms: program.timeout_ms.unwrap_or(600_000), main: context.main.clone(), channel,
+                };
+                let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false };
+                self.nodes.push(node);
+                self.groups[job.group].rows.push(row);
+                self.programs.insert(row, live);
+                self.count_live(scope, true);
+                Some(Action::Exec(exec))
             }
             NodeKind::Graph { graph, args } => {
                 let args = args.iter().map(|(key, template)| (key.clone(), expand(template))).collect();
@@ -378,13 +428,27 @@ impl Run {
         if self.groups[group].remaining == 0 { self.settled.push_back(group); }
     }
 
+    fn group_outcome(&self, group: &Group, outcomes: &[String]) -> Option<String> {
+        let outcomes = group.outcomes.as_deref().unwrap_or(outcomes);
+        group.rows.iter().filter_map(|&row| self.nodes[row].outcome.as_deref()).max_by_key(|value| {
+            outcomes.iter().position(|allowed| allowed == value).unwrap_or(usize::MAX)
+        }).map(str::to_owned)
+    }
+
+    fn trigger(&mut self, scope: usize, edge: usize) -> bool {
+        let limit = self.graph(scope).edges[edge].max_visits;
+        let state = &mut self.scopes[scope];
+        let visits = &mut state.edge_visits[edge];
+        if limit.is_some_and(|limit| *visits >= limit) { return false }
+        *visits = visits.saturating_add(1);
+        state.triggers.push_back(Trigger::Edge { edge });
+        true
+    }
+
     fn settle(&mut self, id: usize, actions: &mut Vec<Action>) {
-        let Group { scope, node, ref rows, .. } = self.groups[id];
+        let Group { scope, node: Some(node), ref rows, .. } = self.groups[id] else { return };
         if self.scopes[scope].closed { return }
-        let model = &self.graph(scope).nodes[node];
-        let outcome = rows.iter().filter_map(|&row| self.nodes[row].outcome.as_deref()).max_by_key(|value| {
-            model.outcomes.iter().position(|allowed| allowed == value).unwrap_or(usize::MAX)
-        }).map(str::to_owned);
+        let outcome = self.group_outcome(&self.groups[id], &self.graph(scope).nodes[node].outcomes);
         let mut summaries = rows.iter().filter_map(|&row| self.nodes[row].summary.as_deref());
         let mut summary = summaries.next().unwrap_or_default().to_owned();
         for value in summaries {
@@ -394,6 +458,7 @@ impl Run {
         let items = rows.iter().flat_map(|&row| self.nodes[row].items.iter().cloned()).collect();
         self.groups[id].summary = summary;
         self.groups[id].items = items;
+        self.groups[id].outcome.clone_from(&outcome);
         self.scopes[scope].progress[node].unfinished -= 1;
         if let Some(outcome) = outcome {
             let mut fired = false;
@@ -401,14 +466,7 @@ impl Run {
                 let graph = self.graph(scope);
                 let edge = &graph.edges[index];
                 if edge.from != graph.nodes[node].id || edge.on != outcome { continue }
-                let target = graph.nodes.iter().position(|node| node.id == edge.to).unwrap();
-                if let Some(limit) = edge.max_visits {
-                    let visits = &mut self.scopes[scope].edge_visits[index];
-                    if *visits >= limit { continue }
-                    *visits += 1;
-                }
-                self.scopes[scope].triggers.push_back(target);
-                fired = true;
+                fired |= self.trigger(scope, index);
             }
             if !fired {
                 if let Some((row, parent_group)) = self.scopes[scope].parent {
@@ -430,15 +488,9 @@ impl Run {
 
     fn retire(&mut self, scope: usize, actions: &mut Vec<Action>) {
         let descendant = |run: &Self, id| run.lineage(id).any(|ancestor| ancestor == scope);
-        let live = self.agents.iter().filter_map(|(&row, agent)| descendant(self, self.groups[agent.group].scope).then_some(row)).collect::<Vec<_>>();
+        let live = self.live_rows().filter_map(|(row, group)| descendant(self, self.groups[group].scope).then_some(row)).collect::<Vec<_>>();
         for row in live {
-            let agent = self.agents.remove(&row).unwrap();
-            self.count_live(self.groups[agent.group].scope, false);
-            let node = &mut self.nodes[row];
-            node.state = NodeState::Cancelled;
-            if let Some(session) = &node.session {
-                actions.push(Action::Stop { path: node.path.clone(), session: session.clone() });
-            }
+            self.stop(row, actions);
         }
         for id in scope..self.scopes.len() {
             if self.scopes[id].closed || !descendant(self, id) { continue }
@@ -452,9 +504,31 @@ impl Run {
         self.queue.retain(|job| !self.scopes[self.groups[job.group].scope].closed);
     }
 
+    fn live_rows(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.agents.iter().map(|(&row, agent)| (row, agent.group))
+            .chain(self.programs.iter().map(|(&row, program)| (row, program.group)))
+    }
+
+    fn stop(&mut self, row: usize, actions: &mut Vec<Action>) {
+        let group = match self.agents.remove(&row) {
+            Some(agent) => agent.group,
+            None => {
+                let program = self.programs.remove(&row).unwrap();
+                actions.push(Action::Kill { path: program.exec.path });
+                program.group
+            }
+        };
+        self.count_live(self.groups[group].scope, false);
+        let node = &mut self.nodes[row];
+        node.state = NodeState::Cancelled;
+        if let Some(session) = &node.session {
+            actions.push(Action::Stop { path: node.path.clone(), session: session.clone() });
+        }
+    }
+
     fn can_launch(&self, job: &Job) -> bool {
         let group = &self.groups[job.group];
-        if matches!(self.graph(group.scope).nodes[group.node].kind, NodeKind::Graph { .. }) { return true }
+        if matches!(self.graph(group.scope).nodes[group.node.unwrap()].kind, NodeKind::Graph { .. }) { return true }
         self.scopes[0].live < self.max_live && self.lineage(group.scope).all(|id| {
             self.graph(id).concurrency.is_none_or(|limit| self.scopes[id].live < limit)
         })
@@ -468,6 +542,10 @@ impl Run {
                 agent.restart = false;
                 actions.push(Action::Start(agent.start.clone()));
             }
+            for program in self.programs.values_mut().filter(|program| program.restart) {
+                program.restart = false;
+                actions.push(Action::Exec(program.exec.clone()));
+            }
         }
         loop {
             while let Some(group) = self.settled.pop_front() { self.settle(group, &mut actions); }
@@ -475,14 +553,14 @@ impl Run {
             if running {
                 if let Some(index) = self.queue.iter().position(|job| self.can_launch(job)) {
                     let job = self.queue.remove(index).unwrap();
-                    if let Some(start) = self.launch(job) { actions.push(Action::Start(start)); }
+                    if let Some(action) = self.launch(job) { actions.push(action); }
                     continue;
                 }
             }
             // A child with no remaining work cannot produce an interface result.
             let stalled = (1..self.scopes.len()).rev().find(|&id| {
                 let scope = &self.scopes[id];
-                !scope.closed && scope.live == 0 && ((running && self.agents.is_empty()) || !self.queue.iter().any(|job| {
+                !scope.closed && scope.live == 0 && ((running && self.scopes[0].live == 0) || !self.queue.iter().any(|job| {
                     self.lineage(self.groups[job.group].scope).any(|ancestor| ancestor == id)
                 }))
             });
@@ -492,7 +570,7 @@ impl Run {
                 self.complete(row, group, NodeState::Failed);
                 continue;
             }
-            if self.agents.is_empty() && (running || self.queue.is_empty()) {
+            if running && self.scopes[0].live == 0 {
                 self.queue.clear();
                 self.status = RunStatus::Finished { outcome: self.terminal.take() };
                 actions.push(Action::Finished(self.status.clone()));

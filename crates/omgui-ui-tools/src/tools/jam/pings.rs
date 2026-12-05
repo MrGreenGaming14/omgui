@@ -9,7 +9,7 @@ use omgui_jam::{USER, board::{Board, Event, Unread}};
 use omgui_ui_core::{app::{App, Message}, watch::watch};
 use omgui_ui_session::sessions::{self, StateAccess as _};
 
-use super::{Msg, interop, root_of};
+use super::{Msg, interop, root_of, runner};
 use crate::tools::StateAccess as _;
 
 #[derive(Default)]
@@ -31,8 +31,10 @@ pub(in crate::tools) fn event(app: &mut App, event: Event) -> Task<Message> {
     };
     let Ok(board) = app.services.boards.load(&root) else { return Task::none() };
     let mut seen = HashSet::new();
+    let channel_add = post.is_none().then_some(channel.as_str());
     let targets: Vec<_> = direct.iter().map(String::as_str).chain(mentions.iter().filter_map(|label| board.by_label(label).map(|member| member.id.as_str())))
-        .filter(|&id| id != USER && id != author && board.can_see(id, &channel) && seen.insert(id)).collect();
+        .filter(|&id| id != USER && id != author && board.can_see(id, &channel) && seen.insert(id)
+            && !runner::suppress_ping(app, id, channel_add)).collect();
     if targets.is_empty() { return Task::none(); }
     let label = board.label(&author);
     let notice = if let Some(post) = post {
@@ -57,13 +59,19 @@ pub(in crate::tools) fn event(app: &mut App, event: Event) -> Task<Message> {
     Task::batch(targets.into_iter().map(|id| release(app, &SessionId::from(id))))
 }
 
+pub(super) fn discard(app: &mut App, member: &str) { app.tools_mut().jam.pings.0.remove(member); }
+
 pub(super) fn release(app: &mut App, id: &SessionId) -> Task<Message> {
     let member = id.as_str();
     let Some(pending) = app.tools().jam.pings.0.get(member) else { return Task::none() };
+    if runner::suppress_ping(app, member, None) {
+        discard(app, member);
+        return Task::none();
+    }
     let Some(session) = app.sessions().get(member) else { return Task::none() };
     if session.live_harness().is_none() || session.busy() || session.with_journal(sessions::dom_busy) { return Task::none(); }
     if root_of(app, member).as_deref() != Some(pending.root.as_str()) {
-        app.tools_mut().jam.pings.0.remove(member);
+        discard(app, member);
         return Task::none();
     }
     let sender = match sessions::reserve_notice(app, id) {

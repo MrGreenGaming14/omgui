@@ -298,6 +298,14 @@ to = "uart"
     assert_eq!(child.nodes[1].for_each.as_deref(), Some("plan.items"));
     assert_eq!(child.edges[1].max_visits, Some(3));
     assert_eq!(loaded.top().nodes[2].outcomes, ["approve", "blocked"]);
+    let source = std::fs::read_to_string(&soc).unwrap();
+    let raw = parse(&soc, &source).unwrap();
+    for graph in [child, loaded.top(), &raw] {
+        assert_eq!(parse(&graph.path, &to_toml(graph)).unwrap(), *graph);
+    }
+    let inline = load_source(&source, &jams.roots, BTreeMap::new()).unwrap();
+    assert_eq!(inline.graph("rtl-slice"), child);
+    assert_eq!(inline.top().nodes, loaded.top().nodes);
 }
 
 #[test]
@@ -317,4 +325,74 @@ fn invocation_handles_bare_and_quoted_words() {
     assert_eq!(parse_invocation("jammin rtl k=\"unterminated"), None);
     assert_eq!(parse_invocation("jammin rtl positional"), None);
     assert_eq!(parse_invocation("jammin rtl =value"), None);
+}
+
+#[test]
+fn source_diagnostics_point_at_session_lines() {
+    let roots = Roots::default();
+    let file = Path::new("session graph");
+    location(load_source(&format!("{NODE}agent = 'ghost'"), &roots, BTreeMap::new()).unwrap_err(), file, 5, "unknown agent");
+    location(load_source(INSTANCE, &roots, BTreeMap::new()).unwrap_err(), file, 3, "unknown graph");
+    location(load_source(&format!("{NODE}after = ['ghost']"), &roots, BTreeMap::new()).unwrap_err(), file, 5, "unknown node");
+}
+
+#[test]
+fn layout_ranks_a_diamond_and_ignores_indirect_back_edge() {
+    let graph = parse(Path::new("diamond.toml"), &format!("{NODE}{}", r#"
+[[node]]
+id = "c"
+prompt = ""
+after = ["a"]
+[[node]]
+id = "b"
+prompt = ""
+[[node]]
+id = "d"
+prompt = ""
+outcomes = ["retry"]
+after = ["b", "c"]
+[[edge]]
+from = "d"
+on = "retry"
+to = "a"
+max_visits = 1
+[[edge]]
+from = "a"
+on = "ok"
+to = "b"
+max_visits = 1
+"#)).unwrap();
+    assert_eq!(layout(&graph), BTreeMap::from([
+        ("a".into(), (0., 0.)), ("c".into(), (1., 0.)), ("b".into(), (1., 1.)), ("d".into(), (2., 0.)),
+    ]));
+}
+
+#[test]
+fn program_toml_round_trips_both_command_forms() {
+    let text = r#"
+args = { crate = "required" }
+[[node]]
+id = "checks"
+run = ["cargo", "test", "-p", "{{args.crate}}"]
+outcomes = ["pass", "fail"]
+exit = { "0" = "pass", "*" = "fail" }
+timeout_ms = 30000
+[[node]]
+id = "report"
+after = ["checks"]
+run = "printf '%s' \"$JAM_OUT_CHECKS_SUMMARY\""
+"#;
+    let path = Path::new("checks.toml");
+    let graph = parse(path, text).unwrap();
+    assert_eq!(parse(path, &to_toml(&graph)).unwrap(), graph);
+}
+
+#[test]
+fn program_checks_flag_the_offending_toml_line() {
+    parse_error("[[node]]\nid = 'test'\nrun = 'echo {{args.secret}}'", 3, "shell commands cannot use templates");
+    parse_error("[[node]]\nid = 'test'\nrun = []", 3, "non-empty program");
+    parse_error("[[node]]\nid = 'test'\nrun = ['echo', '{{args.unknown}}']", 3, "unknown argument");
+    parse_error("[[node]]\nid = 'test'\nrun = ['true']\nagent = 'worker'", 4, "agent cannot be used with run");
+    parse_error("[[node]]\nid = 'test'\nrun = ['true']\noutcomes = ['pass']\n[node.exit]\nunknown = 'pass'", 6, "invalid exit code");
+    parse_error("[[node]]\nid = 'test'\nrun = ['true']\noutcomes = ['pass']\n[node.exit]\n'*' = 'oops'", 6, "unknown outcome");
 }

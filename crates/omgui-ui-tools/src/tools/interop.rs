@@ -103,6 +103,7 @@ pub struct Child {
     previous_turn: Option<NodeId>,
     announced: HashSet<NodeId>,
     pub question: Option<(NodeId, Request)>,
+    board_join: Option<(String, String)>,
 }
 
 pub struct PendingResult { id: String, delivery: Arc<Mutex<Delivery>> }
@@ -407,15 +408,15 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
-    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, child, role| {
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, _, role| {
         let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
-        if let Some(root) = super::jam::root_of(app, parent_id) {
-            let label = super::jam::label_slug(args.role.as_deref().or(args.title.as_deref()).unwrap_or("agent"));
-            if let Err(error) = super::jam::join_as(app, &root, child, &label) { app.notify(error); }
-            append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
-        }
+        append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
         Ok(prompt)
     })?;
+    if let Some(root) = super::jam::root_of(app, parent_id) {
+        let label = super::jam::label_slug(args.role.as_deref().or(args.title.as_deref()).unwrap_or("agent"));
+        app.tools_mut().interop.live.get_mut(&reply.0).unwrap().board_join = Some((root, label));
+    }
     Ok((Reply::Delegate(Ok(reply)), task))
 }
 
@@ -425,10 +426,8 @@ pub(super) fn start_run_node(
 ) -> Result<(String, Task<Message>), &'static str> {
     if args.harness != "omp" || args.access.as_deref() != Some("read-only") { return Err("target_access_unsupported"); }
     if !policy.inject("omp") { return Err("target_disabled"); }
-    let writer = match app.sessions().get(root) {
-        Some(session) => ParentJournal::Open(session.writer.clone().ok_or("parent_not_active")?),
-        None => ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned()),
-    };
+    if app.sessions().get(root).is_some_and(|session| session.writer.is_none()) { return Err("parent_not_active"); }
+    let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
     let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, AccessLevel::ReadOnly, |app, id, _| prompt(app, id))?;
     Ok((id, task))
 }
@@ -509,7 +508,7 @@ fn start_job(
     let job = writer.commit(Draft::insert(container, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
     let (status, updates) = watch::channel(working(&id));
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None });
+    app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
     let start = start_child(app, &args.isolation, parent_id, call.unwrap_or(job), title, adapter);
     let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
     Ok(((id, updates, delivery), task))
@@ -519,7 +518,7 @@ fn runner_job(dom: &Dom, job: &Node) -> bool {
     dom.root().is_some_and(|root| job.parent == root.id) && job.attr(attr::CALL).is_none()
 }
 
-fn runner_child(app: &App, parent: &str, child: &str) -> bool {
+pub(super) fn runner_child(app: &App, parent: &str, child: &str) -> bool {
     session_tools::with_local_dom(app, parent, |dom| task_job(dom, child).is_some_and(|job| runner_job(dom, job))).unwrap_or(false)
 }
 
@@ -907,6 +906,12 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,
     };
+    if matches!(change, Change::Loaded(_))
+        && let Some((root, label)) = app.tools_mut().interop.live.get_mut(id).and_then(|child| child.board_join.take())
+        && let Err(error) = super::jam::join_as(app, &root, id, &label)
+    {
+        app.notify(error);
+    }
     let Some(child) = app.tools().interop.live.get(id) else { return decisions };
     let terminal = app.sessions().get(id).and_then(|session| session.with_journal(|dom| {
         let turn = match change {
@@ -978,7 +983,7 @@ pub fn closing(app: &mut App, id: &str) -> Task<Message> {
 }
 
 pub fn cancel(app: &mut App, parent: &str, id: &str) -> Task<Message> {
-    if !is_active_child(app, parent, id) { return Task::none(); }
+    if !is_active_child(app, parent, id) || runner_child(app, parent, id) { return Task::none(); }
     if app.sessions().starting.as_ref().is_some_and(|starting| starting.as_str() == id) {
         app.tools().interop.forget(id);
         finish(app, id, JobStatus::Cancelled, String::new())
@@ -999,13 +1004,15 @@ pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool {
 
 pub fn active_children(app: &App, parent: &str) -> Vec<String> {
     app.sessions().get(parent).map_or_else(Vec::new, |session| {
-        let ids = session.with_journal(|dom| delegations(dom).filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
+        let ids = session.with_journal(|dom| delegations(dom).filter(|job| !runner_job(dom, job))
+            .filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
         ids.into_iter().filter(|id| is_active_child(app, parent, id)).collect()
     })
 }
 
 #[doc(hidden)]
 pub fn task_cancel(app: &mut App, parent: &str, id: &str, caller_access: AccessLevel) -> Result<(Json, Task<Message>), &'static str> {
+    if runner_child(app, parent, id) { return Err("graph_node_use_jam_cancel"); }
     let mut tasks = vec![(parent.to_owned(), id.to_owned())];
     let mut seen = HashSet::from([parent.to_owned()]);
     while let Some((parent, child)) = tasks.pop() {

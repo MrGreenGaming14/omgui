@@ -52,7 +52,7 @@ pub struct Post {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct RunEntry { pub id: String, pub graph: String, pub record: String, pub created: i64 }
+pub struct RunEntry { pub id: String, pub graph: String, pub record: String, pub layout: Option<String>, pub created: i64 }
 
 /// Immutable snapshot of one board.
 #[derive(Debug)]
@@ -62,6 +62,7 @@ pub struct Board {
     pub channels: Vec<Channel>,
     pub posts: Vec<Post>,
     pub runs: Vec<RunEntry>,
+    pub approved: Vec<String>,
     read: HashMap<String, HashSet<String>>,
 }
 
@@ -126,7 +127,8 @@ impl Board {
     }
 
     fn project(dom: &Dom, root: &Node) -> Self {
-        let mut out = Self { root: field(root, attr::ID).to_owned(), members: vec![], channels: vec![], posts: vec![], runs: vec![], read: HashMap::new() };
+        let mut out = Self { root: field(root, attr::ID).to_owned(), members: vec![], channels: vec![], posts: vec![], runs: vec![],
+            approved: strings(root, attr::APPROVED).map(str::to_owned).collect(), read: HashMap::new() };
         let mut posts = Vec::new();
         for node in dom.children(root.id) {
             match node.kind {
@@ -146,7 +148,8 @@ impl Board {
                     posts.extend(dom.children_of_kind(node.id, K::Post).map(|post| (post, name)));
                 }
                 K::Run => out.runs.push(RunEntry { id: field(node, attr::ID).to_owned(), graph: field(node, attr::NAME).to_owned(),
-                    record: node.str_attr(attr::RECORD).unwrap_or_default().to_owned(), created: created(node) }),
+                    record: node.str_attr(attr::RECORD).unwrap_or_default().to_owned(),
+                    layout: node.str_attr(attr::LAYOUT).map(str::to_owned), created: created(node) }),
                 _ => {}
             }
         }
@@ -189,6 +192,7 @@ pub enum Event {
     Channel { root: String, name: String, by: String, added: Vec<String> },
     Status { root: String, member: String },
     Run { root: String, run: String },
+    Approved { root: String },
 }
 
 impl Event {
@@ -196,7 +200,7 @@ impl Event {
         match self {
             Self::Created { root } | Self::Joined { root, .. } | Self::Posted { root, .. } | Self::Replied { root, .. }
             | Self::Edited { root, .. } | Self::Deleted { root, .. } | Self::Channel { root, .. } | Self::Status { root, .. }
-            | Self::Run { root, .. } => root,
+            | Self::Run { root, .. } | Self::Approved { root } => root,
         }
     }
 }

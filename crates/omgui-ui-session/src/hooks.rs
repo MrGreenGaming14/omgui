@@ -97,6 +97,8 @@ pub struct Hooks {
     pub lifecycle: Lifecycle,
     pub jam_root: fn(&App, &str) -> Option<String>,
     pub jam_control: fn(&mut App, &str, &str, omgui_jam::run::Control) -> Task<Message>,
+    pub jam_graph_apply: fn(&mut App, &str, Option<&str>, &str, bool) -> Result<Task<Message>, String>,
+    pub jam_approve: fn(&mut App, &str, &str, &str, bool) -> Task<Message>,
     pub jam_chip: Chip,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
@@ -218,6 +220,14 @@ pub fn jam_root(app: &App, session: &str) -> Option<String> { (hooks(app).jam_ro
 pub fn jam_control(app: &mut App, root: &str, run: &str, control: omgui_jam::run::Control) -> Task<Message> {
     let send = hooks(app).jam_control;
     send(app, root, run, control)
+}
+pub fn jam_graph_apply(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<Task<Message>, String> {
+    let apply = hooks(app).jam_graph_apply;
+    apply(app, root, run, source, paused)
+}
+pub fn jam_approve(app: &mut App, root: &str, run: &str, path: &str, approved: bool) -> Task<Message> {
+    let approve = hooks(app).jam_approve;
+    approve(app, root, run, path, approved)
 }
 pub fn jam_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).jam_chip)(app) }
 

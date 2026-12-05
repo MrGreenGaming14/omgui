@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use omgui_core::{Dom, attr};
-use omgui_jam::{MAIN, board::Board};
+use omgui_jam::{MAIN, board::Board, graph, run::{NodeState, Run}};
 use omgui_ui_core::app::App;
 use omgui_ui_session::sessions::StateAccess as _;
 use schemars::JsonSchema;
@@ -37,13 +38,21 @@ pub struct StatusArgs { text: String }
 #[serde(deny_unknown_fields)]
 pub struct ChannelArgs { name: String, members: Vec<String> }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphArgs { run: Option<String> }
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphWriteArgs { pub(super) toml: String, pub(super) run: Option<String>, #[serde(default)] pub(super) paused: bool }
+
 pub(super) fn handle(app: &App, root: &str, caller: &str, op: Op) -> Result<String, String> {
     let boards = &app.services.boards;
     let err = |error: omgui_util::error::Error| error.to_string();
     Ok(match op {
         Op::Titles(args) => {
             let board = boards.load(root).map_err(err)?;
-            let mapped = mapped_main(app, caller, args.channel.as_deref());
+            let mapped = args.channel.as_deref().and_then(|channel| mapped_main(app, caller, channel));
             titles(&board, caller, mapped.as_deref().or(args.channel.as_deref()), args.since)
         }
         Op::Read(args) => {
@@ -65,7 +74,7 @@ pub(super) fn handle(app: &App, root: &str, caller: &str, op: Op) -> Result<Stri
             text
         }
         Op::Post(args) => {
-            let mapped = mapped_main(app, caller, args.channel.as_deref());
+            let mapped = mapped_main(app, caller, args.channel.as_deref().unwrap_or(MAIN));
             let channel = mapped.as_deref().or(args.channel.as_deref()).unwrap_or(MAIN);
             let id = boards.post(root, caller, Some(channel), &args.title, &args.content).map_err(err)?;
             format!("Posted {id} in {channel}.")
@@ -91,12 +100,46 @@ pub(super) fn handle(app: &App, root: &str, caller: &str, op: Op) -> Result<Stri
             boards.channel(root, caller, &args.name, &members).map_err(err)?;
             format!("Channel {} is ready.", args.name)
         }
-        Op::Done(_) => unreachable!("the runner handles jam_done"),
+        Op::Graph(args) => {
+            let board = boards.load(root).map_err(err)?;
+            graph_text(&board, args.run.as_deref())?
+        }
+        Op::Done(_) | Op::GraphWrite(_) => unreachable!("the runner handles jam_done and jam_graph_write"),
     })
 }
 
-fn mapped_main(app: &App, caller: &str, channel: Option<&str>) -> Option<String> {
-    (channel.is_none_or(|channel| channel == MAIN)).then(|| runner::main_of(app, caller)).flatten()
+fn graph_text(board: &Board, id: Option<&str>) -> Result<String, String> {
+    let entry = match id {
+        Some(id) => board.runs.iter().find(|entry| entry.id == id).ok_or_else(|| format!("No jam run with ID {id:?}."))?,
+        None => match board.runs.last() {
+            Some(entry) => entry,
+            None => return Ok("No jam runs yet. The lead can start one with jam_graph_write(toml); the user can also create one in the Jam tile.".into()),
+        },
+    };
+    let run = Run::from_record(&entry.record)?;
+    let graph = run.loaded.top();
+    let mut text = format!("Run {} ({:?})\n\n```toml\n{}```\n\nNode states:", entry.id, run.status, graph::to_toml(graph));
+    let mut visited = HashSet::new();
+    for node in &run.nodes {
+        let _ = write!(text, "\n- {}: {:?}; visit {}; outcome: {}", node.path, node.state, node.visit, node.outcome.as_deref().unwrap_or("none"));
+        if node.state == NodeState::Held && let Some(exec) = run.held_exec(&node.path) {
+            text.push_str("; waiting for user approval");
+            if let Some(argv) = &exec.argv { let _ = write!(text, "; argv: {argv:?}"); }
+            if let Some(shell) = &exec.shell { let _ = write!(text, "; shell: {shell:?}"); }
+        }
+        if node.instance.is_empty() { visited.insert(node.node.as_str()); }
+    }
+    for node in &graph.nodes {
+        if !visited.contains(node.id.as_str()) {
+            let _ = write!(text, "\n- {}: Waiting; visit 0; outcome: none", node.id);
+        }
+    }
+    if graph.nodes.is_empty() && run.nodes.is_empty() { text.push_str(" none"); }
+    Ok(text)
+}
+
+fn mapped_main(app: &App, caller: &str, channel: &str) -> Option<String> {
+    (channel == MAIN).then(|| runner::main_of(app, caller)).flatten()
 }
 
 fn titles(board: &Board, caller: &str, channel: Option<&str>, since: Option<i64>) -> String {

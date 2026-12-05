@@ -163,6 +163,8 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
         let reply = boards.reply(ROOT, USER, &post, "Looking now").unwrap();
         boards.mark_read(ROOT, USER, &[post.clone()]).unwrap();
         boards.save_run(ROOT, "run-1", "rtl", r#"{"status":"running"}"#).unwrap();
+        assert!(boards.load(ROOT).unwrap().runs[0].layout.is_none());
+        boards.save_layout(ROOT, "run-1", r#"{"review":[2.5,1]}"#).unwrap();
         boards.save_run(ROOT, "run-1", "rtl", r#"{"status":"done"}"#).unwrap();
         (post, reply)
     };
@@ -180,8 +182,9 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
     assert_eq!((thread.id.as_str(), thread.channel.as_str(), thread.content.as_str()), (post.as_str(), "#rtl", "@user, see this"));
     assert_eq!(thread.replies[0].content, "Looking now");
     assert!(board.unread(USER).is_empty());
-    assert_eq!(board.runs.iter().map(|run| (run.id.as_str(), run.graph.as_str(), run.record.as_str())).collect::<Vec<_>>(),
-        [("run-1", "rtl", r#"{"status":"done"}"#)]);
+    let run = &board.runs[0];
+    assert_eq!((run.id.as_str(), run.graph.as_str(), run.record.as_str(), run.layout.as_deref()),
+        ("run-1", "rtl", r#"{"status":"done"}"#, Some(r#"{"review":[2.5,1]}"#)));
     assert_eq!(boards.load("absent").unwrap_err().code, Errc::NotFound);
 }
 
@@ -189,4 +192,20 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
 fn mentions_accept_scoped_labels_and_ignore_punctuation_duplicates_and_addresses() {
     assert_eq!(mentions("Hi [@soc/uart[2]@3] and (@lead.), @lead! mail me@host.example; @x_y-z.@2"),
         ["soc/uart[2]@3", "lead", "x_y-z.@2"]);
+}
+
+#[test]
+fn command_approval_is_idempotent_and_scoped_to_the_board() {
+    let (dir, boards) = setup();
+    boards.create("separate", "lead").unwrap();
+    let mut events = boards.subscribe();
+    let command = r#"["project","argv","test-tool","arg with space"]"#;
+    boards.approve_command(ROOT, command).unwrap();
+    boards.approve_command(ROOT, command).unwrap();
+    assert_eq!(events.try_recv(), Ok(Event::Approved { root: ROOT.into() }));
+    assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    drop(boards);
+    let boards = Boards::open(dir.path()).unwrap();
+    assert_eq!(boards.load(ROOT).unwrap().approved, [command]);
+    assert!(boards.load("separate").unwrap().approved.is_empty());
 }

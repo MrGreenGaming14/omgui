@@ -11,4 +11,5 @@ omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-jam = { path = "../omgui-jam" }
 iced.workspace = true
+serde_json.workspace = true
 omgui-workspace-hack.workspace = true

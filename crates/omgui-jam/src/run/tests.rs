@@ -203,6 +203,7 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     assert_eq!(recovered.path_of("old-b"), None);
     assert_eq!(recovered.nodes[0].summary.as_deref(), Some("kept"));
     recovered.started("b", "new-b");
+    assert_eq!(recovered.ended("b"), [Action::Ask { path: "b".into(), session: "new-b".into() }]);
     assert_eq!(paths(&recovered.ended("b")), ["d"]);
     assert_eq!(recovered.nodes[1].state, NodeState::Failed);
 }
@@ -247,4 +248,240 @@ fn restart_of_paused_run_waits_for_resume() {
     assert_eq!(recovered.path_of("old"), None);
     assert_eq!(paths(&recovered.control(Control::Resume)), ["a"]);
     assert_eq!(paths(&finish(&mut recovered, "a", "ok", "", &[])), ["b"]);
+}
+
+fn revised(run: &Run, edit: impl FnOnce(&mut Graph)) -> Loaded {
+    let mut loaded = run.loaded.clone();
+    edit(loaded.graphs.get_mut(&loaded.root).unwrap());
+    loaded
+}
+
+#[test]
+fn edits_reopen_finished_run_and_use_completed_edge_and_join() {
+    let mut run = run(graph("top", vec![agent("plan", "", &["ready"])], vec![]), vec![], 3);
+    run.start();
+    assert_eq!(finish(&mut run, "plan", "ready", "design", &["one"]), finished("ready"));
+    let loaded = revised(&run, |g| {
+        let mut join = agent("join", "Use {{plan.summary}}", &["ok"]);
+        join.after = strings(&["plan"]);
+        let mut both = agent("both", "{{item}}", &["ok"]);
+        both.after = strings(&["plan"]);
+        both.for_each = Some("plan.items".into());
+        g.nodes.extend([join, both, agent("root", "", &["ok"])]);
+        g.edges.push(edge("plan", "ready", "both"));
+    });
+    let actions = run.reconfigure(loaded).unwrap();
+    assert_eq!(paths(&actions), ["both[0]", "join", "root"]);
+    assert!(matches!(&actions[1], Action::Start(start) if start.prompt == "Use design"));
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Done);
+}
+
+#[test]
+fn edits_remap_live_rows_and_preserve_bounded_edge_visits() {
+    let mut retry = edge("review", "retry", "impl");
+    retry.max_visits = Some(1);
+    let mut review = agent("review", "", &["retry"]);
+    review.after = strings(&["impl"]);
+    let mut run = run(graph("top", vec![
+        agent("plan", "", &["ready"]), agent("impl", "original", &["ok"]), review, agent("extra", "", &["ok"]),
+    ], vec![edge("plan", "ready", "impl"), retry]), vec![], 3);
+    run.start();
+    run.started("extra", "stop-me");
+    assert_eq!(paths(&finish(&mut run, "plan", "ready", "", &[])), ["impl"]);
+    run.started("impl", "keep-me");
+    let loaded = revised(&run, |g| {
+        g.nodes.reverse();
+        g.nodes.retain(|node| node.id != "extra");
+        let NodeKind::Agent(imp) = &mut g.nodes[1].kind else { panic!() };
+        imp.prompt = "revised".into();
+        g.edges.reverse();
+    });
+    assert_eq!(run.reconfigure(loaded.clone()).unwrap(), [Action::Stop { path: "extra".into(), session: "stop-me".into() }]);
+    assert_eq!(run.path_of("keep-me"), Some("impl"));
+    assert_eq!(run.nodes[1].state, NodeState::Cancelled);
+    assert_eq!(paths(&finish(&mut run, "impl", "ok", "", &[])), ["review"]);
+    let actions = finish(&mut run, "review", "retry", "", &[]);
+    assert!(matches!(&actions[..], [Action::Start(start)] if start.path == "impl@2" && start.prompt == "revised"));
+    assert_eq!(paths(&finish(&mut run, "impl@2", "ok", "", &[])), ["review@2"]);
+    assert!(run.reconfigure(loaded).unwrap().is_empty());
+    assert_eq!(finish(&mut run, "review@2", "retry", "", &[]), finished("retry"));
+}
+
+#[test]
+fn paused_edits_queue_and_cancelled_edits_are_refused() {
+    let mut run = run(graph("top", vec![], vec![]), vec![], 1);
+    run.control(Control::Pause);
+    assert!(run.start().is_empty());
+    let loaded = revised(&run, |g| g.nodes.push(agent("a", "work", &["ok"])));
+    assert!(run.reconfigure(loaded.clone()).unwrap().is_empty());
+    assert_eq!(run.status, RunStatus::Paused);
+    assert_eq!(paths(&run.control(Control::Resume)), ["a"]);
+    run.control(Control::Cancel);
+    assert!(run.reconfigure(loaded).is_err());
+    assert_eq!(run.status, RunStatus::Cancelled);
+}
+
+fn program_run(source: &str, args: &[(&str, &str)], limit: u32) -> Run {
+    let loaded = crate::graph::load_source(source, &crate::graph::Roots::default(),
+        args.iter().map(|&(key, value)| (key.into(), value.into())).collect()).unwrap();
+    Run::new("test-run", loaded, limit)
+}
+
+fn only_exec(actions: &[Action]) -> &Exec {
+    let [Action::Exec(exec)] = actions else { panic!("expected one Exec, got {actions:?}") };
+    exec
+}
+
+const CHECK: &str = r#"
+[[node]]
+id = "check"
+run = ["check-tool"]
+outcomes = ["pass", "fail"]
+exit = { "7" = "pass", "*" = "fail" }
+[[node]]
+id = "ok"
+prompt = "Continue"
+[[node]]
+id = "fix"
+prompt = "Repair"
+[[edge]]
+from = "check"
+on = "pass"
+to = "ok"
+[[edge]]
+from = "check"
+on = "fail"
+to = "fix"
+"#;
+
+#[test]
+fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
+    for (code, stdout, stderr, follow, outcome, summary) in [
+        (7, "exact", "", "ok", "pass", "exact"),
+        (0, "wildcard", "", "fix", "fail", "wildcard"),
+        (1, "log\n{\"outcome\":\"pass\",\"summary\":\"checked\",\"items\":[\"artifact\"]}\n\n",
+            "stderr", "ok", "pass", "checked"),
+        (1, "ordinary", "{\"outcome\":\"pass\"}", "fix", "fail", "ordinary\n{\"outcome\":\"pass\"}"),
+    ] {
+        let mut run = program_run(CHECK, &[], 1);
+        assert_eq!(only_exec(&run.start()).timeout_ms, 600_000);
+        assert_eq!(paths(&run.exited_with_stderr("check", Some(code), stdout, stderr)), [follow]);
+        assert_eq!(run.nodes[0].outcome.as_deref(), Some(outcome));
+        assert_eq!(run.nodes[0].summary.as_deref(), Some(summary));
+        if summary == "checked" { assert_eq!(run.nodes[0].items, ["artifact"]); }
+    }
+}
+
+#[test]
+fn program_timeout_uses_failed_even_if_stdout_looks_successful() {
+    let mut run = program_run(r#"
+[[node]]
+id = "check"
+run = "check"
+outcomes = ["pass"]
+[[node]]
+id = "recover"
+prompt = ""
+[[edge]]
+from = "check"
+on = "failed"
+to = "recover"
+"#, &[], 1);
+    run.start();
+    let stderr = format!("{}\n{}", "x\n".repeat(30), "é".repeat(2500));
+    assert_eq!(paths(&run.exited_with_stderr("check", None, r#"{"outcome":"pass"}"#, &stderr)), ["recover"]);
+    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
+    assert_eq!(run.nodes[0].summary.as_deref(), Some("é".repeat(2048).as_str()));
+}
+
+#[test]
+fn held_program_survives_restart_and_keeps_exact_command_on_release() {
+    let mut run = program_run(CHECK, &[], 1);
+    let initial = only_exec(&run.start()).clone();
+    run.hold("check");
+    assert_eq!(run.nodes[0].state, NodeState::Held);
+    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    assert!(recovered.restarted().is_empty());
+    assert_eq!(recovered.held_exec("check"), Some(&initial));
+    assert_eq!(only_exec(&recovered.release("check")), &initial);
+    assert_eq!(only_exec(&recovered.restarted()), &initial);
+    assert_eq!(recovered.control(Control::Cancel), [
+        Action::Kill { path: "check".into() }, Action::Finished(RunStatus::Cancelled),
+    ]);
+}
+
+#[test]
+fn program_fanout_templates_argv_and_env_without_splitting_args() {
+    let mut run = program_run(r#"
+args = { "suite-id" = "required" }
+[[node]]
+id = "make-items"
+prompt = ""
+outcomes = ["ready"]
+[[node]]
+id = "check"
+run = ["test-tool", "{{args.suite-id}}", "{{item}}", "{{make-items.summary}}"]
+outcomes = ["pass", "fail"]
+timeout_ms = 42
+for_each = "make-items.items"
+[[node]]
+id = "follow"
+prompt = ""
+after = ["check"]
+"#, &[("suite-id", "one suite")], 1);
+    assert_eq!(paths(&run.start()), ["make-items"]);
+    let actions = finish(&mut run, "make-items", "ready", "check each", &["first row", "second row"]);
+    let first = only_exec(&actions);
+    assert_eq!(first.argv, Some(strings(&["test-tool", "one suite", "first row", "check each"])));
+    assert_eq!(first.timeout_ms, 42);
+    let env: BTreeMap<_, _> = first.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(env, BTreeMap::from([
+        ("JAM_RUN", "test-run"), ("JAM_NODE", "check[0]"), ("JAM_ITEM", "first row"),
+        ("JAM_ARG_SUITE_ID", "one suite"), ("JAM_OUT_MAKE_ITEMS_SUMMARY", "check each"),
+        ("JAM_OUT_MAKE_ITEMS_ITEMS", "first row\nsecond row"),
+    ]));
+    let actions = run.exited("check[0]", Some(0), "");
+    let second = only_exec(&actions);
+    assert_eq!(second.argv.as_ref().unwrap()[2], "second row");
+    assert_eq!(run.nodes[1].outcome.as_deref(), Some("pass"));
+    assert_eq!(paths(&run.exited("check[1]", Some(2), "")), ["follow"]);
+    assert_eq!(run.nodes[2].outcome.as_deref(), Some("fail"));
+}
+
+#[test]
+fn reconfigure_stops_removed_instance_and_refills_under_new_limit() {
+    let mut child = graph("slice", vec![agent("worker", "", &["approved"])], vec![]);
+    child.interface = Some(Interface { args: BTreeMap::new(), outcomes: strings(&["approved"]), items: None });
+    let top = graph("top", vec![instance("first"), instance("second")], vec![]);
+    let mut run = run(top, vec![child], 3);
+    assert_eq!(paths(&run.start()), ["first/worker", "second/worker"]);
+    run.started("first/worker", "first-session");
+    run.started("second/worker", "second-session");
+    let loaded = revised(&run, |g| {
+        g.nodes.remove(0);
+        g.nodes.push(agent("fresh", "", &["ok"]));
+        g.concurrency = Some(1);
+    });
+    assert_eq!(run.reconfigure(loaded).unwrap(), [Action::Stop { path: "first/worker".into(), session: "first-session".into() }]);
+    assert_eq!(run.path_of("second-session"), Some("second/worker"));
+    assert_eq!(run.nodes[0].state, NodeState::Cancelled);
+    assert_eq!(paths(&finish(&mut run, "second/worker", "approved", "", &[])), ["fresh"]);
+}
+
+#[test]
+fn removing_a_held_program_cancels_approval_without_reexecuting_it() {
+    let mut run = program_run(CHECK, &[], 1);
+    run.start();
+    run.hold("check");
+    let loaded = revised(&run, |g| {
+        g.nodes.remove(0);
+        g.edges.clear();
+    });
+    let actions = run.reconfigure(loaded).unwrap();
+    assert!(matches!(&actions[..], [Action::Kill { path }, Action::Start(start)] if path == "check" && start.path == "ok"));
+    assert!(run.held_exec("check").is_none());
+    assert!(run.release("check").is_empty());
+    assert_eq!(run.nodes[0].state, NodeState::Cancelled);
 }

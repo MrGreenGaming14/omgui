@@ -4940,6 +4940,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-harness",
+ "omgui-jam",
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
@@ -5432,6 +5433,7 @@ dependencies = [
  "omgui-ui-kit",
  "omgui-ui-session",
  "omgui-workspace-hack",
+ "serde_json",
 ]
 
 [[package]]
@@ -5673,6 +5675,7 @@ dependencies = [
  "omgui-ui-session",
  "omgui-util",
  "omgui-workspace-hack",
+ "process-wrap",
  "schemars",
  "serde",
  "serde_json",

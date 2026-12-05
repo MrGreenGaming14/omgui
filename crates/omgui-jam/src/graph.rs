@@ -58,6 +58,7 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
     Agent(AgentNode),
+    Program(ProgramNode),
     /// `graph = "name"`: an instance of another graph; `args` values are templates.
     Graph { graph: String, args: BTreeMap<String, String> },
 }
@@ -75,6 +76,14 @@ pub struct AgentNode {
     pub access: Option<String>,
     /// "shared" (default) or "worktree".
     pub isolation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProgramNode {
+    pub argv: Option<Vec<String>>,
+    pub shell: Option<String>,
+    pub exit: BTreeMap<String, String>,
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,20 +164,123 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
         vec![load_error(&path, 0, format!("unknown graph {name:?}"))]
     })?;
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
-    let Some(mut root) = loader.read(&file) else { return Err(loader.errors) };
-    check_required(&root.graph.args, &args, &file, root.args, &mut loader.errors);
-    let mut stack = [""; MAX_DEPTH];
-    stack[0] = name;
-    loader.walk(&mut root, stack, 1);
-    if !loader.errors.is_empty() {
-        loader.errors.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
-        loader.errors.dedup();
-        return Err(loader.errors);
+    let Some(root) = loader.read(&file) else { return Err(loader.errors) };
+    loader.finish(name, root, args)
+}
+
+/// Load a session's TOML source, resolving child graphs through the normal search path.
+pub fn load_source(text: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
+    let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
+    let root = parse_file(Path::new("session graph"), text, &mut loader.errors).map_err(|error| vec![error])?;
+    // No valid saved-graph file name can collide with the source's internal key.
+    loader.finish("/session graph", root, args)
+}
+
+/// Serialize the file format, not the run-record representation of the model.
+pub fn to_toml(graph: &Graph) -> String {
+    #[derive(Serialize)]
+    struct File<'a> {
+        name: &'a str,
+        description: &'a str,
+        concurrency: Option<u32>,
+        args: Option<&'a BTreeMap<String, ArgReq>>,
+        interface: Option<&'a Interface>,
+        node: Vec<Row<'a>>,
+        edge: &'a [Edge],
     }
-    let mut graphs: BTreeMap<_, _> = loader.files.into_iter()
-        .filter_map(|(name, file)| Some((name, file?.graph))).collect();
-    graphs.insert(name.to_owned(), root.graph);
-    Ok(Loaded { root: name.to_owned(), graphs, args })
+    #[derive(Serialize)]
+    struct Row<'a> {
+        id: &'a str,
+        outcomes: Option<&'a [String]>,
+        for_each: Option<&'a str>,
+        after: &'a [String],
+        channel: Option<&'a str>,
+        #[serde(flatten)]
+        kind: Kind<'a>,
+    }
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Kind<'a> {
+        Agent(&'a AgentNode),
+        Graph { graph: &'a str, args: &'a BTreeMap<String, String> },
+        Program { run: Command<'a>, exit: &'a BTreeMap<String, String>, timeout_ms: Option<u64> },
+    }
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Command<'a> {
+        Argv(&'a [String]),
+        Shell(&'a str),
+    }
+    let node = graph.nodes.iter().map(|node| Row {
+        id: &node.id, outcomes: (!node.outcomes.is_empty()).then_some(&node.outcomes),
+        for_each: node.for_each.as_deref(), after: &node.after, channel: node.channel.as_deref(),
+        kind: match &node.kind {
+            NodeKind::Agent(agent) => Kind::Agent(agent),
+            NodeKind::Graph { graph, args } => Kind::Graph { graph, args },
+            NodeKind::Program(program) => Kind::Program {
+                run: match (&program.argv, &program.shell) {
+                    (Some(argv), None) => Command::Argv(argv),
+                    (None, Some(shell)) => Command::Shell(shell),
+                    _ => unreachable!("a program must specify either argv or shell"),
+                },
+                exit: &program.exit, timeout_ms: program.timeout_ms,
+            },
+        },
+    }).collect();
+    toml::to_string_pretty(&File {
+        name: &graph.name, description: &graph.description, concurrency: graph.concurrency,
+        args: graph.interface.is_none().then_some(&graph.args), interface: graph.interface.as_ref(),
+        node, edge: &graph.edges,
+    }).expect("graph consists of TOML-serializable fields")
+}
+
+/// Place nodes by longest forward path, preserving declaration order within each layer.
+pub fn layout(graph: &Graph) -> BTreeMap<String, (f32, f32)> {
+    let ids: HashMap<_, _> = graph.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
+    let mut links = vec![Vec::new(); graph.nodes.len()];
+    let mut incoming = vec![0; links.len()];
+    let mut add = |links: &mut [Vec<usize>], from: usize, to: usize| {
+        links[from].push(to);
+        incoming[to] += 1;
+    };
+    for (to, node) in graph.nodes.iter().enumerate() {
+        for from in node.after.iter().filter_map(|id| ids.get(id.as_str())) {
+            add(&mut links, *from, to);
+        }
+    }
+    let edges = graph.edges.iter().filter_map(|edge| Some((*ids.get(edge.from.as_str())?, *ids.get(edge.to.as_str())?, edge.max_visits.is_some())));
+    for (from, to, _) in edges.clone().filter(|&(_, _, bounded)| !bounded) {
+        add(&mut links, from, to);
+    }
+    // Only bounded edges can close a cycle in a checked graph. Keep bounded forward edges.
+    let mut seen = vec![false; links.len()];
+    let mut stack = Vec::new();
+    for (from, to, _) in edges.filter(|&(_, _, bounded)| bounded) {
+        seen.fill(false);
+        stack.push(to);
+        while let Some(node) = stack.pop() {
+            if node == from { seen[from] = true; break }
+            if !std::mem::replace(&mut seen[node], true) { stack.extend(&links[node]); }
+        }
+        let cycle = seen[from];
+        stack.clear();
+        if !cycle { add(&mut links, from, to); }
+    }
+    let mut ranks = vec![0; links.len()];
+    let mut next: Vec<_> = (0..links.len()).filter(|&i| incoming[i] == 0).collect();
+    while let Some(from) = next.pop() {
+        for &to in &links[from] {
+            ranks[to] = ranks[to].max(ranks[from] + 1);
+            incoming[to] -= 1;
+            if incoming[to] == 0 { next.push(to); }
+        }
+    }
+    let mut rows = vec![0; links.len()];
+    graph.nodes.iter().zip(ranks).map(|(node, rank)| {
+        let row = rows[rank];
+        rows[rank] += 1;
+        (node.id.clone(), (rank as f32, row as f32))
+    }).collect()
 }
 
 /// Parse a `jammin <graph> key=value…` command with single- or double-quoted words.
@@ -288,6 +400,13 @@ impl ReadField for u32 {
     }
 }
 
+impl ReadField for u64 {
+    fn read_field(value: &DeValue<'_>) -> Result<Self, &'static str> {
+        value.as_integer().and_then(|n| i64::from_str_radix(n.as_str(), n.radix()).ok())
+            .and_then(|n| u64::try_from(n).ok()).ok_or("a nonnegative integer")
+    }
+}
+
 impl ReadField for ArgReq {
     fn read_field(value: &DeValue<'_>) -> Result<Self, &'static str> {
         match value.as_str() {
@@ -365,6 +484,52 @@ fn parse_file(path: &Path, text: &str, errors: &mut Vec<LoadError>) -> Result<Pa
 }
 
 fn parse_node(table: Table<'_, '_>, errors: &mut Vec<LoadError>) -> Result<Node, LoadError> {
+    let outcomes: Vec<String> = table.read("outcomes")?.unwrap_or_default();
+    let kind = match table.body.get("run") {
+        Some(command) => parse_program(table, command, &outcomes, errors)?,
+        None => {
+            for key in ["exit", "timeout_ms"] {
+                if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} requires run"))); }
+            }
+            parse_non_program(table, errors)?
+        }
+    };
+    Ok(Node { id: table.require("id")?, kind, outcomes, for_each: table.read("for_each")?,
+        after: table.read("after")?.unwrap_or_default(), channel: table.read("channel")? })
+}
+
+fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
+    for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation"] {
+        if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} cannot be used with run"))); }
+    }
+    let (argv, shell) = if let Some(shell) = command.get_ref().as_str() {
+        if shell.trim().is_empty() { errors.push(table.error("run", "shell command must not be empty")); }
+        if shell.contains("{{") { errors.push(table.error("run", "shell commands cannot use templates; use JAM_* environment variables or argv")); }
+        (None, Some(shell.to_owned()))
+    } else {
+        let argv = Vec::<String>::read_field(command.get_ref()).map_err(|_| table.error("run", "run must be a shell string or an array of strings"))?;
+        if argv.first().is_none_or(|program| program.trim().is_empty()) {
+            errors.push(table.error("run", "argv must start with a non-empty program"));
+        }
+        (Some(argv), None)
+    };
+    let exit: BTreeMap<String, String> = table.read("exit")?.unwrap_or_default();
+    if let Some(entries) = table.body.get("exit").and_then(|v| v.get_ref().as_table()) {
+        for (key, _) in entries {
+            let code = key.get_ref().as_ref();
+            let outcome = &exit[code];
+            if code != "*" && code.parse::<i32>().is_err() {
+                errors.push(table.source.error(key.span().start, format!("invalid exit code {code:?}; use an integer or \"*\"")));
+            }
+            if !outcomes.contains(outcome) {
+                errors.push(table.source.error(key.span().start, format!("unknown outcome {outcome:?} in exit mapping")));
+            }
+        }
+    }
+    Ok(NodeKind::Program(ProgramNode { argv, shell, exit, timeout_ms: table.read("timeout_ms")? }))
+}
+
+fn parse_non_program(table: Table<'_, '_>, errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
     let harness = table.read::<String>("harness")?;
     let access = table.read::<String>("access")?;
     let isolation = table.read::<String>("isolation")?;
@@ -377,17 +542,12 @@ fn parse_node(table: Table<'_, '_>, errors: &mut Vec<LoadError>) -> Result<Node,
             errors.push(table.error(key, format!("unsupported {key} {value:?}; use {}", allowed.join(" or "))));
         }
     }
-    let kind = match (table.read("prompt")?, table.read("graph")?) {
+    Ok(match (table.read("prompt")?, table.read("graph")?) {
         (Some(prompt), None) => NodeKind::Agent(AgentNode {
             agent: table.read("agent")?, prompt, harness, model: table.read("model")?, access, isolation,
         }),
         (None, Some(graph)) => NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() },
-        _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph")),
-    };
-    Ok(Node {
-        id: table.require("id")?, kind, outcomes: table.read("outcomes")?.unwrap_or_default(),
-        for_each: table.read("for_each")?, after: table.read("after")?.unwrap_or_default(),
-        channel: table.read("channel")?,
+        _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)")),
     })
 }
 
@@ -422,6 +582,13 @@ fn validate(graph: &Graph, nodes: &[Table<'_, '_>], edges: &[Table<'_, '_>], err
         }
         match &node.kind {
             NodeKind::Agent(agent) => check_template(&agent.prompt, table.offset("prompt"), table.source, graph, node, &ids, errors),
+            NodeKind::Program(ProgramNode { argv: Some(argv), .. }) => {
+                let entries = table.body["run"].get_ref().as_array().unwrap();
+                for (arg, entry) in argv.iter().zip(entries) {
+                    check_template(arg, entry.span().start, table.source, graph, node, &ids, errors);
+                }
+            }
+            NodeKind::Program(_) => {}
             NodeKind::Graph { args, .. } => {
                 if let Some(args_table) = table.body.get("args").and_then(|v| v.get_ref().as_table()) {
                     for (key, _) in args_table {
@@ -439,8 +606,8 @@ fn validate(graph: &Graph, nodes: &[Table<'_, '_>], edges: &[Table<'_, '_>], err
         }
         if let Some(from) = from {
             let node = &graph.nodes[from];
-            if (matches!(node.kind, NodeKind::Agent(_)) || nodes[from].key_offset("outcomes").is_some())
-                && !node.outcomes.contains(&edge.on)
+            if (!matches!(node.kind, NodeKind::Graph { .. }) || nodes[from].key_offset("outcomes").is_some())
+                && !node.outcomes.contains(&edge.on) && !(matches!(node.kind, NodeKind::Program(_)) && edge.on == "failed")
             {
                 errors.push(table.error("on", format!("unknown outcome {:?} on node {:?}", edge.on, edge.from)));
             }
@@ -529,6 +696,22 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
+    fn finish(mut self, name: &str, mut root: Parsed, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
+        check_required(&root.graph.args, &args, &root.graph.path, root.args, &mut self.errors);
+        let mut stack = [""; MAX_DEPTH];
+        stack[0] = name;
+        self.walk(&mut root, stack, 1);
+        if !self.errors.is_empty() {
+            self.errors.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
+            self.errors.dedup();
+            return Err(self.errors);
+        }
+        let mut graphs: BTreeMap<_, _> = self.files.into_iter()
+            .filter_map(|(name, file)| Some((name, file?.graph))).collect();
+        graphs.insert(name.to_owned(), root.graph);
+        Ok(Loaded { root: name.to_owned(), graphs, args })
+    }
+
     fn read(&mut self, path: &Path) -> Option<Parsed> {
         match std::fs::read_to_string(path) {
             Ok(text) => match parse_file(path, &text, &mut self.errors) {

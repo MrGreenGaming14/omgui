@@ -1,4 +1,5 @@
 pub mod board;
+pub mod exec;
 pub mod pings;
 pub mod runner;
 
@@ -21,10 +22,11 @@ use tokio::sync::mpsc;
 
 use super::{Msg, StateAccess as _, interop::{self, Operation, Reply, Request}};
 pub use board::label_slug;
-use board::{ChannelArgs, EditArgs, PostArgs, ReadArgs, ReplyArgs, StatusArgs, TitlesArgs};
+use board::{ChannelArgs, EditArgs, GraphArgs, GraphWriteArgs, PostArgs, ReadArgs, ReplyArgs, StatusArgs, TitlesArgs};
 
 pub struct State {
     pings: pings::Queue,
+    exec: exec::Programs,
     pub runs: runner::Runs,
     members: HashMap<String, String>,
     start: mpsc::UnboundedSender<Invocation>,
@@ -34,7 +36,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (start, starts) = mpsc::unbounded_channel();
-        Self { pings: Default::default(), members: HashMap::new(), start, starts: Arc::new(tokio::sync::Mutex::new(starts)), runs: Default::default() }
+        Self { pings: Default::default(), exec: Default::default(), members: HashMap::new(), start, starts: Arc::new(tokio::sync::Mutex::new(starts)), runs: Default::default() }
     }
 }
 
@@ -69,6 +71,7 @@ pub(super) fn start(app: &mut App, invocation: Invocation) -> Task<Message> {
 pub enum Op {
     Titles(TitlesArgs), Read(ReadArgs), Post(PostArgs), Edit(EditArgs), Reply(ReplyArgs),
     Status(StatusArgs), Channel(ChannelArgs), Done(runner::DoneArgs),
+    Graph(GraphArgs), GraphWrite(GraphWriteArgs),
 }
 
 pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
@@ -81,6 +84,8 @@ pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         spec(send, "board_status", "Set your one-line status so other members can skim what you are doing. Use empty text to clear it.", Op::Status),
         spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
         spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
+        spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
+        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Pass a run ID or omit it to revise the latest active run, or to start a new run if none is active. The paused flag only affects new runs. Use jam_graph to read back your graph and node states.", Op::GraphWrite),
     ]
 }
 
@@ -97,11 +102,17 @@ fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &mpsc::Sender<R
 }
 
 pub fn handle(app: &mut App, caller: &str, op: Op) -> (Result<String, String>, Task<Message>) {
+    let mut task = Task::none();
     let result = (|| {
         let root = root_of(app, caller).ok_or("This session is not in a jam. The user can start one by sending jammin.\n\n0 unread")?;
         board::join(app, &root, caller)?;
         let mut result = match op {
             Op::Done(args) => runner::done(app, caller, args),
+            Op::GraphWrite(_) if caller != root => Err("Only the jam lead can change the graph. Use jam_graph to read it.".into()),
+            Op::GraphWrite(args) => runner::write_graph(app, &root, args.run.as_deref(), &args.toml, args.paused).map(|(text, effects)| {
+                task = effects;
+                text
+            }),
             op => board::handle(app, &root, caller, op),
         };
         let snapshot = app.services.boards.load(&root).map_err(|error| error.to_string())?;
@@ -109,7 +120,7 @@ pub fn handle(app: &mut App, caller: &str, op: Op) -> (Result<String, String>, T
         let _ = write!(text, "\n\n{} unread", snapshot.unread(caller).len());
         result
     })();
-    (result, Task::none())
+    (result, task)
 }
 
 pub fn root_of(app: &App, session: &str) -> Option<String> {
@@ -130,7 +141,21 @@ fn remember(app: &mut App, root: &str, caller: &str) {
     }
 }
 
-const INSTRUCTIONS: &str = "This session is in a jam. Skim with board_titles before asking anyone; it lists visible threads, channels and member status. Use board_read to open threads, board_post to share progress or decisions, board_edit to revise your posts, and board_reply to continue a thread. Use @labels to ping members, board_channel for private channels, and board_status to keep your status current. If you are running a graph node, call jam_done before ending your turn.";
+const INSTRUCTIONS: &str = "This session is in a jam. Skim with board_titles before asking anyone; it lists visible threads, channels and member status. Use board_read to open threads, board_post to share progress or decisions, board_edit to revise your posts, and board_reply to continue a thread. Use @labels to ping members, board_channel for private channels, and board_status to keep your status current. Use jam_graph to inspect a run's graph and progress. If you are running a graph node, call jam_done before ending your turn.";
+
+const LEAD_GRAPH_INSTRUCTIONS: &str = "\
+You are the jam lead. You can design a graph for this task and start it with jam_graph_write(toml). \
+In TOML, use a [[node]] table per step with a unique id and a list of outcomes. For an agent node, set prompt and optionally agent (an installed agent name). \
+Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
+Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
+Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \
+Read the current graph and progress with jam_graph, and send revised whole TOML with jam_graph_write to change the graph while it runs.\n\n\
+A program node runs a deterministic check instead of an agent. Set run to an argv array (each element can use graph templates), or to a shell string (no templates; read values from environment variables). \
+Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared outcomes. By default, zero maps to the first outcome; nonzero to the second, or failed if there is no second. \
+Set timeout_ms to override the ten-minute limit. A timeout reports failed. \
+Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
+A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
+Each new command waits for the user's approval before it runs.";
 
 pub fn first_prompt(app: &App, parent: &str) -> Option<String> {
     let root = root_of(app, parent)?;
@@ -168,6 +193,7 @@ fn invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
 
 pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     let mut first = false;
+    let mut design_graph = false;
     let id = session.as_str();
     let root = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
         let Ok(mut lineage) = interop::ancestors(app, id) else { return };
@@ -178,6 +204,8 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
         }
         if let Some((graph, args)) = invocation(&prompt.text) {
             let _ = app.tools().jam.start.send(Invocation { root: root.clone(), graph, args });
+        } else {
+            design_graph = true;
         }
         root
     } else {
@@ -189,6 +217,10 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
         if first {
             prompt.text.push_str("\n\n");
             prompt.text.push_str(&introduction(&board, id));
+        }
+        if design_graph {
+            prompt.text.push_str("\n\n");
+            prompt.text.push_str(LEAD_GRAPH_INSTRUCTIONS);
         }
         pings::append_unread(&mut prompt.text, &board, id);
     }

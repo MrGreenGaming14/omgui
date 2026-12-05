@@ -73,6 +73,7 @@ remote-video = ["omgui-surfaces/remote-video", "omgui-ui-surfaces/remote-video"]
 sandbox-vm = ["omgui-ui-sandbox/sandbox-vm"]
 
 [dev-dependencies]
+omgui-jam = { path = "../omgui-jam" }
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
 omgui-ui-lifecycle = { path = "../omgui-ui-lifecycle", features = ["testing"] }
 async-trait.workspace = true

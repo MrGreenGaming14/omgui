@@ -21,7 +21,7 @@ pub(crate) fn view<'a>(ui: &'a BoardUi, board: &'a Board) -> Element<'a, Action>
     let tabs = w::tab_scroll(w::tab_strip(board.channels.iter().map(|c| tab(&c.name, Page::Channel(c.name.clone()))).chain([tab("Runs", Page::Runs)])));
     let body = match &ui.page {
         Page::Channel(channel) => channel_view(ui, board, channel),
-        Page::Runs => runs::view(board, &ui.runs),
+        Page::Runs => runs::view(board, ui),
     };
     column![tabs, scrollable(container(body).padding(sp(S::M))).height(Fill)].height(Fill).into()
 }
