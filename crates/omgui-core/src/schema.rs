@@ -102,6 +102,7 @@ schema! {
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
+        RUN_DETAILS = "x-omgui-host-agent-run",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -136,6 +137,7 @@ schema! {
         opt SESSION: Str, opt AGENT: Str, opt HARNESS: Str, opt MODEL: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
         opt TRUNCATED: Bool, opt DELEGATION_DETACHED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
         opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool, opt CONTEXT_TOKENS: Int, opt CONTEXT_WINDOW: Int,
+        opt RUN_DETAILS: Str,
     }
     Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
     Surface = "surface" under [Turn, Call, Session] {
@@ -183,7 +185,7 @@ pub mod native_attr {
 }
 
 pub fn is_host_only_attr(name: &str) -> bool {
-    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
 }
 
 /// Turn and message IDs identify native transcript checkpoints. Session IDs are public.
