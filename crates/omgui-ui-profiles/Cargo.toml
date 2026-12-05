@@ -24,6 +24,7 @@ rhai = { version = "1", features = ["no_module"] }
 sha2 = "0.11"
 toml = "1.2"
 arboard = "3"
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

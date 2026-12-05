@@ -17,6 +17,7 @@ futures.workspace = true
 bytes.workspace = true
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

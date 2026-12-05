@@ -15,6 +15,9 @@ concurrency:
 #                    └─ package
 # Each OS runs ci-platform.yml independently. build publishes nextest archives
 # that test shards run without a compiler; package stages the release payload.
+# hakari checks the cargo-hakari workspace-hack crate (#666) in parallel; it
+# gates nothing, so its toolchain install and `cargo fetch` stay off the
+# critical path.
 # Only main saves caches (#657, #661).
 jobs:
   setup:
@@ -22,6 +25,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
+
+  hakari:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The workspace-hack crate must match the dependency graph, or `-p` subsets
+      # and the package job stop sharing the `ci` dependency cache (#666).
+      # These commands only read cargo metadata; nothing is compiled.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-hakari
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cargo-hakari"
+          asset=cargo-hakari-0.9.39-x86_64-unknown-linux-gnu.tar.gz
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/$asset" -o "$dir/$asset"
+          echo "699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48  $dir/$asset" | sha256sum --check
+          tar -xzf "$dir/$asset" -C "$dir"
+          install -m 755 "$(find "$dir" -type f -name cargo-hakari | head -n 1)" "$HOME/.cargo/bin/cargo-hakari"
+      - name: Check the workspace-hack crate
+        run: |
+          cargo fetch --locked
+          cargo hakari generate --diff
+          cargo hakari manage-deps --dry-run
+          cargo hakari verify
 
   linux:
     needs: setup

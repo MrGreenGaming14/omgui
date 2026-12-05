@@ -13,3 +13,4 @@ omgui-util.workspace = true
 iced.workspace = true
 omgui-harness = { workspace = true, features = ["omp"] }
 serde_json.workspace = true
+omgui-workspace-hack.workspace = true

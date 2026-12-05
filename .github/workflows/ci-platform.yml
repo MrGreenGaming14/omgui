@@ -55,12 +55,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # One job per test archive, each on its own runner. The split is by target
-  # type, not by crate: every job still resolves features across the whole
-  # workspace, so they all reuse the same dependency cache. (`-p` subsets
-  # resolve different features and recompile hundreds of dependencies.)
-  # remote-video restores the workspace cache read-only and compiles only that
-  # feature's crates on top.
+  # One job per test archive, each on its own runner, all sharing the `ci`
+  # dependency cache; build (lib) is its only writer. The omgui-workspace-hack
+  # crate (cargo-hakari, #666) pins every third-party feature to the
+  # `--workspace` set, including dev-dependency features, so `-p` subsets and
+  # package resolve the same dependency graph. remote-video turns on a
+  # default-off workspace feature the hack does not cover: it restores the
+  # cache read-only and compiles that feature's extra crates on top.
   build:
     name: build (${{ matrix.variant }})
     strategy:
@@ -127,17 +128,19 @@ jobs:
           path: target/sccache-stats.json
           retention-days: 14
 
-  # Release payload, in parallel with build. `-p omgui -p omgui-sandbox-stub`
-  # resolves a different feature set than `--workspace`, so it compiles its own
-  # dependency graph and keeps its own rust-cache entry.
+  # Release payload, in parallel with build. Thanks to the workspace-hack
+  # crate, `-p omgui -p omgui-sandbox-stub` resolves the same third-party
+  # features as `--workspace`, so package restores build (lib)'s `ci` entry
+  # read-only instead of keeping its own (#666). It must not save: an entry
+  # without the dev-dependency crates would shadow lib's fuller one.
   package:
     runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
-          cache-key: ci-package
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: ci
+          save-cache: 'false'
           trusted: ${{ github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       # stage-release.sh builds the production omgui-netd.

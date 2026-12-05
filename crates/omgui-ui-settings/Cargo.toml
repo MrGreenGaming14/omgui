@@ -27,6 +27,7 @@ futures.workspace = true
 semver = "1"
 zeroize = "1"
 omgui-p2p = { path = "../omgui-p2p" }
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }
