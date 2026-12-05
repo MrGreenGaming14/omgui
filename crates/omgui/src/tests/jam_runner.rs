@@ -397,21 +397,10 @@ fn restart_continues_an_unfinished_run_without_replaying_finished_nodes() {
     let unfinished = wait_node(&mut test, &root, "next");
     let before = record(&test.app, &root);
     let mut test = test.reopen_booted();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let run = record(&test.app, &root);
-        if run.nodes[1].session.as_deref().is_some_and(|id| id != unfinished && decision(&test.app, id, 1).is_some()) { break }
-        if std::time::Instant::now() > deadline {
-            let child = run.nodes[1].session.clone();
-            panic!("DIAG notice={:?} status={:?} nodes={:?} starting={} child_open={:?} child_dom={:?} activity={:?}",
-                test.app.shell.notice, run.status, run.nodes.iter().map(|n| (&n.path, n.state, &n.session)).collect::<Vec<_>>(),
-                test.app.sessions().starting.is_some(), child.as_deref().map(|id| test.app.sessions().get(id).is_some()),
-                child.as_deref().and_then(|id| test.app.sessions().get(id).map(|s| s.dom.iter().map(|n| (n.kind, n.text.chars().take(40).collect::<String>())).collect::<Vec<_>>())),
-                run.activity.iter().rev().take(8).map(|a| a.text.clone()).collect::<Vec<_>>());
-        }
-        let pumped = std::cell::Cell::new(false);
-        test.until("one feed pump", |_| pumped.replace(true));
-    }
+    test.until("the unfinished step restarts in a new session", |app| {
+        let run = record(app, &root);
+        run.nodes[1].session.as_deref().is_some_and(|id| id != unfinished && decision(app, id, 1).is_some())
+    });
     let after = record(&test.app, &root);
     assert_eq!(before.id, after.id);
     assert_eq!(before.nodes[0], after.nodes[0]);

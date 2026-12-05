@@ -32,6 +32,12 @@ use omgui_ui_core::shell::windows::{Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// A message's Debug text, short enough for a panic message.
+fn describe(message: &Message) -> String {
+    let text = format!("{message:?}");
+    match text.char_indices().nth(200) { Some((end, _)) => format!("{}…", &text[..end]), None => text }
+}
+
 fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
     let physical_key = Physical::Unidentified(NativeCode::Unidentified);
     keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key, location: keyboard::Location::Standard, modifiers, repeat: false, text: None }
@@ -142,16 +148,20 @@ impl TestApp {
     }
 
     pub(crate) fn send(&mut self, message: Message) {
+        let label = describe(&message);
         let task = {
             let _entered = self.runtime.enter();
             self.app.update(message)
         };
-        self.run(task);
+        self.run_from(label, task);
     }
 
-    pub(crate) fn run(&mut self, task: Task<Message>) {
-        let mut pending = vec![task];
-        while let Some(task) = pending.pop() {
+    pub(crate) fn run(&mut self, task: Task<Message>) { self.run_from("a task".to_owned(), task) }
+
+    /// Runs `task` and every task its messages produce; a stall names the message whose task it was.
+    fn run_from(&mut self, label: String, task: Task<Message>) {
+        let mut pending = vec![(label, task)];
+        while let Some((label, task)) = pending.pop() {
             let Some(stream) = iced_runtime::task::into_stream(task) else { continue };
             let outputs = self.runtime.block_on(async {
                 let outputs = stream.filter_map(|action| async move {
@@ -165,10 +175,11 @@ impl TestApp {
                         _ => None,
                     }
                 });
-                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await.expect("the task finished")
+                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await
+                    .unwrap_or_else(|_| panic!("the task from {label} didn't finish within {PATIENCE:?}"))
             });
             let _entered = self.runtime.enter();
-            pending.extend(outputs.into_iter().map(|message| self.app.update(message)));
+            pending.extend(outputs.into_iter().map(|message| (describe(&message), self.app.update(message))));
         }
     }
 
