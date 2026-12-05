@@ -1,11 +1,11 @@
 #![cfg(unix)]
 
 use iced::Task;
-use omgui_contracts::tools::CallCtx;
+use omgui_contracts::tools::{CallCtx, ToolOutput};
 use omgui_jam::run::{Control, NodeState, Run, RunStatus};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::{hooks, sessions::StateAccess as _};
-use omgui_ui_tools::tools::{StateAccess as _, jam::runner};
+use omgui_ui_tools::tools::StateAccess as _;
 use serde_json::json;
 
 use crate::app::tests::TestApp;
@@ -37,13 +37,18 @@ fn approve(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool) {
 
 fn single(command: &str) -> String { format!("[[node]]\nid = 'gate'\nrun = {command}\noutcomes = ['pass', 'fail']\n") }
 
-fn lead_write(test: &mut TestApp, root: &str, source: &str) {
+fn lead_write(test: &mut TestApp, root: &str, source: &str, run: Option<&str>) -> ToolOutput {
     let spec = test.app.tools().interop.tools(test.app.services.config.clone()).into_iter()
         .find(|tool| tool.name == "jam_graph_write").unwrap();
     let caller = CallCtx { session_id: root.into(), ..Default::default() };
-    let called = test.runtime.spawn((spec.run)(caller, json!({ "toml": source })));
+    let args = if let Some(run) = run { json!({ "toml": source, "run": run }) } else { json!({ "toml": source }) };
+    let called = test.runtime.spawn((spec.run)(caller, args));
     test.until("the lead's graph is applied", |_| called.is_finished());
-    let result = test.runtime.block_on(called).unwrap().unwrap();
+    test.runtime.block_on(called).unwrap().unwrap()
+}
+
+fn write_graph(test: &mut TestApp, root: &str, source: &str) {
+    let result = lead_write(test, root, source, None);
     assert!(!result.is_error, "{}", result.joined_text());
 }
 
@@ -100,10 +105,12 @@ to = 'failure'
 fn agent_commands_are_held_until_approved_and_deny_never_runs() {
     let (mut test, root) = jam();
     let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let source = single(r#"'''printf '%s\n' "$JAM_RUN" "$JAM_NODE" > result'''"#);
     for yes in [false, true] {
-        lead_write(&mut test, &root, &single(r#"'''printf '%s\n' "$JAM_RUN" "$JAM_NODE" > result'''"#));
+        write_graph(&mut test, &root, &source);
         let held = record(&test.app, &root);
         assert_eq!(held.nodes[0].state, NodeState::Held);
+        assert_eq!(held.nodes[0].pending.as_ref().unwrap().cwd, cwd.to_str().unwrap());
         assert!(!cwd.join("result").exists());
         approve(&mut test, &root, &held.id, "gate", yes);
         let ended = record(&test.app, &root);
@@ -111,11 +118,102 @@ fn agent_commands_are_held_until_approved_and_deny_never_runs() {
             assert_eq!(ended.nodes[0].outcome.as_deref(), Some("pass"));
             assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", held.id));
         } else {
-            assert_eq!(ended.nodes[0].state, NodeState::Failed);
-            assert_eq!(ended.nodes[0].summary.as_deref(), Some("denied by the user"));
+            assert_eq!(ended.nodes[0].outcome.as_deref(), Some("denied"));
+            assert_eq!(ended.nodes[0].summary.as_deref(), Some("Denied by the user"));
             assert!(!cwd.join("result").exists());
         }
     }
+    let approved = record(&test.app, &root).id;
+    write_graph(&mut test, &root, &source);
+    test.until("the exact approved command runs again", |app| {
+        let run = record(app, &root);
+        run.id != approved && run.status == (RunStatus::Finished { outcome: Some("pass".into()) })
+    });
+    let repeated = record(&test.app, &root);
+    assert_eq!(std::fs::read_to_string(cwd.join("result")).unwrap(), format!("{}\ngate\n", repeated.id));
+}
+
+#[test]
+fn deny_fires_its_edge_without_running_the_rejected_command() {
+    let (mut test, root) = jam();
+    let source = single("['touch', 'rejected']") + r#"
+[[node]]
+id = 'fallback'
+run = ['true']
+outcomes = ['recovered']
+[[edge]]
+from = 'gate'
+on = 'denied'
+to = 'fallback'
+"#;
+    write_graph(&mut test, &root, &source);
+    let live = record(&test.app, &root);
+    approve(&mut test, &root, &live.id, "gate", false);
+    let branched = record(&test.app, &root);
+    assert_eq!(branched.nodes[0].outcome.as_deref(), Some("denied"));
+    assert!(branched.nodes.iter().any(|node| node.path == "fallback" && node.state == NodeState::Held));
+    approve(&mut test, &root, &live.id, "fallback", true);
+    assert_eq!(record(&test.app, &root).status, RunStatus::Finished { outcome: Some("recovered".into()) });
+    assert!(!test.app.sessions().get(&root).unwrap().cwd().unwrap().join("rejected").exists());
+}
+
+#[test]
+fn applying_unrelated_graph_edits_does_not_approve_a_held_program() {
+    let (mut test, root) = jam();
+    let original = single("['touch', 'needs-review']");
+    write_graph(&mut test, &root, &original);
+    let held = record(&test.app, &root);
+    let pending = held.nodes[0].pending.as_ref().unwrap();
+    let held_key = omgui_jam::run::approval_key(held.held_exec("gate").unwrap(), &pending.cwd);
+    let draft = original + "\n[[node]]\nid = 'other'\nrun = ['true']\noutcomes = ['checked']\n";
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_graph_apply(&mut test.app, &root, Some(&held.id), &draft, false).unwrap()
+    };
+    test.run(task);
+    let applied = record(&test.app, &root);
+    assert_eq!(applied.nodes[0].state, NodeState::Held);
+    assert_eq!(applied.nodes.iter().find(|node| node.path == "other").unwrap().outcome.as_deref(), Some("checked"));
+    assert!(!test.app.services.boards.load(&root).unwrap().approved.contains(&held_key));
+    assert!(!test.app.sessions().get(&root).unwrap().cwd().unwrap().join("needs-review").exists());
+}
+
+#[test]
+fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
+    let (mut test, root) = jam();
+    let source = format!("name = 'Original check'\n{}", single("['true']"));
+    write_graph(&mut test, &root, &source);
+    let live = record(&test.app, &root);
+    let next = single("['false']");
+    let refused = lead_write(&mut test, &root, &next, None);
+    assert!(refused.is_error, "{}", refused.joined_text());
+    assert!(refused.joined_text().contains("Original check"));
+    hooks::jam_save_config(&test.app, &root, "next", &next, false).unwrap();
+    let refused = omgui_ui_tools::tools::jam::runner::start_run(&mut test.app, &root, "next", Default::default()).err().unwrap();
+    assert!(refused.contains("Original check"), "{refused}");
+    assert!(hooks::jam_start_config(&mut test.app, &root, "missing", Default::default(), true).is_err());
+    let board = test.app.services.boards.load(&root).unwrap();
+    assert_eq!(board.runs.len(), 1);
+    assert_eq!(board.live_run().unwrap().id, live.id);
+    let amended = source + "\n[[node]]\nid = 'another'\nrun = ['false']\noutcomes = ['checked']\n";
+    let revised = lead_write(&mut test, &root, &amended, Some(&live.id));
+    assert!(!revised.is_error, "{}", revised.joined_text());
+    let revised = record(&test.app, &root);
+    assert_eq!(revised.id, live.id);
+    assert_eq!(revised.nodes.iter().find(|node| node.path == "another").unwrap().added_by.as_deref(), Some("lead"));
+
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_config(&mut test.app, &root, "next", Default::default(), true).unwrap()
+    };
+    test.run(task);
+    let board = test.app.services.boards.load(&root).unwrap();
+    assert_eq!(board.runs.len(), 2);
+    let replaced = Run::from_record(&board.runs.iter().find(|entry| entry.id == live.id).unwrap().record).unwrap();
+    assert_eq!(replaced.status, RunStatus::Cancelled);
+    assert_eq!(replaced.cancelled_by.as_deref(), Some(omgui_jam::USER));
+    assert_ne!(board.live_run().unwrap().id, live.id);
+    assert_eq!(record(&test.app, &root).config.as_deref(), Some("next"));
 }
 
 #[test]
@@ -124,7 +222,7 @@ fn approval_cannot_be_reused_with_different_argument_boundaries() {
     let task = apply(&mut test, &root, &single("['sh', '-c', 'true', '; touch escaped']"));
     test.run(task);
     assert_eq!(record(&test.app, &root).nodes[0].outcome.as_deref(), Some("pass"));
-    lead_write(&mut test, &root, &single("['sh', '-c', 'true ; touch escaped']"));
+    write_graph(&mut test, &root, &single("['sh', '-c', 'true ; touch escaped']"));
     assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held);
     let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
     assert!(!cwd.join("escaped").exists());
@@ -165,7 +263,7 @@ fn cancel_kills_a_running_program() {
     assert!(alive(parent) && alive(child));
     let task = {
         let _entered = test.runtime.enter();
-        runner::control(&mut test.app, &root, &run.id, Control::Cancel)
+        hooks::jam_control(&mut test.app, &root, &run.id, Control::Cancel)
     };
     test.run(task);
     test.until("the program tree is no longer alive", |_| worker.is_finished() && !alive(parent) && !alive(child));

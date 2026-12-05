@@ -5,9 +5,9 @@ use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
 use omgui_contracts::tools::{CallCtx, ToolOutput};
 use omgui_core::{ElementKind, NodeId, TurnStatus, attr};
 use omgui_jam::USER;
-use omgui_jam::run::{NodeState, Run, RunStatus};
+use omgui_jam::run::{Control, NodeState, Run, RunStatus};
 use omgui_ui_core::app::App;
-use omgui_ui_session::sessions::{self, StateAccess as _};
+use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
 use omgui_ui_tools::tools::StateAccess as _;
 use serde_json::{Value, json};
 
@@ -268,8 +268,9 @@ outcomes = ['ok']
     let reminders = || harness.seen().prompts.iter().filter(|text| text.contains("ended its turn without reporting an outcome")).count();
     assert_eq!(reminders(), 1);
     end(&mut test, &child, 2);
-    result(&mut test, &root, "Run omission finished: failed");
+    result(&mut test, &root, "Run omission failed");
     assert_eq!(reminders(), 1);
+    assert_eq!(record(&test.app, &root).status, RunStatus::Failed);
     assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Failed);
 }
 
@@ -316,7 +317,12 @@ to = 'integrate'
         let prompt = seen.prompts.iter().find(|text| text.starts_with(&format!("Implement {label}."))).unwrap();
         assert!(prompt.lines().any(|line| line.starts_with("Visible channels:") && line.contains(&format!("#{label}/impl"))));
         assert!(prompt.contains(&format!("For this node, #main is #{label}-contract.")));
+        let board = test.app.services.boards.load(&root).unwrap();
+        let member = board.member(own).unwrap();
+        assert_eq!(member.node.as_deref(), Some(format!("{label}/impl").as_str()));
+        assert_eq!(member.run.as_deref(), Some(board.live_run().unwrap().id.as_str()));
         let scoped = format!("#{label}/impl");
+        assert_eq!(board.channels.iter().find(|channel| channel.name == scoped).unwrap().origin.as_deref(), member.node.as_deref());
         let posted = tool(&mut test, own, "board_post", json!({"title": label, "content": "Notes", "channel": scoped}));
         assert!(!posted.is_error, "{}", posted.joined_text());
         let hidden = tool(&mut test, other, "board_post", json!({"title": label, "content": "Notes", "channel": scoped}));
@@ -333,14 +339,13 @@ to = 'integrate'
     result(&mut test, &root, "Run nested finished: ok");
 }
 
-fn run_button(test: &mut TestApp, label: &str) {
-    test.command("jam.runs");
-    let messages = {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280., 800.), omgui_ui_jam::view(&test.app));
-        ui.click(label).unwrap();
-        ui.into_messages()
+fn control_run(test: &mut TestApp, root: &str, control: Control) {
+    let run = record(&test.app, root);
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_control(&mut test.app, root, &run.id, control)
     };
-    for message in messages { test.send(message); }
+    test.run(task);
 }
 
 const CHAIN: &str = r#"
@@ -365,17 +370,17 @@ fn pause_prevents_starts_resume_continues_and_cancel_interrupts_live_nodes() {
     project_file(&test, &root, "jams/control.toml", &graph);
     test.prompt("jammin control");
     let first = wait_node(&mut test, &root, "first");
-    run_button(&mut test, "Pause");
+    control_run(&mut test, &root, Control::Pause);
     assert_eq!(record(&test.app, &root).status, RunStatus::Paused);
     finish(&mut test, &first, "ok", "First done", &[]);
     test.until("the first step ends while paused", |app| record(app, &root).nodes[0].state == NodeState::Done);
     assert!(node_session(&test.app, &root, "next").is_none());
     assert!(node_session(&test.app, &root, "also").is_none());
     assert_eq!(test.harness.seen().interrupts, 0, "pause does not interrupt ongoing work");
-    run_button(&mut test, "Resume");
+    control_run(&mut test, &root, Control::Resume);
     let next = wait_node(&mut test, &root, "next");
     let also = wait_node(&mut test, &root, "also");
-    run_button(&mut test, "Cancel run");
+    control_run(&mut test, &root, Control::Cancel);
     test.until("both live nodes close", |app| app.sessions().get(&next).is_none() && app.sessions().get(&also).is_none());
     assert_eq!(test.harness.seen().interrupts, 2);
     result(&mut test, &root, "Run control cancelled");

@@ -1,6 +1,7 @@
 //! What the root app plugs into the session feature: registered in the [`App`] state map by the root.
 //! Fan-out slices run in their order; every upcall has a same-named wrapper below that callers here use.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -100,6 +101,11 @@ pub struct Hooks {
     pub jam_graph_apply: fn(&mut App, &str, Option<&str>, &str, bool) -> Result<Task<Message>, String>,
     pub jam_approve: fn(&mut App, &str, &str, &str, bool) -> Task<Message>,
     pub jam_chip: Chip,
+    pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
+    pub jam_start_source: fn(&mut App, &str, &str, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
+    pub jam_configs: fn(&App, &str) -> Vec<omgui_jam::graph::ConfigInfo>,
+    pub jam_save_config: fn(&App, &str, &str, &str, bool) -> Result<(), String>,
+    pub jam_graph_validate: fn(&App, &str, &omgui_jam::run::Run, &str) -> Vec<omgui_jam::graph::LoadError>,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
     /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
@@ -230,6 +236,20 @@ pub fn jam_approve(app: &mut App, root: &str, run: &str, path: &str, approved: b
     approve(app, root, run, path, approved)
 }
 pub fn jam_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).jam_chip)(app) }
+
+pub fn jam_start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String, String>, replace: bool) -> Result<Task<Message>, String> {
+    let start = hooks(app).jam_start_config;
+    start(app, root, name, args, replace)
+}
+pub fn jam_start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
+    let start = hooks(app).jam_start_source;
+    start(app, root, source, args, paused, replace)
+}
+pub fn jam_configs(app: &App, root: &str) -> Vec<omgui_jam::graph::ConfigInfo> { (hooks(app).jam_configs)(app, root) }
+pub fn jam_save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, source, global) }
+pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
+    (hooks(app).jam_graph_validate)(app, root, run, source)
+}
 
 pub fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
 pub fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }

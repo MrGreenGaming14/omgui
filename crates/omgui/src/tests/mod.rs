@@ -9,6 +9,8 @@ mod jam_board;
 mod jam_programs;
 mod jam_runner;
 mod jam_ui;
+mod jam_ui_board;
+mod jam_ui_graph;
 mod profiles;
 mod script;
 mod sessions;

@@ -92,8 +92,13 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
     omgui_ui_session::hooks::Hooks {
         lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
         jam_root: tools::jam::root_of,
-        jam_control: tools::jam::runner::control,
+        jam_control: tools::jam::runner::user_control,
         jam_graph_apply: |app, root, run, toml, paused| tools::jam::runner::apply_graph(app, root, run, toml, paused).map(|(_, task)| task),
+        jam_graph_validate: tools::jam::runner::validate_graph,
+        jam_start_config: tools::jam::runner::start_config,
+        jam_start_source: tools::jam::runner::start_source,
+        jam_configs: tools::jam::runner::configs,
+        jam_save_config: tools::jam::runner::save_config,
         jam_approve: tools::jam::exec::approve,
         jam_chip: omgui_ui_jam::chip,
         changed_chat: &[chat::changed],
@@ -384,7 +389,7 @@ pub const COMMANDS: &[Command] = &[
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(omgui_ui_core::shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);

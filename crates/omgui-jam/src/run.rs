@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 mod program;
-pub use program::Exec;
+pub use program::{Exec, PendingExec, approval_key, approval_key_for};
 mod reconfigure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +16,23 @@ pub enum NodeState { Waiting, Running, Asked, Held, Done, Failed, Cancelled }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunStatus { Running, Paused, Finished { outcome: Option<String> }, Failed, Cancelled }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub at: i64,
+    pub path: Option<String>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visit {
+    pub n: u32,
+    pub started: i64,
+    pub ended: Option<i64>,
+    pub outcome: Option<String>,
+    pub exit: Option<i32>,
+    pub output: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeRun {
@@ -29,6 +46,20 @@ pub struct NodeRun {
     pub summary: Option<String>,
     pub items: Vec<String>,
     pub session: Option<String>,
+    #[serde(default)]
+    pub visits: Vec<Visit>,
+    #[serde(default)]
+    pub added_by: Option<String>,
+    #[serde(default)]
+    pub added_at: Option<i64>,
+    #[serde(default)]
+    pub pending: Option<PendingExec>,
+    #[serde(default)]
+    pub invocation: Option<PendingExec>,
+    #[serde(default)]
+    pub approval: Option<String>,
+    #[serde(default)]
+    pub approval_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +93,24 @@ pub struct Run {
     pub status: RunStatus,
     pub max_live: u32,
     pub nodes: Vec<NodeRun>,
+    #[serde(default)]
+    pub config: Option<String>,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub ended: Option<i64>,
+    #[serde(default)]
+    pub paused: Option<(i64, String)>,
+    #[serde(default)]
+    pub cancelled_by: Option<String>,
+    #[serde(default)]
+    pub failure: Option<String>,
+    #[serde(default)]
+    pub activity: VecDeque<Activity>,
+    #[serde(default)]
+    clock: i64,
+    #[serde(default)]
+    initial_author: Option<String>,
     scopes: Vec<Scope>,
     groups: Vec<Group>,
     queue: VecDeque<Job>,
@@ -70,6 +119,8 @@ pub struct Run {
     #[serde(default)]
     programs: BTreeMap<usize, program::LiveProgram>,
     terminal: Option<String>,
+    #[serde(default)]
+    terminal_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,6 +149,10 @@ struct Progress {
     visit: u32,
     latest: Option<usize>,
     unfinished: usize,
+    #[serde(default)]
+    added_by: Option<String>,
+    #[serde(default)]
+    added_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,13 +188,25 @@ impl Run {
     pub fn new(id: impl Into<String>, loaded: Loaded, max_live: u32) -> Self {
         Self {
             id: id.into(), loaded, status: RunStatus::Running, max_live, nodes: Vec::new(),
+            config: None, started: 0, ended: None, paused: None, cancelled_by: None, failure: None,
+            activity: VecDeque::new(), clock: 0, initial_author: None, terminal_failure: None,
             scopes: Vec::new(), groups: Vec::new(), queue: VecDeque::new(),
             settled: VecDeque::new(), agents: BTreeMap::new(), programs: BTreeMap::new(), terminal: None,
         }
     }
 
+    pub fn set_clock(&mut self, now_ms: i64) { self.clock = now_ms; }
+    pub fn set_initial_author(&mut self, by: &str) { self.initial_author = Some(by.into()); }
+
+    fn log(&mut self, row: Option<usize>, text: String) {
+        if self.activity.len() >= 200 { self.activity.pop_front(); }
+        self.activity.push_back(Activity { at: self.clock, path: row.map(|row| self.nodes[row].path.clone()), text });
+    }
+
     pub fn start(&mut self) -> Vec<Action> {
         if self.active() && self.scopes.is_empty() {
+            self.started = self.clock;
+            self.log(None, "Run started".into());
             self.open(self.loaded.root.clone(), String::new(), "#main".into(), self.loaded.args.clone(), None);
         }
         self.pump()
@@ -182,6 +249,7 @@ impl Run {
         if node.state == NodeState::Running {
             let Some(session) = node.session.clone() else { return Vec::new() };
             node.state = NodeState::Asked;
+            self.log(Some(row), format!("{path} asked for an outcome"));
             return vec![Action::Ask { path: path.into(), session }];
         }
         self.fail_agent(row)
@@ -207,13 +275,17 @@ impl Run {
         self.pump()
     }
 
-    pub fn control(&mut self, control: Control) -> Vec<Action> {
+    pub fn control(&mut self, control: Control, by: &str) -> Vec<Action> {
         match control {
             Control::Pause if self.status == RunStatus::Running => {
                 self.status = RunStatus::Paused;
+                self.paused = Some((self.clock, by.into()));
+                self.log(None, format!("Run paused by {by}"));
             }
             Control::Resume if self.status == RunStatus::Paused => {
                 self.status = RunStatus::Running;
+                self.paused = None;
+                self.log(None, format!("Run resumed by {by}"));
                 return self.start();
             }
             Control::Cancel if self.active() => {
@@ -221,6 +293,10 @@ impl Run {
                 self.retire(0, &mut actions);
                 self.queue.clear();
                 self.status = RunStatus::Cancelled;
+                self.paused = None;
+                self.ended = Some(self.clock);
+                self.cancelled_by = Some(by.into());
+                self.log(None, format!("Run cancelled by {by}"));
                 actions.push(Action::Finished(self.status.clone()));
                 return actions;
             }
@@ -244,6 +320,18 @@ impl Run {
 
     pub fn path_of(&self, session: &str) -> Option<&str> {
         self.nodes.iter().rev().find(|node| node.session.as_deref() == Some(session)).map(|node| node.path.as_str())
+    }
+
+    pub fn channel_origin(&self, path: &str, channel: &str) -> Option<&str> {
+        if channel == crate::MAIN { return None; }
+        let (row, group) = self.live_rows().find(|&(row, _)| self.nodes[row].path == path)?;
+        let mut scope = self.groups[group].scope;
+        if self.scopes[scope].main != channel { return Some(self.nodes[row].path.as_str()); }
+        while let Some((instance, group)) = self.scopes[scope].parent {
+            scope = self.groups[group].scope;
+            if self.scopes[scope].main != channel { return Some(self.nodes[instance].path.as_str()); }
+        }
+        None
     }
 
     pub fn to_record(&self) -> String {
@@ -280,9 +368,14 @@ impl Run {
 
     fn open(&mut self, graph: String, prefix: String, main: String, args: BTreeMap<String, String>, parent: Option<(usize, usize)>) {
         let model = self.loaded.graph(&graph);
+        let progress = model.nodes.iter().map(|_| Progress {
+            added_by: parent.map_or_else(|| self.initial_author.clone(), |(row, _)| self.nodes[row].added_by.clone()),
+            added_at: parent.and_then(|(row, _)| self.nodes[row].added_at),
+            ..Progress::default()
+        }).collect();
         let scope = self.scopes.len();
         self.scopes.push(Scope {
-            progress: vec![Progress::default(); model.nodes.len()], edge_visits: vec![0; model.edges.len()],
+            progress, edge_visits: vec![0; model.edges.len()],
             graph, prefix, main, args, parent, closed: false, live: 0, triggers: VecDeque::new(),
         });
         self.activate(scope);
@@ -382,6 +475,9 @@ impl Run {
         let node = NodeRun {
             path: path.clone(), node: model.id.clone(), instance: context.prefix.clone(), item: job.item.clone(),
             visit: group.visit, state: NodeState::Running, outcome: None, summary: None, items: Vec::new(), session: None,
+            visits: vec![Visit { n: group.visit, started: self.clock, ended: None, outcome: None, exit: None, output: None }],
+            added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
+            pending: None, invocation: None, approval: None, approval_at: None,
         };
         match &model.kind {
             NodeKind::Agent(agent) => {
@@ -391,7 +487,7 @@ impl Run {
                     access: agent.access.clone().unwrap_or_else(|| "read-only".into()),
                     isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), main: context.main.clone(), channel,
                 };
-                self.nodes.push(node);
+                self.begin_node(node);
                 self.groups[job.group].rows.push(row);
                 self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false });
                 self.count_live(scope, true);
@@ -404,7 +500,7 @@ impl Run {
                     timeout_ms: program.timeout_ms.unwrap_or(600_000), main: context.main.clone(), channel,
                 };
                 let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false };
-                self.nodes.push(node);
+                self.begin_node(node);
                 self.groups[job.group].rows.push(row);
                 self.programs.insert(row, live);
                 self.count_live(scope, true);
@@ -414,7 +510,7 @@ impl Run {
                 let args = args.iter().map(|(key, template)| (key.clone(), expand(template))).collect();
                 let graph = graph.clone();
                 let main = channel.unwrap_or_else(|| context.main.clone());
-                self.nodes.push(node);
+                self.begin_node(node);
                 self.groups[job.group].rows.push(row);
                 self.open(graph, path, main, args, Some((row, job.group)));
                 None
@@ -422,8 +518,34 @@ impl Run {
         }
     }
 
+    fn begin_node(&mut self, node: NodeRun) {
+        let text = format!("{} started, visit {}", node.path, node.visit);
+        let row = self.nodes.len();
+        self.nodes.push(node);
+        self.log(Some(row), text);
+    }
+
+    fn finish_node(&mut self, row: usize, state: NodeState) {
+        let node = &mut self.nodes[row];
+        node.state = state;
+        node.pending = None;
+        let outcome = node.outcome.clone();
+        let visit = node.current_visit();
+        visit.ended = Some(self.clock);
+        let exit = visit.exit.map_or_else(String::new, |code| format!(" (exit {code})"));
+        visit.outcome = outcome;
+        let status = match state {
+            NodeState::Cancelled => "cancelled",
+            NodeState::Failed => "failed",
+            _ => "finished",
+        };
+        let text = format!("{} → {}{exit}, visit {}", node.path,
+            node.outcome.as_deref().filter(|_| state != NodeState::Cancelled).unwrap_or(status), node.visit);
+        self.log(Some(row), text);
+    }
+
     fn complete(&mut self, row: usize, group: usize, state: NodeState) {
-        self.nodes[row].state = state;
+        self.finish_node(row, state);
         self.groups[group].remaining -= 1;
         if self.groups[group].remaining == 0 { self.settled.push_back(group); }
     }
@@ -480,6 +602,17 @@ impl Run {
                     }
                 } else {
                     self.terminal = Some(outcome);
+                    self.terminal_failure = self.groups[id].rows.iter().rev().find_map(|&row| {
+                        let node = &self.nodes[row];
+                        (node.state == NodeState::Failed && node.outcome == self.terminal)
+                            .then(|| {
+                                let reason = node.summary.as_deref().and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()));
+                                reason.map_or_else(|| format!("{} failed", node.path), |reason| {
+                                    let end = reason.floor_char_boundary(reason.len().min(240));
+                                    format!("{}: {}", node.path, &reason[..end])
+                                })
+                            })
+                    });
                 }
             }
         }
@@ -498,7 +631,7 @@ impl Run {
             self.scopes[id].triggers.clear();
             if id != scope {
                 let (row, _) = self.scopes[id].parent.unwrap();
-                self.nodes[row].state = NodeState::Cancelled;
+                self.finish_node(row, NodeState::Cancelled);
             }
         }
         self.queue.retain(|job| !self.scopes[self.groups[job.group].scope].closed);
@@ -519,8 +652,8 @@ impl Run {
             }
         };
         self.count_live(self.groups[group].scope, false);
-        let node = &mut self.nodes[row];
-        node.state = NodeState::Cancelled;
+        self.finish_node(row, NodeState::Cancelled);
+        let node = &self.nodes[row];
         if let Some(session) = &node.session {
             actions.push(Action::Stop { path: node.path.clone(), session: session.clone() });
         }
@@ -542,7 +675,10 @@ impl Run {
                 agent.restart = false;
                 actions.push(Action::Start(agent.start.clone()));
             }
-            for program in self.programs.values_mut().filter(|program| program.restart) {
+            for (&row, program) in self.programs.iter_mut().filter(|(_, program)| program.restart) {
+                if self.nodes[row].pending.is_some() {
+                    self.nodes[row].current_visit().started = self.clock;
+                }
                 program.restart = false;
                 actions.push(Action::Exec(program.exec.clone()));
             }
@@ -567,17 +703,31 @@ impl Run {
             if let Some(id) = stalled {
                 let (row, group) = self.scopes[id].parent.unwrap();
                 self.retire(id, &mut actions);
+                self.nodes[row].outcome = Some("failed".into());
                 self.complete(row, group, NodeState::Failed);
                 continue;
             }
             if running && self.scopes[0].live == 0 {
                 self.queue.clear();
-                self.status = RunStatus::Finished { outcome: self.terminal.take() };
+                self.failure = self.terminal_failure.take();
+                let outcome = self.terminal.take();
+                self.status = if self.failure.is_some() { RunStatus::Failed } else { RunStatus::Finished { outcome } };
+                self.ended = Some(self.clock);
+                self.log(None, self.failure.clone().unwrap_or_else(|| "Run finished".into()));
                 actions.push(Action::Finished(self.status.clone()));
             }
             break;
         }
         actions
+    }
+}
+
+impl NodeRun {
+    fn current_visit(&mut self) -> &mut Visit {
+        if self.visits.is_empty() {
+            self.visits.push(Visit { n: self.visit, started: 0, ended: None, outcome: None, exit: None, output: None });
+        }
+        self.visits.last_mut().unwrap()
     }
 }
 

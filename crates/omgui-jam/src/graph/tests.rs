@@ -396,3 +396,68 @@ fn program_checks_flag_the_offending_toml_line() {
     parse_error("[[node]]\nid = 'test'\nrun = ['true']\noutcomes = ['pass']\n[node.exit]\nunknown = 'pass'", 6, "invalid exit code");
     parse_error("[[node]]\nid = 'test'\nrun = ['true']\noutcomes = ['pass']\n[node.exit]\n'*' = 'oops'", 6, "unknown outcome");
 }
+
+#[test]
+fn diagnostics_identify_the_offending_node_and_edge() {
+    let path = Path::new("graph.toml");
+    let errors = parse(path, &format!("{NODE}after = ['missing']\n[[edge]]\nfrom = 'a'\non = 'bad'\nto = 'a'\nmax_visits = 1")).unwrap_err();
+    assert!(errors.iter().any(|e| e.line == 5 && e.node.as_deref() == Some("a")));
+    assert!(errors.iter().any(|e| e.line == 8 && e.edge == Some(("a".into(), "bad".into(), "a".into()))));
+    let errors = parse(path, &format!("{NODE}[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'a'")).unwrap_err();
+    assert_eq!(errors[0].edge, Some(("a".into(), "ok".into(), "a".into())));
+
+    let jams = Jams::new();
+    jams.put("child", CHILD);
+    jams.put("parent", &format!("{INSTANCE}{NODE}[[edge]]\nfrom = 'instance'\non = 'bad'\nto = 'a'"));
+    let errors = jams.load("parent").unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("not bound") && e.node.as_deref() == Some("instance")));
+    assert!(errors.iter().any(|e| e.edge == Some(("instance".into(), "bad".into(), "a".into()))));
+}
+
+#[test]
+fn configs_are_sorted_by_file_stem_and_project_shadows_global() {
+    let jams = Jams::new();
+    jams.put("zed", "description = 'Global Z'");
+    jams.put("alpha", "description = 'Global A'");
+    let path = jams.roots.project.as_ref().unwrap().join("alpha.toml");
+    std::fs::write(&path, "name = 'Human name'\ndescription = 'Project A'").unwrap();
+    std::fs::write(path.with_extension("txt"), "").unwrap();
+    assert_eq!(list_configs(&jams.roots), [
+        ConfigInfo { name: "alpha".into(), description: "Project A".into(), path, global: false },
+        ConfigInfo { name: "zed".into(), description: "Global Z".into(), path: jams.roots.global.join("zed.toml"), global: true },
+    ]);
+}
+
+#[test]
+fn consent_targets_only_new_or_changed_literal_commands() {
+    let path = Path::new("example.toml");
+    let old = parse(path, r#"
+[[node]]
+id = "same"
+run = ["check", "two words"]
+[[node]]
+id = "changed"
+run = "check two words"
+"#).unwrap();
+    let new = parse(path, r#"
+args = { mode = "optional" }
+[[node]]
+id = "same"
+run = ["check", "two words"]
+timeout_ms = 10
+[[node]]
+id = "changed"
+run = ["check", "two words"]
+[[node]]
+id = "dynamic"
+run = ["check", "{{args.mode}}"]
+[[node]]
+id = "new"
+run = "check literal"
+"#).unwrap();
+    let selected: Vec<_> = changed_literal_programs(Some(&old), &new)
+        .map(|program| (program.argv.as_deref(), program.shell.as_deref())).collect();
+    let argv = ["check".to_owned(), "two words".to_owned()];
+    assert_eq!(selected, [(Some(argv.as_slice()), None), (None, Some("check literal"))]);
+    assert_eq!(changed_literal_programs(None, &new).count(), 3);
+}

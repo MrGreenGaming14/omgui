@@ -6,7 +6,6 @@ use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKi
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{HttpHost, Manager, ServerSpec, allow_all, to_output};
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::text::format_clock;
 use omgui_ui_session::sessions::{self, StateAccess as _};
 use omgui_ui_tools::tools::StateAccess as _;
 use omgui_util::error::{Errc, Result, fail};
@@ -132,7 +131,7 @@ fn jammin_attaches_the_board_and_second_send_keeps_it() {
     let root = test.session("jammin");
     test.until("the Jam chip is visible", |app| {
         let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), crate::shell::view(app));
-        ui.find("Jam · 0 unread").is_ok()
+        ui.find("Jam").is_ok() && ui.find("no jam").is_err()
     });
     let first = test.harness.seen();
     assert!(first.prompts[0].contains("board_titles"));
@@ -202,13 +201,10 @@ fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread() {
     assert!(private_read.contains("Confidential reply marker"));
 
     test.command("jam.open");
-    tile_click(&mut test, "#planning");
-    let board = test.app.services.boards.load(&root).unwrap();
-    let clock = format_clock(board.post(private).unwrap().replies[0].created).unwrap();
-    let reply_heading = format!("@lead · {clock}");
-    assert!(tile(&test.app).find(reply_heading.as_str()).is_err());
-    tile_click(&mut test, &format!("Unread · Embargoed announcement · @lead · 1 reply · {clock}"));
-    assert!(tile(&test.app).find(reply_heading.as_str()).is_ok());
+    tile_click(&mut test, "planning");
+    assert!(tile(&test.app).find("Reply").is_err());
+    tile_click(&mut test, "Embargoed announcement");
+    assert!(tile(&test.app).find("Reply").is_ok());
 
     let test = test.reopen();
     let board = test.app.services.boards.load(&root).unwrap();

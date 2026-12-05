@@ -5,9 +5,15 @@ use std::collections::{HashMap, VecDeque};
 impl Run {
     /// Apply a checked graph without restarting retained visits.
     pub fn reconfigure(&mut self, loaded: Loaded) -> Result<Vec<Action>, String> {
+        self.reconfigure_by(loaded, crate::USER)
+    }
+
+    pub fn reconfigure_by(&mut self, loaded: Loaded, by: &str) -> Result<Vec<Action>, String> {
         if self.status == RunStatus::Cancelled { return Err("A cancelled jam run cannot be changed.".into()) }
         let previous = std::mem::replace(&mut self.loaded, loaded);
+        self.log(None, format!("Graph edited by {by}"));
         if self.scopes.is_empty() {
+            self.initial_author = Some(by.into());
             if self.status != RunStatus::Paused { self.status = RunStatus::Running; }
             return Ok(self.start());
         }
@@ -25,7 +31,7 @@ impl Run {
                 let Some(node) = group.node.filter(|_| !self.scopes[group.scope].closed) else {
                     self.scopes[scope].closed = true;
                     self.scopes[scope].triggers.clear();
-                    self.nodes[row].state = NodeState::Cancelled;
+                    self.finish_node(row, NodeState::Cancelled);
                     continue;
                 };
                 match &self.graph(group.scope).nodes[node].kind {
@@ -40,7 +46,7 @@ impl Run {
             } else {
                 self.loaded.root.clone()
             };
-            self.remap_scope(scope, name, &previous, groups);
+            self.remap_scope(scope, name, &previous, groups, by);
         }
         self.queue.retain(|job| {
             let group = &self.groups[job.group];
@@ -57,18 +63,22 @@ impl Run {
         if !self.active() {
             if self.queue.is_empty() && self.settled.is_empty() { return Ok(actions) }
             self.status = RunStatus::Running;
+            self.ended = None;
+            self.failure = None;
         }
         actions.extend(self.pump());
         Ok(actions)
     }
 
-    fn remap_scope(&mut self, scope: usize, name: String, previous: &Loaded, groups: Vec<usize>) {
+    fn remap_scope(&mut self, scope: usize, name: String, previous: &Loaded, groups: Vec<usize>, by: &str) {
         let old = previous.graph(&self.scopes[scope].graph);
         let new = self.loaded.graph(&name);
         let ids: HashMap<_, _> = new.nodes.iter().enumerate().map(|(i, node)| (node.id.as_str(), i)).collect();
         let map: Vec<_> = old.nodes.iter().map(|node| ids.get(node.id.as_str()).copied()).collect();
         let state = &mut self.scopes[scope];
-        let mut progress = vec![Progress::default(); new.nodes.len()];
+        let mut progress: Vec<_> = new.nodes.iter().map(|_| Progress {
+            added_by: Some(by.into()), added_at: Some(self.clock), ..Progress::default()
+        }).collect();
         for (index, was) in std::mem::take(&mut state.progress).into_iter().enumerate() {
             if let Some(node) = map[index] { progress[node] = was; }
         }

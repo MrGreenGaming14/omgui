@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use iced::Task;
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
-use omgui_jam::graph::{Loaded, NodeKind};
-use omgui_jam::run::{Exec, NodeState};
-use omgui_jam::MAIN;
+use omgui_jam::run::{Action, Exec, NodeState, Run, approval_key};
+use omgui_jam::USER;
 use omgui_ui_core::app::{App, FeatureMsg, Message};
 use process_wrap::tokio::CommandWrap;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -28,7 +27,7 @@ struct Running {
     author: Author,
 }
 
-struct Author { label: String, main: String }
+struct Author { main: String }
 
 #[derive(Clone, Debug)]
 struct ResultMsg {
@@ -51,71 +50,65 @@ impl FeatureMsg for ResultMsg {
         let running = &mut app.tools_mut().jam.exec.running;
         if !running.get(&address).is_some_and(|entry| entry.generation == self.generation) { return Task::none(); }
         let entry = running.remove(&address).expect("the matching launch is tracked");
-        finish(app, &address.0, &address.1, entry.author, self.result)
+        finish(app, &address.0, &address.1, entry.author, |run| {
+            run.exited_with_stderr(&address.1, self.result.code, &self.result.stdout, &self.result.stderr)
+        })
     }
-}
-
-fn command_key(cwd: &Path, argv: Option<&[String]>, shell: Option<&str>) -> String {
-    // Delimit arguments, cwd and shell/argv kind without permitting collisions.
-    serde_json::to_string(&(cwd, argv, shell)).expect("session cwd and commands are UTF-8")
-}
-
-pub(super) fn approve_graph(app: &App, root: &str, loaded: &Loaded) -> Result<(), String> {
-    let mut commands = loaded.top().nodes.iter().filter_map(|node| {
-        let NodeKind::Program(program) = &node.kind else { return None };
-        // Only authorize commands the user can see and whose arguments are already known.
-        if program.argv.as_ref().is_some_and(|argv| argv.iter().any(|arg| arg.contains("{{"))) { return None; }
-        Some((program.argv.as_deref(), program.shell.as_deref()))
-    }).peekable();
-    if commands.peek().is_none() { return Ok(()); }
-    let cwd = runner::root_cwd(app, root)?;
-    for (argv, shell) in commands {
-        app.services.boards.approve_command(root, &command_key(&cwd, argv, shell)).map_err(|err| err.to_string())?;
-    }
-    Ok(())
-}
-
-pub(super) fn release_approved(app: &mut App, root: &str, id: &str) -> Task<Message> {
-    let key = (root.to_owned(), id.to_owned());
-    let (Some(run), Ok(cwd), Ok(board)) = (runner::run(app, &key), runner::root_cwd(app, root), app.services.boards.load(root)) else { return Task::none() };
-    let paths: Vec<_> = run.nodes.iter().filter_map(|node| {
-        let exec = run.held_exec(&node.path)?;
-        board.approved.contains(&command_key(&cwd, exec.argv.as_deref(), exec.shell.as_deref())).then(|| node.path.clone())
-    }).collect();
-    if paths.is_empty() { return Task::none(); }
-    release(app, &key, &paths)
 }
 
 pub fn approve(app: &mut App, root: &str, id: &str, path: &str, yes: bool) -> Task<Message> {
     let key = (root.to_owned(), id.to_owned());
-    let Some(exec) = runner::run(app, &key).and_then(|run| run.held_exec(path)) else { return Task::none() };
+    let Some(run) = runner::run(app, &key) else { return Task::none() };
+    let Some(exec) = run.held_exec(path) else { return Task::none() };
     if !yes {
-        let author = Author { label: exec.label.clone(), main: exec.main.clone() };
-        return finish(app, &key, path, author, ProcessResult::failed("denied by the user".into()));
+        let author = Author { main: exec.main.clone() };
+        return finish(app, &key, path, author, |run| run.denied(path));
     }
-    let result = runner::root_cwd(app, root).and_then(|cwd| {
-        app.services.boards.approve_command(root, &command_key(&cwd, exec.argv.as_deref(), exec.shell.as_deref())).map_err(|err| err.to_string())
-    });
+    let cwd = run.nodes.iter().find(|node| node.path == path).and_then(|node| node.pending.as_ref())
+        .map(|pending| pending.cwd.as_str());
+    let command = match cwd {
+        Some(cwd) => Ok(approval_key(exec, cwd)),
+        None => runner::root_cwd(app, root).map(|cwd| approval_key(exec, &cwd.to_string_lossy())),
+    };
+    let result = command.and_then(|command| app.services.boards.approve_command(root, &command).map_err(|err| err.to_string()));
     if app.report("Can't approve jam program", result).is_none() { return Task::none(); }
-    release(app, &key, &[path.to_owned()])
-}
-
-fn release(app: &mut App, key: &Key, paths: &[String]) -> Task<Message> {
-    let task = runner::advance(app, key, |run| paths.iter().flat_map(|path| run.release(path)).collect());
+    let task = runner::advance(app, &key, |run| {
+        run.program_approved(path, USER);
+        run.release(path)
+    });
     Task::batch([task, runner::drive(app)])
 }
 
 pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
-    let cwd = runner::root_cwd(app, &key.0);
+    let id = program_id(&key.1, &exec.path);
+    let enrolled = (|| {
+        let boards = &app.services.boards;
+        boards.join(&key.0, &id, &exec.label).map_err(|e| e.to_string())?;
+        boards.set_member_node(&key.0, &id, &key.1, &exec.path).map_err(|e| e.to_string())?;
+        runner::enroll_channels(app, key, &exec.path, &exec.main, exec.channel.as_deref(), &[id])
+    })();
+    app.report("Can't enroll jam program", enrolled);
+    let node = runner::run(app, key).and_then(|run| run.nodes.iter().find(|node| node.path == exec.path));
+    let cwd = node.and_then(|node| node.pending.as_ref().or(node.invocation.as_ref()))
+        .map_or_else(|| runner::root_cwd(app, &key.0), |invocation| Ok(invocation.cwd.clone().into()));
     if let Ok(cwd) = &cwd {
-        let command = command_key(cwd, exec.argv.as_deref(), exec.shell.as_deref());
+        let cwd = cwd.to_string_lossy();
+        let command = approval_key(&exec, &cwd);
         let trusted = app.services.boards.load(&key.0).is_ok_and(|board| board.approved.contains(&command));
         if !trusted {
-            runner::run_mut(app, key).expect("dispatch has an active run").hold(&exec.path);
-            runner::report_step(app, key);
+            let task = runner::advance(app, key, |run| {
+                run.hold(&exec.path, &cwd);
+                Vec::new()
+            });
             app.notify(format!("Jam program {} needs approval. Open the Jam tile to review its command.", exec.path));
-            return Task::none();
+            return task;
         }
+        let approved = node.is_some_and(|node| node.approval.is_some());
+        let _ = runner::advance(app, key, |run| {
+            if !approved { run.program_approved(&exec.path, USER); }
+            run.program_dispatched(&exec.path, &cwd);
+            Vec::new()
+        });
     }
     let programs = &mut app.tools_mut().jam.exec;
     programs.generation += 1;
@@ -123,7 +116,7 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
     let key = key.clone();
     let path = exec.path.clone();
     let (cancel, stopped) = oneshot::channel();
-    let author = Author { label: exec.label.clone(), main: exec.main.clone() };
+    let author = Author { main: exec.main.clone() };
     programs.running.insert((key.clone(), path.clone()), Running { generation, cancel, author });
     Task::future(async move {
         let result = tokio::select! {
@@ -146,10 +139,10 @@ pub(super) fn kill(app: &mut App, key: &Key, path: String) {
     post(app, key, &path, entry.author, "cancelled", "Program stopped.");
 }
 
-fn finish(app: &mut App, key: &Key, path: &str, author: Author, result: ProcessResult) -> Task<Message> {
+fn finish(app: &mut App, key: &Key, path: &str, author: Author, step: impl FnOnce(&mut Run) -> Vec<Action>) -> Task<Message> {
     let mut report = None;
     let task = runner::advance(app, key, |run| {
-        let actions = run.exited_with_stderr(path, result.code, &result.stdout, &result.stderr);
+        let actions = step(run);
         report = run.nodes.iter().find(|node| node.path == path && matches!(node.state, NodeState::Done | NodeState::Failed))
             .map(|node| (node.outcome.clone(), node.summary.clone()));
         actions
@@ -160,17 +153,15 @@ fn finish(app: &mut App, key: &Key, path: &str, author: Author, result: ProcessR
     Task::batch([task, runner::drive(app)])
 }
 
+fn program_id(run: &str, path: &str) -> String { format!("program:{run}:{path}") }
+
 fn post(app: &mut App, key: &Key, path: &str, author: Author, outcome: &str, summary: &str) {
     let (root, run) = key;
-    let id = format!("program:{run}:{path}");
+    let id = program_id(run, path);
     let boards = &app.services.boards;
-    let result = (|| {
-        boards.join(root, &id, &author.label)?;
-        if author.main != MAIN { boards.channel(root, root, &author.main, std::slice::from_ref(&id))?; }
-        let mut title = format!("{path}: {outcome}").replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ");
-        if let Some((end, _)) = title.char_indices().nth(TITLE_MAX) { title.truncate(end); }
-        boards.post(root, &id, Some(&author.main), &title, &summary[..summary.floor_char_boundary(CONTENT_MAX.min(summary.len()))])
-    })();
+    let mut title = format!("{path}: {outcome}").replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], " ");
+    if let Some((end, _)) = title.char_indices().nth(TITLE_MAX) { title.truncate(end); }
+    let result = boards.post(root, &id, Some(&author.main), &title, &summary[..summary.floor_char_boundary(CONTENT_MAX.min(summary.len()))]);
     app.report("Can't post jam program result", result);
 }
 

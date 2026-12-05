@@ -17,6 +17,41 @@ fn setup() -> (tempfile::TempDir, Boards) {
 }
 
 #[test]
+fn live_run_finds_older_active_run_and_ignores_terminal_or_invalid_records() {
+    let (_dir, boards) = setup();
+    use crate::{graph::load_source, run::{Control, Run}};
+    let loaded = load_source("[[node]]\nid = 'work'\nprompt = ''", &Default::default(), Default::default()).unwrap();
+    let mut active = Run::new("active", loaded.clone(), 1);
+    active.start();
+    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
+    let mut ended = Run::new("ended", loaded, 1);
+    ended.control(Control::Cancel, USER);
+    boards.save_run(ROOT, "ended", "top", &ended.to_record()).unwrap();
+    boards.save_run(ROOT, "broken", "top", "not JSON").unwrap();
+    assert_eq!(boards.load(ROOT).unwrap().live_run().unwrap().id, "active");
+    active.control(Control::Pause, USER);
+    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
+    assert_eq!(boards.load(ROOT).unwrap().live_run().unwrap().id, "active");
+    active.control(Control::Cancel, USER);
+    boards.save_run(ROOT, "active", "top", &active.to_record()).unwrap();
+    assert!(boards.load(ROOT).unwrap().live_run().is_none());
+}
+
+#[test]
+fn board_projects_node_links_from_the_journal() {
+    let (dir, boards) = setup();
+    boards.channel(ROOT, WORKER, "#workers", &[]).unwrap();
+    boards.set_channel_origin(ROOT, "#workers", "stage/work").unwrap();
+    boards.set_member_node(ROOT, WORKER, "run-1", "stage/work[0]").unwrap();
+    drop(boards);
+    let board = Boards::open(dir.path()).unwrap().load(ROOT).unwrap();
+    let worker = board.member(WORKER).unwrap();
+    assert_eq!(worker.node.as_deref(), Some("stage/work[0]"));
+    assert_eq!(worker.run.as_deref(), Some("run-1"));
+    assert_eq!(board.channels.iter().find(|channel| channel.name == "#workers").unwrap().origin.as_deref(), Some("stage/work"));
+}
+
+#[test]
 fn private_threads_are_visible_only_to_members_and_user() {
     let (_dir, boards) = setup();
     assert_eq!(boards.channel(ROOT, ROOT, "#uart/impl", &[WORKER.into(), WORKER.into()]).unwrap(), [ROOT, WORKER]);
@@ -190,8 +225,10 @@ fn board_and_runs_reload_from_journal_with_members_and_read_sets() {
 
 #[test]
 fn mentions_accept_scoped_labels_and_ignore_punctuation_duplicates_and_addresses() {
-    assert_eq!(mentions("Hi [@soc/uart[2]@3] and (@lead.), @lead! mail me@host.example; @x_y-z.@2"),
-        ["soc/uart[2]@3", "lead", "x_y-z.@2"]);
+    let text = "👋 [@soc/uart[2]@3] and (@lead.), @lead! mail me@host.example; @x_y-z.@2";
+    assert_eq!(mentions(text), ["soc/uart[2]@3", "lead", "x_y-z.@2"]);
+    assert_eq!(mention_ranges(text).map(|range| &text[range]).collect::<Vec<_>>(),
+        ["@soc/uart[2]@3", "@lead", "@lead", "@x_y-z.@2"]);
 }
 
 #[test]

@@ -30,10 +30,13 @@ impl AutoState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Member { pub id: String, pub label: String, pub status: Option<String>, pub state: Option<AutoState>, pub updated: i64 }
+pub struct Member {
+    pub id: String, pub label: String, pub status: Option<String>, pub state: Option<AutoState>, pub updated: i64,
+    pub node: Option<String>, pub run: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Channel { pub name: String, pub members: Option<Vec<String>>, pub created: i64 }
+pub struct Channel { pub name: String, pub members: Option<Vec<String>>, pub created: i64, pub origin: Option<String> }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply { pub id: String, pub author: String, pub content: String, pub mentions: Vec<String>, pub created: i64, pub edited: Option<i64> }
@@ -70,6 +73,15 @@ impl Board {
     pub fn member(&self, id: &str) -> Option<&Member> { self.members.iter().find(|member| member.id == id) }
     pub fn by_label(&self, label: &str) -> Option<&Member> { self.members.iter().find(|member| member.label == label) }
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str { self.member(id).map_or(id, |member| &member.label) }
+
+    pub fn live_run(&self) -> Option<&RunEntry> {
+        #[derive(serde::Deserialize)]
+        struct Status { status: crate::run::RunStatus }
+
+        self.runs.iter().rev().find(|run| serde_json::from_str::<Status>(&run.record).is_ok_and(|record| {
+            matches!(record.status, crate::run::RunStatus::Running | crate::run::RunStatus::Paused)
+        }))
+    }
 
     pub fn can_see(&self, viewer: &str, channel: &str) -> bool {
         self.channels.iter().any(|c| c.name == channel && c.visible(viewer))
@@ -122,7 +134,8 @@ impl Board {
         out.into_iter().map(|(_, row)| row).collect()
     }
 
-    fn is_unread(&self, viewer: &str, id: &str, author: &str) -> bool {
+    /// Test a known post or reply's read state. The caller must check channel visibility.
+    pub fn is_unread(&self, viewer: &str, id: &str, author: &str) -> bool {
         viewer != author && !self.read.get(viewer).is_some_and(|read| read.contains(id))
     }
 
@@ -139,12 +152,14 @@ impl Board {
                     }
                     out.members.push(Member { id: id.to_owned(), label: field(node, attr::NAME).to_owned(),
                         status: node.str_attr(attr::STATUS).map(str::to_owned), state: node.str_attr(attr::STATE).and_then(AutoState::parse),
+                        node: node.str_attr(attr::NODE).map(str::to_owned), run: node.str_attr(attr::RUN).map(str::to_owned),
                         updated: created(node) });
                 }
                 K::Channel => {
                     let name = field(node, attr::NAME);
                     out.channels.push(Channel { name: name.to_owned(), members: node.attr(attr::MEMBERS)
-                        .map(|members| members.str_items().map(str::to_owned).collect()), created: created(node) });
+                        .map(|members| members.str_items().map(str::to_owned).collect()), created: created(node),
+                        origin: node.str_attr(attr::ORIGIN).map(str::to_owned) });
                     posts.extend(dom.children_of_kind(node.id, K::Post).map(|post| (post, name)));
                 }
                 K::Run => out.runs.push(RunEntry { id: field(node, attr::ID).to_owned(), graph: field(node, attr::NAME).to_owned(),
@@ -212,10 +227,18 @@ pub fn mentions(text: &str) -> Vec<String> {
 }
 
 fn add_mentions(text: &str, labels: &mut Vec<String>) {
+    for range in mention_ranges(text) {
+        let label = &text[range.start + 1..range.end];
+        if !names(labels, label) { labels.push(label.to_owned()); }
+    }
+}
+
+/// Byte ranges for every mention token, including the leading `@`.
+pub fn mention_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let mut end = 0;
-    for (at, _) in text.match_indices('@') {
+    text.match_indices('@').filter_map(move |(at, _)| {
         if at < end || text[..at].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@')) {
-            continue;
+            return None;
         }
         let rest = &text[at + 1..];
         let mut brackets = 0;
@@ -230,11 +253,9 @@ fn add_mentions(text: &str, labels: &mut Vec<String>) {
             len += 1;
         }
         end = at + 1 + len;
-        let label = rest[..len].trim_end_matches('.');
-        if !label.is_empty() && !names(labels, label) {
-            labels.push(label.to_owned());
-        }
-    }
+        let len = rest[..len].trim_end_matches('.').len();
+        (len > 0).then_some(at..at + 1 + len)
+    })
 }
 
 fn label_byte(byte: u8) -> bool {

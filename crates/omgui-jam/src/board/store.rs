@@ -241,6 +241,26 @@ impl Boards {
         })
     }
 
+    pub fn set_member_node(&self, root: &str, member: &str, run: &str, path: &str) -> Result<()> {
+        self.change(root, |dom, board| {
+            let node = require_member(dom, board, member)?;
+            let mut drafts = Vec::new();
+            set_changed(&mut drafts, node, attr::RUN, run);
+            set_changed(&mut drafts, node, attr::NODE, path);
+            if drafts.is_empty() { return Ok(Change::unchanged(())); }
+            Ok(Change::batch((), drafts, Event::Status { root: root.into(), member: member.into() }))
+        })
+    }
+
+    pub fn set_channel_origin(&self, root: &str, name: &str, node: &str) -> Result<()> {
+        self.change(root, |dom, board| {
+            let channel = require_channel(dom, board, name)?;
+            if channel.str_attr(attr::ORIGIN) == Some(node) { return Ok(Change::unchanged(())); }
+            Ok(Change::one((), Draft::set(channel.id, attr::ORIGIN, node),
+                Event::Channel { root: root.into(), name: name.into(), by: USER.into(), added: Vec::new() }))
+        })
+    }
+
     pub fn status(&self, root: &str, member: &str, text: Option<&str>, state: Option<AutoState>) -> Result<()> {
         self.change(root, |dom, board| {
             let node = require_member(dom, board, member)?;

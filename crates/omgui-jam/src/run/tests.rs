@@ -140,17 +140,17 @@ fn launch_failure_releases_capacity_and_follows_failed_branch_without_asking() {
 fn pause_holds_queue_resume_refills_and_cancel_stops_asked_agents() {
     let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"]), agent("c", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["a"]);
-    assert!(run.control(Control::Pause).is_empty());
+    assert!(run.control(Control::Pause, "lead").is_empty());
     assert_eq!(run.status, RunStatus::Paused);
     assert!(finish(&mut run, "a", "ok", "", &[]).is_empty());
-    assert_eq!(paths(&run.control(Control::Resume)), ["b"]);
+    assert_eq!(paths(&run.control(Control::Resume, "user")), ["b"]);
     run.started("b", "sb");
     assert!(matches!(&run.ended("b")[..], [Action::Ask { .. }]));
-    assert_eq!(run.control(Control::Cancel), [
+    assert_eq!(run.control(Control::Cancel, "user"), [
         Action::Stop { path: "b".into(), session: "sb".into() }, Action::Finished(RunStatus::Cancelled),
     ]);
     assert!(run.ended("b").is_empty());
-    assert!(run.control(Control::Resume).is_empty());
+    assert!(run.control(Control::Resume, "user").is_empty());
 }
 
 fn instance(id: &str) -> Node {
@@ -174,9 +174,11 @@ fn instances_share_no_state_scope_channels_and_transport_interface_outputs() {
     let top = graph("top", vec![instance("uart"), instance("dma"), collect], vec![edge("uart", "approved", "collect")]);
     let mut run = run(top, vec![child], 3);
     assert_eq!(paths(&run.start()), ["uart/plan", "dma/plan"]);
+    assert_eq!(run.channel_origin("uart/plan", "#uart-main"), Some("uart"));
     let actions = finish(&mut run, "uart/plan", "ready", "", &["rx", "tx"]);
     assert_eq!(paths(&actions), ["uart/impl[0]"]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "uart rx" && start.label == start.path && start.main == "#uart-main" && start.channel.as_deref() == Some("#uart/impl")));
+    assert_eq!(run.channel_origin("uart/impl[0]", "#uart/impl"), Some("uart/impl[0]"));
     let actions = finish(&mut run, "dma/plan", "ready", "", &["bus"]);
     assert_eq!(paths(&actions), ["dma/impl[0]"]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "dma bus" && start.channel.as_deref() == Some("#dma/impl")));
@@ -242,11 +244,11 @@ fn restart_of_paused_run_waits_for_resume() {
     let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["a"]);
     run.started("a", "old");
-    run.control(Control::Pause);
+    run.control(Control::Pause, "lead");
     let mut recovered = Run::from_record(&run.to_record()).unwrap();
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.path_of("old"), None);
-    assert_eq!(paths(&recovered.control(Control::Resume)), ["a"]);
+    assert_eq!(paths(&recovered.control(Control::Resume, "user")), ["a"]);
     assert_eq!(paths(&finish(&mut recovered, "a", "ok", "", &[])), ["b"]);
 }
 
@@ -311,13 +313,18 @@ fn edits_remap_live_rows_and_preserve_bounded_edge_visits() {
 #[test]
 fn paused_edits_queue_and_cancelled_edits_are_refused() {
     let mut run = run(graph("top", vec![], vec![]), vec![], 1);
-    run.control(Control::Pause);
+    run.control(Control::Pause, "user");
     assert!(run.start().is_empty());
+    run.set_clock(20);
     let loaded = revised(&run, |g| g.nodes.push(agent("a", "work", &["ok"])));
-    assert!(run.reconfigure(loaded.clone()).unwrap().is_empty());
+    assert!(run.reconfigure_by(loaded.clone(), "lead").unwrap().is_empty());
     assert_eq!(run.status, RunStatus::Paused);
-    assert_eq!(paths(&run.control(Control::Resume)), ["a"]);
-    run.control(Control::Cancel);
+    run.set_clock(40);
+    assert_eq!(paths(&run.control(Control::Resume, "user")), ["a"]);
+    assert_eq!(run.nodes[0].added_by.as_deref(), Some("lead"));
+    assert_eq!(run.nodes[0].added_at, Some(20));
+    assert_eq!(run.nodes[0].visits[0].started, 40);
+    run.control(Control::Cancel, "user");
     assert!(run.reconfigure(loaded).is_err());
     assert_eq!(run.status, RunStatus::Cancelled);
 }
@@ -400,14 +407,14 @@ to = "recover"
 fn held_program_survives_restart_and_keeps_exact_command_on_release() {
     let mut run = program_run(CHECK, &[], 1);
     let initial = only_exec(&run.start()).clone();
-    run.hold("check");
+    run.hold("check", "/project");
     assert_eq!(run.nodes[0].state, NodeState::Held);
     let mut recovered = Run::from_record(&run.to_record()).unwrap();
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.held_exec("check"), Some(&initial));
     assert_eq!(only_exec(&recovered.release("check")), &initial);
     assert_eq!(only_exec(&recovered.restarted()), &initial);
-    assert_eq!(recovered.control(Control::Cancel), [
+    assert_eq!(recovered.control(Control::Cancel, "user"), [
         Action::Kill { path: "check".into() }, Action::Finished(RunStatus::Cancelled),
     ]);
 }
@@ -474,7 +481,7 @@ fn reconfigure_stops_removed_instance_and_refills_under_new_limit() {
 fn removing_a_held_program_cancels_approval_without_reexecuting_it() {
     let mut run = program_run(CHECK, &[], 1);
     run.start();
-    run.hold("check");
+    run.hold("check", "/project");
     let loaded = revised(&run, |g| {
         g.nodes.remove(0);
         g.edges.clear();
@@ -484,4 +491,184 @@ fn removing_a_held_program_cancels_approval_without_reexecuting_it() {
     assert!(run.held_exec("check").is_none());
     assert!(run.release("check").is_empty());
     assert_eq!(run.nodes[0].state, NodeState::Cancelled);
+}
+
+#[test]
+fn program_visits_keep_exit_and_output_across_a_loop() {
+    let mut run = program_run(r#"
+[[node]]
+id = "seed"
+prompt = ""
+outcomes = ["ok"]
+[[node]]
+id = "check"
+run = ["check"]
+outcomes = ["pass", "retry"]
+[[edge]]
+from = "seed"
+on = "ok"
+to = "check"
+[[edge]]
+from = "check"
+on = "retry"
+to = "check"
+max_visits = 1
+"#, &[], 1);
+    run.set_clock(100);
+    assert_eq!(paths(&run.start()), ["seed"]);
+    assert_eq!(only_exec(&finish(&mut run, "seed", "ok", "", &[])).path, "check");
+    run.set_clock(120);
+    let stdout = "first line\n{\"outcome\":\"retry\",\"summary\":\"Try again\"}";
+    assert_eq!(only_exec(&run.exited("check", Some(42), stdout)).path, "check@2");
+    run.set_clock(150);
+    assert_eq!(run.exited("check@2", Some(0), "é".repeat(2500).as_str()), finished("pass"));
+    let [first, second] = &run.nodes[1..] else { panic!("expected two visits") };
+    assert_eq!(first.summary.as_deref(), Some("Try again"));
+    assert_eq!(first.visits, [Visit { n: 1, started: 100, ended: Some(120), outcome: Some("retry".into()),
+        exit: Some(42), output: Some(stdout.into()) }]);
+    assert_eq!(second.visits, [Visit { n: 2, started: 120, ended: Some(150), outcome: Some("pass".into()),
+        exit: Some(0), output: Some("é".repeat(2048)) }]);
+    assert_eq!((run.started, run.ended), (100, Some(150)));
+}
+
+#[test]
+fn activity_tracks_holds_edits_and_controls_with_the_injected_clock() {
+    let mut run = program_run(CHECK, &[], 1);
+    run.set_clock(10);
+    let loaded = run.loaded.clone();
+    assert_eq!(only_exec(&run.reconfigure_by(loaded, "lead").unwrap()).path, "check");
+    assert_eq!(run.nodes[0].added_by.as_deref(), Some("lead"));
+    run.set_clock(11);
+    run.hold("check", "/working directory");
+    assert_eq!(run.nodes[0].pending.as_ref().unwrap().cwd, "/working directory");
+    run.set_clock(20);
+    run.control(Control::Pause, "reviewer");
+    assert_eq!(run.paused, Some((20, "reviewer".into())));
+    run.set_clock(21);
+    run.program_approved("check", "user");
+    assert!(run.release("check").is_empty());
+    run.set_clock(22);
+    assert_eq!(only_exec(&run.control(Control::Resume, "user")).path, "check");
+    run.program_dispatched("check", "/working directory");
+    assert!(run.nodes[0].pending.is_none());
+    assert_eq!(run.nodes[0].approval_at, Some(21));
+    assert_eq!(run.nodes[0].visits[0].started, 22);
+    run.set_clock(30);
+    run.control(Control::Cancel, "user");
+    assert_eq!(run.paused, None);
+    assert_eq!(run.cancelled_by.as_deref(), Some("user"));
+    assert_eq!(run.nodes[0].invocation.as_ref().unwrap().cwd, "/working directory");
+    assert_eq!(run.ended, Some(30));
+    let history: Vec<_> = run.activity.iter().map(|event| (event.at, event.path.as_deref(), event.text.as_str())).collect();
+    assert_eq!(history, [
+        (10, None, "Graph edited by lead"), (10, None, "Run started"), (10, Some("check"), "check started, visit 1"),
+        (11, Some("check"), "check held for approval"), (20, None, "Run paused by reviewer"),
+        (21, Some("check"), "check approved by user"), (22, None, "Run resumed by user"),
+        (30, Some("check"), "check → cancelled, visit 1"), (30, None, "Run cancelled by user"),
+    ]);
+}
+
+#[test]
+fn activity_keeps_only_the_newest_two_hundred_entries() {
+    let mut run = program_run(CHECK, &[], 1);
+    run.start();
+    for at in 1..=120 {
+        run.set_clock(at);
+        run.control(Control::Pause, "user");
+        run.control(Control::Resume, "user");
+    }
+    assert_eq!(run.activity.len(), 200);
+    assert_eq!(run.activity.front().unwrap().at, 21);
+    assert_eq!(run.activity.back().unwrap().at, 120);
+}
+
+#[test]
+fn denied_program_starts_its_branch_and_releases_a_join() {
+    let mut run = program_run(r#"
+[[node]]
+id = "check"
+run = ["check"]
+outcomes = ["pass"]
+[[node]]
+id = "recover"
+prompt = ""
+[[node]]
+id = "join"
+prompt = ""
+after = ["check"]
+[[edge]]
+from = "check"
+on = "denied"
+to = "recover"
+"#, &[], 2);
+    run.start();
+    run.set_clock(10);
+    run.hold("check", "/work");
+    run.set_clock(11);
+    assert_eq!(paths(&run.denied("check")), ["recover", "join"]);
+    let check = &run.nodes[0];
+    assert_eq!(check.state, NodeState::Failed);
+    assert_eq!(check.outcome.as_deref(), Some("denied"));
+    assert_eq!(check.visits[0].ended, Some(11));
+    assert_eq!(check.visits[0].outcome.as_deref(), Some("denied"));
+    assert_eq!(check.visits[0].exit, None);
+    assert!(check.pending.is_none());
+    assert!(run.release("check").is_empty());
+}
+
+#[test]
+fn approval_key_distinguishes_invocations_with_the_same_display_text() {
+    let mut run = program_run(CHECK, &[], 1);
+    let mut exec = only_exec(&run.start()).clone();
+    exec.argv = Some(strings(&["check", "two words"]));
+    let key = approval_key(&exec, "/project");
+    assert_ne!(key, approval_key(&exec, "/other"));
+    let mut with_env = exec.clone();
+    with_env.env.push(("MODE".into(), "strict".into()));
+    assert_ne!(key, approval_key(&with_env, "/project"));
+    with_env.env.pop();
+    with_env.env.push(("JAM_OUT_SEED_SUMMARY".into(), "first summary".into()));
+    assert_eq!(key, approval_key(&with_env, "/project"));
+    with_env.env.last_mut().unwrap().1 = "different summary".into();
+    assert_eq!(key, approval_key(&with_env, "/project"));
+    exec.argv = Some(strings(&["check", "two", "words"]));
+    assert_ne!(key, approval_key(&exec, "/project"));
+    exec.argv = None;
+    exec.shell = Some("check two words".into());
+    assert_ne!(key, approval_key(&exec, "/project"));
+}
+
+#[test]
+fn legacy_record_without_metadata_can_finish_a_live_visit() {
+    let mut run = program_run(CHECK, &[], 1);
+    run.start();
+    let mut json: serde_json::Value = serde_json::from_str(&run.to_record()).unwrap();
+    let object = json.as_object_mut().unwrap();
+    for field in ["config", "started", "ended", "paused", "cancelled_by", "failure", "activity",
+        "clock", "initial_author", "terminal_failure"] {
+        object.remove(field);
+    }
+    for progress in object["scopes"][0]["progress"].as_array_mut().unwrap() {
+        let entry = progress.as_object_mut().unwrap();
+        entry.remove("added_by");
+        entry.remove("added_at");
+    }
+    for field in ["visits", "pending", "invocation", "added_by", "added_at", "approval", "approval_at"] {
+        object["nodes"][0].as_object_mut().unwrap().remove(field);
+    }
+    let mut recovered = Run::from_record(&json.to_string()).unwrap();
+    recovered.set_clock(110);
+    assert_eq!(paths(&recovered.exited("check", Some(7), "ok")), ["ok"]);
+    assert_eq!(recovered.nodes[0].visits[0].ended, Some(110));
+}
+
+#[test]
+fn unhandled_program_failure_records_reason_and_end_time() {
+    let mut run = program_run("[[node]]\nid = 'check'\nrun = ['check']\noutcomes = ['pass']\n", &[], 1);
+    run.set_clock(7);
+    run.start();
+    run.set_clock(11);
+    assert_eq!(run.exited("check", None, "timed out"), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(run.failure.as_deref(), Some("check: timed out"));
+    assert_eq!(run.ended, Some(11));
 }

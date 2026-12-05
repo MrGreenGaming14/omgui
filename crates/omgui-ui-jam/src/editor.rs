@@ -5,17 +5,16 @@ use std::fmt;
 use iced::widget::{column, row, text_editor};
 use iced::{Element, Fill};
 use omgui_jam::graph::{AgentNode, Edge, Graph, Node, NodeKind, ProgramNode};
-use omgui_jam::run::Run;
 use omgui_ui_kit::style::{self, ButtonKind as B, Tone};
 use omgui_ui_kit::theme::{SpaceRole as S, TextRole as T, sp, text_size, tokens};
 use omgui_ui_kit::widgets as w;
 
-use super::Action;
+use super::graph::{Msg, message};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Edit {
-    Select(String), EditEdge(usize), Close, AddNode, AddEdge, DeleteNode, DeleteEdge,
-    Kind(Kind), CommandKind(CommandKind), Program(ProgramField, String),
+    Select(String), EditEdge(usize), Close, Begin, Add(Kind), Connect, Delete,
+    Advanced, CommandKind(CommandKind), Program(ProgramField, String),
     Node(Field, String), Prompt(text_editor::Action), Edge(Port, String), Apply, Discard,
 }
 
@@ -32,27 +31,22 @@ pub(crate) enum CommandKind { Argv, Shell }
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ProgramField { Argv, Shell, Exit, Timeout }
 
-impl fmt::Display for Kind {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self { Self::Agent => "Agent", Self::Program => "Program" })
-    }
-}
-
 impl fmt::Display for CommandKind {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self { Self::Argv => "Argument list", Self::Shell => "Shell command" })
     }
 }
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Port { From, On, To, MaxVisits }
+pub(crate) enum Port { On, MaxVisits }
 
 #[derive(Default)]
 pub(crate) struct Editor {
     draft: Option<Graph>,
     selection: Option<Selection>,
     programs: HashMap<usize, ProgramForm>,
-    pub(crate) error: Option<String>,
-    pub(crate) conflict: bool,
+    advanced: bool,
+    pub connect: Option<String>,
+    pub conflict: bool,
 }
 
 enum Selection { Node(NodeForm), Edge(usize) }
@@ -122,30 +116,74 @@ impl NodeForm {
 
 impl Editor {
     pub(crate) fn graph<'a>(&'a self, saved: &'a Graph) -> &'a Graph { self.draft.as_ref().unwrap_or(saved) }
-    pub(crate) fn dirty(&self) -> bool { self.draft.is_some() }
-    pub(crate) fn program_error(&self, graph: &Graph) -> Option<String> {
-        graph.nodes.iter().enumerate().find_map(|(index, node)| {
-            let NodeKind::Program(program) = &node.kind else { return None; };
-            let error = self.programs.get(&index)?.error(program)?;
-            Some(format!("{}: {error}", node.id))
-        })
+    pub fn editing(&self) -> bool { self.draft.is_some() }
+    pub fn changes(&self, saved: &Graph) -> usize {
+        let Some(draft) = &self.draft else { return 0 };
+        let mut edges = HashMap::<_, (usize, usize)>::new();
+        let ids: std::collections::HashSet<_> = draft.nodes.iter().map(|node| &node.id).collect();
+        for edge in saved.edges.iter().filter(|edge| !draft.edges.contains(edge)) {
+            if !ids.contains(&edge.from) || !ids.contains(&edge.to) { continue; }
+            edges.entry((&edge.from, &edge.to)).or_default().0 += 1;
+        }
+        for edge in draft.edges.iter().filter(|edge| !saved.edges.contains(edge)) {
+            edges.entry((&edge.from, &edge.to)).or_default().1 += 1;
+        }
+        saved.nodes.iter().filter(|node| !draft.nodes.contains(node)).count()
+            + draft.nodes.iter().filter(|node| !saved.nodes.iter().any(|old| old.id == node.id)).count()
+            + edges.values().map(|&(removed, added)| removed.max(added)).sum::<usize>()
+    }
+
+    pub fn program_error<'a>(&self, graph: &'a Graph) -> impl Iterator<Item = (&'a str, &'static str)> {
+        let errors = graph.nodes.iter().enumerate().filter_map(|(index, node)| {
+            let NodeKind::Program(program) = &node.kind else { return None };
+            let error = self.programs.get(&index).and_then(|form| form.error(program)).or_else(|| {
+                (program.shell.as_deref().is_some_and(|shell| shell.trim().is_empty())
+                    || program.argv.as_ref().is_some_and(|argv| argv.is_empty())).then_some("Enter a command.")
+            })?;
+            Some((node.id.as_str(), error))
+        }).collect::<Vec<_>>();
+        errors.into_iter()
     }
     pub(crate) fn selected(&self) -> Option<usize> {
         match &self.selection { Some(Selection::Node(form)) => Some(form.index), _ => None }
     }
 
+    pub fn edge(&self) -> Option<usize> {
+        match self.selection { Some(Selection::Edge(index)) => Some(index), _ => None }
+    }
+
+    pub fn selected_id<'a>(&self, graph: &'a Graph) -> Option<&'a str> {
+        graph.nodes.get(self.selected()?).map(|node| node.id.as_str())
+    }
+
     pub(crate) fn graph_changed(&mut self) {
-        if self.dirty() { self.conflict = true; }
+        if self.editing() { self.conflict = true; }
         else { self.selection = None; }
     }
 
     // Report edits that change automatic placement (rather than just a label or form focus).
     pub(crate) fn edit(&mut self, saved: &Graph, edit: Edit) -> bool {
         match edit {
+            Edit::Begin => { self.draft.get_or_insert_with(|| saved.clone()); false }
+            Edit::Advanced => { self.advanced = !self.advanced; false }
+            Edit::Connect => {
+                if self.editing() { self.connect = self.selected_id(self.graph(saved)).map(str::to_owned); }
+                false
+            }
             Edit::Select(id) => {
-                if let Some((index, node)) = self.graph(saved).nodes.iter().enumerate().find(|(_, node)| node.id == id) {
-                    self.selection = Some(Selection::Node(NodeForm::new(index, node)));
+                let Some(index) = self.graph(saved).nodes.iter().position(|node| node.id == id) else {
+                    self.selection = None;
+                    return false;
+                };
+                if let Some(from) = self.connect.take() {
+                    let graph = self.draft.as_mut().unwrap();
+                    self.selection = Some(Selection::Edge(graph.edges.len()));
+                    graph.edges.push(Edge { max_visits: (from == id).then_some(1), from, to: id, on: String::new() });
+                    return true;
                 }
+                self.advanced = false;
+                let form = NodeForm::new(index, &self.graph(saved).nodes[index]);
+                self.selection = Some(Selection::Node(form));
                 false
             }
             Edit::EditEdge(index) => {
@@ -156,43 +194,32 @@ impl Editor {
             Edit::Discard => { *self = Self::default(); true }
             Edit::Apply => unreachable!(),
             edit => {
-                let graph = self.draft.as_ref().unwrap_or(saved);
-                let id_error = match (&edit, &self.selection) {
-                    (Edit::Node(Field::Id, id), Some(Selection::Node(form))) =>
-                        graph.nodes.iter().enumerate().any(|(i, node)| i != form.index && node.id == id.trim()),
-                    _ => false,
-                };
+                let Some(graph) = &mut self.draft else { return false };
                 let limit = match &edit {
                     Edit::Edge(Port::MaxVisits, value) if !value.trim().is_empty() => match value.trim().parse() {
                         Ok(n) => Some(n),
-                        Err(_) => { self.error = Some("Max visits must be a whole number.".into()); return false; }
+                        Err(_) => return false,
                     },
                     _ => None,
                 };
-                if id_error { self.error = Some("Node IDs must be unique.".into()); return false; }
                 if let Edit::Prompt(action) = &edit {
                     if !action.is_edit() {
                         if let Some(Selection::Node(form)) = &mut self.selection { form.prompt.perform(action.clone()); }
                         return false;
                     }
                 }
-                self.error = None;
-                let graph = self.draft.get_or_insert_with(|| saved.clone());
+                if matches!(&edit, Edit::Node(Field::Id, id) if self.selection.as_ref().is_some_and(|sel| {
+                    matches!(sel, Selection::Node(form) if graph.nodes.iter().enumerate().any(|(i, node)| i != form.index && node.id == id.trim()))
+                })) { return false; }
                 match (edit, &mut self.selection) {
-                    (Edit::AddNode, _) => {
+                    (Edit::Add(kind), _) => {
                         let index = graph.nodes.len();
-                        let node = new_node(graph);
+                        let node = new_node(graph, kind);
                         self.selection = Some(Selection::Node(NodeForm::new(index, &node)));
                         graph.nodes.push(node);
                         true
                     }
-                    (Edit::AddEdge, _) => {
-                        let index = graph.edges.len();
-                        graph.edges.push(new_edge(graph));
-                        self.selection = Some(Selection::Edge(index));
-                        true
-                    }
-                    (Edit::DeleteNode, Some(Selection::Node(form))) => {
+                    (Edit::Delete, Some(Selection::Node(form))) => {
                         let id = graph.nodes.remove(form.index).id;
                         graph.edges.retain(|edge| edge.from != id && edge.to != id);
                         for node in &mut graph.nodes {
@@ -204,7 +231,7 @@ impl Editor {
                         self.selection = None;
                         true
                     }
-                    (Edit::DeleteEdge, Some(Selection::Edge(index))) => {
+                    (Edit::Delete, Some(Selection::Edge(index))) => {
                         graph.edges.remove(*index);
                         self.selection = None;
                         true
@@ -224,18 +251,6 @@ impl Editor {
                             Field::After => { node.after = list(&value); form.after = value; return true; }
                             Field::Channel => node.channel = optional(value),
                         }
-                        false
-                    }
-                    (Edit::Kind(kind), Some(Selection::Node(form))) => {
-                        let node = &mut graph.nodes[form.index];
-                        self.programs.remove(&form.index);
-                        node.kind = match kind {
-                            Kind::Agent => NodeKind::Agent(default_agent()),
-                            Kind::Program => NodeKind::Program(ProgramNode {
-                                argv: Some(Vec::new()), shell: None, exit: BTreeMap::new(), timeout_ms: None,
-                            }),
-                        };
-                        *form = NodeForm::new(form.index, node);
                         false
                     }
                     (Edit::CommandKind(kind), Some(Selection::Node(form))) => {
@@ -266,9 +281,7 @@ impl Editor {
                     (Edit::Edge(port, value), Some(Selection::Edge(index))) => {
                         let edge = &mut graph.edges[*index];
                         match port {
-                            Port::From => edge.from = value,
                             Port::On => { edge.on = value; return false; }
-                            Port::To => edge.to = value,
                             Port::MaxVisits => edge.max_visits = limit,
                         }
                         true
@@ -279,22 +292,23 @@ impl Editor {
         }
     }
 
-    pub(crate) fn pane<'a>(&'a self, id: &'a str, graph: &'a Graph, run: &'a Run, editable: bool) -> Option<Element<'a, Action>> {
-        let head = |label| row![w::label(label, T::Label, Tone::Normal).width(Fill), button(id, "Close", B::Ghost, Some(Edit::Close))];
+    pub fn pane<'a>(&'a self, graph: &'a Graph, saved: &'a Graph) -> Option<Element<'a, Msg>> {
+        let head = |label| row![w::label(label, T::Label, Tone::Normal).width(Fill), button("×", B::Ghost, Some(Edit::Close))];
         let body = match self.selection.as_ref()? {
             Selection::Node(form) => {
                 let node = &graph.nodes[form.index];
-                let mut fields = column![head("Node")].spacing(sp(S::Xs));
-                if editable {
-                    let input = |label, value: &str, field| field_view(label, value, move |v| action(id, Edit::Node(field, v)));
-                    fields = fields.push(input("Node ID", &node.id, Field::Id));
-                    let kind = match &node.kind { NodeKind::Agent(_) => Some(Kind::Agent), NodeKind::Program(_) => Some(Kind::Program), _ => None };
-                    if let Some(kind) = kind {
-                        fields = fields.push(w::pick([Kind::Agent, Kind::Program], Some(kind), "Node type", move |kind| action(id, Edit::Kind(kind))));
-                    }
+                let kind = match &node.kind { NodeKind::Agent(_) => "agent", NodeKind::Graph { .. } => "graph instance", NodeKind::Program(_) => "program" };
+                let mut fields = column![head(format!("{}  {kind}", node.id))].spacing(sp(S::S));
+                let program = matches!(&node.kind, NodeKind::Program(_));
+                if program && !saved.nodes.iter().any(|old| old.id == node.id) {
+                    fields = fields.push(w::label("New program node (draft)", T::Caption, Tone::Muted));
+                }
+                if self.editing() {
+                    let input = |label, value: &str, field| field_view(label, value, move |v| message(Edit::Node(field, v)));
+                    fields = fields.push(input("Id", &node.id, Field::Id));
                     match &node.kind {
                         NodeKind::Agent(agent) => {
-                            let prompt = text_editor(&form.prompt).placeholder("Prompt").on_action(move |v| action(id, Edit::Prompt(v)))
+                            let prompt = text_editor(&form.prompt).placeholder("Prompt").on_action(move |v| message(Edit::Prompt(v)))
                                 .height(sp(S::Xl) * 3.0).style(style::editor).size(text_size(T::Body)).font(tokens().font(T::Body));
                             fields = fields.push(input("Agent (optional)", agent.agent.as_deref().unwrap_or_default(), Field::Agent))
                                 .push(w::label("Prompt", T::Caption, Tone::Muted)).push(prompt);
@@ -304,52 +318,62 @@ impl Editor {
                             let initial;
                             let draft = if let Some(draft) = self.programs.get(&form.index) { draft }
                                 else { initial = ProgramForm::new(program); &initial };
-                            let (kind, field, label, value) = if let Some(shell) = &program.shell {
-                                (CommandKind::Shell, ProgramField::Shell, "Shell command", shell.as_str())
+                            let (kind, field, value) = if let Some(shell) = &program.shell {
+                                (CommandKind::Shell, ProgramField::Shell, shell.as_str())
                             } else {
-                                (CommandKind::Argv, ProgramField::Argv, "Arguments (JSON list)", draft.argv.as_str())
+                                (CommandKind::Argv, ProgramField::Argv, draft.argv.as_str())
                             };
-                            let input = |label, value: &str, field| field_view(label, value, move |v| action(id, Edit::Program(field, v)));
-                            fields = fields.push(w::pick([CommandKind::Argv, CommandKind::Shell], Some(kind), "Command type", move |kind| action(id, Edit::CommandKind(kind))))
-                                .push(input(label, value, field))
-                                .push(input("Exit map (optional JSON object)", &draft.exit, ProgramField::Exit))
-                                .push(input("Timeout (optional ms)", &draft.timeout, ProgramField::Timeout));
+                            let input = |label, value: &str, field| field_view(label, value, move |v| message(Edit::Program(field, v)));
+                            fields = fields.push(input(if kind == CommandKind::Shell { "Command" } else { "Arguments (JSON list)" }, value, field));
+                            if self.advanced {
+                                fields = fields.push(w::pick([CommandKind::Argv, CommandKind::Shell], Some(kind), "Command type", move |kind| message(Edit::CommandKind(kind))))
+                                    .push(input("Exit map (optional JSON object)", &draft.exit, ProgramField::Exit))
+                                    .push(input("Timeout (optional ms)", &draft.timeout, ProgramField::Timeout));
+                            } else {
+                                fields = fields.push(w::label("Exit → outcome", T::Caption, Tone::Muted))
+                                    .push(super::graph::detail::exit_mapping(node, &program.exit));
+                            }
                         }
                     }
-                    fields = fields.push(input("Outcomes (comma separated)", &form.outcomes, Field::Outcomes))
-                        .push(input("For each (node.items)", node.for_each.as_deref().unwrap_or_default(), Field::ForEach))
-                        .push(input("After (comma separated)", &form.after, Field::After))
-                        .push(input("Channel (optional)", node.channel.as_deref().unwrap_or_default(), Field::Channel))
-                        .push(button(id, "Delete node", B::Danger, Some(Edit::DeleteNode)));
-                } else { fields = fields.push(w::label(&node.id, T::Body, Tone::Normal)); }
-                for worker in run.nodes.iter().rev().filter(|worker| worker.instance.is_empty() && worker.node == node.id ||
-                    worker.instance.strip_prefix(&node.id).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('[') || rest.is_empty())) {
-                    if let Some(session) = &worker.session {
-                        fields = fields.push(w::text_button(format!("Open session · {}", worker.path), B::Secondary, Some(Action::Session(session.clone()))));
+                    if !program || self.advanced {
+                        fields = fields.push(input("Outcomes (comma separated)", &form.outcomes, Field::Outcomes))
+                            .push(input("For each (node.items)", node.for_each.as_deref().unwrap_or_default(), Field::ForEach))
+                            .push(input("After (comma separated)", &form.after, Field::After))
+                            .push(input("Channel (optional)", node.channel.as_deref().unwrap_or_default(), Field::Channel));
                     }
+                    fields = fields.push(row![button("Connect from here", B::Secondary, Some(Edit::Connect)),
+                        button("Delete", B::Ghost, Some(Edit::Delete)),
+                        program.then(|| button(if self.advanced { "Hide definition" } else { "Definition" }, B::Ghost, Some(Edit::Advanced)))].spacing(sp(S::Xs)).wrap());
                 }
                 fields
             }
             Selection::Edge(index) => {
                 let edge = &graph.edges[*index];
                 let max_visits = edge.max_visits.map(|n| n.to_string()).unwrap_or_default();
-                let input = |label, value: &str, port| field_view(label, value, move |v| action(id, Edit::Edge(port, v)));
-                column![head("Edge"), input("From", &edge.from, Port::From), input("Outcome", &edge.on, Port::On), input("To", &edge.to, Port::To),
-                    input("Max visits (optional)", &max_visits, Port::MaxVisits), button(id, "Delete edge", B::Danger, Some(Edit::DeleteEdge))].spacing(sp(S::Xs))
+                let mut fields = column![head(format!("Edge  {} → {}", edge.from, edge.to)),
+                    w::label(format!("On which outcome of {}?", edge.from), T::Body, Tone::Muted)].spacing(sp(S::Xs));
+                if let Some(from) = graph.nodes.iter().find(|node| node.id == edge.from) {
+                    for outcome in from.outcomes.iter().map(String::as_str)
+                        .chain(std::iter::once("failed").chain(matches!(&from.kind, NodeKind::Program(_)).then_some("denied"))
+                            .filter(|on| !from.outcomes.iter().any(|own| own == on))) {
+                        fields = fields.push(w::row_button(w::label(outcome, T::Body, super::runs::outcome_tone(outcome)),
+                            outcome == edge.on, message(Edit::Edge(Port::On, outcome.to_owned()))));
+                    }
+                }
+                fields.push(field_view("Max visits", &max_visits, |v| message(Edit::Edge(Port::MaxVisits, v))))
+                    .push(button("Delete edge", B::Ghost, Some(Edit::Delete)))
             }
         };
-        Some(w::card(body).width(Fill).into())
+        Some(body.width(Fill).into())
     }
 }
 
-fn field_view<'a>(label: &'static str, value: &str, edit: impl Fn(String) -> Action + 'a) -> Element<'a, Action> {
-    column![w::label(label, T::Caption, Tone::Muted), w::field(label, value, edit)].spacing(sp(S::Xs)).into()
+fn field_view<'a>(label: &'static str, value: &str, edit: impl Fn(String) -> Msg + 'a) -> Element<'a, Msg> {
+    column![w::label(label, T::Caption, Tone::Muted), w::field(label, value, edit).id(format!("jam.graph.{label}"))].spacing(sp(S::Xs)).into()
 }
 
-pub(crate) fn action(run: &str, edit: Edit) -> Action { Action::Graph(run.to_owned(), edit) }
-
-pub(crate) fn button<'a>(run: &str, label: &'a str, kind: B, edit: Option<Edit>) -> Element<'a, Action> {
-    w::text_button(label, kind, edit.map(|edit| action(run, edit))).into()
+pub fn button<'a>(label: &'a str, kind: B, edit: Option<Edit>) -> Element<'a, Msg> {
+    w::text_button(label, kind, edit.map(message)).into()
 }
 
 fn optional(value: String) -> Option<String> { (!value.trim().is_empty()).then(|| value.trim().to_owned()) }
@@ -375,20 +399,14 @@ fn default_agent() -> AgentNode {
     AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, access: None, isolation: None }
 }
 
-fn new_node(graph: &Graph) -> Node {
+fn new_node(graph: &Graph, kind: Kind) -> Node {
     let id = (1..).map(|n| format!("node-{n}")).find(|id| !graph.nodes.iter().any(|node| &node.id == id)).unwrap();
-    Node { id, kind: NodeKind::Agent(default_agent()), outcomes: vec!["done".into()], for_each: None, after: Vec::new(), channel: None }
-}
-
-fn new_edge(graph: &Graph) -> Edge {
-    let first = &graph.nodes[0];
-    let second = graph.nodes.get(1).unwrap_or(first);
-    let mut links = graph.nodes.iter().flat_map(|from| {
-        graph.nodes.iter().filter(move |to| from.id != to.id).flat_map(move |to| from.outcomes.iter().map(move |on| (from.id.as_str(), on.as_str(), to.id.as_str())))
-    });
-    let (from, on, to) = links.find(|&(from, on, to)| !graph.edges.iter().any(|edge| edge.from == from && edge.on == on && edge.to == to))
-        .unwrap_or((&first.id, first.outcomes.first().map_or("", String::as_str), &second.id));
-    Edge { from: from.to_owned(), on: on.to_owned(), to: to.to_owned(), max_visits: (from == to).then_some(1) }
+    let (kind, outcomes) = match kind {
+        Kind::Agent => (NodeKind::Agent(default_agent()), vec!["done".into()]),
+        Kind::Program => (NodeKind::Program(ProgramNode { argv: None, shell: Some(String::new()), exit: BTreeMap::new(), timeout_ms: None }),
+            vec!["pass".into(), "fail".into()]),
+    };
+    Node { id, kind, outcomes, for_each: None, after: Vec::new(), channel: None }
 }
 
 fn rename(graph: &mut Graph, index: usize, id: &str) {

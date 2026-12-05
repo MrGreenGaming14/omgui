@@ -85,7 +85,7 @@ pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
         spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
         spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
-        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Pass a run ID or omit it to revise the latest active run, or to start a new run if none is active. The paused flag only affects new runs. Use jam_graph to read back your graph and node states.", Op::GraphWrite),
+        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Pass a run ID to revise that run. Omit run to start a new one only when no run is live. The paused flag only affects new runs. Use jam_graph to read back your graph and node states.", Op::GraphWrite),
     ]
 }
 
@@ -149,7 +149,7 @@ In TOML, use a [[node]] table per step with a unique id and a list of outcomes. 
 Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
 Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
 Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \
-Read the current graph and progress with jam_graph, and send revised whole TOML with jam_graph_write to change the graph while it runs.\n\n\
+Read the current graph and its run ID with jam_graph, and send revised whole TOML with jam_graph_write and that run ID to change the graph while it runs.\n\n\
 A program node runs a deterministic check instead of an agent. Set run to an argv array (each element can use graph templates), or to a shell string (no templates; read values from environment variables). \
 Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared outcomes. By default, zero maps to the first outcome; nonzero to the second, or failed if there is no second. \
 Set timeout_ms to override the ten-minute limit. A timeout reports failed. \

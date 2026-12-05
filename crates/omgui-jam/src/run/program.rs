@@ -14,12 +14,51 @@ pub struct Exec {
     pub channel: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingExec {
+    pub command: String,
+    pub argv: Option<Vec<String>>,
+    pub shell: Option<String>,
+    pub cwd: String,
+    pub env: Vec<(String, String)>,
+    pub timeout_ms: u64,
+    pub exit: BTreeMap<String, String>,
+}
+
+pub fn approval_key(exec: &Exec, cwd: &str) -> String {
+    approval_key_for(exec.argv.as_deref(), exec.shell.as_deref(), cwd, &exec.env)
+}
+
+pub fn approval_key_for(argv: Option<&[String]>, shell: Option<&str>, cwd: &str, env: &[(String, String)]) -> String {
+    struct Env<'a>(&'a [(String, String)]);
+    impl Serialize for Env<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            // Keep the order of supplied variables (later duplicates take precedence).
+            serializer.collect_seq(self.0.iter().filter(|(key, _)| !key.starts_with("JAM_")))
+        }
+    }
+
+    serde_json::to_string(&("jam-exec-v1", argv, shell, cwd, Env(env)))
+        .expect("approval key contains only JSON-serializable values")
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct LiveProgram {
     pub group: usize,
     pub exec: Exec,
     pub exit: BTreeMap<String, String>,
     pub restart: bool,
+}
+
+impl LiveProgram {
+    fn invocation(&self, cwd: &str) -> PendingExec {
+        let exec = &self.exec;
+        let command = exec.argv.as_ref().map_or_else(|| exec.shell.clone().unwrap_or_default(), |argv| {
+            argv.iter().map(|arg| format!("{arg:?}")).collect::<Vec<_>>().join(" ")
+        });
+        PendingExec { command, argv: exec.argv.clone(), shell: exec.shell.clone(), cwd: cwd.into(),
+            env: exec.env.clone(), timeout_ms: exec.timeout_ms, exit: self.exit.clone() }
+    }
 }
 
 impl Run {
@@ -29,7 +68,7 @@ impl Run {
 
     pub fn exited_with_stderr(&mut self, path: &str, code: Option<i32>, stdout: &str, stderr: &str) -> Vec<Action> {
         let Some(row) = self.program_row(path) else { return Vec::new() };
-        if self.nodes[row].state == NodeState::Held && code.is_some() { return Vec::new() }
+        if self.nodes[row].state != NodeState::Running || self.programs[&row].restart { return Vec::new() }
         let program = self.programs.remove(&row).unwrap();
         let group = &self.groups[program.group];
         let scope = group.scope;
@@ -43,30 +82,65 @@ impl Run {
             NodeState::Failed
         } else { NodeState::Done };
         let outcome = outcome.to_owned();
+        let output = tail(stdout, stderr);
         let (summary, items) = if let Some(mut report) = report {
             let summary = match report["summary"].take() {
                 serde_json::Value::String(summary) => summary,
-                _ => tail(stdout, stderr),
+                _ => output.clone(),
             };
             let items = serde_json::from_value(report["items"].take()).unwrap_or_default();
             (summary, items)
-        } else { (tail(stdout, stderr), Vec::new()) };
+        } else { (output.clone(), Vec::new()) };
         let node = &mut self.nodes[row];
         node.outcome = Some(outcome);
         node.summary = Some(summary);
         node.items = items;
+        let visit = node.current_visit();
+        visit.exit = code;
+        visit.output = Some(output);
         self.count_live(scope, false);
         self.complete(row, program.group, state);
         self.pump()
     }
 
-    pub fn hold(&mut self, path: &str) {
-        if let Some(row) = self.program_row(path) { self.nodes[row].state = NodeState::Held; }
+    pub fn denied(&mut self, path: &str) -> Vec<Action> {
+        let Some(row) = self.program_row(path) else { return Vec::new() };
+        if self.nodes[row].state != NodeState::Held { return Vec::new() }
+        let group = self.programs.remove(&row).unwrap().group;
+        self.nodes[row].outcome = Some("denied".into());
+        self.nodes[row].summary = Some("Denied by the user".into());
+        self.count_live(self.groups[group].scope, false);
+        self.complete(row, group, NodeState::Failed);
+        self.pump()
+    }
+
+    pub fn hold(&mut self, path: &str, cwd: &str) {
+        let Some(row) = self.program_row(path) else { return };
+        if self.nodes[row].state == NodeState::Held && self.nodes[row].pending.is_some() { return }
+        self.nodes[row].pending = Some(self.programs[&row].invocation(cwd));
+        self.nodes[row].state = NodeState::Held;
+        self.log(Some(row), format!("{path} held for approval"));
     }
 
     pub fn held_exec(&self, path: &str) -> Option<&Exec> {
         let row = self.program_row(path)?;
         (self.nodes[row].state == NodeState::Held).then_some(&self.programs[&row].exec)
+    }
+
+    pub fn program_approved(&mut self, path: &str, by: &str) {
+        let Some(row) = self.program_row(path) else { return };
+        if self.nodes[row].approval.is_some() { return }
+        self.nodes[row].approval = Some(format!("Approved by {by}"));
+        self.nodes[row].approval_at = Some(self.clock);
+        self.log(Some(row), format!("{path} approved by {by}"));
+    }
+
+    pub fn program_dispatched(&mut self, path: &str, cwd: &str) {
+        let Some(row) = self.program_row(path) else { return };
+        let node = &mut self.nodes[row];
+        node.invocation = node.pending.take().filter(|exec| exec.cwd == cwd)
+            .or_else(|| node.invocation.take().filter(|exec| exec.cwd == cwd))
+            .or_else(|| Some(self.programs[&row].invocation(cwd)));
     }
 
     pub fn release(&mut self, path: &str) -> Vec<Action> {
@@ -78,6 +152,7 @@ impl Run {
             program.restart = true;
             Vec::new()
         } else {
+            self.nodes[row].current_visit().started = self.clock;
             vec![Action::Exec(program.exec.clone())]
         }
     }

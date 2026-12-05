@@ -9,13 +9,14 @@ use omgui_bus::SessionId;
 use omgui_contracts::harness::Prompt;
 use omgui_core::attr;
 use omgui_jam::{MAIN, USER};
-use omgui_jam::board::CONTENT_MAX;
+use omgui_jam::board::{CONTENT_MAX, RunEntry};
 use omgui_jam::graph::{self, Graph, Loaded, LoadError, Roots};
-use omgui_jam::run::{Action, Control, Run, RunStatus, Start};
+use omgui_jam::run::{Action, Control, Run, RunStatus, Start, approval_key_for};
 use omgui_settings::app::InteropSettings;
 use omgui_settings::models::agents::{self, AgentDefinition, AgentSource};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change, StateAccess as _};
+use omgui_util::time::now_ms;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -68,43 +69,92 @@ pub fn done(app: &mut App, caller: &str, args: DoneArgs) -> Result<String, Strin
     let binding = runs.sessions.get(caller).filter(|binding| !binding.terminal)
         .ok_or("jam_done is only available to a running graph node")?;
     let run = &mut runs.active.get_mut(&binding.key).ok_or("This graph node is no longer running")?.run;
+    run.set_clock(now_ms());
     run.done(&binding.path, &args.outcome, &args.summary, args.items.unwrap_or_default())?;
-    boards.save_run(&binding.key.0, &run.id, &run.loaded.root, &run.to_record()).map_err(|e| e.to_string())?;
+    boards.save_run(&binding.key.0, &run.id, &run.loaded.top().name, &run.to_record()).map_err(|e| e.to_string())?;
     Ok("Outcome recorded. End this turn to complete the node.".into())
 }
 
 pub fn start_run(app: &mut App, root: &str, graph: &str, args: BTreeMap<String, String>) -> Result<Task<Message>, String> {
+    start_config(app, root, graph, args, false)
+}
+
+pub fn start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String, String>, replace: bool) -> Result<Task<Message>, String> {
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    let previous = board.live_run();
+    if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let (roots, agents) = graph_roots(app, root)?;
-    let loaded = graph::load(graph, &roots, args).map_err(load_errors)?;
-    let (run, actions) = prepare_run(app, loaded, false)?;
+    let loaded = graph::load(name, &roots, args).map_err(load_errors)?;
+    let mut run = prepare_run(app, loaded)?;
+    run.config = Some(name.into());
+    install_replacement(app, root, previous, run, agents, false)
+}
+
+pub fn start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    let previous = board.live_run();
+    if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
+    let (roots, agents) = graph_roots(app, root)?;
+    let loaded = graph::load_source(source, &roots, args).map_err(load_errors)?;
+    let run = prepare_run(app, loaded)?;
+    install_replacement(app, root, previous, run, agents, paused)
+}
+
+fn live_error(entry: &RunEntry) -> String {
+    format!("Jam run {} ({}) is already live. Finish or cancel it before starting another run.", entry.graph, entry.id)
+}
+
+fn install_replacement(app: &mut App, root: &str, previous: Option<&RunEntry>, mut run: Run, agents: Agents, paused: bool) -> Result<Task<Message>, String> {
+    let mut stop = Task::none();
+    if let Some(entry) = previous {
+        let key = (root.to_owned(), entry.id.clone());
+        let old = match self::run(app, &key) {
+            Some(run) => Cow::Borrowed(run),
+            None => Cow::Owned(Run::from_record(&entry.record)?),
+        };
+        let mut old = old.into_owned();
+        old.set_clock(now_ms());
+        let actions = old.control(Control::Cancel, USER);
+        save(app, root, &old)?;
+        if let Some(active) = app.tools_mut().jam.runs.active.get_mut(&key) {
+            active.run = old;
+        } else {
+            app.tools_mut().jam.runs.active.insert(key.clone(), Active { run: old, agents: Arc::default() });
+        }
+        stop = apply(app, &key, actions);
+    }
+    let actions = start_prepared(&mut run, paused, USER);
+    if let Err(error) = save(app, root, &run) {
+        if previous.is_none() { return Err(error); }
+        app.notify(format!("Can't save replacement jam run: {error}"));
+        return Ok(stop);
+    }
     let key = (root.to_owned(), run.id.clone());
-    save(app, root, &run)?;
-    Ok(install_run(app, key, run, agents, actions))
+    Ok(Task::batch([stop, install_run(app, key, run, agents, actions)]))
 }
 
 /// Apply from the user-facing tile. Omitting the run ID creates a new run.
 pub fn apply_graph(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<(String, Task<Message>), String> {
-    apply_graph_inner(app, root, run, source, paused, true).map(|(id, _, task)| (id, task))
+    apply_graph_inner(app, root, run, source, paused, USER).map(|(id, _, task)| (id, task))
 }
 
 pub(super) fn write_graph(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<(String, Task<Message>), String> {
-    apply_graph_inner(app, root, run, source, paused, false).map(|(_, text, task)| (text, task))
+    apply_graph_inner(app, root, run, source, paused, root).map(|(_, text, task)| (text, task))
 }
 
-fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, paused: bool, approved_by_user: bool) -> Result<(String, String, Task<Message>), String> {
+fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, paused: bool, author: &str) -> Result<(String, String, Task<Message>), String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    let by = board.label(author);
+    let live_entry = board.live_run();
+    if id.is_none() && let Some(entry) = live_entry { return Err(live_error(entry)); }
     let runs = &app.tools().jam.runs.active;
     let mut key = (root.to_owned(), String::new());
     let entry = match id {
         Some(id) => Some(board.runs.iter().find(|entry| entry.id == id).ok_or_else(|| format!("No jam run with ID {id:?}."))?),
-        None if !approved_by_user => board.runs.iter().rev().find(|entry| {
-            key.1.clone_from(&entry.id);
-            runs.get(&key).is_some_and(|active| live(&active.run))
-        }),
         None => None,
     };
     let (roots, agents) = graph_roots(app, root)?;
-    let (run, actions, mut changes) = if let Some(entry) = entry {
+    let (run, actions, mut changes, approvals) = if let Some(entry) = entry {
         key.1.clone_from(&entry.id);
         let current = match runs.get(&key) {
             Some(active) => Cow::Borrowed(&active.run),
@@ -112,48 +162,100 @@ fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, 
         };
         let loaded = graph::load_source(source, &roots, current.loaded.args.clone()).map_err(load_errors)?;
         let changes = node_changes(Some(current.loaded.top()), loaded.top());
+        let approvals = graph_approval_keys(app, root, author, Some(current.loaded.top()), loaded.top())?;
         let mut run = current.into_owned();
-        let actions = run.reconfigure(loaded)?;
-        (run, actions, changes)
+        run.set_clock(now_ms());
+        let actions = run.reconfigure_by(loaded, by)?;
+        if live(&run) && let Some(entry) = live_entry.filter(|entry| entry.id != run.id) {
+            return Err(live_error(entry));
+        }
+        (run, actions, changes, approvals)
     } else {
         let loaded = graph::load_source(source, &roots, BTreeMap::new()).map_err(load_errors)?;
-        let (run, actions) = prepare_run(app, loaded, paused)?;
+        let approvals = graph_approval_keys(app, root, author, None, loaded.top())?;
+        let mut run = prepare_run(app, loaded)?;
+        let actions = start_prepared(&mut run, paused, by);
         let changes = node_changes(None, run.loaded.top());
         key.1.clone_from(&run.id);
-        (run, actions, changes)
+        (run, actions, changes, approvals)
     };
-    if approved_by_user { super::exec::approve_graph(app, root, &run.loaded)?; }
+    for command in approvals {
+        app.services.boards.approve_command(root, &command).map_err(|e| e.to_string())?;
+    }
     append_action_changes(&mut changes, &actions);
     let id = run.id.clone();
-    let author = if approved_by_user { USER } else { root };
-    let text = format!("Graph {id} changed by @{}: {changes}", board.label(author));
+    let text = format!("Graph {id} changed by @{by}: {changes}");
     save(app, root, &run)?;
     let result = app.services.boards.post(root, author, Some(MAIN), "Jam graph changed", &text[..text.floor_char_boundary(CONTENT_MAX.min(text.len()))]);
     app.report("Can't post jam graph change", result);
     let task = install_run(app, key, run, agents, actions);
-    let task = if approved_by_user { Task::batch([task, super::exec::release_approved(app, root, &id)]) } else { task };
     Ok((id, text, task))
+}
+
+fn graph_approval_keys(app: &App, root: &str, author: &str, old: Option<&Graph>, new: &Graph) -> Result<Vec<String>, String> {
+    if author != USER { return Ok(Vec::new()); }
+    let mut commands = graph::changed_literal_programs(old, new).peekable();
+    if commands.peek().is_none() { return Ok(Vec::new()); }
+    let cwd = root_cwd(app, root)?;
+    let cwd = cwd.to_string_lossy();
+    Ok(commands.map(|program| approval_key_for(program.argv.as_deref(), program.shell.as_deref(), &cwd, &[])).collect())
 }
 
 fn graph_roots(app: &App, root: &str) -> Result<(Roots, Agents), String> {
     let cwd = root_cwd(app, root)?;
     let agents = agent_definitions(app, &cwd);
-    let roots = Roots { project: Some(cwd.join(".omp/jams")), global: app.services.dirs.jams.clone(), agents: agents.keys().cloned().collect() };
-    Ok((roots, agents))
+    Ok((config_roots(app, &cwd, agents.keys().cloned().collect()), agents))
+}
+
+fn config_roots(app: &App, cwd: &Path, agents: Vec<String>) -> Roots {
+    Roots { project: Some(cwd.join(".omp/jams")), global: app.services.dirs.jams.clone(), agents }
+}
+
+pub fn configs(app: &App, root: &str) -> Vec<graph::ConfigInfo> {
+    let global = app.services.dirs.jams.clone();
+    let roots = root_cwd(app, root).map_or(Roots { project: None, global, agents: Default::default() },
+        |cwd| config_roots(app, &cwd, Default::default()));
+    graph::list_configs(&roots)
+}
+
+pub fn save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> {
+    use std::io::Write as _;
+
+    if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
+        return Err("Enter a valid jam config name without a path.".into());
+    }
+    let dir = if global { app.services.dirs.jams.clone() } else { root_cwd(app, root)?.join(".omp/jams") };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.toml"));
+    let mut file = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(source.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn validate_graph(app: &App, root: &str, run: &Run, source: &str) -> Vec<LoadError> {
+    let (roots, _) = match graph_roots(app, root) {
+        Ok(roots) => roots,
+        Err(message) => return vec![LoadError { file: PathBuf::from("session graph"), line: 0, message, node: None, edge: None }],
+    };
+    graph::load_source(source, &roots, run.loaded.args.clone()).err().unwrap_or_default()
 }
 
 fn load_errors(errors: Vec<LoadError>) -> String {
     errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
 }
 
-fn prepare_run(app: &App, loaded: Loaded, paused: bool) -> Result<(Run, Vec<Action>), String> {
+fn prepare_run(app: &App, loaded: Loaded) -> Result<Run, String> {
     let policy = app.services.config.load().map_err(|e| e.to_string())?.interop;
     if !policy.inject("omp") || !policy.target("omp") { return Err("Jam runs require omp interop and delegation to be enabled.".into()); }
     if policy.max_live == 0 { return Err("Jam runs require at least one live delegation slot.".into()); }
-    let mut run = Run::new(sessions::new_session_id(), loaded, policy.max_live.try_into().unwrap_or(u32::MAX));
-    if paused { run.control(Control::Pause); }
-    let actions = run.start();
-    Ok((run, actions))
+    Ok(Run::new(sessions::new_session_id(), loaded, policy.max_live.try_into().unwrap_or(u32::MAX)))
+}
+
+fn start_prepared(run: &mut Run, paused: bool, by: &str) -> Vec<Action> {
+    run.set_clock(now_ms());
+    run.set_initial_author(by);
+    if paused { run.control(Control::Pause, by); }
+    run.set_clock(now_ms());
+    run.start()
 }
 
 fn live(run: &Run) -> bool { matches!(run.status, RunStatus::Running | RunStatus::Paused) }
@@ -196,9 +298,9 @@ fn append_action_changes(summary: &mut String, actions: &[Action]) {
     if summary.is_empty() { summary.push_str("no nodes added, removed, started, or stopped"); }
 }
 
-pub fn control(app: &mut App, root: &str, run: &str, control: Control) -> Task<Message> {
+pub fn user_control(app: &mut App, root: &str, run: &str, control: Control) -> Task<Message> {
     let key = (root.into(), run.into());
-    let effect = advance(app, &key, |run| run.control(control));
+    let effect = advance(app, &key, |run| run.control(control, USER));
     Task::batch([effect, drive(app)])
 }
 
@@ -260,10 +362,6 @@ pub(super) fn run<'a>(app: &'a App, key: &Key) -> Option<&'a Run> {
     Some(&app.tools().jam.runs.active.get(key)?.run)
 }
 
-pub(super) fn run_mut<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut Run> {
-    Some(&mut app.tools_mut().jam.runs.active.get_mut(key)?.run)
-}
-
 pub(super) fn root_cwd(app: &App, root: &str) -> Result<PathBuf, String> {
     interop::session_tools::with_local_dom(app, root, |dom| {
         dom.root()?.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).map(PathBuf::from)
@@ -295,6 +393,7 @@ pub(super) fn report_step(app: &mut App, key: &Key) {
 
 pub(super) fn advance(app: &mut App, key: &Key, step: impl FnOnce(&mut Run) -> Vec<Action>) -> Task<Message> {
     let Some(active) = app.tools_mut().jam.runs.active.get_mut(key) else { return Task::none() };
+    active.run.set_clock(now_ms());
     let actions = step(&mut active.run);
     report_step(app, key);
     apply(app, key, actions)
@@ -401,7 +500,9 @@ pub(super) fn drive(app: &mut App) -> Task<Message> {
         match policy.and_then(|policy| launch(app, &key, &start, &policy)) {
             Ok((session, task)) => {
                 let runs = &mut app.tools_mut().jam.runs;
-                runs.active.get_mut(&key).unwrap().run.started(&start.path, &session);
+                let run = &mut runs.active.get_mut(&key).unwrap().run;
+                run.set_clock(now_ms());
+                run.started(&start.path, &session);
                 runs.sessions.insert(session, Binding {
                     key: key.clone(), path: start.path, main: start.main, channel: start.channel, terminal: false,
                 });
@@ -436,7 +537,7 @@ fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> 
         answer_by: Default::default(), timeout_ms: None, request_id: None };
     let root = &key.0;
     interop::start_run_node(app, root, &args, policy, |app, session| {
-        if let Err(error) = enroll(app, root, session, start) {
+        if let Err(error) = enroll(app, key, session, start) {
             app.notify(error);
             return Err("board_membership_unavailable");
         }
@@ -446,13 +547,24 @@ fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> 
     })
 }
 
-fn enroll(app: &mut App, root: &str, session: &str, start: &Start) -> Result<(), String> {
+fn enroll(app: &mut App, key: &Key, session: &str, start: &Start) -> Result<(), String> {
+    let (root, run) = key;
     join_as(app, root, session, &start.label)?;
     let boards = &app.services.boards;
+    boards.set_member_node(root, session, run, &start.path).map_err(|e| e.to_string())?;
     let members = [session.to_owned()];
-    if start.main != MAIN { boards.channel(root, root, &start.main, &members).map_err(|e| e.to_string())?; }
-    if let Some(channel) = start.channel.as_deref().filter(|channel| *channel != MAIN && *channel != start.main) {
-        boards.channel(root, root, channel, &members).map_err(|e| e.to_string())?;
+    enroll_channels(app, key, &start.path, &start.main, start.channel.as_deref(), &members)
+}
+
+pub(super) fn enroll_channels(app: &App, key: &Key, path: &str, main: &str, channel: Option<&str>, members: &[String]) -> Result<(), String> {
+    let root = &key.0;
+    let boards = &app.services.boards;
+    let run = run(app, key).expect("enrollment has an active run");
+    for name in [Some(main), channel.filter(|name| *name != main)].into_iter().flatten().filter(|name| *name != MAIN) {
+        boards.channel(root, root, name, members).map_err(|e| e.to_string())?;
+        if let Some(origin) = run.channel_origin(path, name) {
+            boards.set_channel_origin(root, name, origin).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
