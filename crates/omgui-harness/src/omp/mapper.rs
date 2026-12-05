@@ -1,6 +1,7 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TodoItem, TodoStatus, UiRequest, UiResponse};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, TodoItem, TodoStatus, UiRequest, UiResponse, task_run_results};
 use crate::kit::TurnLedger;
+use omgui_contracts::agent_run::RunDetails;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
@@ -11,6 +12,9 @@ use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
 const COMMAND_OUTPUT: &str = "command_output";
+/// The native task tool whose structured feed carries run results; other tools'
+/// outputs are never parsed as run envelopes.
+const TASK_TOOL: &str = "task";
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
 const OTHER: &str = "Other (type your own)";
@@ -35,6 +39,9 @@ struct Open {
     prompt: Option<String>,
     echo: bool,
     calls: HashMap<String, NodeId>,
+    /// Tool name recorded per live call id, so end/update events can tell the
+    /// native task tool's structured feed apart from unrelated tool results.
+    tools: HashMap<String, String>,
     messages: HashMap<String, NodeId>,
     jobs: HashMap<String, NodeId>,
     decisions: HashMap<String, NodeId>,
@@ -51,8 +58,20 @@ struct Open {
 struct SubagentJob {
     node: NodeId,
     status: JobStatus,
-    /// Last progress values written to the job and its single `<usage>` child, so ticks only patch changes.
-    shown: Vec<(&'static str, Value)>,
+    /// Stable owner: the parent tool-call id when the run has one, else the subagent id.
+    owner: String,
+    /// Generation: the turn this run was spawned in, so restarted ids stay distinct.
+    turn: Option<NodeId>,
+    /// Resolved DOM call node when the parent tool call is linkable (never the opaque owner id).
+    call: Option<NodeId>,
+    /// Host-only transcript path when learned (never serialized into the snapshot).
+    session: Option<String>,
+    details: RunDetails,
+    /// Last encoded RUN_DETAILS written, so identical ticks journal nothing.
+    last_encoded: Option<String>,
+    /// Last progress values written to the job attrs, so ticks only patch changes;
+    /// `None` marks a cleared attribute (no sentinel values).
+    shown: Vec<(&'static str, Option<Value>)>,
     usage: Option<NodeId>,
     usage_shown: Vec<(&'static str, Value)>,
 }
@@ -61,7 +80,7 @@ struct SubagentJob {
 pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
-    subagents: HashMap<String, SubagentJob>,
+    subagents: HashMap<String, Vec<SubagentJob>>,
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
     todos: HashMap<String, NodeId>,
@@ -116,10 +135,12 @@ impl Mapper {
     }
 
     pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
-        for job in self.subagents.values_mut().filter(|job| job.status == JobStatus::Running) {
-            w.set(job.node, attr::STATUS, JobStatus::Cancelled)?;
-            w.set(job.node, attr::ENDED, w.now())?;
+        for job in self.subagents.values_mut().flat_map(|v| v.iter_mut()).filter(|job| job.status == JobStatus::Running) {
             job.status = JobStatus::Cancelled;
+            set_job_attr(w, job, attr::STATUS, Some(JobStatus::Cancelled.into()))?;
+            set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
+            merge_details(w, job, RunDetails::default(), |_| {})?;
+            sync_current_tool(w, job)?;
         }
         Ok(())
     }
@@ -189,7 +210,10 @@ impl Mapper {
             self.rename = Rename::Done;
             return Ok(());
         }
-        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. } | Event::ToolExecutionUpdate { .. } | Event::ToolExecutionEnd { .. });
+        // Tool end/update operate on a call/job that already owns its turn; only start
+        // (and ordinary message events) may need to open one. Late structured results
+        // must never synthesize a blank turn.
+        let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
         if needs_turn || (command_output && !self.queued.is_empty()) {
             self.ensure_turn(w)?;
         }
@@ -330,6 +354,16 @@ impl Mapper {
         attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
         let call = w.insert(turn, K::Call, attrs, "")?;
         self.open.calls.insert(id.to_owned(), call);
+        self.open.tools.insert(id.to_owned(), tool.to_owned());
+        // A run may first be seen via lifecycle/progress before its parent call starts;
+        // bind it to the resolved call node now, unless its generation contradicts the
+        // call's turn (a rerun of an older id must keep its own link).
+        for jobs in self.subagents.values_mut() {
+            for job in jobs.iter_mut().filter(|job| job.owner == id && job.call.is_none() && job.turn.is_none_or(|t| t == turn)) {
+                job.call = Some(call);
+                w.set(job.node, attr::CALL, call)?;
+            }
+        }
         if matches!(tool, "bash" | "shell" | "exec" | "remote_bash") {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, w.now().into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
@@ -358,6 +392,17 @@ impl Mapper {
         if let (Some(result), Some(job)) = (partial, self.open.jobs.get(id)) {
             w.set(*job, TEXT, tool_text(result))?;
         }
+        // Only the native task tool streams structured run feeds; unrelated tools (shell,
+        // file edits, …) must not be parsed as run results, and a ghost call id has no
+        // registered tool name at all. Consume only finalized runs so live progress and
+        // transcript text are left alone.
+        if self.open.tools.get(id).map(String::as_str) == Some(TASK_TOOL) {
+            if let Some(partial) = partial {
+                for run in task_run_results(partial).into_iter().filter(|run| run.update.status.is_some_and(|s| s != JobStatus::Running) || run.update.details.result.is_some()) {
+                    self.apply_run_result(w, &run, Some(id))?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -369,6 +414,15 @@ impl Mapper {
         }
         if let Some(job) = self.open.jobs.get(id).copied() {
             self.close(w, job, if is_error { JobStatus::Error } else { JobStatus::Done })?;
+        }
+        // Structured results belong to the native task tool only; anything else is an
+        // unrelated tool payload and must not enrich runs.
+        if self.open.tools.get(id).map(String::as_str) == Some(TASK_TOOL) {
+            if let Some(result) = result {
+                for run in task_run_results(result) {
+                    self.apply_run_result(w, &run, Some(id))?;
+                }
+            }
         }
         Ok(())
     }
@@ -462,53 +516,285 @@ impl Mapper {
             SubagentStatus::Failed => JobStatus::Error,
             SubagentStatus::Aborted => JobStatus::Cancelled,
         };
-        if let Some(job) = self.subagents.get_mut(&l.id) {
-            if job.status == JobStatus::Running && status != JobStatus::Running {
-                w.set(job.node, attr::STATUS, status)?;
-                w.set(job.node, attr::ENDED, w.now())?;
-                job.status = status;
-                return Ok(());
+        let owner = l.parent_tool_call_id.clone().unwrap_or_else(|| l.id.clone());
+        enum Action { Ignore, Close(usize), Create }
+        let action = {
+            let jobs = self.subagents.get(&l.id);
+            match jobs {
+                None => Action::Create,
+                Some(jobs) if status == JobStatus::Running => {
+                    // An explicit start after settlement opens a new card; a start that
+                    // matches a live run of the same owner is a duplicate of that run.
+                    if jobs.iter().any(|j| j.status == JobStatus::Running && j.owner == owner) { Action::Ignore } else { Action::Create }
+                }
+                Some(jobs) => {
+                    // Terminal lifecycle: close only an unambiguous current run. The report's
+                    // call/owner/transcript/batch evidence must point at it; a foreign parent
+                    // call, a report whose transcript matches no running run, or several tied
+                    // candidates are ignored (prefer safety over guessing).
+                    if let Some(c) = l.parent_tool_call_id.as_deref() {
+                        if self.open.calls.get(c).is_none() && !jobs.iter().any(|j| j.owner == c) {
+                            return Ok(());
+                        }
+                    }
+                    let call = l.parent_tool_call_id.as_deref().and_then(|c| self.open.calls.get(c).copied());
+                    let call_id = l.parent_tool_call_id.as_deref();
+                    let transcript = l.session_file.as_deref().filter(|s| !s.trim().is_empty());
+                    let transcript_matches = transcript.is_none_or(|file| jobs.iter().any(|j| j.status == JobStatus::Running && j.session.as_deref() == Some(file)));
+                    let call_matches = call.is_none_or(|c| jobs.iter().any(|j| j.status == JobStatus::Running && (j.call == Some(c) || call_id == Some(j.owner.as_str()))));
+                    if !transcript_matches || !call_matches { return Ok(()); }
+                    let mut best: Vec<usize> = Vec::new();
+                    let mut best_score = 0i32;
+                    for (i, j) in jobs.iter().enumerate() {
+                        if j.status != JobStatus::Running { continue; }
+                        let mut score = 0i32;
+                        if let Some(c) = call { if j.call == Some(c) { score += 2; } }
+                        if let Some(c) = call_id { if j.owner == c { score += 2; } }
+                        if let Some(file) = transcript { if j.session.as_deref() == Some(file) { score += 1; } }
+                        if let Some(k) = l.index { if j.details.index == Some(k) { score += 1; } }
+                        match score.cmp(&best_score) {
+                            std::cmp::Ordering::Greater => { best.clear(); best.push(i); best_score = score; }
+                            std::cmp::Ordering::Equal => best.push(i),
+                            std::cmp::Ordering::Less => {}
+                        }
+                    }
+                    let has_evidence = call_id.is_some() || transcript.is_some() || l.index.is_some();
+                    if best.len() == 1 && (best_score > 0 || !has_evidence) { Action::Close(best[0]) } else { Action::Ignore }
+                }
             }
-            // Only an explicit restart of a finished agent creates another job.
-            if status != JobStatus::Running || job.status == JobStatus::Running { return Ok(()) }
+        };
+        match action {
+            Action::Ignore => Ok(()),
+            Action::Close(i) => {
+                let job = &mut self.subagents.get_mut(&l.id).expect("selected job")[i];
+                job.status = status;
+                set_job_attr(w, job, attr::STATUS, Some(status.into()))?;
+                set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
+                merge_details(w, job, l.snapshot().details, |_| {})?;
+                sync_current_tool(w, job)
+            }
+            Action::Create => {
+                let mut details = l.snapshot().details;
+                details.pending = None;
+                self.create_subagent_job(w, &l.id, &l.agent, status, owner, l.parent_tool_call_id.as_deref(), l.session_file.as_deref(), details)
+            }
         }
-        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, l.id.as_str().into()), (attr::AGENT, l.agent.as_str().into()), (attr::STARTED, w.now().into())];
-        attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
-        attrs.extend(l.description.as_deref().map(|t| (attr::TITLE, t.into())));
-        attrs.extend(l.session_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| (attr::SESSION, s.into())));
-        let node = w.insert(self.ensure_turn(w)?, K::Job, attrs, l.description.as_deref().unwrap_or(""))?;
-        self.subagents.insert(l.id.clone(), SubagentJob { node, status, shown: Vec::new(), usage: None, usage_shown: Vec::new() });
-        Ok(())
     }
 
     fn subagent_progress(&mut self, w: &DomWriter, update: &SubagentProgress) -> Result<()> {
-        let p = &update.progress;
-        let Some(id) = p["id"].as_str() else { return Ok(()) };
-        let Some(job) = self.subagents.get_mut(id).filter(|job| job.status == JobStatus::Running) else { return Ok(()) };
-        match p["currentTool"].as_str() {
-            Some(tool) => w.set(job.node, attr::CURRENT_TOOL, tool)?,
-            None => w.clear(job.node, attr::CURRENT_TOOL)?,
+        let Some(id) = update.id() else { return Ok(()) };
+        let owner = update.parent_tool_call_id.clone().unwrap_or_else(|| id.to_owned());
+        let live = update.progress["status"].as_str().is_none_or(|s| matches!(s, "pending" | "running"));
+        let mut idx = self.select_job(id, update.parent_tool_call_id.as_deref(), update.index, update.session_file.as_deref(), true, live);
+        if idx.is_none() && !self.subagents.contains_key(id) && let Some(agent) = update.agent.as_deref() {
+            // A run first seen via progress (e.g. workpool) opens from envelope identity.
+            // Never open a second row for an id that is already known, even when the
+            // report's owner does not match any existing run.
+            let snap = update.snapshot();
+            let status = snap.status.unwrap_or(JobStatus::Running);
+            let mut details = snap.details;
+            details.pending = None;
+            self.create_subagent_job(w, id, agent, status, owner, update.parent_tool_call_id.as_deref(), update.session_file.as_deref(), details)?;
+            idx = self.select_job(id, update.parent_tool_call_id.as_deref(), update.index, update.session_file.as_deref(), true, live);
         }
-        let int = |key: &str| p[key].as_i64().map(Value::from);
-        let attrs = [(attr::MODEL, p["resolvedModel"].as_str().filter(|m| !m.is_empty()).map(Value::from)), (attr::CONTEXT_TOKENS, int("contextTokens")), (attr::CONTEXT_WINDOW, int("contextWindow"))];
-        for (name, value) in attrs.into_iter().filter_map(|(name, value)| Some((name, value?))) {
-            if job.shown.iter().any(|(n, v)| *n == name && *v == value) { continue }
-            w.set(job.node, name, value.clone())?;
-            job.shown.retain(|(n, _)| *n != name);
-            job.shown.push((name, value));
+        let Some(idx) = idx else { return Ok(()) };
+        let call = update.parent_tool_call_id.as_deref().and_then(|c| self.open.calls.get(c).copied());
+        let session = update.session_file.as_deref().filter(|s| !s.trim().is_empty());
+        let job = &mut self.subagents.get_mut(id).expect("selected job")[idx];
+        // A conflicting batch index means this report belongs to a different instance of
+        // the id; never let it rewrite an established position.
+        if let (Some(reported), Some(stored)) = (update.index, job.details.index) {
+            if reported != stored { return Ok(()); }
         }
-        let usage: Vec<(&'static str, Value)> = [(attr::TOTAL_TOKENS, int("tokens")), (attr::COST, p["cost"].as_f64().map(Value::from)), (attr::DURATION_MS, int("durationMs"))].into_iter().filter_map(|(name, value)| Some((name, value?))).collect();
-        match job.usage {
-            None if !usage.is_empty() => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
-            Some(node) => for (name, value) in usage.iter().filter(|a| !job.usage_shown.contains(a)) { w.set(node, name, value.clone())?; },
-            None => {}
+        // Persist links learned later: the resolved DOM call node and the host-only
+        // transcript path, so future reports match on them.
+        if let Some(call) = call {
+            if job.call != Some(call) {
+                job.call = Some(call);
+                w.set(job.node, attr::CALL, call)?;
+            }
         }
-        for (name, value) in usage {
-            job.usage_shown.retain(|(n, _)| *n != name);
-            job.usage_shown.push((name, value));
+        if let Some(file) = session {
+            if job.session.as_deref() != Some(file) {
+                job.session = Some(file.to_owned());
+                w.set(job.node, native_attr::OMP_SESSION_FILE, file)?;
+            }
+        }
+        let snap = update.snapshot();
+        if job.status != JobStatus::Running {
+            // Late terminal progress may carry final totals, but only when it matches the
+            // settled status; it never revives the card or re-introduces live fields.
+            match snap.status {
+                Some(status) if status == job.status => {}
+                _ => return Ok(()),
+            }
+        } else if let Some(status) = snap.status {
+            if status != job.status {
+                job.status = status;
+                set_job_attr(w, job, attr::STATUS, Some(status.into()))?;
+                if status != JobStatus::Running {
+                    set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
+                }
+            }
+        }
+        let mut details = snap.details;
+        // Explicit JSON arrays replace recent activity even when emptied; omitted arrays keep
+        // the last known history (empty vectors in the normalizer are not "reported").
+        let explicit_output = update.progress.get("recentOutput").and_then(Json::as_array).map(|_| take(&mut details.recent_output));
+        let explicit_tools = update.progress.get("recentTools").and_then(Json::as_array).map(|_| take(&mut details.recent_tools));
+        merge_details(w, job, details, |merged| {
+            if let Some(output) = explicit_output { merged.recent_output = output; }
+            if let Some(tools) = explicit_tools { merged.recent_tools = tools; }
+        })?;
+        if let Some(model) = &snap.model {
+            set_job_attr(w, job, attr::MODEL, Some(model.clone().into()))?;
+        }
+        if let Some(tokens) = snap.context_tokens {
+            set_job_attr(w, job, attr::CONTEXT_TOKENS, Some(tokens.into()))?;
+        }
+        if let Some(window) = snap.context_window {
+            set_job_attr(w, job, attr::CONTEXT_WINDOW, Some(window.into()))?;
+        }
+        sync_current_tool(w, job)?;
+        let mut usage = snap.usage;
+        if let Some(duration) = snap.duration_ms {
+            usage.push((attr::DURATION_MS, duration.into()));
+        }
+        if patch_usage(w, job, usage, job.status != JobStatus::Running)? {
+            job.details.last_update_ms = Some(w.now());
+            persist_details(w, job)?;
         }
         Ok(())
     }
+
+    /// Create the DOM card for a run. The job sits in the open turn when there is one, else
+    /// directly under the session, so late events never synthesize an unrelated empty turn.
+    fn create_subagent_job(&mut self, w: &DomWriter, id: &str, agent: &str, status: JobStatus, owner: String, call_id: Option<&str>, session_file: Option<&str>, details: RunDetails) -> Result<()> {
+        let mut attrs = vec![(attr::KIND, Value::from("subagent")), (attr::STATUS, status.into()), (attr::ID, id.into()), (attr::AGENT, agent.into()), (attr::STARTED, w.now().into())];
+        attrs.extend((status != JobStatus::Running).then(|| (attr::ENDED, w.now().into())));
+        attrs.extend(details.description.as_deref().filter(|t| !t.trim().is_empty()).map(|t| (attr::TITLE, t.into())));
+        let session = session_file.filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        attrs.extend(session.as_deref().map(|s| (native_attr::OMP_SESSION_FILE, s.into())));
+        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
+        attrs.extend(call.map(|c| (attr::CALL, c.into())));
+        let parent = self.turn().unwrap_or_else(|| self.session());
+        let node = w.insert(parent, K::Job, attrs, details.description.as_deref().unwrap_or(""))?;
+        let encoded = details.encode();
+        w.set(node, attr::RUN_DETAILS, encoded.as_str())?;
+        let turn = self.turn();
+        self.subagents.entry(id.to_owned()).or_default().push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: Some(encoded), shown: Vec::new(), usage: None, usage_shown: Vec::new() });
+        Ok(())
+    }
+
+    /// Match a report to its run. Candidates score on the borrowed owner evidence: the
+    /// resolved DOM call, the stable owner (call id), the host-only transcript path, and
+    /// the batch position. Exact disambiguators outrank unknown evidence; a report whose
+    /// parent call never started here and matches no owner is foreign and is dropped.
+    /// Settled runs match only when unique, so reused ids never claim another run's update.
+    fn select_job(&self, id: &str, call_id: Option<&str>, index: Option<i64>, session_file: Option<&str>, allow_terminal: bool, live: bool) -> Option<usize> {
+        let jobs = self.subagents.get(id)?;
+        if let Some(c) = call_id {
+            if self.open.calls.get(c).is_none() && !jobs.iter().any(|j| j.owner == c) {
+                return None;
+            }
+        }
+        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
+        let transcript = session_file.filter(|s| !s.trim().is_empty());
+        let evidence = call.is_some() || call_id.is_some() || transcript.is_some() || index.is_some();
+        let scored: Vec<(usize, i32)> = jobs.iter().enumerate().map(|(i, j)| {
+            let mut score = 0i32;
+            if let Some(c) = call { if j.call == Some(c) { score += 2; } }
+            if let Some(c) = call_id { if j.owner == c { score += 2; } }
+            if let Some(file) = transcript { if j.session.as_deref() == Some(file) { score += 1; } }
+            if let Some(k) = index { if j.details.index == Some(k) { score += 1; } }
+            (i, score)
+        }).collect();
+        let best = scored.iter().map(|(_, score)| *score).max().unwrap_or(0);
+        let candidates: Vec<usize> = scored.iter().filter(|(_, score)| *score == best).map(|(i, _)| *i).collect();
+        self.pick(jobs, &candidates, allow_terminal, evidence, live)
+    }
+
+    fn pick(&self, jobs: &[SubagentJob], candidates: &[usize], allow_terminal: bool, evidence: bool, live: bool) -> Option<usize> {
+        let running: Vec<usize> = candidates.iter().copied().filter(|&i| jobs[i].status == JobStatus::Running).collect();
+        if !running.is_empty() {
+            if running.len() == 1 { return Some(running[0]); }
+            let in_turn: Vec<usize> = self.turn().map(|turn| running.iter().copied().filter(|&i| jobs[i].turn == Some(turn)).collect()).unwrap_or_default();
+            if in_turn.len() == 1 { return Some(in_turn[0]); }
+            // Indistinguishable resumed ids (e.g. workpool reuse): prefer the most recent
+            // active run, but only on positive live progress with actual owner evidence;
+            // ambiguous closed reports are dropped instead of guessing.
+            let pool = if in_turn.len() > 1 { &in_turn } else { &running };
+            if live && evidence { return most_recent(jobs, pool); }
+            return None;
+        }
+        (allow_terminal && candidates.len() == 1).then(|| candidates[0])
+    }
+
+    /// Apply a structured task result (real eval/workpool feed) to its run. Matched results may
+    /// enrich a settled card without changing its terminal lifecycle; a live run is closed only
+    /// when the update itself reports a terminal status.
+    fn apply_run_result(&mut self, w: &DomWriter, run: &TaskRunResult, call_id: Option<&str>) -> Result<()> {
+        let update = &run.update;
+        let terminal = update.status.is_some_and(|s| s != JobStatus::Running);
+        let Some(idx) = self.select_job(&run.id, call_id, run.index, None, true, !terminal) else { return Ok(()) };
+        let call = call_id.and_then(|c| self.open.calls.get(c).copied());
+        let job = &mut self.subagents.get_mut(&run.id).expect("selected job")[idx];
+        // A conflicting batch index means this result targets a different instance of the id.
+        if let (Some(reported), Some(stored)) = (run.index, job.details.index) {
+            if reported != stored { return Ok(()); }
+        }
+        if let Some(call) = call {
+            if job.call != Some(call) {
+                job.call = Some(call);
+                w.set(job.node, attr::CALL, call)?;
+            }
+        }
+        if terminal && job.status == JobStatus::Running {
+            job.status = update.status.expect("terminal status");
+            set_job_attr(w, job, attr::STATUS, Some(job.status.into()))?;
+            set_job_attr(w, job, attr::ENDED, Some(w.now().into()))?;
+        }
+        if let Some(model) = &update.model {
+            set_job_attr(w, job, attr::MODEL, Some(model.clone().into()))?;
+        }
+        if let Some(tokens) = update.context_tokens {
+            set_job_attr(w, job, attr::CONTEXT_TOKENS, Some(tokens.into()))?;
+        }
+        if let Some(window) = update.context_window {
+            set_job_attr(w, job, attr::CONTEXT_WINDOW, Some(window.into()))?;
+        }
+        if let Some(code) = update.exit_code {
+            set_job_attr(w, job, attr::EXIT_CODE, Some(code.into()))?;
+        }
+        // A metadata-only final partial result arrives while the run is still live; keep
+        // the visible tool/activity instead of blanking it. Terminal results clear the
+        // transients as part of settling the card.
+        let live = (
+            job.details.activity.take(),
+            job.details.current_tool.take(),
+            job.details.retry.take(),
+            job.details.pending.take(),
+        );
+        merge_details(w, job, update.details.clone(), |merged| {
+            if !terminal {
+                if merged.activity.is_none() { merged.activity = live.0; }
+                if merged.current_tool.is_none() { merged.current_tool = live.1; }
+                if merged.retry.is_none() { merged.retry = live.2; }
+                if merged.pending.is_none() { merged.pending = live.3; }
+            }
+        })?;
+        sync_current_tool(w, job)?;
+        let mut usage = update.usage.clone();
+        if let Some(duration) = update.duration_ms {
+            usage.push((attr::DURATION_MS, duration.into()));
+        }
+        if patch_usage(w, job, usage, true)? {
+            job.details.last_update_ms = Some(w.now());
+            persist_details(w, job)?;
+        }
+        Ok(())
+    }
+
 
     fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {
         for (index, todo) in todos.iter().enumerate() {
@@ -779,6 +1065,102 @@ impl Mapper {
         if let Some(text) = result.map(|r| r.summary.as_str()).or(error_message) { w.set_text(id, text)?; }
         Ok(())
     }
+}
+
+fn set_job_attr(w: &DomWriter, job: &mut SubagentJob, name: &'static str, value: Option<Value>) -> Result<()> {
+    match value {
+        None => {
+            // `None` in shown marks the attribute as cleared; no sentinel values needed.
+            if job.shown.iter().any(|(n, v)| *n == name && v.is_none()) { return Ok(()); }
+            job.shown.retain(|(n, _)| *n != name);
+            job.shown.push((name, None));
+            w.clear(job.node, name)
+        }
+        Some(value) => {
+            if job.shown.iter().any(|(n, v)| *n == name && v.as_ref() == Some(&value)) { return Ok(()); }
+            w.set(job.node, name, value.clone())?;
+            job.shown.retain(|(n, _)| *n != name);
+            job.shown.push((name, Some(value)));
+            Ok(())
+        }
+    }
+}
+
+/// Sync the job's CURRENT_TOOL attribute with its typed current tool, clearing it when
+/// details settled or a terminal transition removed the live field.
+fn sync_current_tool(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
+    set_job_attr(w, job, attr::CURRENT_TOOL, job.details.current_tool.as_ref().map(|t| t.name.clone().into()))
+}
+
+/// Persist a single encoded snapshot when the effective details changed.
+fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
+    let encoded = job.details.encode();
+    if job.last_encoded.as_deref() != Some(encoded.as_str()) {
+        w.set(job.node, attr::RUN_DETAILS, encoded.as_str())?;
+        job.last_encoded = Some(encoded);
+    }
+    Ok(())
+}
+
+/// Write fresh usage attrs. Returns whether material (non-duration) usage was published;
+/// noninitial duration-only ticks are ignored so heartbeats journal nothing.
+fn patch_usage(w: &DomWriter, job: &mut SubagentJob, usage: Vec<(&'static str, Value)>, force: bool) -> Result<bool> {
+    if usage.is_empty() { return Ok(false); }
+    let fresh: Vec<(&'static str, Value)> = usage.iter().cloned().filter(|(n, v)| !job.usage_shown.contains(&(*n, v.clone()))).collect();
+    if fresh.is_empty() { return Ok(false); }
+    if !force && fresh.iter().all(|(n, _)| *n == attr::DURATION_MS) { return Ok(false); }
+    match job.usage {
+        None => job.usage = Some(w.insert(job.node, K::Usage, usage.clone(), "")?),
+        Some(node) => {
+            for (name, value) in &fresh {
+                w.set(node, name, value.clone())?;
+            }
+        }
+    }
+    for (name, value) in usage {
+        job.usage_shown.retain(|(n, _)| *n != name);
+        job.usage_shown.push((name, value));
+    }
+    Ok(true)
+}
+
+/// Merge a reported update into the typed job details. Transient fields are cleared before
+/// every nonterminal progress and on terminal transitions; `extra` applies reported
+/// overrides (e.g. explicit empty arrays) after the contract merge. The effective change
+/// (typed compare, ignoring our own `last_update_ms` stamp) decides whether `last_update_ms`
+/// advances, so timestamp-only and heartbeat ticks journal nothing. One clone + one encode.
+fn merge_details(w: &DomWriter, job: &mut SubagentJob, incoming: RunDetails, extra: impl FnOnce(&mut RunDetails)) -> Result<()> {
+    let mut before = job.details.clone();
+    before.last_update_ms = None;
+    job.details.activity = None;
+    job.details.current_tool = None;
+    job.details.retry = None;
+    job.details.pending = None;
+    job.details.merge(incoming);
+    extra(&mut job.details);
+    let old_stamp = job.details.last_update_ms;
+    job.details.last_update_ms = None;
+    let changed = before != job.details;
+    job.details.last_update_ms = if changed { Some(w.now()) } else { old_stamp };
+    persist_details(w, job)?;
+    Ok(())
+}
+
+/// Most recently active candidate (by last_update_ms), or `None` when tied/unknown so an
+/// ambiguous pair is dropped instead of guessed.
+fn most_recent(jobs: &[SubagentJob], candidates: &[usize]) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    let mut tied = false;
+    for &i in candidates {
+        let t = jobs[i].details.last_update_ms.unwrap_or(0);
+        match best {
+            None => best = Some((i, t)),
+            Some((_, bt)) if t > bt => { best = Some((i, t)); tied = false; }
+            Some((_, bt)) if t == bt => tied = true,
+            Some(_) => {}
+        }
+    }
+    best.filter(|_| !tied).map(|(i, _)| i)
 }
 
 fn with_detail(base: String, sep: &str, detail: Option<&str>, end: &str) -> String {

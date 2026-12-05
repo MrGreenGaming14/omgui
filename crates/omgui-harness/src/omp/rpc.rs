@@ -17,6 +17,15 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+mod subagents;
+pub(super) use subagents::{AgentRunUpdate, task_run_results};
+
+pub(super) struct TaskRunResult {
+    pub id: String,
+    pub index: Option<i64>,
+    pub update: AgentRunUpdate,
+}
+
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
@@ -366,6 +375,10 @@ pub struct SubagentLifecycle {
     pub description: Option<String>,
     pub status: SubagentStatus,
     pub session_file: Option<String>,
+    pub index: Option<i64>,
+    pub parent_tool_call_id: Option<String>,
+    agent_source: Option<String>,
+    detached: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -375,6 +388,12 @@ pub struct SubagentProgress {
     pub parent_tool_call_id: Option<String>,
     #[serde(default)]
     pub progress: Value,
+    pub session_file: Option<String>,
+    pub(super) agent: Option<String>,
+    agent_source: Option<String>,
+    task: Option<String>,
+    assignment: Option<String>,
+    detached: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
