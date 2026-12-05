@@ -31,6 +31,54 @@ fn refreshing_models_discards_late_provider_results_for_delegation() {
 }
 
 #[test]
+fn omp_catalog_follows_the_active_installation_at_boot_and_after_a_swap() {
+    use omgui_harness::testing::{FakeProcess, handshake_v2};
+    use omgui_ui_settings::settings::updates;
+    use serde_json::json;
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let root = test.app.services.dirs.data.join("updates/versions/omp");
+    let stage = |version: &str, model: &str| {
+        let staged = root.join(version);
+        let payload = staged.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        let script = format!(
+            "{}< get_available_models models\n> {}\n< get_login_providers providers\n> {}\n",
+            handshake_v2(),
+            json!({"type":"response","id":"{{models}}","command":"get_available_models","success":true,"data":{"models":[{"id":model,"name":model,"provider":"test"}]}}),
+            json!({"type":"response","id":"{{providers}}","command":"get_login_providers","success":true,"data":{"providers":[]}}),
+        );
+        let fake = FakeProcess::install(&payload, &script).unwrap();
+        omgui_util::fs::write_json_atomic(&staged.join("staged.json"), &json!({
+            "product": "omp", "version": version, "artifact_name": fake.executable().file_name().unwrap().to_str().unwrap(),
+            "sha256": "", "size": 0, "signature_name": null,
+        })).unwrap();
+    };
+    let activate = |current: &str, previous: Option<&str>| {
+        omgui_util::fs::write_json_atomic(&root.join("active.json"), &json!({"current": current, "previous": previous})).unwrap()
+    };
+    stage("19.1.0", "old");
+    stage("19.2.0", "new");
+    activate("19.1.0", None);
+    // Open the updater without running its network checks.
+    drop(updates::boot(&mut test.app));
+    let task = boot(&mut test.app);
+    test.run(task);
+    assert_eq!(omp_selectors(&test.app), ["test/old"]);
+    let old_request = test.app.models().catalog_request();
+
+    activate("19.2.0", Some("19.1.0"));
+    test.send(Message::from(updates::Msg::Applied(Vec::new())));
+    let stale_role = RoleAssignment { role: "stale".into(), model: ModelRef::new("test", "old") };
+    test.send(Message::from(Msg::Catalog(old_request, Ok(Catalog { models: Vec::new(), roles: vec![stale_role] }))));
+    assert_eq!(omp_selectors(&test.app), ["test/new"]);
+
+    activate("19.1.0", Some("19.2.0"));
+    test.send(Message::from(updates::Msg::Done(vec!["omp".into()], Default::default())));
+    assert_eq!(omp_selectors(&test.app), ["test/old"]);
+}
+
+#[test]
 fn the_model_chip_reads_the_new_default_model() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let role = |id: &str| RoleAssignment { role: "default".into(), model: ModelRef::new("anthropic", id) };
@@ -38,7 +86,8 @@ fn the_model_chip_reads_the_new_default_model() {
     let models = vec![info("sonnet", "Claude Sonnet"), info("opus", "Claude Opus")];
     let cases = [("sonnet", "Sonnet", 4), ("opus", "Opus", 4)];
     for (default, chip, levels) in cases {
-        drop(test.app.update(Message::from(Msg::Catalog(Ok(Catalog { models: models.clone(), roles: vec![role(default)] })))));
+        let request = test.app.models().catalog_request();
+        drop(test.app.update(Message::from(Msg::Catalog(request, Ok(Catalog { models: models.clone(), roles: vec![role(default)] })))));
         assert_eq!((model_label(&test.app), efforts(&test.app).len()), (chip.to_owned(), levels), "{default}");
     }
     drop(pick_model(&mut test.app, 0));

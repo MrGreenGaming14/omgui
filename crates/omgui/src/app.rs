@@ -232,6 +232,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
+        settings::updates::boot(&mut app),
         omgui_ui_lifecycle::harness::boot(&mut app),
         omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
@@ -240,7 +241,6 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         settings::models::boot(&mut app),
         settings::projects::boot(&mut app),
         settings::peers::boot(&mut app),
-        settings::updates::boot(&mut app),
         sandbox::boot(&mut app),
         settings::agents::boot(&mut app),
         settings::workflows::boot(&mut app),
