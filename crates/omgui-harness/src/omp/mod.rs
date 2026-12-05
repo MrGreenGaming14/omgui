@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 
 pub const HARNESS: &str = "omp";
 
+const MENTION_GUARD: &str = "@\u{200B}";
+
 pub const MEMORY_OFF: &str = "memory:\n  backend: \"off\"\n";
 
 #[derive(Clone, Debug)]
@@ -27,16 +29,23 @@ pub struct OneShot {
     executable: PathBuf,
     cwd: PathBuf,
     model: String,
+    thinking: Option<String>,
     timeout: Duration,
 }
 
 impl OneShot {
     pub fn new(executable: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
-        Self { executable: executable.into(), cwd: cwd.into(), model: "@smol".to_owned(), timeout: Duration::from_secs(180) }
+        Self { executable: executable.into(), cwd: cwd.into(), model: "@smol".to_owned(), thinking: None, timeout: Duration::from_secs(180) }
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    /// Overrides the thinking level the model's role sets (`omp --thinking`).
+    pub fn with_thinking(mut self, level: impl Into<String>) -> Self {
+        self.thinking = Some(level.into());
         self
     }
 
@@ -49,11 +58,17 @@ impl OneShot {
         model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.model)
     }
 
+    /// The input is untrusted text, but omp expands `@path` mentions in the prompt
+    /// (reading local files, and aborting on `@local://…` in 18.x). A zero-width
+    /// space after each `@` keeps the input literal; it is taken out of the reply.
     pub fn summarize(&self) -> omgui_contracts::Summarize {
         let this = self.clone();
         Arc::new(move |instructions: String, input: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let this = this.clone();
-            Box::pin(async move { this.ask(&this.model, &format!("{instructions}{input}")).await })
+            Box::pin(async move {
+                let reply = this.ask(&this.model, &format!("{instructions}{}", input.replace('@', MENTION_GUARD))).await?;
+                Ok(reply.replace(MENTION_GUARD, "@"))
+            })
         })
     }
 
@@ -64,6 +79,9 @@ impl OneShot {
         cmd.no_window();
         cmd.args(["-p", "--mode", "text", "--no-session", "--no-tools", "--no-title", "--no-context-files", "--no-rules", "--no-skills", "--no-extensions", "--no-lsp"]);
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
+        if let Some(level) = &self.thinking {
+            cmd.arg("--thinking").arg(level);
+        }
         cmd.current_dir(&self.cwd);
         let shown = self.executable.display();
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;

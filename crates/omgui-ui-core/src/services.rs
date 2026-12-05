@@ -150,11 +150,17 @@ pub fn models_parts(launch: OmpLaunch, harnesses: &Harnesses) -> omgui_models::s
     omgui_models::service::Parts { rpc, omp_account, validator: Arc::new(OmpSettingsValidator::new(launch.executable.clone())), files: FilesSource::Resolve(Arc::new(launch)), harnesses: accounts }
 }
 
+/// Background calls (digests, compaction, the turn advisor) through a role alias such as
+/// `@smol` run at low thinking: the role's effort is set for chat, and at
+/// `:max` a 24k-character digest outlasts the one-shot timeout. A concrete
+/// model keeps whatever effort its selector names.
 pub fn small_model(oneshot: OneShot) -> Summarizers {
     Arc::new(move |model| {
         let model = oneshot.pick(model).to_owned();
         let name = model.trim_start_matches('@').to_owned();
-        (oneshot.clone().with_model(model).summarize(), Some(name))
+        let oneshot = oneshot.clone().with_model(model.clone());
+        let oneshot = if model.starts_with('@') { oneshot.with_thinking("low") } else { oneshot };
+        (oneshot.summarize(), Some(name))
     })
 }
 

@@ -23,6 +23,15 @@ pub fn format_duration(ms: i64) -> String {
     }
 }
 
+/// Local wall-clock time for a Unix-ms timestamp: `14:02:31` today, `Dec 3 14:02:31` on other days.
+/// `None` for unknown (non-positive) timestamps.
+pub fn format_clock(ms: i64) -> Option<String> {
+    use chrono::{Local, TimeZone};
+    let at = Local.timestamp_millis_opt(ms).single().filter(|_| ms > 0)?;
+    let format = if at.date_naive() == Local::now().date_naive() { "%H:%M:%S" } else { "%b %-d %H:%M:%S" };
+    Some(at.format(format).to_string())
+}
+
 /// Compact count for token totals: `950`, `12.3k`, `1.2M`.
 pub fn format_count(n: i64) -> String {
     match n.unsigned_abs() {
@@ -287,5 +296,16 @@ mod tests {
             ("hello", 10.0, EllipsisMode::End, "…"),
         ];
         for (text, width, mode, want) in cases { assert_eq!(ellipsize_with(text, width, mode, &mut mono), want, "{text} at {width}") }
+    }
+
+    #[test]
+    fn clock_shows_time_today_and_adds_the_date_otherwise() {
+        use chrono::{Local, TimeZone};
+        let today = Local::now().date_naive().and_hms_opt(14, 2, 31).unwrap();
+        let today_ms = Local.from_local_datetime(&today).single().unwrap().timestamp_millis();
+        assert_eq!(format_clock(today_ms).as_deref(), Some("14:02:31"));
+        let old = Local.with_ymd_and_hms(2024, 3, 7, 9, 5, 0).single().unwrap().timestamp_millis();
+        assert_eq!(format_clock(old).as_deref(), Some("Mar 7 09:05:00"));
+        assert_eq!(format_clock(0), None, "an unknown time shows nothing");
     }
 }

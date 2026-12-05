@@ -18,6 +18,12 @@ jobs:
         with:
           shared-key: ci
           cache-on-failure: true
+          # Only main writes; PRs read main's entries instead of uploading their own copy (#657).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: vars.SCCACHE_DISABLE != 'true'
+        uses: ./.github/actions/sccache
+        with:
+          write: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
       - name: Install OMP for bridge integration tests
@@ -70,6 +76,17 @@ jobs:
             target/release/omgui-linux-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats (linux-x64)
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-linux-x64-${{ github.run_attempt }}
+          path: target/sccache-stats.json
+          retention-days: 14
   windows:
     runs-on: windows-latest
     env:
@@ -94,6 +111,11 @@ jobs:
         with:
           shared-key: ci
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: vars.SCCACHE_DISABLE != 'true'
+        uses: ./.github/actions/sccache
+        with:
+          write: ${{ github.ref == 'refs/heads/main' }}
       - name: Add Git for Windows Bash for test fixtures
         shell: pwsh
         run: |
@@ -161,4 +183,15 @@ jobs:
         with:
           name: windows-cargo-build-timings-${{ github.run_attempt }}
           path: target/cargo-timings/cargo-timing.html
+          retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats (windows-x64)
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-windows-x64-${{ github.run_attempt }}
+          path: target/sccache-stats.json
           retention-days: 14
