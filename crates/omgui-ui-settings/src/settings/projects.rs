@@ -1,3 +1,5 @@
+pub mod notes;
+
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,10 +15,9 @@ use omgui_harness::omp::HARNESS;
 use omgui_harness::omp::history::{ProjectSession, delete_project_session, project_history, project_session};
 use omgui_harness::omp::native::{self, X_SESSION_FILE};
 use omgui_projects::{FileSettingsStore, LiveSessions, ProjectService, ProjectSummary, RebuildOutcome};
-use omgui_projects::model::{DigestState, Ideas, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
+use omgui_projects::model::{DigestState, PinnedFile, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
-use omgui_util::fs::Snapshot;
 use omgui_util::time::ago;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -46,8 +47,7 @@ pub enum Msg {
     Overview(u64, String, Answer<ProjectOverview>),
     Edit(Edit),
     Save,
-    Saved(u64, String, Answer<(ProjectSettings, SavedIdeas)>),
-    ReloadIdeas,
+    Saved(u64, String, Answer<ProjectSettings>),
     SetIncluded { session: String, included: bool },
     Excluded(String, Answer<bool>),
     OpenSession(String),
@@ -78,12 +78,6 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 }
 
 
-#[derive(Clone, Debug)]
-pub enum SavedIdeas {
-    Stored(Option<Ideas>),
-    ChangedOnDisk(Answer<Ideas>),
-}
-
 type Listing = Answer<Option<Vec<ProjectSession>>>;
 
 #[derive(Default)]
@@ -94,6 +88,7 @@ pub struct State {
     outcomes: Arc<Mutex<Option<UnboundedReceiver<RebuildOutcome>>>>,
     projects: Vec<ProjectSummary>,
     page: Option<Page>,
+    notes: notes::State,
     overview_request: u64,
     save_request: u64,
     creating: Option<NewProject>,
@@ -152,9 +147,9 @@ pub fn boot(app: &mut App) -> Task<Message> {
     Task::batch([list(app), context])
 }
 
-fn call<T: Send + 'static>(app: &App, work: impl FnOnce(&ProjectService) -> Result<T> + Send + 'static, done: impl FnOnce(Answer<T>) -> Msg + Send + 'static) -> Task<Message> {
+fn call<T: Send + 'static, M: Into<Message>>(app: &App, work: impl FnOnce(&ProjectService) -> Result<T> + Send + 'static, done: impl FnOnce(Answer<T>) -> M + Send + 'static) -> Task<Message> {
     let Some(service) = app.projects().service.clone() else { return Task::none() };
-    Task::perform(async move { service.run(work).await.map_err(|e| e.to_string()) }, move |result| own(done(result)))
+    Task::perform(async move { service.run(work).await.map_err(|e| e.to_string()) }, move |result| done(result).into())
 }
 
 fn perform<T: Send + 'static>(work: impl Future<Output = Result<T>> + Send + 'static, done: impl FnOnce(Answer<T>) -> Msg + Send + 'static) -> Task<Message> {
@@ -259,22 +254,11 @@ fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
 fn save(app: &mut App) -> Task<Message> {
     let s = app.projects_mut();
     let Some(page) = s.page.as_mut() else { return Task::none() };
-    let Some((settings, ideas)) = page.save() else { return Task::none() };
+    let Some(settings) = page.save() else { return Task::none() };
     s.save_request += 1;
     let request = s.save_request;
     let (project, name) = (page.project.clone(), page.project.clone());
-    call(app, move |s| {
-        let (text, seen) = ideas.map_or((None, None), |(text, file)| (Some(text), Some(file)));
-        let result = s.save_settings(&name, &settings, seen.zip(text.as_deref()));
-        let saved = match (result, text) {
-            (Ok(Some(file)), Some(text)) => SavedIdeas::Stored(Some(Ideas { text, file })),
-            (Ok(None), Some(_)) => unreachable!("saving ideas returns their snapshot"),
-            (Err(error), _) if error.code == Errc::Conflict => SavedIdeas::ChangedOnDisk(s.load_ideas(&name).map_err(|e| e.to_string())),
-            (Ok(_), None) => SavedIdeas::Stored(None),
-            (Err(error), _) => return Err(error),
-        };
-        Ok((settings, saved))
-    }, move |result| Msg::Saved(request, project, result))
+    call(app, move |s| s.save_settings(&name, settings), move |result| Msg::Saved(request, project, result))
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -370,7 +354,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         },
         Overview(request, project, result) if request == app.projects().overview_request => {
             let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project) else { return Task::none() };
-            let Some(overview) = result.inspect_err(|e| page.set_error(format!("Can't load project {project}: {e}"))).ok() else { return Task::none() };
+            let Some(overview) = result.inspect_err(|e| page.error = Some(format!("Can't load project {project}: {e}"))).ok() else { return Task::none() };
             let folder = overview.settings.folder.clone().filter(|f| f.is_dir());
             page.set_overview(overview, omgui_util::time::now_ms());
             if app.projects().history_folder != folder {
@@ -387,7 +371,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             return refresh_context(app, project);
         }
-        ReloadIdeas if app.projects_mut().page.as_mut().is_some_and(Page::reload_ideas) => return reload_page(app),
         SetIncluded { session, included } => {
             let Some(page) = &mut app.projects_mut().page else { return Task::none() };
             if page.set_included(&session, included) {
@@ -397,7 +380,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Excluded(project, result) => {
             if let (Err(error), Some(page)) = (result, app.projects_mut().page.as_mut()) {
-                page.set_error(format!("Can't change the session's context toggle: {error}"));
+                page.error = Some(format!("Can't change the session's context toggle: {error}"));
             }
             return Task::batch([reload_page(app), refresh_context(app, project)]);
         }
@@ -438,6 +421,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.confirm_delete) else { return Task::none() };
             page.confirm_delete = false;
             let project = page.project.clone();
+            if notes::saving(app, &project) {
+                app.notify("Wait for the current project operation to finish");
+                return Task::none();
+            }
             if !claim(app, &project) {
                 return Task::none();
             }
@@ -450,6 +437,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return Task::none();
             }
             app.projects_mut().contexts.remove(&project);
+            notes::forget(app, &project);
             let mut tasks = Vec::new();
             if app.projects().page.as_ref().is_some_and(|p| p.project == project) {
                 app.projects_mut().page = None;
@@ -535,7 +523,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let _ = app.report("Can't delete OMP terminal session", result);
             return rescan_history(app);
         }
-        Overview(..) | ReloadIdeas | OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, None) | HistoryLoaded(..) => {}
+        Overview(..) | OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, None) | HistoryLoaded(..) => {}
     }
     Task::none()
 }
@@ -611,8 +599,6 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
 #[derive(Clone, Debug)]
 pub enum Edit {
     Instructions(text_editor::Action),
-    Ideas(text_editor::Action),
-    ShareIdeas(bool),
     DigestModel(String),
     PinPath(String),
     PinNote(String),
@@ -624,17 +610,11 @@ pub enum Edit {
 }
 
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Page {
+struct Page {
     project: String,
     overview: Option<ProjectOverview>,
     now: i64,
     instructions: text_editor::Content,
-    pub ideas: text_editor::Content,
-    pub original_ideas: Option<Snapshot>,
-    ideas_in_context: bool,
-    pending_ideas: Option<Snapshot>,
-    ideas_reloading: bool,
     pinned: Vec<PinnedFile>,
     digest_model: String,
     new_pin: (String, String),
@@ -647,62 +627,20 @@ pub struct Page {
 impl Page {
     pub fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
-    #[doc(hidden)]
-    pub fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let same_ideas = overview.ideas.as_ref().is_ok_and(|ideas| ideas.text == self.ideas.text());
-        let keep_ideas = !self.ideas_reloading && !same_ideas && (self.ideas_edit().is_some() || self.pending_ideas.is_some());
-        let keep = keep_ideas || self.settings_edited();
-        let old = self.overview.replace(overview);
-        if keep_ideas && self.original_ideas.is_none() {
-            self.original_ideas = old.and_then(|o| o.ideas.ok()).map(|i| i.file);
-        }
-        (self.now, self.ideas_reloading) = (now, false);
-        if !keep { self.reset() } else if !keep_ideas { self.reset_ideas() }
+    fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
+        let keep = self.is_dirty();
+        (self.overview, self.now) = (Some(overview), now);
+        if !keep { self.reset() }
     }
 
-    pub fn reset_ideas(&mut self) {
-        self.ideas = text_editor::Content::with_text(self.stored_ideas().unwrap_or_default());
-        self.original_ideas = None;
-    }
-
-    pub fn set_error(&mut self, error: String) { (self.ideas_reloading, self.error) = (false, Some(error)) }
-
-    pub fn saved(&mut self, result: Answer<(ProjectSettings, SavedIdeas)>) {
+    pub fn saved(&mut self, result: Answer<ProjectSettings>) {
         self.saving = false;
-        let pending = self.pending_ideas.take();
-        let (settings, ideas) = match result {
-            Ok(saved) => saved,
-            Err(error) => return self.error = Some(error),
-        };
-        self.error = None;
-        if let Some(o) = &mut self.overview {
-            o.settings = settings;
-            let Some(base) = pending else { return };
-            // A refresh may have already observed an external revision or resolved the draft.
-            let current_matches = |snapshot: &Snapshot| o.ideas.as_ref().is_ok_and(|i| i.file.contents() == snapshot.contents());
-            if !current_matches(&base) {
-                if let SavedIdeas::Stored(Some(stored)) = ideas {
-                    if current_matches(&stored.file) {
-                        self.original_ideas = None;
-                    } else if self.original_ideas.as_ref().is_some_and(|original| original.contents() == base.contents()) {
-                        // The draft still descends from this write. Keep its new baseline
-                        // while the post-save overview verifies what is currently on disk.
-                        self.original_ideas = Some(stored.file);
-                    }
-                }
-                return;
+        match result {
+            Ok(settings) => {
+                self.error = None;
+                if let Some(o) = &mut self.overview { o.settings = settings; }
             }
-            match ideas {
-                SavedIdeas::Stored(Some(stored)) => {
-                    o.ideas = Ok(stored);
-                    self.original_ideas = None;
-                }
-                SavedIdeas::ChangedOnDisk(current) => {
-                    o.ideas = current;
-                    self.original_ideas = (self.stored_ideas() != Some(self.ideas.text().as_str())).then_some(base);
-                }
-                SavedIdeas::Stored(None) => {}
-            }
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -711,57 +649,30 @@ impl Page {
             instructions: self.instructions.text().trim_end().to_owned(),
             pinned: self.pinned.clone(),
             digest_model: self.model().map(str::to_owned),
-            folder: self.overview.as_ref().and_then(|o| o.settings.folder.clone()),
-            ideas_in_context: self.ideas_in_context,
+            ..ProjectSettings::default()
         }
     }
 
     pub fn model(&self) -> Option<&str> { Some(self.digest_model.trim()).filter(|m| !m.is_empty()) }
-    pub fn stored_ideas(&self) -> Option<&str> { self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).map(|i| i.text.as_str()) }
-    #[doc(hidden)]
-    pub fn ideas_conflict(&self) -> bool {
-        self.original_ideas.as_ref().is_some_and(|base| {
-            !self.overview.as_ref().and_then(|o| o.ideas.as_ref().ok()).is_some_and(|current| current.file.contents() == base.contents())
-        })
-    }
-    pub fn ideas_editable(&self) -> bool { self.stored_ideas().is_some() && !self.ideas_reloading }
 
-    pub fn ideas_edit(&self) -> Option<String> {
-        let saved = self.stored_ideas();
-        let ideas = self.ideas.text();
-        (saved.map_or(self.original_ideas.is_some(), |stored| stored != ideas)).then_some(ideas)
-    }
-
-    pub fn settings_edited(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.overview.as_ref().is_some_and(|o| {
             let s = &o.settings;
-            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model() || s.ideas_in_context != self.ideas_in_context
+            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model()
         })
     }
-
-    pub fn is_dirty(&self) -> bool { self.settings_edited() || self.ideas_edit().is_some() }
 
     pub fn reset(&mut self) {
         if let Some(o) = &self.overview {
             self.instructions = text_editor::Content::with_text(&o.settings.instructions);
             self.pinned.clone_from(&o.settings.pinned);
             self.digest_model = o.settings.digest_model.clone().unwrap_or_default();
-            self.ideas_in_context = o.settings.ideas_in_context;
         }
-        self.reset_ideas();
     }
 
     pub fn edit(&mut self, edit: Edit) {
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
-            Edit::Ideas(action) if self.ideas_editable() => {
-                self.ideas.perform(action);
-                if self.ideas_edit().is_none() {
-                    self.original_ideas = None;
-                }
-            }
-            Edit::Ideas(_) => {}
-            Edit::ShareIdeas(on) => self.ideas_in_context = on,
             Edit::DigestModel(model) => self.digest_model = model,
             Edit::PinPath(path) => self.new_pin.0 = path,
             Edit::PinNote(note) => self.new_pin.1 = note,
@@ -783,29 +694,12 @@ impl Page {
         }
     }
 
-    pub fn save(&mut self) -> Option<(ProjectSettings, Option<(String, Snapshot)>)> {
-        if self.saving || self.ideas_reloading {
+    pub fn save(&mut self) -> Option<ProjectSettings> {
+        if self.saving || !self.is_dirty() {
             return None;
         }
-        let notes = self.ideas_edit().and_then(|text| {
-            let file = self.original_ideas.as_ref().or_else(|| self.overview.as_ref()?.ideas.as_ref().ok().map(|i| &i.file))?;
-            Some((text, file.clone()))
-        });
-        if notes.is_none() && !self.settings_edited() {
-            return None;
-        }
-        self.pending_ideas = notes.as_ref().map(|(_, file)| file.clone());
         (self.saving, self.error) = (true, None);
-        Some((self.draft(), notes))
-    }
-
-    #[doc(hidden)]
-    pub fn reload_ideas(&mut self) -> bool {
-        if self.ideas_reloading {
-            return false;
-        }
-        self.ideas_reloading = true;
-        true
+        Some(self.draft())
     }
 
     pub fn set_included(&mut self, session: &str, included: bool) -> bool {
@@ -851,9 +745,9 @@ impl Page {
 
     pub fn delete_view(&self, sessions: Option<usize>) -> Element<'_, Message> {
         let kept = match sessions {
-            None | Some(0) => "Its instructions, ideas and pins are removed.".to_owned(),
-            Some(1) => "Its instructions, ideas and pins are removed. Its session is kept, in no project.".to_owned(),
-            Some(n) => format!("Its instructions, ideas and pins are removed. Its {n} sessions are kept, in no project."),
+            None | Some(0) => "Its instructions, notes and pins are removed.".to_owned(),
+            Some(1) => "Its instructions, notes and pins are removed. Its session is kept, in no project.".to_owned(),
+            Some(n) => format!("Its instructions, notes and pins are removed. Its {n} sessions are kept, in no project."),
         };
         let actions = if self.confirm_delete {
             confirm(format!("Delete {}?", self.project), "Delete", "Cancel", Some(own(Msg::ConfirmDelete)), own(Msg::Edit(Edit::AskDelete(false))))
@@ -877,17 +771,7 @@ impl Page {
 
     pub fn settings_view(&self) -> Element<'_, Message> {
         let hint = |s| label(s, TextRole::Label, Tone::Muted);
-        let edit = |e: fn(text_editor::Action) -> Edit| move |a| own(Msg::Edit(e(a)));
-        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(edit(Edit::Instructions)))];
-        let share = check(self.ideas_in_context, "Use ideas as agent context", |on| own(Msg::Edit(Edit::ShareIdeas(on))));
-        let unreadable = self.overview.as_ref().and_then(|o| o.ideas.as_ref().err()).map(|error| label(error.as_str(), TextRole::Caption, Tone::Danger));
-        let changed = self.ideas_conflict().then(|| {
-            let reload = action("Reload", ButtonKind::Secondary, Some(own(Msg::ReloadIdeas)));
-            row![label("Changed outside Oh My GUI — reload before saving", TextRole::Caption, Tone::Danger), Space::new().width(Fill), reload].spacing(sp(SpaceRole::S)).align_y(Alignment::Center)
-        });
-        let reloading = self.ideas_reloading.then(|| label("Reloading the notes…", TextRole::Caption, Tone::Muted));
-        let notes = editor(&self.ideas, "Features to try, open questions, plans…", self.ideas_editable().then_some(edit(Edit::Ideas)));
-        let ideas = column![hint("Your own notes and ideas for this project. Chats see them only while shared."), unreadable, changed, reloading, notes, share];
+        let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(|a| own(Msg::Edit(Edit::Instructions(a)))))];
         let pin_label = |p: &PinnedFile| p.note.as_ref().map_or_else(|| p.path.clone(), |n| format!("{}  ·  {n}", p.path));
         let pins = list_editor(&self.pinned, pin_label, |i| own(Msg::Edit(Edit::RemovePin(i))), None, &self.new_pin.0, |p| own(Msg::Edit(Edit::PinPath(p))), own(Msg::Edit(Edit::AddPin)));
         let note = field("Why it matters (optional)", &self.new_pin.1, |n| own(Msg::Edit(Edit::PinNote(n)))).on_submit(own(Msg::Edit(Edit::AddPin)));
@@ -899,10 +783,10 @@ impl Page {
             None => (!dirty && !self.saving).then(|| label("All changes saved", TextRole::Caption, Tone::Muted)),
         };
         let revert = dirty.then(|| action("Revert", ButtonKind::Ghost, (!self.saving).then_some(own(Msg::Edit(Edit::Revert)))));
-        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving && !self.ideas_reloading).then_some(own(Msg::Save)));
+        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving).then_some(own(Msg::Save)));
         let actions = row![status, Space::new().width(Fill), revert, save].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
-        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Ideas", ideas.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
+        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
     }
 }
 

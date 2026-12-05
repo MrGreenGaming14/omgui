@@ -20,8 +20,8 @@ pub struct ProjectSettings {
     pub digest_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ideas_in_context: bool,
+    #[serde(default, rename = "ideas_in_context", skip_serializing_if = "std::ops::Not::not")]
+    pub notes_in_context: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -69,13 +69,12 @@ pub struct SessionRow {
 }
 
 #[derive(Clone, Debug)]
-pub struct Ideas { pub text: String, pub file: Snapshot }
+pub struct Notes { pub text: String, pub file: Snapshot }
 
 #[derive(Clone, Debug)]
 pub struct ProjectOverview {
     pub name: String,
     pub cwd: Option<String>,
     pub settings: ProjectSettings,
-    pub ideas: Result<Ideas, String>,
     pub sessions: Vec<SessionRow>,
 }
