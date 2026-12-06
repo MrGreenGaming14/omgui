@@ -92,7 +92,7 @@ pub(crate) fn node<'a>(
         let expanded = ui.expanded.contains(path);
         panel = panel.push(row![w::text_button(if expanded { "Collapse instance" } else { "Expand instance" }, B::Secondary,
             Some(Msg::ToggleInstance(path.to_owned()))), channel_link].spacing(sp(S::S)).wrap());
-        return panel.push(divider()).push(field("Graph", mono(name)))
+        return panel.push(about(ui, path, node)).push(divider()).push(field("Graph", mono(name)))
             .push(field("Args", mono(args.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" "))))
             .push(field("Outcomes", mono(node.outcomes.join(", "))))
             .push(field("Progress", w::label(format!("{done} of {total} child nodes done"), T::Caption, Tone::Normal)))
@@ -106,7 +106,7 @@ pub(crate) fn node<'a>(
             w::text_button(format!("Posts by @{}", m.label), B::Secondary, Some(Msg::Posts(m.id.clone())))
         }), channel_link].spacing(sp(S::S)).wrap());
     }
-    panel = panel.push(divider()).push(row![
+    panel = panel.push(about(ui, path, node)).push(divider()).push(row![
         w::text_button("Status", B::Tab { active: !ui.definition }, Some(Msg::Definition(false))),
         w::text_button("Definition", B::Tab { active: ui.definition }, Some(Msg::Definition(true))),
     ]).push(divider());
@@ -281,4 +281,25 @@ fn code<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Msg
 }
 fn block<'a>(label: &'static str, value: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Msg> {
     column![w::label(label, T::Caption, Tone::Muted), code(value)].spacing(sp(S::Xs)).into()
+}
+
+/// What the node is for: editable for a top-level node of a config preview or run, read-only otherwise.
+fn about<'a>(ui: &'a RunUi, path: &str, node: &'a Node) -> Element<'a, Msg> {
+    let heading = w::label("About this node", T::Caption, Tone::Faint);
+    let Some((_, content)) = ui.about.as_ref().filter(|(id, _)| id == path && !ui.editor.editing()) else {
+        return match node.description.as_deref() {
+            Some(text) => column![heading, w::label(text, T::Body, Tone::Normal)].spacing(sp(S::Xs)).into(),
+            None => Space::new().into(),
+        };
+    };
+    let text = content.text();
+    let changed = text.trim() != node.description.as_deref().unwrap_or_default();
+    let save = w::text_button("Save description", B::Secondary, changed.then_some(Msg::SaveAbout));
+    let error = ui.about_error.as_deref().map(|error| w::label(error, T::Caption, Tone::Danger));
+    let t = omgui_ui_kit::theme::tokens();
+    let editor = iced::widget::text_editor(content).id("jam.node.about").placeholder("Describe what this node is for…").on_action(Msg::About)
+        .size(omgui_ui_kit::theme::text_size(T::Body)).font(t.font(T::Body)).padding(style::editor_padding(sp(S::S)))
+        .min_height(t.text(T::Body) * 3.0).max_height(t.text(T::Body) * 12.0).style(style::editor);
+    column![heading, editor, row![save, error].spacing(sp(S::S)).align_y(Alignment::Center).wrap()]
+        .spacing(sp(S::Xs)).into()
 }

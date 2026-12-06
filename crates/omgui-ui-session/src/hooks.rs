@@ -93,6 +93,9 @@ pub struct Lifecycle {
     pub harness_tab: for<'a, 'b> fn(&'a App, &'b str) -> Option<Element<'a, Message>>,
 }
 
+/// A saved config loaded for display, and the file it came from.
+pub type JamPreview = (omgui_jam::graph::Loaded, std::path::PathBuf);
+
 pub struct Hooks {
     /// The session behaviour, implemented by the lifecycle leaf.
     pub lifecycle: Lifecycle,
@@ -105,6 +108,12 @@ pub struct Hooks {
     pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
     pub jam_start_source: fn(&mut App, &str, &str, Option<&Path>, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
     pub jam_configs: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
+    /// Saved configs a session (not necessarily in a jam) can open.
+    pub jam_list: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
+    /// Attach a jam board to a session's root without a prompt; returns the root.
+    pub jam_open: fn(&mut App, &str) -> Result<String, String>,
+    /// A saved config loaded for display (root, name), with the file it came from.
+    pub jam_preview: fn(&App, &str, &str) -> Result<JamPreview, String>,
     pub jam_save_config: fn(&App, &str, &str, &omgui_jam::graph::Graph, bool) -> Result<(), String>,
     /// Unpack a zipped jam folder into the root's project jams; returns its name.
     pub jam_import: fn(&App, &str, &std::path::Path) -> Result<String, String>,
@@ -257,6 +266,12 @@ pub fn jam_start_source(app: &mut App, root: &str, source: &str, source_path: Op
 }
 pub fn jam_configs(app: &App, root: &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String> { (hooks(app).jam_configs)(app, root) }
 pub fn jam_save_config(app: &App, root: &str, name: &str, graph: &omgui_jam::graph::Graph, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, graph, global) }
+pub fn jam_list(app: &App, session: &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String> { (hooks(app).jam_list)(app, session) }
+pub fn jam_open(app: &mut App, session: &str) -> Result<String, String> {
+    let open = hooks(app).jam_open;
+    open(app, session)
+}
+pub fn jam_preview(app: &App, root: &str, name: &str) -> Result<JamPreview, String> { (hooks(app).jam_preview)(app, root, name) }
 pub fn jam_import(app: &App, root: &str, zip: &std::path::Path) -> Result<String, String> { (hooks(app).jam_import)(app, root, zip) }
 pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
     (hooks(app).jam_graph_validate)(app, root, run, source)
