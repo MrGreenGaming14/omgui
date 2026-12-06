@@ -28,7 +28,7 @@ The seed (scripts/warm-seed.py, .github/workflows/warm-seed.yml) uploads, per OS
 `warm-seed-<os>-<part>` holding `<part>.tar.zst` (`target-NN`, `cargo-home`).
 
 Subcommands: stamp (seed side), restore (consumer, run by the warm-target action),
-selftest (hosted cargo freshness evidence), unittest (local, no cargo).
+scenario (hosted cargo freshness evidence), unittest (local, no cargo).
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ import concurrent.futures
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -48,11 +49,15 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
 
+# Stamp contract (T0, walk skips, sha256 content keys, exec-bit modes): bump on any change,
+# which makes every older seed a miss.
 FORMAT = 1
+SEED_SCHEMA = 1  # warm-seed.py manifest layout (seed_parts, seed_run, carrier_sha, ...)
 T0 = 946684800  # 2000-01-01T00:00:00Z: older than any build output.
 SEED_WORKFLOW = ".github/workflows/warm-seed.yml"
 SEED_EVENTS = {"push", "workflow_dispatch"}
@@ -78,6 +83,15 @@ GATED_ENV = (
     "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
     "CARGO_PROFILE_CI_INCREMENTAL",
     "CARGO_INCREMENTAL",
+    # Wrappers and tool overrides are deliberately not in cargo's fingerprints.
+    "RUSTC",
+    "RUSTDOC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_RUSTDOC",
 )
 IMAGE_ENV = ("ImageOS", "ImageVersion", "RUNNER_ARCH")
 HEADROOM = 4 << 30  # free disk left for the delta compile after a restore
@@ -231,7 +245,8 @@ def check_run(run: dict, repo: str, branches: set[str]) -> None:
     """
     checks = {
         "repository": (run.get("repository") or {}).get("full_name") == repo,
-        "head repository (no forks)": (run.get("head_repository") or {}).get("full_name") == repo,
+        "head repository (no forks)": (run.get("head_repository") or {}).get("full_name") == repo
+        and (run.get("head_repository") or {}).get("id") == (run.get("repository") or {}).get("id"),
         f"workflow {SEED_WORKFLOW}": (run.get("path") or "").split("@")[0] == SEED_WORKFLOW,
         f"event in {sorted(SEED_EVENTS)}": run.get("event") in SEED_EVENTS,
         f"branch in {sorted(branches)}": run.get("head_branch") in branches,
@@ -242,6 +257,16 @@ def check_run(run: dict, repo: str, branches: set[str]) -> None:
         raise Miss(f"untrusted seed run {run.get('id')}: {', '.join(failed)}")
 
 
+def check_carrier(api: Api, run: dict) -> str:
+    """head_branch is only a ref name (a tag can share it): the carrier commit must be on
+    the trusted branch itself, i.e. the branch tip or one of its ancestors."""
+    tip = api.get(f"branches/{urllib.parse.quote(run['head_branch'], safe='/')}")["commit"]["sha"]
+    status = api.get(f"compare/{run['head_sha']}...{tip}").get("status")
+    if status not in ("identical", "ahead"):
+        raise Miss(f"seed carrier {run['head_sha']} is not on branch {run['head_branch']} (compare: {status})")
+    return status
+
+
 def check_manifest(m: dict, run: dict, seed_sha: str, workspace: Path, tc: dict, env: dict[str, str],
                    require_image: bool) -> None:
     def same(a: str, b: str) -> bool:
@@ -249,12 +274,18 @@ def check_manifest(m: dict, run: dict, seed_sha: str, workspace: Path, tc: dict,
 
     problems = []
     if m.get("format") != FORMAT:
-        problems.append(f"format {m.get('format')}")
+        problems.append(f"stamp format {m.get('format')} != {FORMAT}")
+    if m.get("seed_schema") != SEED_SCHEMA:
+        problems.append(f"seed_schema {m.get('seed_schema')} != {SEED_SCHEMA}")
     if m.get("t0") != T0:
         problems.append("t0")
-    if str(m.get("seed_run")) != str(run.get("id")) or m.get("carrier_sha") != run.get("head_sha"):
-        problems.append(f"manifest names run {m.get('seed_run')}@{m.get('carrier_sha')}, not {run.get('id')}@{run.get('head_sha')}")
-    if seed_sha and m.get("sha") != seed_sha:
+    if not set(m.get("kept_dirs") or PROFILE_KEEP) <= PROFILE_KEEP:
+        problems.append(f"unknown target layout {m.get('kept_dirs')}")
+    if (str(m.get("seed_run")) != str(run.get("id")) or m.get("carrier_sha") != run.get("head_sha")
+            or str(m.get("seed_attempt") or "") != str(run.get("run_attempt") or "")):
+        problems.append(f"manifest names run {m.get('seed_run')}@{m.get('carrier_sha')} attempt "
+                        f"{m.get('seed_attempt')}, not {run.get('id')}@{run.get('head_sha')} attempt {run.get('run_attempt')}")
+    if m.get("sha") != seed_sha:
         problems.append(f"product {m.get('sha')} != seed-sha {seed_sha}")
     if m.get("os") != runner_os():
         problems.append(f"os {m.get('os')} != {runner_os()}")
@@ -361,17 +392,68 @@ def rm(path: Path) -> None:
         path.unlink()
 
 
-def restamp(root: Path, files: dict[str, str], modes: dict[str, str], now: float) -> tuple[int, list[str]]:
-    """Date unchanged files T0 and everything else now; return (unchanged, others)."""
-    same, others = 0, []
+def restamp(root: Path, files: dict[str, str], modes: dict[str, str] | None, new: float
+             ) -> tuple[int, list[str], list[str]]:
+    """Date unchanged files T0 and everything else `new`; return (unchanged, others, removed).
+
+    `modes` None means the seed recorded no modes (they are then not compared).
+    Directories get T0 only when nothing below them changed, appeared or disappeared:
+    a `rerun-if-changed=<dir>` scan must still see a deletion through the dir's date.
+    A build script without rerun-if-changed reruns when its package's newest file
+    (mtime, path) changes; a deletion alone does not change that, so the nearest
+    Cargo.toml above every removed path is dated `new` as well.
+    """
+    same, others, present = 0, [], set()
     for rel, path in walk(root):
-        if files.get(rel) == file_hash(path) and (WINDOWS or (rel in modes) == executable(path)):
+        present.add(rel)
+        if files.get(rel) == file_hash(path) and (WINDOWS or modes is None or (rel in modes) == executable(path)):
             set_mtime(path, T0)
             same += 1
         else:
-            set_mtime(path, now)
+            set_mtime(path, new)
             others.append(rel)
-    return same, others
+    removed = sorted(set(files) - present)
+    for rel in removed:
+        parts = rel.split("/")[:-1]
+        for i in range(len(parts), -1, -1):
+            manifest = "/".join(parts[:i] + ["Cargo.toml"])
+            if manifest in present:
+                set_mtime(root / manifest, new)
+                break
+    dirty = {""} if others or removed else set()
+    for rel in others + removed:
+        parts = rel.split("/")[:-1]
+        dirty.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    for dirpath, dirnames, _ in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        if rel_dir == ".":
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".warm-")]
+            rel_dir = ""
+        set_mtime(Path(dirpath), new if rel_dir.replace(os.sep, "/") in dirty else T0)
+    return same, others, removed
+
+
+def check_staged(top: Path, allowed: tuple[str, ...]) -> tuple[int, float]:
+    """Every extracted entry must be a regular file or directory below an allowed prefix
+    (no links, devices, or anything outside cargo's build dirs / registry); return the
+    file count and the newest file mtime."""
+    count, newest = 0, 0.0
+    for dirpath, dirnames, filenames in os.walk(top):
+        for name in dirnames + filenames:
+            path = Path(dirpath, name)
+            rel = path.relative_to(top).as_posix()
+            st = path.lstat()
+            if stat.S_ISDIR(st.st_mode):
+                if not any(rel.startswith(a + "/") or a.startswith(rel + "/") or rel == a for a in allowed):
+                    raise Miss(f"unexpected directory {rel} in seed")
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise Miss(f"non-regular entry {rel} in seed")
+            if not any(rel.startswith(a + "/") for a in allowed):
+                raise Miss(f"unexpected file {rel} in seed")
+            count += 1
+            newest = max(newest, st.st_mtime)
+    return count, newest
 
 
 def write_outputs(**values: str) -> None:
@@ -403,10 +485,12 @@ def download_manifest(api: Api, art: dict, workdir: Path) -> dict:
 
 def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
     root = Path(args.root).resolve()
-    if os.environ.get("RUSTC_WRAPPER") or os.environ.get("CARGO_BUILD_RUSTC_WRAPPER"):
-        raise SystemExit("warm-target: RUSTC_WRAPPER is set; the seed is built without it")
     if not args.seed_run:
         raise Miss("no seed-run given")
+    if not args.seed_sha:
+        raise Miss("no seed-sha (product) given")
+    if os.environ.get("RUSTC_WRAPPER") or os.environ.get("CARGO_BUILD_RUSTC_WRAPPER"):
+        raise Miss("RUSTC_WRAPPER is set; the seed is built without it")
     if not args.seed_run.isdigit():
         raise SystemExit(f"warm-target: seed-run must be a workflow run ID, got {args.seed_run!r}")
     for tool in ("zstd", tar_binary()):
@@ -415,6 +499,7 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
     api = Api(args.repo, args.token, args.api_url)
     run = api.get(f"actions/runs/{args.seed_run}")
     check_run(run, args.repo, set(args.trusted_branches))
+    check_carrier(api, run)
 
     osname = runner_os()
     prefix = f"warm-seed-{osname}-"
@@ -451,22 +536,30 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
     if now <= parse_time(run["updated_at"]):
         raise Miss("runner clock is not after the seed run")
 
-    # Disk: the restored bytes, the zips in flight, and room for the delta compile.
+    # Disk: the restored bytes, the zips in flight (RUNNER_TEMP, same volume as the
+    # workspace on hosted runners), and room for the delta compile. CARGO_HOME is on C:
+    # while the workspace is on D: on Windows, so its part is checked on its own volume.
+    staging = root / ".warm-staging"
+    home = cargo_home()
+    home_staging = home / ".warm-staging"
     raw = sum(p["raw_bytes"] for p in parts)
+    home_raw = sum(p["raw_bytes"] for p in parts if p["base"] == "cargo-home")
+    root_raw = raw
+    if home.exists() and os.stat(home).st_dev != os.stat(root).st_dev:
+        root_raw -= home_raw
+        home_free = shutil.disk_usage(home).free
+        if home_free < home_raw + (1 << 30):
+            raise Miss(f"disk: CARGO_HOME volume {gib(home_free)} free < {gib(home_raw + (1 << 30))} needed")
     sizes = sorted((by_name[n]["size_in_bytes"] for n in names), reverse=True)
     free = shutil.disk_usage(root).free
     workers = 0
     for k in range(len(sizes), 0, -1):
-        if raw + sum(sizes[:k]) + HEADROOM <= free:
+        if root_raw + sum(sizes[:k]) + HEADROOM <= free:
             workers = k
             break
     if not workers:
-        raise Miss(f"disk: {gib(free)} free < {gib(raw + sizes[0] + HEADROOM)} needed")
+        raise Miss(f"disk: {gib(free)} free < {gib(root_raw + sizes[0] + HEADROOM)} needed")
     log(f"warm-target: disk {gib(free)} free, seed {gib(raw)} raw in {len(parts)} parts, {workers} at a time")
-
-    staging = root / ".warm-staging"
-    home = cargo_home()
-    home_staging = home / ".warm-staging"
 
     def fetch(name: str) -> float:
         art, part = by_name[name], names[name]
@@ -506,8 +599,18 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
             raise Miss("; ".join(errors))
         if sorted(os.listdir(staging)) != ["target"]:
             raise Miss(f"target parts hold {sorted(os.listdir(staging))}, expected only target/")
-        if not set(os.listdir(home_staging)) <= {"registry", "git"}:
-            raise Miss(f"cargo-home part holds {sorted(os.listdir(home_staging))}")
+        target_allowed = tuple(f"target/{p.name}/{k}" for p in (staging / "target").iterdir() for k in PROFILE_KEEP)
+        n_target, newest = check_staged(staging, target_allowed)
+        n_home, _ = check_staged(home_staging, CARGO_HOME_PARTS)
+        for what, n, base in (("target", n_target, "repo"), ("cargo-home", n_home, "cargo-home")):
+            want = sum(p["files"] for p in parts if p["base"] == base)
+            if n != want:
+                raise Miss(f"{what} parts extracted {n} files, manifest lists {want}")
+        if not any(is_profile(p) for p in (staging / "target").iterdir()):
+            raise Miss("unrecognised target layout: no profile with " + "/".join(sorted(PROFILE_KEEP)))
+        # Changed sources must be newer than every restored output, whatever the clock
+        # skew between the seed runner and this one.
+        new = max(now, newest) + 2
         t_extract = time.monotonic() - t_start
 
         # Commit: target/ and the cargo home parts move into place.
@@ -524,9 +627,7 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
                     shutil.rmtree(dst)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(src, dst)
-        same, others = restamp(root, manifest["files"], manifest.get("modes", {}), now)
-        present = {rel for rel, _ in walk(root)}
-        removed = sorted(set(manifest["files"]) - present)
+        same, others, removed = restamp(root, manifest["files"], manifest.get("modes"), new)
     finally:
         for d in (staging, home_staging):
             if d.exists():
@@ -574,34 +675,90 @@ def cmd_restore(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- hosted evidence
 
 
-def cmd_selftest(args: argparse.Namespace) -> int:
-    """Run cargo -v and classify units; assert expectations (hosted runners only)."""
-    env = dict(os.environ, CARGO_TERM_COLOR="never")
-    proc = subprocess.run(["cargo", *args.cargo, "-v"], env=env, capture_output=True, text=True)
-    sys.stdout.write(proc.stdout)
-    fresh, built, dirty = set(), set(), {}
-    for line in proc.stderr.splitlines():
+TEST_SET = ["test", "--workspace", "--lib", "--bins", "--test", "*", "--no-run", "--profile", "ci", "--locked"]
+
+
+def parse_cargo(stderr: str) -> dict:
+    """Packages cargo -v reported Fresh/Compiling, Dirty reasons, and test executables."""
+    fresh, built, dirty, exes = set(), set(), {}, []
+    for line in stderr.splitlines():
         s = line.strip()
         for word, bucket in (("Fresh ", fresh), ("Compiling ", built)):
             if s.startswith(word):
                 bucket.add(s[len(word):].split(" ")[0])
         if s.startswith("Dirty "):
             name, _, why = s[len("Dirty "):].partition(": ")
-            dirty[name.split(" ")[0]] = why
-        if not s.startswith(("Running ", "Fresh ")):
-            print(line)
-    report = {"status": proc.returncode, "fresh": sorted(fresh), "compiled": sorted(built), "dirty": dirty}
-    print(json.dumps(report, indent=1))
-    if args.json:
-        Path(args.json).write_text(json.dumps(report, indent=1))
-    failures = [f"expected rebuild of {c}" for c in args.expect_compiled if c not in built]
-    failures += [f"unexpected rebuild of {c}" for c in args.expect_fresh if c in built]
-    if args.expect_failure:
-        failures += ["build succeeded although a dep-info source was deleted"] if proc.returncode == 0 else []
-    elif proc.returncode:
-        failures.append(f"cargo exited {proc.returncode}")
+            dirty.setdefault(name.split(" ")[0], []).append(why)
+        if s.startswith("Executable "):
+            exes.append(s[len("Executable "):])
+    return {"fresh": sorted(fresh - built), "compiled": sorted(built), "dirty": dirty, "executables": exes}
+
+
+def cargo_report(cmd: list[str]) -> dict:
+    env = dict(os.environ, CARGO_TERM_COLOR="never")
+    log(f"$ cargo {' '.join(cmd)} -v")
+    proc = subprocess.run(["cargo", *cmd, "-v"], env=env, capture_output=True, text=True)
+    for line in proc.stderr.splitlines():
+        if not line.strip().startswith(("Running ", "Fresh ")):
+            log(f"  {line}")
+    report = {"status": proc.returncode, **parse_cargo(proc.stderr)}
+    log(json.dumps({k: v for k, v in report.items() if k != "fresh"}, indent=1))
+    log(f"fresh: {len(report['fresh'])} packages")
+    return report
+
+
+def cmd_scenario(args: argparse.Namespace) -> int:
+    """Hosted evidence, run right after a warm-target hit on a checkout of the seed product.
+
+    A: the production test compile set must be entirely fresh (the restore is a full hit).
+    B: real edits — out-of-crate include_bytes! input, a source edit, a test-file rename
+       and a test-file deletion — must rebuild exactly the affected crates, leave
+       independent crates fresh, and leave no stale test executable listed.
+    C: deleting a module source cargo has in dep-info must fail the build, never Fresh.
+    """
+    root = Path(args.root).resolve()
+    if not (root / "target").is_dir():
+        sys.exit("::error::scenario: no restored target/ (warm-target missed)")
+    failures: list[str] = []
+
+    def expect(ok: bool, what: str) -> None:
+        log(f"{'PASS' if ok else 'FAIL'} {what}")
+        if not ok:
+            failures.append(what)
+
+    a = cargo_report(TEST_SET)
+    expect(a["status"] == 0, "A: compile set builds")
+    expect(not a["compiled"], f"A: nothing recompiled after restore (compiled {a['compiled']})")
+
+    icon = root / "crates/omgui/icons/bot.svg"  # include_bytes! from omgui-ui-kit
+    icon.write_bytes(icon.read_bytes() + b"\n<!-- warm-target scenario -->\n")
+    lib = root / "crates/omgui-tile-api/src/lib.rs"
+    lib.write_text(lib.read_text(encoding="utf-8") + "\n// warm-target scenario\n", encoding="utf-8")
+    tests = root / "crates/omgui-tile-api/tests"
+    os.replace(tests / "schema.rs", tests / "schema_renamed.rs")
+    (tests / "conformance.rs").unlink()
+    b = cargo_report(TEST_SET)
+    expect(b["status"] == 0, "B: compile set builds")
+    for pkg in ("omgui-ui-kit", "omgui-tile-api"):
+        expect(pkg in b["compiled"], f"B: {pkg} rebuilt")
+    for pkg in ("omgui-util", "omgui-net", "omgui-core", "omgui-trust"):
+        expect(pkg in b["fresh"], f"B: independent {pkg} stays fresh")
+    expect(any("bot.svg" in why for why in b["dirty"].get("omgui-ui-kit", [])),
+           f"B: omgui-ui-kit dirty because of bot.svg ({b['dirty'].get('omgui-ui-kit')})")
+    exes = " ".join(b["executables"])
+    expect("tests/schema_renamed.rs" in exes, "B: renamed test target built")
+    expect("tests/schema.rs" not in exes and "tests/conformance.rs" not in exes,
+           "B: renamed-away and deleted test targets are not listed")
+
+    (root / "crates/omgui-util/src/str_enum.rs").unlink()
+    c = cargo_report(["build", "-p", "omgui-util", "--profile", "ci", "--locked"])
+    expect(c["status"] != 0, "C: build fails after deleting a dep-info source")
+    expect("omgui-util" not in c["fresh"], "C: omgui-util not reported fresh")
+    subprocess.run(["git", "-C", str(root), "checkout", "--", "."], check=True)
+    subprocess.run(["git", "-C", str(root), "clean", "-fdq", "--", "crates"], check=True)
+    log(f"scenario: {len(failures)} failure(s)")
     for f in failures:
-        print(f"::error::selftest: {f}")
+        log(f"::error::warm-target scenario: {f}")
     return 1 if failures else 0
 
 
@@ -638,7 +795,10 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             (root / ".git").mkdir()
             (root / ".git/HEAD").write_text("h")
             now = time.time()
-            same, others = restamp(root, seed, {}, now)
+            same, others, removed = restamp(root, seed, {}, now)
+            self.assertEqual(removed, ["a/b.rs", "gone.rs"])
+            self.assertEqual((root / "a").stat().st_mtime, now)  # rename below it
+            self.assertEqual(root.stat().st_mtime, now)
             expect = ["a/c.rs", "a/lib.rs", "icons/x.svg", "new.rs"] + ([] if WINDOWS else ["run.sh"])
             self.assertEqual(sorted(others), sorted(expect))
             self.assertEqual(same, 6 - len(expect))  # build.rs (+ run.sh on Windows)
@@ -651,7 +811,8 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             root = self.ws({"x.rs": "same"})
             seed = tree(root)
             set_mtime(root / "x.rs", time.time() + 100)  # checkout dated it now
-            self.assertEqual(restamp(root, seed, {}, time.time()), (1, []))
+            self.assertEqual(restamp(root, seed, {}, time.time()), (1, [], []))
+            self.assertEqual(root.stat().st_mtime, T0)
             self.assertEqual((root / "x.rs").stat().st_mtime, T0)
 
         def test_prune_keeps_only_cargo_build_dirs(self):
@@ -667,12 +828,13 @@ def cmd_unittest(_: argparse.Namespace) -> int:
 
         def test_run_trust(self):
             repo = "o/r"
-            good = {"id": 1, "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+            good = {"id": 1, "repository": {"full_name": repo, "id": 9}, "head_repository": {"full_name": repo, "id": 9},
                     "path": SEED_WORKFLOW, "event": "push", "head_branch": "ci/warm-track-lab",
                     "status": "completed", "conclusion": "success", "head_sha": "carrier"}
             check_run(good, repo, {"ci/warm-track-lab"})
             bad = {
-                "fork": {"head_repository": {"full_name": "evil/r"}},
+                "fork": {"head_repository": {"full_name": "evil/r", "id": 10}},
+                "renamed fork": {"head_repository": {"full_name": repo, "id": 10}},
                 "pr": {"event": "pull_request"},
                 "workflow": {"path": ".github/workflows/ci.yml"},
                 "branch": {"head_branch": "feature"},
@@ -690,9 +852,9 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             env = {"ImageOS": "ubuntu24", "ImageVersion": "20261129.29", "RUNNER_ARCH": "X64"}
             m = {"format": FORMAT, "t0": T0, "os": runner_os(), "toolchain": tc, "workspace": str(self.dir),
                  "cargo_home": str(cargo_home().resolve()), "env": {k: "" for k in GATED_ENV}, "image": env,
-                 "sha": "product", "seed_run": "5", "carrier_sha": "carrier"}
+                 "sha": "product", "seed_run": "5", "carrier_sha": "carrier", "seed_schema": SEED_SCHEMA,
+                 "kept_dirs": ["build"]}
             check_manifest(m, run, "product", self.dir, tc, env, True)
-            check_manifest(m, run, "", self.dir, tc, env, True)
             check_manifest(m, run, "product", self.dir, tc, {**env, "ImageVersion": "x"}, False)
             cases = {
                 "toolchain": ({}, {"rustc": "rustc 1.92.0", "cargo": tc["cargo"]}, env),
@@ -705,16 +867,60 @@ def cmd_unittest(_: argparse.Namespace) -> int:
                 "product": ({"sha": "other"}, tc, env),
                 "other run": ({"seed_run": "6"}, tc, env),
                 "other carrier": ({"carrier_sha": "x"}, tc, env),
+                "seed schema": ({"seed_schema": 2}, tc, env),
+                "layout": ({"kept_dirs": ["build", "artifact"]}, tc, env),
+                "other attempt": ({"seed_attempt": "2"}, tc, env),
+                "workspace wrapper": ({}, tc, {**env, "RUSTC_WORKSPACE_WRAPPER": "clippy-driver"}),
             }
             for name, (patch, tc2, env2) in cases.items():
                 with self.subTest(name), self.assertRaises(Miss):
                     check_manifest({**m, **patch}, run, "product", self.dir, tc2, env2, True)
 
-        def test_corrupt_archive_is_a_miss(self):
-            import io
+        def test_removed_file_dates_its_package_manifest(self):
+            root = self.ws({"crates/a/Cargo.toml": "m", "crates/a/build.rs": "b", "crates/a/data/x.txt": "x",
+                            "crates/b/Cargo.toml": "m", "Cargo.toml": "w"})
+            seed = tree(root)
+            (root / "crates/a/data/x.txt").unlink()
+            new = time.time() + 5
+            same, others, removed = restamp(root, seed, {}, new)
+            self.assertEqual((others, removed), ([], ["crates/a/data/x.txt"]))
+            self.assertEqual((root / "crates/a/Cargo.toml").stat().st_mtime, new)
+            self.assertEqual((root / "crates/a/data").stat().st_mtime, new)
+            self.assertEqual((root / "crates/b/Cargo.toml").stat().st_mtime, T0)
+            self.assertEqual((root / "crates/b").stat().st_mtime, T0)
+            self.assertEqual((root / "Cargo.toml").stat().st_mtime, T0)
 
+        @unittest.skipIf(WINDOWS, "symlinks")
+        def test_check_staged_rejects_links_and_strays(self):
+            allowed = ("target/ci/build",)
+            ok = self.ws({"s/target/ci/build/a/out/x": "x"}) / "s"
+            self.assertEqual(check_staged(ok, allowed)[0], 1)
+            os.symlink("/etc", ok / "target/ci/build/a/link")
+            with self.assertRaises(Miss):
+                check_staged(ok, allowed)
+            (ok / "target/ci/build/a/link").unlink()
+            (ok / "target/ci/omgui").write_text("uplift")
+            with self.assertRaises(Miss):
+                check_staged(ok, allowed)
+
+        def test_corrupt_archive_is_a_miss(self):
             with self.assertRaises(Miss):
                 extract(io.BytesIO(b"not zstd"), self.dir / "dest", "0" * 64, "x.tar.zst")
+
+        def test_parse_cargo_verbose(self):
+            r = parse_cargo("\n".join([
+                "       Fresh omgui-util v0.1.0 (/w/crates/omgui-util)",
+                "       Dirty omgui-ui-kit v0.1.0 (/w/crates/omgui-ui-kit): the file `/w/crates/omgui/icons/bot.svg`"
+                " has changed (1.0s, 2.0s after last build at 3.0s)",
+                "   Compiling omgui-ui-kit v0.1.0 (/w/crates/omgui-ui-kit)",
+                "     Running `rustc --crate-name omgui_ui_kit ...`",
+                "       Fresh serde v1.0.228",
+                "  Executable tests/schema_renamed.rs (target/ci/deps/schema_renamed-0123)",
+            ]))
+            self.assertEqual(r["fresh"], ["omgui-util", "serde"])
+            self.assertEqual(r["compiled"], ["omgui-ui-kit"])
+            self.assertIn("bot.svg", r["dirty"]["omgui-ui-kit"][0])
+            self.assertEqual(r["executables"], ["tests/schema_renamed.rs (target/ci/deps/schema_renamed-0123)"])
 
         @unittest.skipUnless(shutil.which("zstd") and Path(__file__).with_name("warm-seed.py").exists(), "zstd")
         def test_restore_end_to_end_against_fake_api(self):
@@ -766,14 +972,18 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             hfiles = [f for f in home.rglob("*") if f.is_file() and not f.relative_to(home).parts[0] == "bin"]
             parts.append(seedmod.write_part(out / "cargo-home.tar.zst", [(f, f.stat().st_size) for f in hfiles], home, 1))
             manifest = json.loads(manifest_path.read_text())
-            manifest.update({"seed_run": "7", "carrier_sha": "carrier", "seed_parts": parts})
-            blobs = {}
-            for name, member, data in [("manifest", MANIFEST, json.dumps(manifest).encode())] + [
-                    (p["file"].removesuffix(".tar.zst"), p["file"], (out / p["file"]).read_bytes()) for p in parts]:
-                zpath = self.dir / f"{name}.zip"
-                with zipfile.ZipFile(zpath, "w") as zf:
+            manifest.update({"seed_run": "7", "carrier_sha": "carrier", "seed_parts": parts, "seed_schema": SEED_SCHEMA})
+
+            def zip_member(member: str, data: bytes) -> bytes:
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as zf:
                     zf.writestr(member, data)
-                blobs[f"warm-seed-linux-{name}"] = zpath.read_bytes()
+                return buf.getvalue()
+
+            blobs = {"warm-seed-linux-manifest": zip_member(MANIFEST, json.dumps(manifest).encode())}
+            for p in parts:
+                blobs[f"warm-seed-linux-{p['file'].removesuffix('.tar.zst')}"] = zip_member(
+                    p["file"], (out / p["file"]).read_bytes())
 
             # A fresh consumer: no target, no registry, checkout dates everything now,
             # and the product changed since the seed.
@@ -785,11 +995,12 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             for _, p in walk(ws):
                 set_mtime(p, time.time())
 
-            state = {"run": {"id": 7, "repository": {"full_name": "o/r"}, "head_repository": {"full_name": "o/r"},
+            state = {"run": {"id": 7, "repository": {"full_name": "o/r", "id": 9},
+                             "head_repository": {"full_name": "o/r", "id": 9},
                              "path": SEED_WORKFLOW, "event": "push", "head_branch": "ci/warm-track-lab",
                              "status": "completed", "conclusion": "success", "head_sha": "carrier",
                              "updated_at": "2020-01-01T00:00:00Z"},
-                     "serve": dict(blobs), "compare": "ahead", "leaked": [], "compared": []}
+                     "serve": dict(blobs), "compare": "ahead", "carrier": "identical", "leaked": [], "compared": []}
 
             class H(http.server.BaseHTTPRequestHandler):
                 def log_message(self, *a):
@@ -815,6 +1026,10 @@ def cmd_unittest(_: argparse.Namespace) -> int:
                         return self.send(b"", 302, {"Location": f"{base}/blob/{self.path[len('/dl/'):]}"})
                     if self.path == "/repos/o/r/actions/runs/7":
                         return self.send(json.dumps(state["run"]).encode())
+                    if self.path == "/repos/o/r/branches/ci/warm-track-lab":
+                        return self.send(json.dumps({"commit": {"sha": "tip"}}).encode())
+                    if self.path == "/repos/o/r/compare/carrier...tip":
+                        return self.send(json.dumps({"status": state["carrier"]}).encode())
                     if self.path.startswith("/repos/o/r/compare/"):
                         state["compared"].append(self.path)
                         return self.send(json.dumps({"status": state["compare"]}).encode())
@@ -864,6 +1079,17 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             args.seed_sha = "product"
             with mock.patch.object(me, "HEADROOM", 1 << 60):
                 assert_clean_miss("disk")
+            state["carrier"] = "behind"
+            assert_clean_miss("carrier tag named like the branch, not on it")
+            state["carrier"] = "identical"
+            with mock.patch.dict(os.environ, {"RUSTC_WRAPPER": "sccache"}):
+                assert_clean_miss("RUSTC_WRAPPER")
+            for delta in (1, -1):  # manifest lists one more file than the part holds, then restored
+                parts[0]["files"] += delta
+                blobs["warm-seed-linux-manifest"] = zip_member(MANIFEST, json.dumps(manifest).encode())
+                state["serve"] = dict(blobs)
+                if delta == 1:
+                    assert_clean_miss("part file count")
 
             out = restore(args, work)
             self.assertEqual(out["hit"], "true")
@@ -904,20 +1130,14 @@ def main() -> int:
     s.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     s.add_argument("--token", default=os.environ.get("GH_TOKEN", ""))
     s.set_defaults(fn=cmd_restore)
-    s = sub.add_parser("selftest", help="hosted: run cargo -v, report fresh/compiled/dirty units, assert")
-    s.add_argument("--expect-compiled", action="append", default=[])
-    s.add_argument("--expect-fresh", action="append", default=[])
-    s.add_argument("--expect-failure", action="store_true")
-    s.add_argument("--json", default="")
-    s.add_argument("cargo", nargs=argparse.REMAINDER, help="cargo arguments after --")
-    s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("scenario", help="hosted: prove freshness after a hit on the seed product (runs cargo)")
+    s.add_argument("--root", default=".")
+    s.set_defaults(fn=cmd_scenario)
     s = sub.add_parser("unittest", help="local tests of stamp/gate/prune/restore logic (no cargo)")
     s.set_defaults(fn=cmd_unittest)
     args = p.parse_args()
     if getattr(args, "require_image", None) is not None:
         args.require_image = args.require_image == "true"
-    if getattr(args, "cargo", None) and args.cargo[0] == "--":
-        args.cargo = args.cargo[1:]
     return args.fn(args)
 
 

@@ -8,9 +8,9 @@ on:
   push:
     branches: [ci/warm-track-lab]
     paths:
-      - .github/workflows/warm-seed.yml
+      # Only a producer change asks for another expensive seed. Consumer and
+      # measurement commits reuse the original immutable run.
       - scripts/warm-seed.py
-      - scripts/warm-target.py
   workflow_dispatch:
     inputs:
       seed-sha:

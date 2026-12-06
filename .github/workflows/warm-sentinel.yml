@@ -1,0 +1,182 @@
+name: warm-sentinel
+# Warm-CI experiment only (ci/warm-track-lab): negative freshness sentinel for the
+# warm seed (scripts/warm-sentinel.py, board p82). Restores ONE pinned, already
+# successful warm-seed.yml run into a mutated checkout of its product and proves
+# cargo rebuilds exactly what changed:
+#   mutate -> restore (must hit) -> sabotage: stale unit MUST be flagged ->
+#   unsabotage: clean check MUST pass -> delete a fixture: build MUST fail.
+# Read-only: no caches, no artifacts, no releases; nothing is published.
+on:
+  push:
+    branches: [ci/warm-track-lab]
+    paths:
+      - .github/workflows/warm-sentinel.yml
+      - scripts/warm-sentinel.py
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: warm-sentinel-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  # Pinned seed: an existing successful warm-seed.yml push run on ci/warm-track-lab
+  # and the product commit (on main) it compiled.
+  SEED_RUN: "47701592294"
+  SEED_SHA: 63f66ab83f26b8268ad5b7e0969ac9650e9772c1
+  SEED_BRANCH: ci/warm-track-lab
+  CARGO_TERM_COLOR: always
+jobs:
+  sentinel:
+    name: sentinel (${{ matrix.os }})
+    if: github.ref == 'refs/heads/ci/warm-track-lab' && github.repository_owner == 'MrGreenGaming14'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            runner: ubuntu-24.04
+            probe: true
+          - os: windows
+            runner: windows-latest
+            probe: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Sentinel + restore tooling from the pushed lab commit, moved out of the workspace.
+      - uses: actions/checkout@v4
+        with:
+          path: .warm-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Move sentinel tooling out of the workspace
+        run: |
+          set -euo pipefail
+          mv .warm-tools "$RUNNER_TEMP/warm-tools"
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          {
+            echo "PY=$py"
+            echo "SENTINEL=$RUNNER_TEMP/warm-tools/scripts/warm-sentinel.py"
+            echo "TARGET_TOOL=$RUNNER_TEMP/warm-tools/scripts/warm-target.py"
+            echo "PLAN=$RUNNER_TEMP/warm-sentinel-plan.json"
+          } >> "$GITHUB_ENV"
+      # The seed product at the repository root = the seed's $GITHUB_WORKSPACE, so
+      # absolute paths baked into restored units match (warm-seed.yml does the same).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SEED_SHA }}
+          persist-credentials: false
+      # Same toolchain action ref and Windows linker setup as warm-seed.yml, so the
+      # toolchain name, sysroot and linker path equal the seed's; the exact rustc and
+      # cargo versions are pinned to the seed manifest below.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Configure Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HTTP_CHECK_REVOKE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          if (Test-Path $lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using Windows linker: $lld"
+          } else {
+            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
+          }
+      - name: Make room for the restore
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          df -h .
+          # Same explicit list as warm-seed.yml; never a glob.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Require the pinned seed run, product, branch and toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/warm-sentinel-manifest"
+          gh run download "$SEED_RUN" -R "$GITHUB_REPOSITORY" -n "warm-seed-${{ matrix.os }}-manifest" -D "$dl"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SEED_RUN" > "$RUNNER_TEMP/warm-sentinel-run.json"
+          carrier="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SEED_RUN" --jq .head_sha)"
+          on_branch="$(gh api "repos/$GITHUB_REPOSITORY/compare/$carrier...refs/heads/$SEED_BRANCH" --jq .status)"
+          on_main="$(gh api "repos/$GITHUB_REPOSITORY/compare/$SEED_SHA...refs/heads/main" --jq .status)"
+          RUN_JSON="$RUNNER_TEMP/warm-sentinel-run.json" MANIFEST="$dl/warm-seed.json" \
+          ON_BRANCH="$on_branch" ON_MAIN="$on_main" "$PY" - <<'EOF'
+          import json, os, subprocess, sys
+          e = os.environ
+          run = json.load(open(e["RUN_JSON"], encoding="utf-8"))
+          m = json.load(open(e["MANIFEST"], encoding="utf-8"))
+          repo = e["GITHUB_REPOSITORY"]
+          tc = {"rustc": subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout.strip(),
+                "cargo": subprocess.run(["cargo", "-V"], check=True, capture_output=True, text=True).stdout.strip()}
+          linker = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"
+          checks = {
+              "run id": str(run.get("id")) == e["SEED_RUN"],
+              "run repository": (run.get("repository") or {}).get("full_name") == repo,
+              "run head repository (no fork)": (run.get("head_repository") or {}).get("full_name") == repo,
+              "run workflow .github/workflows/warm-seed.yml": (run.get("path") or "").split("@")[0] == ".github/workflows/warm-seed.yml",
+              "run event push": run.get("event") == "push",
+              f"run branch {e['SEED_BRANCH']}": run.get("head_branch") == e["SEED_BRANCH"],
+              "run completed successfully": (run.get("status"), run.get("conclusion")) == ("completed", "success"),
+              f"carrier on {e['SEED_BRANCH']} (compare {e['ON_BRANCH']})": e["ON_BRANCH"] in ("identical", "ahead"),
+              f"product on main (compare {e['ON_MAIN']})": e["ON_MAIN"] in ("identical", "ahead"),
+              "manifest product == SEED_SHA": m.get("sha") == e["SEED_SHA"],
+              "manifest seed_run == SEED_RUN": str(m.get("seed_run")) == e["SEED_RUN"],
+              "manifest carrier_sha == run head_sha": m.get("carrier_sha") == run.get("head_sha"),
+              "toolchain (rustc -vV, cargo -V) == seed": m.get("toolchain") == tc,
+              "Windows linker == seed": (m.get("env") or {}).get(linker, "") == e.get(linker, ""),
+          }
+          for k, ok in checks.items():
+              print(f"{'ok  ' if ok else 'FAIL'} {k}")
+          if not all(checks.values()):
+              print(f"seed toolchain: {m.get('toolchain')}\nthis job:       {tc}")
+              sys.exit("::error::warm-sentinel: pinned seed does not match")
+          EOF
+      - name: Plant mutations (before restore)
+        env:
+          PROBE: ${{ matrix.probe }}
+        run: |
+          set -euo pipefail
+          args=(--root "$GITHUB_WORKSPACE" mutate --seed-sha "$SEED_SHA" --plan "$PLAN")
+          if [ "$PROBE" = true ]; then args+=(--build-script-probe); fi
+          "$PY" "$SENTINEL" "${args[@]}"
+      - id: restore
+        name: Restore the pinned seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$PY" "$TARGET_TOOL" restore --root "$GITHUB_WORKSPACE" --seed-run "$SEED_RUN" --seed-sha "$SEED_SHA" \
+            --trusted-branches "$SEED_BRANCH" --require-image true
+      - name: Require a restore hit
+        env:
+          HIT: ${{ steps.restore.outputs.hit }}
+          REASON: ${{ steps.restore.outputs.reason }}
+        run: |
+          if [ "$HIT" != true ]; then
+            echo "::error::warm-sentinel: restore missed ($REASON); the sentinel needs a hit"
+            exit 1
+          fi
+          echo "WARM-SENTINEL: restore hit"
+      - name: Negative control (sabotaged source dated T0 must be flagged stale)
+        run: |
+          set -euo pipefail
+          "$PY" "$SENTINEL" --root "$GITHUB_WORKSPACE" sabotage --plan "$PLAN"
+          "$PY" "$SENTINEL" --root "$GITHUB_WORKSPACE" check --plan "$PLAN" --expect-stale \
+            --log "$RUNNER_TEMP/warm-sentinel-stale.jsonl" \
+            cargo test --workspace --lib --bins --test '*' --no-run --profile ci --locked
+      - name: Benign mutations rebuild, seed units stay fresh
+        run: |
+          set -euo pipefail
+          "$PY" "$SENTINEL" --root "$GITHUB_WORKSPACE" unsabotage --plan "$PLAN"
+          "$PY" "$SENTINEL" --root "$GITHUB_WORKSPACE" check --plan "$PLAN" \
+            --log "$RUNNER_TEMP/warm-sentinel-clean.jsonl" \
+            cargo test --workspace --lib --bins --test '*' --no-run --profile ci --locked
+      - name: Deleted include must fail the build
+        run: |
+          "$PY" "$SENTINEL" --root "$GITHUB_WORKSPACE" expect-fail --plan "$PLAN" \
+            --log "$RUNNER_TEMP/warm-sentinel-delete.jsonl" \
+            cargo test --workspace --lib --bins --test '*' --no-run --profile ci --locked

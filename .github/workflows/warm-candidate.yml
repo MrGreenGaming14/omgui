@@ -1,0 +1,137 @@
+name: warm-candidate
+on:
+  pull_request:
+    branches: [ci/warm-reference]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: warm-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    outputs:
+      seed-run: ${{ steps.seed.outputs.run }}
+      channel: ${{ steps.release.outputs.channel }}
+      version: ${{ steps.release.outputs.version }}
+      draft: ${{ steps.release.outputs.draft }}
+    steps:
+      - name: Require the branch to be up to date with its base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          behind="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD_SHA" --jq .behind_by)"
+          if [ "$behind" -gt 0 ]; then
+            echo "::error::Branch is $behind commit(s) behind $BASE; merge or rebase onto $BASE to run CI"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
+      - id: release
+        name: Pick the release
+        shell: bash
+        env:
+          PUBLISH: none
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,""); print; exit}' Cargo.toml)"
+          if ! [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Could not parse [workspace.package] version: '$base'"
+            exit 1
+          fi
+          channel='' version='' draft=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            # Nightlies are for merged pull requests only: the pushed SHA must be
+            # a PR's merge commit (merge, squash or rebase), not a direct push.
+            merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .number] | first // empty")"
+            if [ -n "$merged" ]; then
+              channel=nightly
+              version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_NUMBER}"
+              echo "Nightly for pull request #$merged"
+            else
+              echo "::notice::$GITHUB_SHA is not a pull request merge; no nightly"
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${PUBLISH:-none}" != none ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::Stable releases publish only from main (got $GITHUB_REF)"
+              exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/v$base" >/dev/null; then
+              echo "::error::Tag v$base already exists; bump [workspace.package] version first"
+              exit 1
+            fi
+            channel=stable version="$base"
+            if [ "$PUBLISH" = stable-draft ]; then draft=true; fi
+          fi
+          {
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "draft=$draft"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release: ${channel:-none} ${version}"
+
+      - id: seed
+        name: Locate validated ancestor seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The producer separately authenticates the product SHA in its manifest.
+          # An absent/expired seed is an ordinary cold miss; no tests are skipped.
+          if ! run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/warm-seed.yml/runs?event=push&branch=ci/warm-track-lab&status=success&per_page=1" --jq '.workflow_runs[0].id // empty'); then
+            echo "::warning::Seed lookup unavailable; building from source"
+            run=''
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  hakari:
+    needs: setup
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The workspace-hack crate must match the dependency graph, or `-p` subsets
+      # and the package job stop sharing the `ci` dependency cache (#666).
+      # These commands only read cargo metadata; nothing is compiled.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-hakari
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cargo-hakari"
+          asset=cargo-hakari-0.9.39-x86_64-unknown-linux-gnu.tar.gz
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/$asset" -o "$dir/$asset"
+          echo "699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48  $dir/$asset" | sha256sum --check
+          tar -xzf "$dir/$asset" -C "$dir"
+          install -m 755 "$(find "$dir" -type f -name cargo-hakari | head -n 1)" "$HOME/.cargo/bin/cargo-hakari"
+      - name: Check the workspace-hack crate
+        run: |
+          cargo fetch --locked
+          cargo hakari generate --diff
+          cargo hakari manage-deps --dry-run
+          cargo hakari verify
+
+  go:
+    needs: setup
+    uses: ./.github/workflows/warm-go.yml
+  rust:
+    needs: setup
+    uses: ./.github/workflows/warm-tests.yml
+    with:
+      seed-run: ${{ needs.setup.outputs.seed-run }}
+      seed-sha: ${{ github.event.pull_request.base.sha }}
+  package:
+    needs: setup
+    uses: ./.github/workflows/warm-package.yml
+    with:
+      seed-run: ${{ needs.setup.outputs.seed-run }}
+      seed-sha: ${{ github.event.pull_request.base.sha }}
