@@ -43,6 +43,30 @@ fn profiles_tile_creates_from_current_and_switches() {
 }
 
 #[test]
+fn profile_delete_confirmation_fits_narrow_dock() {
+    use iced_test::selector::{Candidate, Selector as _};
+
+    let mut test = TestApp::test("fake");
+    let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Profile::default() }).unwrap();
+    profiles::refresh_rows(&mut test.app);
+    test.send(own(Msg::AskDelete(slug)));
+
+    let size = Size::new(360.0, 800.0);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view(&test.app));
+    let cancel = ui.find("Cancel").unwrap().bounds();
+    let ask_delete = ui.find(|candidate: Candidate<'_>| {
+        "Delete".select(candidate).filter(|target| target.bounds().x < cancel.x || target.bounds().y < cancel.y)
+    }).unwrap().bounds();
+    let delete = ui.find(|candidate: Candidate<'_>| {
+        "Delete".select(candidate).filter(|target| target.bounds().x > cancel.x && target.bounds().center_y() == cancel.center_y())
+    }).unwrap().bounds();
+    for bounds in [cancel, delete] {
+        assert!(bounds.x >= 0.0 && bounds.x + bounds.width <= size.width, "{bounds:?}");
+    }
+    assert!(cancel.y >= ask_delete.y + ask_delete.height, "confirmation overlaps the profile actions");
+}
+
+#[test]
 fn profile_rename_keeps_edits_as_a_draft_until_saved() {
     let mut test = TestApp::test("fake");
     let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Profile::default() }).unwrap();
