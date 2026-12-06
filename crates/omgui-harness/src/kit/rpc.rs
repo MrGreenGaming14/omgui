@@ -202,10 +202,13 @@ impl<F: Framing> Core<F> {
         }
         let mut line = serde_json::to_vec(frame)?;
         line.push(b'\n');
-        match self.out.locked().as_ref() {
-            Some(out) if out.send(line).is_ok() => Ok(()),
-            _ => Err(self.gone()),
-        }
+        self.enqueue(line, || self.gone())
+    }
+
+    fn enqueue(&self, line: Vec<u8>, on_closed: impl FnOnce() -> RpcError) -> Result<()> {
+        // Resolving a failed send can lock state. Drop the output guard first.
+        let sent = self.out.locked().as_ref().is_some_and(|out| out.send(line).is_ok());
+        sent.then_some(()).ok_or_else(on_closed)
     }
 
     fn begin_request_as(self: &Arc<Self>, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
@@ -286,12 +289,15 @@ impl<F: Framing> Core<F> {
     }
 
     fn exited(&self, exit: &Exit) {
-        let mut state = self.state.locked();
-        state.exited = Some(exit.clone());
-        for tx in state.pending.drain().filter_map(|(_, tx)| tx) {
-            let _ = tx.send(Err(exit.error()));
+        {
+            let mut state = self.state.locked();
+            state.exited = Some(exit.clone());
+            for tx in state.pending.drain().filter_map(|(_, tx)| tx) {
+                let _ = tx.send(Err(exit.error()));
+            }
+            state.tasks.drain().for_each(|(_, task)| task.abort());
         }
-        state.tasks.drain().for_each(|(_, task)| task.abort());
+        // Publish the exit before disconnecting the sender so failed writes can report it.
         self.out.locked().take();
     }
 }
@@ -460,6 +466,12 @@ impl<F: Framing> Writer<F> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
+    use std::sync::atomic::AtomicBool;
+    use std::task::{Context, Poll, Wake, Waker};
 
     struct TestFraming;
 
@@ -478,6 +490,62 @@ mod tests {
     impl Inbound for TestInbound {
         async fn on_notification(&self, _: &str, _: Json) {}
         async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+    }
+
+    #[test]
+    fn failed_writes_release_output_before_reporting_exit() {
+        #[derive(Default)]
+        struct WakeFlag(AtomicBool);
+
+        impl Wake for WakeFlag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        #[cfg(unix)]
+        let status = ExitStatus::from_raw(1 << 8);
+        #[cfg(windows)]
+        let status = ExitStatus::from_raw(1);
+        let exit = Exit { status: Some(status), stderr: "test process failed".to_owned() };
+        let assert_exit = |error| match error {
+            RpcError::Exited { status, stderr } => {
+                assert_eq!(status, exit.status);
+                assert_eq!(stderr, exit.stderr);
+            }
+            other => panic!("expected an exit error, got {other:?}"),
+        };
+
+        for sender_present in [false, true] {
+            let (out, frames) = mpsc::unbounded_channel();
+            let core = Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() });
+            let mut pending = std::pin::pin!(core.begin_request_as(json!("pending"), "test", Json::Null).unwrap());
+            let wake = Arc::new(WakeFlag::default());
+            let waker = Waker::from(wake.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(pending.as_mut().poll(&mut cx).is_pending());
+
+            drop(frames);
+            if !sender_present {
+                core.out.locked().take();
+            }
+            assert!(matches!(core.send(&Json::Null), Err(RpcError::Closed)));
+
+            let failed_write = core.enqueue(b"null\n".to_vec(), || {
+                // Stop exactly at error resolution. Detect the retained guard without
+                // deadlocking, then let exit run on another thread before resolving it.
+                assert!(core.out.try_lock().is_ok(), "output guard retained with sender_present={sender_present}");
+                std::thread::scope(|scope| scope.spawn(|| core.exited(&exit)).join().unwrap());
+                core.gone()
+            });
+            assert_exit(failed_write.unwrap_err());
+            assert!(wake.0.load(Ordering::Relaxed), "exit did not wake the pending request");
+            let Poll::Ready(result) = pending.as_mut().poll(&mut cx) else {
+                panic!("request was still pending after exit");
+            };
+            assert_exit(result.unwrap_err());
+            assert_exit(core.send(&Json::Null).unwrap_err());
+        }
     }
 
     #[tokio::test(start_paused = true)]
