@@ -1,17 +1,18 @@
+use omgui_ui_profiles::profiles::StateAccess as _;
 use iced::widget::{button, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill};
 use omgui_settings::app::{Bar, Button, Place};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{plain, tip};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{plain, spinner, tip};
 
 pub(super) const TILE_PREFIX: &str = "bar.";
 
 pub(super) fn tile_bars(app: &App) -> impl Iterator<Item = &Bar> {
-    app.profiles.profile.bars.iter().filter(|bar| bar.place == Place::Tile)
+    app.profiles().profile.bars.iter().filter(|bar| bar.place == Place::Tile)
 }
 
 pub(super) fn tile_bar<'a>(app: &'a App, id: &str) -> Option<&'a Bar> {
@@ -21,7 +22,7 @@ pub(super) fn tile_bar<'a>(app: &'a App, id: &str) -> Option<&'a Bar> {
 
 pub(crate) fn controls(app: &App, place: Place) -> impl Iterator<Item = Element<'_, Message>> {
     let position = if place == Place::Composer { tooltip::Position::Top } else { tooltip::Position::Bottom };
-    app.profiles.profile.bars.iter().filter(move |bar| bar.place == place).flat_map(move |bar| buttons(app, bar, position))
+    app.profiles().profile.bars.iter().filter(move |bar| bar.place == place).flat_map(move |bar| buttons(app, bar, position))
 }
 
 pub(super) fn tile<'a>(app: &'a App, bar: &'a Bar) -> Element<'a, Message> {
@@ -31,19 +32,20 @@ pub(super) fn tile<'a>(app: &'a App, bar: &'a Bar) -> Element<'a, Message> {
 
 fn buttons<'a>(app: &'a App, bar: &'a Bar, position: tooltip::Position) -> impl Iterator<Item = Element<'a, Message>> {
     bar.buttons.iter().filter_map(move |id| {
-        app.profiles.profile.buttons.iter().find(|button| &button.id == id).map(|button| view_button(app, button, position))
+        app.profiles().profile.buttons.iter().find(|button| &button.id == id).map(|button| view_button(app, button, position))
     })
 }
 
 fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> Element<'a, Message> {
-    let (disabled, status_icon, tone) = match app.profiles.programs.get(&def.id) {
-        Some(Err(error)) => (Some(error.as_str()), Some(Icon::TriangleAlert), Tone::Warn),
-        None => (Some("No compiled program for this button"), Some(Icon::TriangleAlert), Tone::Warn),
-        Some(Ok(_)) if crate::script::is_shell_running(app, &def.id) => (Some("Running"), Some(Icon::LoaderCircle), Tone::Accent),
-        Some(Ok(_)) => (None, None, Tone::Muted),
+    let warn = || Element::from(tinted(Icon::TriangleAlert, T::Body, Tone::Warn));
+    let (disabled, status) = match app.profiles().programs.get(&def.id) {
+        Some(Err(error)) => (Some(error.as_str()), Some(warn())),
+        None => (Some("No compiled program for this button"), Some(warn())),
+        Some(Ok(_)) if omgui_ui_profiles::script::is_shell_running(app, &def.id) => (Some("Running"), Some(spinner(T::Body).into())),
+        Some(Ok(_)) => (None, None),
     };
-    let icon = status_icon.or_else(|| def.icon.as_deref().and_then(Icon::parse)).or(def.icon_only.then_some(Icon::Play));
-    let content = row![icon.map(|icon| tinted(icon, T::Body, tone)), (!def.icon_only).then(|| plain(def.label.as_str(), T::Label).wrapping(text::Wrapping::None))]
+    let glyph = status.or_else(|| def.icon.as_deref().and_then(Icon::parse).or(def.icon_only.then_some(Icon::Play)).map(|icon| tinted(icon, T::Body, Tone::Muted).into()));
+    let content = row![glyph, (!def.icon_only).then(|| plain(def.label.as_str(), T::Label).wrapping(text::Wrapping::None))]
         .spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let action = button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Ghost))
         .on_press_maybe(disabled.is_none().then(|| Message::Run(format!("button.{}", def.id))));
@@ -69,11 +71,11 @@ mod tests {
     }
 
     fn setup(place: Place, buttons: Vec<Button>) -> TestApp {
-        let mut test = App::test("fake");
+        let mut test = crate::app::tests::TestApp::test("fake");
         let bar = Bar { id: "review-tools".into(), place, buttons: buttons.iter().map(|button| button.id.clone()).collect() };
         let profile = Profile { bars: vec![bar], buttons, ..Profile::default() };
-        test.app.profiles.store.save("default", &profile).unwrap();
-        test.send(Message::Shell(crate::shell::Msg::CheckProfile));
+        test.app.profiles().store.save("default", &profile).unwrap();
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
         test
     }
 
@@ -92,20 +94,20 @@ mod tests {
         assert!(!messages.iter().any(|message| matches!(message, Message::Run(_))), "a disabled button must not dispatch");
         for message in messages { test.send(message); }
         for message in click(&test.app, "Review draft") { test.send(message); }
-        assert_eq!(crate::chat::draft_text(&test.app, None), "Review notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notes");
         assert_eq!(test.app.shell.notice.as_deref(), Some("Review ready"));
     }
 
     #[test]
     fn tile_bar_opens_from_palette_catalog_and_runs_button_commands() {
         let mut test = setup(Place::Tile, vec![button_def("review", "Tile review", &["insert: Review notes"])]);
-        let rows = crate::commands::palette(&test.app);
+        let rows = omgui_ui_core::commands::palette(&test.app);
         assert!(rows.iter().any(|row| row.id.as_str() == "tab.bar.review-tools"));
         assert!(rows.iter().any(|row| row.id.as_str() == "button.review"));
         test.command("tab.bar.review-tools");
         for message in click(&test.app, "Tile review") { test.send(message); }
-        assert_eq!(crate::chat::draft_text(&test.app, None), "Review notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notes");
         test.command("button.review");
-        assert_eq!(crate::chat::draft_text(&test.app, None), "Review notesReview notes");
+        assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, None), "Review notesReview notes");
     }
 }

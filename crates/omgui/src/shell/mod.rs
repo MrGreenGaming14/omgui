@@ -1,163 +1,42 @@
-pub(crate) mod button_bars;
-pub mod keymap;
-pub mod palette;
+pub mod button_bars;
 pub mod picker;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;
-pub(crate) mod quit;
+pub mod quit;
 #[cfg(windows)]
 pub mod tray;
 pub mod workspace;
 
+use omgui_ui_core::shell::*;
+use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_profiles::screens::appearance::StateAccess as _;
 use iced::keyboard::{self, key::Named};
-use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text, tooltip};
-use iced::{Alignment, Element, Fill, Length, Subscription, Task, Theme, mouse};
-use omgui_settings::app::{Appearance, Config, Place, ThemeRef};
-use omgui_util::error::Error;
+use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text};
+use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
+use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
 
-use crate::app::{App, Message};
-use crate::kit::icons::{Icon, tinted};
-use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
-use crate::{chat, decisions, panels, profiles, sessions, settings};
-use keymap::{Keymap, Platform};
-use windows::{Detached, Overlay, Windows};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
+use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, tip_if_cut, width_responsive};
+use omgui_ui_chat::chat;
+use omgui_ui_decisions::decisions;
+use omgui_ui_panels::panels;
+use omgui_ui_profiles::profiles;
+use omgui_ui_session::sessions;
+use omgui_ui_profiles::screens;
+use omgui_ui_settings::settings;
+use omgui_ui_core::shell::windows::Overlay;
 
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 const PROFILE_CHECK: std::time::Duration = std::time::Duration::from_millis(500);
 const RECENTS: usize = 4;
-pub const TAB_COMMAND: &str = "tab.";
-
-pub struct Ask {
-    pub session: omgui_bus::SessionId,
-    pub text: String,
-    pub yes: Message,
-}
-pub struct Shell {
-    pub sidebar: sidebar::State,
-    pub appearance: Appearance,
-    system: Mode,
-    pub theme: Theme,
-    pub notice: Option<String>,
-    pub(crate) font_notice: Option<String>,
-    /// The font notice text the user dismissed, so identical refreshes stay hidden.
-    pub(crate) font_notice_dismissed: Option<String>,
-    pub(crate) layout_locked: bool,
-    pub ask: Option<Ask>,
-    pub screen: Option<&'static str>,
-    pub tiles: tiles::Tiles,
-    pub palette: palette::State,
-    pub keymap: Keymap,
-    pub windows: Windows,
-    pub workspace: workspace::Workspace,
-    pub picker: Option<&'static str>,
-    pub(crate) themes_stamp: Option<std::time::SystemTime>,
-    /// Theme font files already handed to the font system, with the mtime they had then.
-    pub(crate) theme_fonts: std::collections::BTreeMap<std::path::PathBuf, Option<std::time::SystemTime>>,
-    /// The theme ground image, its decode state and contrast verdict.
-    pub(crate) ground: crate::kit::ground::State,
-    /// Keyboard modifiers held right now; mouse events carry none, so Ctrl/Cmd-click reads this.
-    pub(crate) modifiers: keyboard::Modifiers,
-}
-
-#[derive(Debug, Clone)]
-pub enum Msg {
-    Sidebar(sidebar::Msg),
-    Palette(palette::Message),
-    Window(windows::Msg),
-    CancelScript,
-    Tiles(tiles::Msg),
-    TabsWheel(&'static str, mouse::ScrollDelta),
-    SetTheme(ThemeRef),
-    SystemTheme(Mode),
-    CloseProjectTab(String),
-    FolderChosen(Option<std::path::PathBuf>),
-    OpenRecent(String),
-    CheckProfile,
-    ProfileFontsLoaded(Option<String>),
-    DismissNotice,
-    DismissFontNotice,
-    TogglePicker(&'static str),
-    Folder(std::path::PathBuf),
-    Browse,
-    Picked(Box<Message>),
-    PickerClosed,
-    Ask(bool),
-    GroundDecoded(u64, crate::kit::ground::Outcome),
-    Modifiers(keyboard::Modifiers),
-}
-
-impl Shell {
-    pub fn new(saved: &Config) -> (Self, Task<Message>) {
-        let mut shell = Self {
-            sidebar: sidebar::State::default(),
-            appearance: Appearance::default(),
-            system: Mode::None,
-            theme: Theme::Dark,
-            notice: None,
-            font_notice: None,
-            font_notice_dismissed: None,
-            layout_locked: false,
-            ask: None,
-            screen: None,
-            tiles: tiles::Tiles::default(),
-            palette: palette::State::new(),
-            keymap: crate::commands::keymap(Platform::current(), &[]).0,
-            windows: Windows::default(),
-            workspace: workspace::Workspace::default(),
-            picker: None,
-            themes_stamp: None,
-            theme_fonts: std::collections::BTreeMap::new(),
-            ground: Default::default(),
-            modifiers: keyboard::Modifiers::default(),
-        };
-        shell.apply_config(saved);
-        (shell, iced::system::theme().map(|mode| Message::Shell(Msg::SystemTheme(mode))))
-    }
-
-    pub(crate) fn apply_config(&mut self, saved: &Config) {
-        self.workspace.project_tabs = saved.project_tabs;
-        self.sidebar.pins = saved.pinned.iter().cloned().collect();
-        self.sidebar.pinned_projects = saved.pinned_projects.iter().cloned().collect();
-        self.set_layout_locked(saved.layout_locked);
-        crate::kit::motion::set_preference(saved.reduce_motion);
-    }
-
-    /// Enters or leaves layout lock. Locking closes any open pane menu and cancels an in-flight tile drag.
-    pub(crate) fn set_layout_locked(&mut self, locked: bool) {
-        self.layout_locked = locked;
-        if locked {
-            self.tiles.menu = None;
-            tiles::drag::cancel(&mut self.tiles.drag);
-        }
-    }
-
-    /// Decides the visible font notice given the one the user dismissed: an identical refresh
-    /// stays hidden, and changed contents clear the dismissal so the new notice shows.
-    fn font_notice_view(dismissed: &mut Option<String>, incoming: Option<String>) -> Option<String> {
-        if *dismissed != incoming {
-            *dismissed = None;
-        }
-        if dismissed.is_some() { None } else { incoming }
-    }
-
-    pub(crate) fn refresh_theme(&mut self) -> Vec<Error> {
-        let preferred = if self.system == Mode::Light { Variant::Light } else { Variant::Dark };
-        let (set, errors) = resolve(&self.appearance, preferred);
-        let missing = crate::kit::theme::missing_fonts(&set);
-        self.font_notice = Self::font_notice_view(&mut self.font_notice_dismissed, (!missing.is_empty()).then(|| theme_notices(missing)));
-        self.theme = set.theme();
-        set_active(set);
-        errors
-    }
-}
 
 pub fn boot(app: &mut App) {
     let cwd = app.shell.workspace.cwd.clone();
@@ -166,7 +45,7 @@ pub fn boot(app: &mut App) {
 
 pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
-        return windows::update(app, windows::Msg::Show(id.to_owned()));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()));
     }
     if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
@@ -202,7 +81,7 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
-        return windows::update(app, windows::Msg::Show(id));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id));
     }
     if let Some((pane, index)) = app.shell.tiles.find(&id) {
         app.shell.tiles.select(pane, index);
@@ -211,28 +90,6 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     }
     app.shell.screen = Some(screen);
     open_tab(app, "chat")
-}
-
-pub fn screen_is(app: &App, screen: &str) -> bool {
-    let standalone;
-    let id = if app.shell.screen == Some(screen) {
-        "chat"
-    } else {
-        standalone = format!("screen.{screen}");
-        &standalone
-    };
-    if let Some(window) = app.shell.windows.detached.iter().find_map(|(window, what)| {
-        matches!(what, Detached::Tab(tab) if tab == id).then_some(*window)
-    }) {
-        return app.shell.windows.focused == Some(window);
-    }
-    if let Some((pane, index)) = app.shell.tiles.find(id)
-        && let Some(stack) = app.shell.tiles.grid.get(pane)
-        && stack.active == index
-    {
-        return !app.shell.tiles.grid.maximized().is_some_and(|maximized| maximized != pane);
-    }
-    false
 }
 
 pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
@@ -248,7 +105,7 @@ pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
         app.shell.tiles.close(pane, index);
     }
     if app.shell.windows.is_detached(&id) {
-        return windows::update(app, windows::Msg::Dismiss(id));
+        return windows::update(app, omgui_ui_core::shell::windows::Msg::Dismiss(id));
     }
     Task::none()
 }
@@ -256,19 +113,8 @@ pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
 pub fn chat_hidden(app: &App) -> bool {
     let shell = &app.shell;
     shell.screen.is_some()
-        || panels::subagents::showing_child(app)
+        || omgui_ui_session::sessions::subagents::showing_child(app)
         || (!shell.windows.is_detached("chat") && !shell.tiles.rendered("chat"))
-}
-pub fn edit_appearance(app: &mut App, change: impl FnOnce(&mut Appearance)) {
-    let previous = app.shell.appearance.theme.clone();
-    change(&mut app.shell.appearance);
-    if app.shell.appearance.theme != previous { app.appearance.clear_drafts(); }
-    refresh_theme(app);
-    profiles::mark_dirty(app);
-}
-
-fn theme_notices(errors: Vec<Error>) -> String {
-    errors.into_iter().map(|error| format!("Theme: {error}")).collect::<Vec<_>>().join("; ")
 }
 
 fn refresh_theme(app: &mut App) {
@@ -276,60 +122,16 @@ fn refresh_theme(app: &mut App) {
     if !errors.is_empty() { app.notify(theme_notices(errors)); }
 }
 
-pub(crate) fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
-    let fonts = if rescan || crate::kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
-        app.appearance.clear_drafts();
+pub fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
+    let fonts = if rescan || omgui_ui_kit::theme::themes_stamp(&themes_dir(app)) != app.shell.themes_stamp {
+        app.appearance_mut().clear_drafts();
         rescan_themes(app)
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), crate::editor::check(app), crate::surfaces::check(app)])
+    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), omgui_ui_surfaces::editor::check(app), omgui_ui_surfaces::surfaces::check(app)])
 }
 
-pub fn themes_dir(app: &App) -> std::path::PathBuf {
-    app.services.dirs.data.join("themes")
-}
-
-/// Rescans the user themes folder, refreshes the active theme and loads any new theme fonts.
-pub fn rescan_themes(app: &mut App) -> Task<Message> {
-    let dir = themes_dir(app);
-    let mut notices = crate::kit::theme::scan_themes(&dir);
-    app.shell.themes_stamp = crate::kit::theme::themes_stamp(&dir);
-    // Start the font loads first so the refresh doesn't report a theme's own fonts as missing.
-    let fonts = load_theme_fonts(app, &mut notices);
-    let errors = app.shell.refresh_theme();
-    if !errors.is_empty() { notices.push(theme_notices(errors)); }
-    if !notices.is_empty() { app.notify(notices.join("; ")) }
-    fonts
-}
-
-/// Loads every user theme font file that is new or changed since it was last loaded.
-/// Finishes with `ProfileFontsLoaded`, which refreshes the theme once the fonts are in.
-pub(crate) fn load_theme_fonts(app: &mut App, notices: &mut Vec<String>) -> Task<Message> {
-    let mut files = crate::kit::theme::theme_font_files();
-    files.sort_unstable();
-    let mut loads = Vec::new();
-    app.shell.theme_fonts.retain(|path, _| files.binary_search(path).is_ok());
-    for path in files {
-        let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
-        if app.shell.theme_fonts.get(&path) == Some(&stamp) { continue }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                app.shell.theme_fonts.insert(path.clone(), stamp);
-                loads.push(iced::font::load(bytes).map(move |result| {
-                    result.err().map(|error| format!("Can't load font {}: {error:?}", path.display()))
-                }));
-            }
-            Err(error) => notices.push(format!("Can't read font {}: {error}", path.display())),
-        }
-    }
-    if loads.is_empty() { return Task::none() }
-    crate::kit::fonts::begin_load();
-    Task::batch(loads).collect().map(|results| {
-        let errors: Vec<_> = results.into_iter().flatten().collect();
-        Message::Shell(Msg::ProfileFontsLoaded((!errors.is_empty()).then(|| errors.join("; "))))
-    })
-}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let shell = &mut app.shell;
@@ -338,7 +140,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Palette(msg) => return palette_update(app, msg),
         Msg::Window(msg) => return windows::update(app, msg),
         Msg::CancelScript => {
-            if confirming_script(app) { windows::close_overlay(app); }
+            if confirming_script(app) { omgui_ui_profiles::script::close_overlay(app); }
         }
         Msg::Tiles(msg) => return tiles::update(app, msg),
         Msg::TabsWheel(id, delta) => {
@@ -348,7 +150,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             };
             return if x == 0.0 { Task::none() } else { operation::scroll_by(id, AbsoluteOffset { x, y: 0.0 }) };
         }
-        Msg::SetTheme(theme) => edit_appearance(app, |appearance| appearance.theme = theme),
+        Msg::SetTheme(theme) => omgui_ui_profiles::profiles::edit_appearance(app, |appearance| appearance.theme = theme),
         Msg::SystemTheme(mode) => {
             shell.system = mode;
             if shell.appearance.theme.as_str() == "system" { refresh_theme(app); }
@@ -358,7 +160,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::DismissNotice => shell.notice = None,
         Msg::Modifiers(modifiers) => shell.modifiers = modifiers,
         Msg::DismissFontNotice => shell.font_notice_dismissed = shell.font_notice.take(),
-        Msg::GroundDecoded(ticket, outcome) => crate::kit::ground::decoded(app, ticket, outcome),
         Msg::ProfileFontsLoaded(warning) => {
             return profiles::fonts_loaded(app, warning);
         }
@@ -369,7 +170,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::TogglePicker(id) => shell.picker = (shell.picker != Some(id)).then_some(id),
         Msg::Picked(message) => {
             shell.picker = None;
-            return app.update(*message);
+            return crate::app::update(app, *message);
         }
         Msg::PickerClosed => shell.picker = None,
         Msg::Folder(path) => return workspace::switch_folder(app, path),
@@ -378,26 +179,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-pub(crate) fn close_palette(app: &mut App) {
-    drop(app.shell.palette.update(palette::Message::Close));
-}
-
-pub(crate) fn confirming_script(app: &App) -> bool {
-    matches!(app.shell.windows.overlay, Some(Overlay::ConfirmScript { .. }))
-}
-
 fn palette_update(app: &mut App, msg: palette::Message) -> Task<Message> {
     if confirming_script(app) { return Task::none() }
     let opening = matches!(msg, palette::Message::Open | palette::Message::OpenShortcuts) || matches!(msg, palette::Message::Toggle) && !app.shell.palette.is_open();
     if opening {
-        let commands = crate::commands::palette(app);
+        let commands = omgui_ui_core::commands::palette(app);
         if app.shell.palette.commands() != commands.as_slice() {
             app.shell.palette.set_commands(commands);
         }
     }
     let (task, event) = app.shell.palette.update(msg);
     let run = match event {
-        Some(palette::Event::Run(id)) => crate::commands::run(app, id.as_str()),
+        Some(palette::Event::Run(id)) => omgui_ui_core::commands::run(app, id.as_str()),
         _ => Task::none(),
     };
     Task::batch([task.map(|m| Message::Shell(Msg::Palette(m))), run])
@@ -410,19 +203,20 @@ fn is_escape(event: &keyboard::Event) -> bool {
 
 pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
     if confirming_script(app) {
-        if is_escape(&event) { windows::close_overlay(app); }
+        if is_escape(&event) { omgui_ui_profiles::script::close_overlay(app); }
         return Task::none();
     }
     if is_escape(&event) {
-        return escape(app);
+        return escape(app, &event);
     }
+    if let Some(task) = omgui_ui_jam::key(app, &event) { return task; }
     match app.shell.keymap.resolve(&event).cloned() {
-        Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => crate::commands::run(app, id.as_str()),
+        Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => omgui_ui_core::commands::run(app, id.as_str()),
         _ => Task::none(),
     }
 }
 
-fn escape(app: &mut App) -> Task<Message> {
+fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if tiles::cancel_drag(app) {
         return Task::none();
     }
@@ -443,6 +237,7 @@ fn escape(app: &mut App) -> Task<Message> {
     if windows.overlay.take().is_some() {
         return Task::none();
     }
+    if let Some(task) = omgui_ui_jam::key(app, event) { return task; }
     if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
     }
@@ -456,7 +251,7 @@ fn escape(app: &mut App) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let busy = app.sessions.active().is_some_and(sessions::Session::busy);
+    let busy = app.sessions().active().is_some_and(sessions::Session::busy);
     Subscription::batch([
         iced::system::theme_changes().map(|mode| Message::Shell(Msg::SystemTheme(mode))),
         iced::event::listen_with(|event, _, window| match event {
@@ -494,11 +289,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
     // Optional rows share one fixed slot so the tiles keep their tree position (and widget state) when a notice appears.
-    let frame = column![column![settings::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
+    let frame = column![column![screens::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
-        let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(windows::Msg::CloseOverlay)));
+        let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
         layers = layers.push(scrim).push(windows::overlay_view(app, overlay));
     }
     if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
@@ -509,7 +304,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
     let s = &app.shell;
     let strip = s.workspace.project_tabs.then(|| column![workspace::strip(app), rule::horizontal(1).style(style::rule)]);
     let split = s.tiles.find("composer").is_some() || s.windows.is_detached("composer");
-    let ground = match (s.screen, app.sessions.active.as_ref()) {
+    let ground = match (s.screen, app.sessions().active.as_ref()) {
         (Some(screen), _) => view_screen(app, screen),
         (None, Some(active)) => {
             let conversation = if split { chat::view_transcript(app, Some(active), 0.0) } else { chat::view(app, Some(active)) };
@@ -517,7 +312,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         }
         (None, None) => start_view(app, split),
     };
-    let ask = s.ask.as_ref().filter(|ask| app.sessions.active.as_ref() == Some(&ask.session)).map(ask_view);
+    let ask = s.ask.as_ref().filter(|ask| app.sessions().active.as_ref() == Some(&ask.session)).map(ask_view);
     let notice = s.notice.as_ref().map(|notice| {
         let body = row![
             label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
@@ -531,7 +326,7 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
 }
 
 fn ask_view(ask: &Ask) -> Element<'_, Message> {
-    let confirm = crate::kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
+    let confirm = omgui_ui_kit::widgets::confirm(ask.text.as_str(), "Stop all", "Keep running", Some(Message::Shell(Msg::Ask(true))), Message::Shell(Msg::Ask(false)));
     container(confirm).padding([sp(Sp::Xs), sp(Sp::Xl)]).into()
 }
 
@@ -551,7 +346,7 @@ fn view_screen<'a>(app: &'a App, screen: &str) -> Element<'a, Message> {
 
 fn start_view(app: &App, split: bool) -> Element<'_, Message> {
     let project = app.shell.workspace.project.as_deref();
-    let place = project.map_or_else(|| workspace::describe(&app.shell.workspace.cwd).path, str::to_owned);
+    let place = project.map_or_else(|| omgui_ui_core::shell::workspace::describe(&app.shell.workspace.cwd).path, str::to_owned);
     let now = now_ms();
     let recents = sidebar::recents(app).into_iter().filter(|s| project.is_none_or(|project| s.project.as_deref() == Some(project)));
     let rows: Vec<Element<'_, Message>> = recents
@@ -570,7 +365,7 @@ fn start_view(app: &App, split: bool) -> Element<'_, Message> {
         }
         column![label(header, T::Caption, Tone::Muted), container(list).style(style::container(Surface::Card)).width(Fill)].spacing(sp(Sp::S))
     });
-    let status = if app.sessions.starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
+    let status = if app.sessions().starting.is_some() { format!("Starting a session in {place}…") } else { format!("in {place}") };
     let heading = column![label("What should we work on?", T::Title, Tone::Normal), label(status, T::Body, Tone::Muted)];
     let conversation = if split { chat::view_transcript(app, None, 0.0) } else { chat::view(app, None) };
     let body = column![heading.spacing(sp(Sp::Xs)).width(Fill).align_x(Alignment::Center), conversation];
@@ -582,11 +377,11 @@ fn shell(msg: Msg) -> Message { Message::Shell(msg) }
 
 fn topbar(app: &App) -> Element<'_, Message> {
     let s = &app.shell;
-    let status = app.sessions.active().and_then(|session| sessions::turn_status(&session.dom));
+    let status = app.sessions().active().and_then(|session| sessions::turn_status(&session.dom));
     let status = status.map(|status| container(label(status, T::Caption, Tone::Faint).wrapping(text::Wrapping::None)).padding(pad_x(Sp::Xs)));
     let dock_hidden = s.tiles.dock().is_none();
-    let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(tiles::Msg::ToggleDock))));
-    let full = s.tiles.find("chat").map(|(pane, _)| icon_button(Icon::Maximize, "Full screen chat", Some(shell(Msg::Tiles(tiles::Msg::Maximize(pane))))));
+    let toggle = icon_button(Icon::PanelRight, if dock_hidden { "Show dock" } else { "Hide dock" }, Some(shell(Msg::Tiles(omgui_ui_core::shell::tiles::Msg::ToggleDock))));
+    let full = s.tiles.find("chat").map(|(pane, _)| icon_button(Icon::Maximize, "Full screen chat", Some(shell(Msg::Tiles(omgui_ui_core::shell::tiles::Msg::Maximize(pane))))));
     let crumbs = width_responsive(move |width| breadcrumb(app, width));
     let bar = row![crumbs].extend(button_bars::controls(app, Place::Topbar)).push(status).push(toggle).push(full).spacing(sp(Sp::S)).align_y(Alignment::Center);
     container(bar.padding(pad_x(Sp::M))).style(style::container(Surface::Ground)).width(Fill).center_y(width(LayoutRole::BarHeight)).clip(true).into()
@@ -599,7 +394,7 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
     let chevron = || tinted(Icon::ChevronRight, T::Label, Tone::Muted);
     let strong = |s: String| label(s, T::Body, Tone::Normal).font(bold_font).wrapping(text::Wrapping::None);
     let fit = |s: &str, width: f32, font| ellipsize_text(s, width, body_size, font, EllipsisMode::End);
-    let session = app.sessions.active.as_ref().and_then(|id| app.sessions.summary(id.as_str()));
+    let session = app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str()));
     let mut left = row![].spacing(gap).align_y(Alignment::Center);
     match (settings::projects::shown(app), session) {
         (Some(project), _) => {
@@ -612,7 +407,7 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
             left = left.push(tip_if_cut(label(shown.clone(), T::Body, Tone::Muted).wrapping(text::Wrapping::None).into(), &shown, "New session"));
         }
         (None, Some(session)) => {
-            let node = crate::settings::peers::node(app, &session.node);
+            let node = omgui_ui_settings::settings::peers::node(app, &session.node);
             let place = match &session.project {
                 Some(project) => Some((Some(project.as_str()), if node.local { project.clone() } else { format!("{project} on {}", node.name) })),
                 None => (!node.local).then(|| (None, format!("on {}", node.name))),
@@ -644,13 +439,6 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
         }
     }
     container(left).width(Fill).clip(true).into()
-}
-
-fn tip_if_cut<'a>(el: Element<'a, Message>, shown: &str, full: &str) -> Element<'a, Message> {
-    if shown == full {
-        return el;
-    }
-    crate::kit::widgets::tip(el, full.to_owned(), tooltip::Position::Bottom)
 }
 
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

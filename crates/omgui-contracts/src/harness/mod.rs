@@ -17,7 +17,7 @@ pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, Mode
 
 use crate::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode};
+use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,6 +50,19 @@ pub struct RewindReceipt {
     pub binding: RewindBinding,
     pub editor_text: String,
     pub root_attrs: Vec<(String, Option<String>)>,
+}
+
+/// An adapter receipt extension, not a session attribute. An empty snapshot clears the list.
+pub const OMP_REWIND_TODOS_ATTR: &str = "x-omp-rewind-todos";
+
+/// A row in OMP's ordered current-todo snapshot: text, state, and optional phase.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OmpRewindTodo(pub String, pub TodoState, pub Option<String>);
+
+/// Current OMP todos, in root sibling order, including the legacy unmarked numeric slots.
+pub fn omp_root_todos(dom: &Dom) -> impl Iterator<Item = &Node> {
+    dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some("omp")).into_iter()
+        .flat_map(move |root| dom.children(root.id).filter(move |node| is_harness_root_todo(root, node)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +212,12 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
+    /// The original caller's working directory for delegated policy, not the worker's checkout.
+    /// Only filled from local OMP lineage; this path does not itself grant tool access.
+    pub delegation_source_cwd: Option<PathBuf>,
+    /// An app-owned folder for a delegated child's private harness state (settings, scratch files).
+    /// The adapter may create anything inside it and keeps it between launches of the same child.
+    pub private_dir: Option<PathBuf>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
@@ -223,6 +242,29 @@ impl std::fmt::Debug for SessionConfig {
     }
 }
 
+/// A file the harness loads and runs at startup without asking, shown to the user before a delegated launch.
+/// Two reviews match only when every file has the same `level`, file name and full `content`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchReviewFile {
+    pub path: PathBuf,
+    /// How many folders above the session folder the file's `.agents` folder sits (0 = the session folder).
+    pub level: usize,
+    /// The file's full content; files too large or unreadable to show refuse the launch instead.
+    pub content: String,
+}
+
+impl LaunchReviewFile {
+    /// Whether `other` is the same startup file: same place relative to the session folder, same name, same bytes.
+    pub fn same(&self, other: &Self) -> bool {
+        self.level == other.level && self.path.file_name() == other.path.file_name() && self.content == other.content
+    }
+}
+
+/// Whether two launch reviews list the same startup files in the same order; see `LaunchReviewFile::same`.
+pub fn same_launch_review(a: &[LaunchReviewFile], b: &[LaunchReviewFile]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub path: PathBuf,
@@ -236,6 +278,10 @@ impl Attachment {
 }
 
 pub fn is_inline_image(mime: &str) -> bool { mime.starts_with("image/") && mime != "image/svg+xml" }
+
+pub fn mention(path: &str) -> String {
+    if path.contains(|c: char| c.is_whitespace() || c == '@') { format!("@\"{path}\"") } else { format!("@{path}") }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
@@ -295,6 +341,10 @@ pub trait Adapter: Send + Sync {
     fn capabilities(&self) -> Capabilities;
 
     fn delegation_access(&self) -> &'static [AccessLevel] { &[] }
+
+    /// Files in or above `cwd` that this harness would load and run at startup without asking
+    /// (hooks, MCP servers). A delegated launch shows them to the user and waits for approval.
+    fn launch_review(&self, _cwd: &Path) -> Result<Vec<LaunchReviewFile>> { Ok(Vec::new()) }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>>;
 
@@ -513,6 +563,9 @@ pub trait HarnessSession: Send + Sync {
     async fn rewind_in_place(&self, _binding: &RewindBinding, _source: &Dom, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
         RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
+
+    /// Rebind runtime caches to the committed DOM after local rewind recovery.
+    fn rewind_applied(&self, _dom: &Dom) {}
 
     async fn stats(&self) -> Result<SessionStats> {
         Err(unsupported(self.harness(), "session stats"))

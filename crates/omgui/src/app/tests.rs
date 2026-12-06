@@ -1,3 +1,4 @@
+use omgui_ui_profiles::profiles::StateAccess as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,14 +23,20 @@ use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
 use super::*;
-use crate::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
-use crate::chat::composer;
-use crate::shell::keymap::Platform;
-use crate::shell::palette::CommandId;
-use crate::shell::tiles;
-use crate::shell::windows::{self, Overlay, SettingsTab};
+use omgui_ui_core::services::{Dirs, Harnesses, NodeServices, Parts, models_parts};
+use omgui_ui_chat::chat::composer;
+use omgui_ui_core::shell::keymap::Platform;
+use omgui_ui_core::shell::palette::CommandId;
+use crate::shell::windows;
+use omgui_ui_core::shell::windows::{Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A message's Debug text, short enough for a panic message.
+fn describe(message: &Message) -> String {
+    let text = format!("{message:?}");
+    match text.char_indices().nth(200) { Some((end, _)) => format!("{}…", &text[..end]), None => text }
+}
 
 fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
     let physical_key = Physical::Unidentified(NativeCode::Unidentified);
@@ -45,20 +52,32 @@ pub(crate) struct TestApp {
     feed: (mpsc::Sender<Message>, mpsc::Receiver<Message>),
 }
 
-impl App {
-    pub(crate) fn test(id: &'static str) -> TestApp {
+impl TestApp {
+    pub(crate) fn test(id: &'static str) -> Self {
         Self::test_with_opener(id, Arc::new(NoBrowser))
     }
 
-    pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> TestApp {
+    pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> Self {
         let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        TestApp::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
+        Self::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
+    }
+
+    /// An omp session double that lists two models with different thinking levels and accepts effort switches.
+    pub(crate) fn model_test() -> Self {
+        let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let harness = ScriptedAdapter::new("omp").capabilities(capabilities).models(&[("anthropic/sonnet", &["low", "high"]), ("anthropic/opus", &["low"])]).effort();
+        Self::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
     }
 }
 
 impl TestApp {
     fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>) -> Self {
+        Self::open_with(runtime, harness, name, dir, opener, false)
+    }
+
+    fn open_with(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>, boot: bool) -> Self {
         let dirs = Dirs::new(dir.path().join("omgui"));
         let config = omgui_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
@@ -68,23 +87,57 @@ impl TestApp {
         let mut harnesses = Harnesses::default();
         let id = harness.harness();
         harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, Some(dir.path().join("omp-usage")));
+        // The updater probes omp at its configured path, else whatever `omp` is on PATH, and then runs the
+        // omp it found. Point it at the test's absent program so a test never runs the machine's real omp.
+        if let Some(omp) = harnesses.list.iter_mut().find(|h| h.id == omgui_harness::omp::HARNESS) { omp.configured = Some(dir.path().join("no-omp")) }
         let identity = NodeIdentity::from_secret_bytes(&[name.len() as u8; 32]);
         let node = NodeServices::open(identity, name.to_owned(), omgui_trust::KeySource::Memory { reason: "test".into() }, &dirs.data).expect("the node");
-        let launch = OmpLaunch { executable: dir.path().join("no-omp"), cwd: None, env: Vec::new() };
+        let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
+        let launch = OmpLaunch { executable: omp_program.clone(), cwd: None, env: Vec::new() };
         let models = omgui_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
         let summarize: omgui_contracts::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
-        let parts = Parts { harnesses, models, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
+        let parts = Parts { harnesses, models, omp_program, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
-        let (app, startup) = App::build(services);
-        drop((startup, entered));
+        let (app, startup) = build(services);
+        drop(entered);
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        let (rows, problems, empty) = crate::sessions::scan(&test.app.services.library);
-        test.send(Message::Sessions(sessions::Msg::Stored { rows, problems, empty }));
+        if boot {
+            test.spawn(startup);
+        } else {
+            drop(startup);
+            let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
+            test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
+        }
         test
     }
 
-    pub(crate) fn reopen(self) -> Self {
+    /// Runs `task` in the background and feeds its messages to `until`, for tasks that may outlast `run`'s patience
+    /// (the whole app startup does on slow runners).
+    fn spawn(&mut self, task: Task<Message>) {
+        let Some(stream) = iced_runtime::task::into_stream(task) else { return };
+        let feed = self.feed.0.clone();
+        self.runtime.spawn(stream.for_each(move |action| {
+            let mut feed = feed.clone();
+            async move {
+                match action {
+                    RuntimeAction::Output(message) => { let _ = feed.try_send(message); }
+                    RuntimeAction::LoadFont { bytes, channel } => {
+                        iced_graphics::text::font_system().write().unwrap().load_font(bytes);
+                        let _ = channel.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn reopen(self) -> Self { self.reopen_with(false) }
+
+    /// Reopens and starts the whole app startup, which resumes unfinished jam runs; wait for its effects with `until`.
+    pub(crate) fn reopen_booted(self) -> Self { self.reopen_with(true) }
+
+    fn reopen_with(self, boot: bool) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
@@ -94,20 +147,24 @@ impl TestApp {
         // The old runtime owns subscription tasks that can still hold journal handles.
         drop(runtime);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        Self::open(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser))
+        Self::open_with(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser), boot)
     }
 
     pub(crate) fn send(&mut self, message: Message) {
+        let label = describe(&message);
         let task = {
             let _entered = self.runtime.enter();
             self.app.update(message)
         };
-        self.run(task);
+        self.run_from(label, task);
     }
 
-    pub(crate) fn run(&mut self, task: Task<Message>) {
-        let mut pending = vec![task];
-        while let Some(task) = pending.pop() {
+    pub(crate) fn run(&mut self, task: Task<Message>) { self.run_from("a task".to_owned(), task) }
+
+    /// Runs `task` and every task its messages produce; a stall names the message whose task it was.
+    fn run_from(&mut self, label: String, task: Task<Message>) {
+        let mut pending = vec![(label, task)];
+        while let Some((label, task)) = pending.pop() {
             let Some(stream) = iced_runtime::task::into_stream(task) else { continue };
             let outputs = self.runtime.block_on(async {
                 let outputs = stream.filter_map(|action| async move {
@@ -121,29 +178,30 @@ impl TestApp {
                         _ => None,
                     }
                 });
-                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await.expect("the task finished")
+                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await
+                    .unwrap_or_else(|_| panic!("the task from {label} didn't finish within {PATIENCE:?}"))
             });
             let _entered = self.runtime.enter();
-            pending.extend(outputs.into_iter().map(|message| self.app.update(message)));
+            pending.extend(outputs.into_iter().map(|message| (describe(&message), self.app.update(message))));
         }
     }
 
     pub(crate) fn command(&mut self, id: &str) { self.send(Message::Run(id.to_owned())) }
 
     fn flush_profile(&mut self) {
-        self.app.profiles.dirty = self.app.profiles.dirty.map(|_| Instant::now() - Duration::from_secs(1));
-        self.send(Message::Shell(shell::Msg::CheckProfile));
+        self.app.profiles_mut().dirty = self.app.profiles_mut().dirty.map(|_| Instant::now() - Duration::from_secs(1));
+        self.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     }
 
     fn type_text(&mut self, text: &str) {
         for c in text.chars() {
-            self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
+            self.send(Message::from(chat::Msg::Composer(self.app.sessions().active.clone(), composer::Message::Edit(Action::Edit(Edit::Insert(c))))));
         }
     }
 
     pub(crate) fn prompt(&mut self, text: &str) {
         self.type_text(text);
-        self.send(Message::Chat(chat::Msg::Composer(self.app.sessions.active.clone(), composer::Message::Submit)));
+        self.send(Message::from(chat::Msg::Composer(self.app.sessions().active.clone(), composer::Message::Submit)));
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
@@ -176,16 +234,16 @@ impl TestApp {
     pub(crate) fn session(&mut self, text: &str) -> String {
         if let Some(prev) = self.active().map(str::to_owned) {
             self.command("session.new");
-            self.until("a new session is active", |app| app.sessions.active.as_ref().is_some_and(|id| id.as_str() != prev));
+            self.until("a new session is active", |app| app.sessions().active.as_ref().is_some_and(|id| id.as_str() != prev));
         }
         self.prompt(text);
-        self.until("the session ran", |app| app.sessions.active().is_some_and(|s| s.harness.is_some() && crate::sessions::turns(&s.dom).next().is_some() && !s.busy()));
+        self.until("the session ran", |app| app.sessions().active().is_some_and(|s| s.harness.is_some() && omgui_ui_session::sessions::turns(&s.dom).next().is_some() && !s.busy()));
         self.active().expect("an active session").to_owned()
     }
 
-    fn active(&self) -> Option<&str> { self.app.sessions.active.as_ref().map(|id| id.as_str()) }
+    fn active(&self) -> Option<&str> { self.app.sessions().active.as_ref().map(|id| id.as_str()) }
     fn notice(&self) -> &str { self.app.shell.notice.as_deref().unwrap_or_default() }
-    fn composer(&self) -> String { chat::draft_text(&self.app, self.app.sessions.active.as_ref()) }
+    fn composer(&self) -> String { chat::draft_text(&self.app, self.app.sessions().active.as_ref()) }
 }
 
 struct NoBrowser;
@@ -231,20 +289,20 @@ impl HarnessSession for TestBinding {
 fn a_stale_running_snapshot_does_not_hold_the_queue_after_the_final_dom_patch() {
     use omgui_core::{DomWriter, TurnStatus, attr};
 
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = test.session("first");
     test.prompt("ask");
-    test.until("the approval is pending", |app| sessions::turn_status(&app.sessions.get(&id).unwrap().dom) == Some("Waiting"));
+    test.until("the approval is pending", |app| sessions::turn_status(&app.sessions().get(&id).unwrap().dom) == Some("Waiting"));
     test.prompt("/rename");
     let notice = "Name the session: /rename <name>";
     assert_ne!(test.notice(), notice);
 
-    let session = test.app.sessions.get_mut(&id).unwrap();
+    let session = test.app.sessions_mut().get_mut(&id).unwrap();
     session.harness = Some(Arc::new(TestBinding::new(SessionState::Running)));
     let turn = sessions::turns(&session.dom).last().unwrap().id;
     DomWriter::new(session.writer.as_ref().unwrap().as_ref()).set(turn, attr::STATUS, TurnStatus::Done).unwrap();
     test.until("the final patch releases the queued slash", |app| app.shell.notice.as_deref() == Some(notice));
-    assert!(!test.app.sessions.get(&id).unwrap().busy());
+    assert!(!test.app.sessions().get(&id).unwrap().busy());
 }
 
 #[test]
@@ -252,12 +310,12 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
     use omgui_contracts::harness::{Capabilities, Feature};
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
 
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("workflow"));
     let caps = Capabilities::builder().features(&[Feature::CancelSubagent]).build();
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone().capabilities(caps)), "fake", true, None, None);
     let binding = Arc::new(TestBinding::new(SessionState::Idle));
-    let session = test.app.sessions.get_mut(id.as_str()).unwrap();
+    let session = test.app.sessions_mut().get_mut(id.as_str()).unwrap();
     session.harness = Some(binding.clone());
     let turn = sessions::turns(&session.dom).next().unwrap().id;
     let writer = session.writer.clone().unwrap();
@@ -281,58 +339,58 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
 
 #[test]
 fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("before timeout"));
     let old: Arc<dyn HarnessSession> = Arc::new(TestBinding::new(SessionState::Closed));
-    let session = test.app.sessions.get_mut(id.as_str()).unwrap();
+    let session = test.app.sessions_mut().get_mut(id.as_str()).unwrap();
     session.harness = Some(old.clone());
     session.sent = true; // The old process exited before reporting the send.
     let (_event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
-    session.events = Some(Arc::new(tokio::sync::Mutex::new(event_rx)));
+    session.events = Some(sessions::Events::new(event_rx));
     let old_events = session.events_id().unwrap();
     let writer = session.writer.clone().unwrap();
     let original_turn = sessions::turns(&session.dom).next().unwrap().id;
 
     test.prompt("after timeout");
-    test.until("the resumed session settles its second turn", |app| app.sessions.get(id.as_str()).is_some_and(|session| {
+    test.until("the resumed session settles its second turn", |app| app.sessions().get(id.as_str()).is_some_and(|session| {
         sessions::turns(&session.dom).count() == 2 && !session.busy()
     }));
-    let session = test.app.sessions.get(id.as_str()).unwrap();
+    let session = test.app.sessions().get(id.as_str()).unwrap();
     assert_eq!(test.active(), Some(id.as_str()));
     assert!(Arc::ptr_eq(session.writer.as_ref().unwrap(), &writer));
     assert_eq!(sessions::turns(&session.dom).next().unwrap().id, original_turn);
     assert_eq!(test.harness.seen().configs.len(), 2);
     assert_eq!(test.harness.seen().prompts, ["before timeout", "after timeout"]);
 
-    test.send(Message::Sessions(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
+    test.send(Message::from(sessions::Msg::Event(old_events, id.clone(), SessionEvent::QueueUpdate {
         steering: vec!["stale".into()], follow_up: Vec::new(),
     })));
-    test.send(Message::Sessions(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), Prompt { text: "old draft".into(), ..Default::default() }, Err("old send failed".into()))));
-    assert!(test.app.sessions.get(id.as_str()).unwrap().queue.is_empty());
+    test.send(Message::from(sessions::Msg::Sent(id.clone(), Arc::downgrade(&old), Prompt { text: "old draft".into(), ..Default::default() }, Err("old send failed".into()))));
+    assert!(test.app.sessions().get(id.as_str()).unwrap().queue.is_empty());
     assert!(test.composer().is_empty());
     assert_ne!(test.notice(), "old send failed");
 }
 
 #[test]
 fn a_rejected_stop_leaves_followups_queued_until_the_turn_settles() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("first"));
     test.prompt("ask");
-    test.until("the approval is pending", |app| app.sessions.get(id.as_str())
+    test.until("the approval is pending", |app| app.sessions().get(id.as_str())
         .and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
     test.prompt("followup");
 
-    let session = test.app.sessions.get(id.as_str()).unwrap();
+    let session = test.app.sessions().get(id.as_str()).unwrap();
     let binding = Arc::downgrade(session.harness.as_ref().unwrap());
     let decision = session.dom.iter().find(|node| node.is_waiting_decision()).unwrap().id;
-    test.send(Message::Sessions(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
+    test.send(Message::from(sessions::Msg::Interrupted(id.clone(), binding, Err("Stop was rejected".into()))));
     assert_eq!(test.notice(), "Stop was rejected");
     assert_eq!(test.harness.seen().prompts, ["first", "ask"]);
 
     let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
-    let complete = crate::decisions::answer(&mut test.app, id.clone(), decision, answer);
+    let complete = omgui_ui_decisions::decisions::answer(&mut test.app, id.clone(), decision, answer);
     test.run(complete);
-    test.until("the queued prompt ran after the pending turn finished", |app| app.sessions.get(id.as_str())
+    test.until("the queued prompt ran after the pending turn finished", |app| app.sessions().get(id.as_str())
         .is_some_and(|session| sessions::turns(&session.dom).count() == 3 && !session.busy()));
     assert_eq!(test.harness.seen().prompts, ["first", "ask", "followup"]);
 }
@@ -378,7 +436,7 @@ fn layout_lock_shortcut_uses_cmd_on_macos() {
 #[test]
 fn commands_slash_names_and_windows_route() {
     // Usage resolves the OMP executable by harness ID; keep it off the host PATH.
-    let mut test = App::test(omgui_harness::omp::HARNESS);
+    let mut test = TestApp::test(omgui_harness::omp::HARNESS);
     for id in ["panel.toggle", "tab.files", "theme.dark", "session.goto.x"] {
         test.app.shell.notice = None;
         test.command(id);
@@ -388,22 +446,22 @@ fn commands_slash_names_and_windows_route() {
     test.command("nobody.here");
     assert_eq!(test.notice(), "Unknown command nobody.here");
     for (text, id) in [("/new", Some("session.new")), ("/model a/b", Some("sessions.model")), ("/nope", None)] {
-        assert_eq!(crate::commands::find_slash(&test.app, text).map(|(c, _)| c.id), id, "{text}");
+        assert_eq!(omgui_ui_core::commands::find_slash(&test.app, text).map(|(c, _)| c.id), id, "{text}");
     }
     let cases = [
-        (windows::Msg::OpenSettings(SettingsTab::General), Some(Overlay::Settings(SettingsTab::General))),
-        (windows::Msg::OpenUsage, Some(Overlay::Usage)),
-        (windows::Msg::CloseOverlay, None),
+        (omgui_ui_core::shell::windows::Msg::OpenSettings(SettingsTab::General), Some(Overlay::Settings(SettingsTab::General))),
+        (omgui_ui_core::shell::windows::Msg::OpenUsage, Some(Overlay::Usage)),
+        (omgui_ui_core::shell::windows::Msg::CloseOverlay, None),
     ];
     for (msg, overlay) in cases {
-        test.send(Message::Shell(shell::Msg::Window(msg)));
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(msg)));
         assert_eq!(test.app.shell.windows.overlay, overlay);
     }
-    test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::OpenPeers)));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::OpenPeers)));
     assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Peers)));
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.app.shell.windows.overlay, None, "Esc closes the window");
-    test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::Delete("peer:node/session".into()))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::Delete("peer:node/session".into()))));
     assert!(test.notice().starts_with("A peer's session is deleted on its own node"));
 }
 
@@ -413,21 +471,166 @@ fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
     test.prompt("ask");
-    test.until("the turn waits", |app| app.sessions.active().is_some_and(crate::sessions::Session::busy));
+    test.until("the turn waits", |app| app.sessions().active().is_some_and(omgui_ui_session::sessions::Session::busy));
     test.type_text("/btw why");
-    test.send(Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit)));
+    test.send(Message::from(chat::Msg::Composer(test.app.sessions().active.clone(), composer::Message::Submit)));
     assert!(test.notice().contains("side questions"), "the command ran instead of queueing: {}", test.notice());
-    assert!(tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
+    assert!(omgui_ui_core::shell::tiles::shown_ids(&test.app).iter().any(|id| id == "btw"), "the tile opened");
     assert_eq!(test.composer(), "");
 }
 
 #[test]
 fn prompt_round_trip_renders_the_reply() {
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     test.session("hi");
     assert_eq!(test.harness.seen().prompts, ["hi"]);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), shell::view(&test.app));
     assert!(ui.find("ok").is_ok(), "the transcript shows the reply");
+}
+
+#[test]
+fn current_todos_render_above_composer_without_replacing_history() {
+    use iced::mouse::{Event as MouseEvent, ScrollDelta};
+    use omgui_core::{DomWriter, ElementKind as K, TodoState as S, Value, attr};
+    use omgui_ui_profiles::screens::appearance::Msg as AppearanceMsg;
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), Size::new(960.0, 660.0), shell::view(app))
+    }
+
+    fn capture(ui: &mut iced_test::Simulator<'_, Message>, name: &str) {
+        if let Some(dir) = std::env::var_os("OMGUI_TODOS_PNG") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(ui.snapshot(&iced::Theme::Dark).unwrap().matches_image(dir.join(name)).unwrap());
+        }
+    }
+
+    let mut test = TestApp::test("omp");
+    test.session("Can you prepare a release?");
+    let session = test.app.sessions().active().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let turn = sessions::turns(&session.dom).next().unwrap().id;
+    let w = DomWriter::new(writer.as_ref());
+    w.insert(turn, K::Todo, [(attr::STATE, S::Done.as_str())], "Previous turn checklist").unwrap();
+    w.insert(root, K::Todo, [(attr::STATE, S::InProgress.as_str())], "Review the plan document").unwrap();
+    w.insert(root, K::Todo, [(attr::ORIGIN, "extension"), (attr::ID, "42")], "External checklist").unwrap();
+    let mut entries = Vec::new();
+    for (phase, state, text) in [
+        ("Preparation", S::Done, "Check the release notes"),
+        ("Release", S::InProgress, "Verify the build"),
+        ("Release", S::Blocked, "Wait for approval"),
+        ("Preparation", S::Pending, "Update the support matrix"),
+        ("Release", S::Pending, "Publish the package"),
+        ("Release", S::Pending, "Notify maintainers"),
+    ] {
+        entries.push(w.insert(root, K::Todo, [(attr::ORIGIN, Value::from("harness")), (attr::STATE, state.into()), (attr::PHASE, phase.into())], text).unwrap());
+    }
+    test.until("the todo patches arrive", |app| app.sessions().active().unwrap().dom.contains(entries[5]));
+
+    let (collapsed_top, editor_bottom, messages) = {
+        let mut ui = render(&test.app);
+        assert!(ui.find("Verify the build").is_ok(), "collapsed strip summarizes the active item");
+        assert!(ui.find("1/6 done").is_ok());
+        assert!(ui.find("Wait for approval").is_err(), "no duplicate inline harness row");
+        assert!(ui.find("Check the release notes").is_err(), "completed harness todos are also absent inline");
+        assert!(ui.find("Review the plan document").is_ok());
+        assert!(ui.find("Previous turn checklist").is_ok());
+        assert!(ui.find("External checklist").is_ok());
+        let collapsed_top = ui.find("Todos").unwrap().bounds().y;
+        let editor_bottom = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds().y;
+        capture(&mut ui, "todo-collapsed.png");
+        ui.click("Todos").unwrap();
+        (collapsed_top, editor_bottom, ui.into_messages().collect::<Vec<_>>())
+    };
+    for message in messages { test.send(message); }
+
+    let expanded_top = {
+        let mut ui = render(&test.app);
+        let prep = ui.find("Preparation").unwrap().bounds();
+        let prep_item = ui.find("Update the support matrix").unwrap().bounds();
+        let release = ui.find("Release").unwrap().bounds();
+        let todos = ui.find("Todos").unwrap().bounds();
+        capture(&mut ui, "todo-expanded.png");
+        assert!(prep.y < prep_item.y && prep_item.y < release.y, "phase groups follow first occurrence and gather interleaved rows");
+        assert!(ui.find("Blocked").is_ok(), "blocked has its own visible status");
+        let transcript = ui.find("External checklist").unwrap().bounds();
+        assert!(transcript.y + transcript.height <= todos.y, "the panel cannot cover the transcript: {transcript:?}, {todos:?}");
+        assert!((1.0..=130.0).contains(&(collapsed_top - todos.y)), "a long list expands within a bounded scroll area");
+        let editor = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds();
+        assert!((editor.y - editor_bottom).abs() < 1.0, "expanding tasks keeps the composer anchored");
+        assert!(ui.find("Notify maintainers").unwrap().visible_bounds().is_none(), "the long list starts clipped");
+        ui.point_at(prep_item.center());
+        ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y: -256.0 } })]);
+        assert!(ui.find("Notify maintainers").unwrap().visible_bounds().is_some(), "the final task scrolls into view");
+        todos.y
+    };
+
+    test.send(Message::from(AppearanceMsg::Scale("layout.todos.height".into(), 64.0)));
+    {
+        let mut ui = render(&test.app);
+        let themed_top = ui.find("Todos").unwrap().bounds().y;
+        assert!((themed_top - expanded_top - 64.0).abs() < 1.0, "lowering the list cap from 128 to 64 shifts the header down by 64 pixels");
+        let editor = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds();
+        assert!((editor.y - editor_bottom).abs() < 1.0, "the theme override keeps the composer anchored");
+    }
+    test.send(Message::from(AppearanceMsg::Reset("layout.todos.height".into())));
+
+    w.set(entries[1], attr::STATE, S::Done).unwrap();
+    test.until("the build completes", |app| app.sessions().active().unwrap().dom.get(entries[1]).unwrap().str_attr(attr::STATE) == Some("done"));
+    assert!(render(&test.app).find("2/6 done").is_ok(), "the open strip updates after a state patch");
+
+    // Make the transcript scroll and force the overlay to replace a too-small theme estimate.
+    test.send(Message::from(AppearanceMsg::Scale("layout.composer.inset".into(), 1.0)));
+    let mut history = turn;
+    for i in 0..24 {
+        history = w.insert(turn, K::Todo, [(attr::STATE, S::Done.as_str())], format!("Earlier release task {i}")).unwrap();
+    }
+    test.until("the transcript history arrives", |app| app.sessions().active().unwrap().dom.contains(history));
+    let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now()));
+    let messages = {
+        let mut ui = render(&test.app);
+        ui.simulate([redraw.clone(), redraw]);
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in messages { test.send(message); }
+    {
+        let mut ui = render(&test.app);
+        let header = ui.find("Todos").unwrap().bounds();
+        ui.point_at(iced::Point::new(header.center().x, header.y - 40.0));
+        ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y: -4096.0 } })]);
+        let line = ui.find("External checklist").unwrap().visible_bounds().expect("the final transcript row is visible at the end");
+        let gap = header.y - (line.y + line.height);
+        assert!((0.0..48.0).contains(&gap), "the measured inset keeps the final line just above the expanded panel: {gap}px");
+    }
+    test.send(Message::from(AppearanceMsg::Reset("layout.composer.inset".into())));
+
+    let split = Layout { main: split_row(0.6, stack(&["chat"]), stack(&["composer", "diff"])), ..Layout::default() };
+    let inline = std::mem::replace(&mut test.app.shell.tiles, omgui_ui_core::shell::tiles::Tiles::from_layout(&split));
+    let messages = {
+        let mut ui = render(&test.app);
+        assert!(ui.find("2/6 done").is_ok(), "the separate composer shows current todos");
+        ui.click("Todos").unwrap();
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in messages { test.send(message); }
+    assert!(render(&test.app).find("Check the release notes").is_err(), "the separate composer also suppresses the transcript duplicate");
+    let (pane, index) = test.app.shell.tiles.find("diff").unwrap();
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Select(pane, index)));
+    {
+        let mut ui = render(&test.app);
+        assert!(ui.find("2/6 done").is_err(), "the composer is no longer visible");
+        assert!(ui.find("Check the release notes").is_ok(), "hiding the split composer restores the inline history");
+    }
+    test.app.shell.tiles = inline;
+
+    test.app.sessions_mut().active_mut().unwrap().source = sessions::Source::Copy { title: None };
+    let mut ui = render(&test.app);
+    assert!(ui.find("1/6 done").is_err() && ui.find("2/6 done").is_err());
+    assert!(ui.find("Check the release notes").is_ok(), "without a composer, the same conversation shows its todo rows again");
+    assert!(ui.find("Wait for approval").is_ok());
+    assert!(ui.find("Review the plan document").is_ok());
 }
 
 #[test]
@@ -444,7 +647,7 @@ fn composer_attachment_picker_routes_rendered_clicks() {
         for message in messages { test.send(message); }
     }
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     test.session("hi");
     test.type_text("review");
     open(&mut test);
@@ -462,8 +665,42 @@ fn composer_attachment_picker_routes_rendered_clicks() {
     let mut ui = render(&test.app);
     ui.click("Upload File").unwrap();
     let mut messages = ui.into_messages();
-    assert!(messages.any(|message| matches!(message, Message::Shell(shell::Msg::Picked(action))
-        if matches!(*action, Message::Chat(chat::Msg::Composer(ref key, composer::Message::UploadFile)) if key == &test.app.sessions.active))));
+    assert!(messages.any(|message| matches!(message, Message::Shell(omgui_ui_core::shell::Msg::Picked(action))
+        if matches!(action.feature::<chat::Msg>(), Some(chat::Msg::Composer(key, composer::Message::UploadFile)) if key == &test.app.sessions().active))));
+}
+
+#[test]
+fn composer_action_row_keeps_send_and_stop_reachable() {
+    fn check(test: &TestApp, size: Size, stop: bool) {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+        let action = iced::widget::Id::new("composer.action");
+        let bounds = ui.find(action.clone()).unwrap().bounds();
+        let controls = ui.find(iced::widget::Id::new("composer.controls")).unwrap().bounds();
+        assert!(bounds.width > 0.0 && bounds.is_within(&iced::Rectangle::with_size(size)) && bounds.is_within(&controls),
+            "composer action at {bounds:?} must fit the {size:?} viewport and composer toolbar at {controls:?}");
+        ui.click(action).unwrap();
+        assert!(ui.into_messages().any(|message| matches!((message.feature::<chat::Msg>(), stop),
+            (Some(chat::Msg::Composer(_, composer::Message::Send)), false)
+            | (Some(chat::Msg::Composer(_, composer::Message::Interrupt)), true))));
+    }
+
+    let mut test = TestApp::model_test();
+    test.session("hi");
+    test.type_text("review");
+    check(&test, Size::new(640.0, 480.0), false);
+    test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+    test.prompt("ask");
+    test.until("the turn waits for approval", |app| app.sessions().active().is_some_and(sessions::Session::turn_busy));
+    check(&test, Size::new(480.0, 360.0), true);
+
+    let mut welcome = TestApp::test("omp");
+    welcome.send(Message::from(omgui_ui_settings::settings::models::Msg::PendingRole {
+        session: None, harness: "omp".into(), role: "default".into(),
+        model: "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0".into(), effort: None,
+    }));
+    welcome.type_text("review");
+    welcome.send(Message::from(omgui_ui_profiles::screens::appearance::Msg::Scale("scale.text".to_owned(), 1.2)));
+    check(&welcome, Size::new(1440.0, 900.0), false);
 }
 
 fn predicting_test() -> TestApp {
@@ -477,59 +714,59 @@ fn predicting_test() -> TestApp {
 fn ghost_text_is_never_sent_and_tab_accepts_it() {
     let mut test = predicting_test();
     test.session("hi");
-    let key = test.app.sessions.active.clone();
+    let key = test.app.sessions().active.clone();
     test.type_text("hello");
     assert_eq!(test.composer(), "hello", "the prediction is painted, not part of the draft");
-    test.send(Message::Chat(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
+    test.send(Message::from(chat::Msg::Composer(key.clone(), composer::Message::Submit)));
     assert_eq!(test.harness.seen().prompts, ["hi", "hello"], "Submit never sends the ghost");
     test.type_text("well");
     assert_eq!(test.composer(), "well");
-    test.send(Message::Chat(chat::Msg::Composer(key, composer::Message::GhostAccept)));
+    test.send(Message::from(chat::Msg::Composer(key, composer::Message::GhostAccept)));
     assert_eq!(test.composer(), "well there", "Tab turns the ghost into text");
 }
 
 #[test]
 fn sessions_keep_their_drafts_interrupt_and_survive_a_restart() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let first = test.session("hello");
     assert_eq!(test.harness.seen().prompts, ["hello"]);
     test.prompt("ask");
-    test.until("the approval waits", |app| app.sessions.active().and_then(|s| crate::sessions::turn_status(&s.dom)) == Some("Waiting"));
+    test.until("the approval waits", |app| app.sessions().active().and_then(|s| omgui_ui_session::sessions::turn_status(&s.dom)) == Some("Waiting"));
     test.prompt("queued");
     test.type_text("typed");
 
     test.command("session.new");
-    test.until("the new session is active", |app| app.sessions.active.as_ref().is_some_and(|id| id.as_str() != first));
+    test.until("the new session is active", |app| app.sessions().active.as_ref().is_some_and(|id| id.as_str() != first));
     let second = test.active().unwrap().to_owned();
     assert_eq!(test.composer(), "", "a new session starts empty");
     test.type_text("second");
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.clone())));
     assert_eq!(test.composer(), "typed", "the queue remains separate in the first session");
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     test.key(Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 1, "Esc interrupts the harness");
-    test.send(Message::Shell(shell::Msg::OpenRecent(second.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(second.clone())));
     assert_eq!(test.composer(), "second");
-    let delete = crate::sessions::delete(&mut test.app, &second);
+    let delete = omgui_ui_session::sessions::delete(&mut test.app, &second);
     test.run(delete);
     assert!(chat::draft_text(&test.app, Some(&omgui_bus::SessionId::from(second.clone()))).is_empty(), "a deleted session's draft is dropped");
 
     let test = test.reopen();
     let recents: Vec<_> = shell::sidebar::recents(&test.app).iter().map(|s| s.id.clone()).collect();
     assert!(recents.contains(&first), "Recents reload the session: {recents:?} {}", test.notice());
-    assert!(!crate::sessions::busy(&test.app, Some(&omgui_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
+    assert!(!omgui_ui_session::sessions::busy(&test.app, Some(&omgui_bus::SessionId::from(first.as_str()))), "disk recents are never marked running");
 }
 
 #[test]
 fn prompts_queued_during_center_start_are_sent_in_order() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     test.type_text("first");
-    let submit = Message::Chat(chat::Msg::Composer(None, composer::Message::Submit));
+    let submit = Message::from(chat::Msg::Composer(None, composer::Message::Submit));
     let start = test.app.update(submit.clone());
     test.type_text("second");
     test.send(submit);
     test.run(start);
-    test.until("both prompts finish", |app| app.sessions.active().is_some_and(|session| {
+    test.until("both prompts finish", |app| app.sessions().active().is_some_and(|session| {
         session.dom.iter().filter(|node| node.kind == omgui_core::ElementKind::Turn && !node.is_open_turn()).count() == 2
     }));
     assert_eq!(test.harness.seen().prompts, ["first", "second"]);
@@ -537,23 +774,23 @@ fn prompts_queued_during_center_start_are_sent_in_order() {
 
 #[test]
 fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let first = test.session("first");
     let second = test.session("second");
     let mut test = test.reopen();
-    test.send(Message::Shell(shell::Msg::OpenRecent(first.clone())));
-    let key = test.app.sessions.active.clone();
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(first.clone())));
+    let key = test.app.sessions().active.clone();
     test.type_text("resume");
-    let submit = Message::Chat(chat::Msg::Composer(key, composer::Message::Submit));
+    let submit = Message::from(chat::Msg::Composer(key, composer::Message::Submit));
     let resume = test.app.update(submit.clone());
     test.type_text("queued");
     test.send(submit);
-    test.send(Message::Shell(shell::Msg::OpenRecent(second.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(second.clone())));
     assert_eq!(test.active(), Some(second.as_str()));
-    assert!(!crate::sessions::busy(&test.app, test.app.sessions.active.as_ref()));
+    assert!(!omgui_ui_session::sessions::busy(&test.app, test.app.sessions().active.as_ref()));
     assert!(test.composer().is_empty());
     test.run(resume);
-    test.until("queued prompt finishes in the original session", |app| app.sessions.get(&first).is_some_and(|session| {
+    test.until("queued prompt finishes in the original session", |app| app.sessions().get(&first).is_some_and(|session| {
         session.dom.iter().any(|node| node.text == "queued")
     }));
     assert_eq!(test.active(), Some(second.as_str()));
@@ -562,7 +799,7 @@ fn switching_away_from_a_resuming_session_preserves_its_queue_and_selection() {
 #[test]
 fn reopening_a_crashed_session_journals_the_cancelled_turn() {
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = "crashed-session";
     let library = &test.app.services.library;
     let live = library.create(id).unwrap();
@@ -577,7 +814,7 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
     drop(live);
     library.close(id).unwrap();
 
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.into())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.into())));
     let dom = test.app.services.library.live(id).unwrap().journal.load().unwrap();
     let turn = dom.get(turn).unwrap();
     assert_eq!(turn.str_attr(attr::STATUS), Some(TurnStatus::Cancelled.as_str()));
@@ -587,7 +824,7 @@ fn reopening_a_crashed_session_journals_the_cancelled_turn() {
 fn claude_rewind_fixture(ack: &str) -> TestApp {
     use omgui_harness::claude::HARNESS;
 
-    let mut test = App::test(HARNESS);
+    let mut test = TestApp::test(HARNESS);
     let executable = test.dir.path().join("claude");
     std::fs::create_dir(test.dir.path().join("claude-transcripts")).unwrap();
     let fixture = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen(
@@ -610,23 +847,39 @@ pub(crate) fn install_claude_fixture(test: &mut TestApp) {
 fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     let mut test = claude_rewind_fixture("");
     test.prompt("open queue boundary");
-    test.until("the opening turn starts", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
+    test.until("the opening turn starts", |app| app.sessions().active().is_some_and(|session| session.turn_busy()));
     test.prompt("/rename");
     test.prompt("hold queued command");
-    test.until("the opening result arrives", |app| app.sessions.active().is_some_and(|session| {
+    test.until("the opening result arrives", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 1 && !session.turn_busy()
     }));
     let rename_notice = "Name the session: /rename <name>";
     assert_ne!(test.notice(), rename_notice);
-    assert!(test.app.sessions.active().unwrap().running());
+    assert!(test.app.sessions().active().unwrap().running());
 
     test.prompt("send during drain one");
     test.prompt("send during drain two");
     test.until("the queued slash runs after the final result", |app| {
-        app.shell.notice.as_deref() == Some(rename_notice) && app.sessions.active().is_some_and(|session| {
+        app.shell.notice.as_deref() == Some(rename_notice) && app.sessions().active().is_some_and(|session| {
             sessions::turns(&session.dom).count() == 4 && !session.busy()
         })
     });
+}
+
+#[test]
+fn file_chip_prompts_wait_in_the_local_queue_while_claude_accepts_steering() {
+    let mut test = claude_rewind_fixture("");
+    test.prompt("rollback fixture hang");
+    test.until("Claude can accept steering", |app| sessions::steerable(app, app.sessions().active.as_ref()));
+    let file = test.dir.path().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let drop_file = chat::file_dropped(&mut test.app, file.clone());
+    test.run(drop_file);
+    test.prompt("read these notes");
+    let key = test.app.sessions().active.clone();
+    let item = &composer::composer(&mut test.app, &key).unwrap().queue.items[0];
+    assert_eq!(item.files, [file]);
+    assert_eq!(item.text, "read these notes");
 }
 
 #[test]
@@ -636,22 +889,22 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     let mut test = claude_rewind_fixture("");
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
     test.prompt("rollback fixture hang");
-    test.until("Claude is running", |app| app.sessions.active().is_some_and(|session| session.turn_busy()));
+    test.until("Claude is running", |app| app.sessions().active().is_some_and(|session| session.turn_busy()));
     test.command("session.interrupt");
-    test.until("the interrupted turn is settled", |app| app.sessions.active().is_some_and(|session| !session.busy()));
+    test.until("the interrupted turn is settled", |app| app.sessions().active().is_some_and(|session| !session.busy()));
     let target_text = "rollback fixture target";
     test.prompt(target_text);
-    test.until("the target turn is settled", |app| app.sessions.active().is_some_and(|session| {
+    test.until("the target turn is settled", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 3 && !session.busy()
     }));
 
-    let old = test.app.sessions.active().unwrap();
-    let stale = Message::Sessions(sessions::Msg::Feed(id.clone(), old.feed_generation, sessions::Feed::Synced(Arc::new(old.dom.clone()))));
+    let old = test.app.sessions().active().unwrap();
+    let stale = Message::from(sessions::Msg::Feed(id.clone(), old.feed_generation, sessions::Feed::Synced(Arc::new(old.dom.clone()))));
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     test.type_text("existing unsent input ");
-    let session = test.app.sessions.active().unwrap();
+    let session = test.app.sessions().active().unwrap();
     assert!(session.harness.is_none());
     let native = session.dom.root().unwrap().str_attr(attr::NATIVE_ID).unwrap().to_owned();
     let target_turn = sessions::turns(&session.dom).nth(2).unwrap().id;
@@ -660,11 +913,11 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     test.run(rewind);
     let live = test.app.services.library.live(id.as_str()).unwrap();
     assert_eq!(sessions::turns(&live.journal.load().unwrap()).count(), 2, "native rewind did not commit: {}, {:?}", test.notice(), omgui_session::rewind::recover(&live));
-    test.until("the acknowledged rewind reaches the feed", |app| app.sessions.active().is_some_and(|session| {
+    test.until("the acknowledged rewind reaches the feed", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 2
     }));
     test.send(stale);
-    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 2);
+    assert_eq!(sessions::turns(&test.app.sessions().active().unwrap().dom).count(), 2);
     assert_eq!(test.active(), Some(id.as_str()));
     assert_eq!(test.composer(), format!("{target_text}\n\nexisting unsent input "));
 
@@ -682,7 +935,7 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
     assert!(matches!(saved, Some(omgui_session::rewind::Recovery::Completed { draft, .. }) if draft == edited));
     drop(live);
     let mut restarted = test.reopen();
-    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
     assert_eq!(restarted.composer(), edited);
 }
@@ -690,17 +943,17 @@ fn rewinding_a_reopened_claude_session_preserves_the_cancelled_turn_and_restores
 fn settled_rewind_target(test: &mut TestApp) -> (omgui_bus::SessionId, omgui_core::NodeId) {
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
     test.prompt("rollback fixture target");
-    test.until("both turns settle", |app| app.sessions.active().is_some_and(|session| {
+    test.until("both turns settle", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 2 && !session.busy()
     }));
-    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).nth(1).unwrap().id;
+    let target = sessions::turns(&test.app.sessions().active().unwrap().dom).nth(1).unwrap().id;
     (id, target)
 }
 
 #[test]
 fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_draft() {
     let mut test = claude_rewind_fixture("declined");
-    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
+    test.send(Message::from(omgui_ui_session::harness::Msg::Access("plan".into())));
     let (id, target) = settled_rewind_target(&mut test);
     let rewind = sessions::rewind(&mut test.app, &id, target);
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
@@ -710,13 +963,13 @@ fn a_rejected_rewind_keeps_the_original_sendable_and_can_fork_with_an_unsent_dra
     assert!(test.composer().is_empty());
 
     test.prompt("rollback fixture after rejection");
-    test.until("the original accepts another prompt", |app| app.sessions.active().is_some_and(|session| {
+    test.until("the original accepts another prompt", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 3 && !session.busy()
     }));
-    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
-    test.until("the verified fork is active", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
+    test.send(Message::from(sessions::Msg::RecoverRewind { session: id.clone(), fork: true }));
+    test.until("the verified fork is active", |app| app.sessions().active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
-    let fork = test.app.sessions.active().unwrap();
+    let fork = test.app.sessions().active().unwrap();
     assert_eq!(fork.harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
     assert_eq!(sessions::turns(&fork.dom).count(), 1);
     assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
@@ -734,23 +987,23 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
 
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
 
-    test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: id.clone(), fork: false }));
-    test.until("a fresh session starts", |app| app.sessions.active.as_ref().is_some_and(|active| active != &id));
+    test.send(Message::from(sessions::Msg::RecoverRewind { session: id.clone(), fork: false }));
+    test.until("a fresh session starts", |app| app.sessions().active.as_ref().is_some_and(|active| active != &id));
     assert_eq!(test.composer(), "rollback fixture target");
-    assert_eq!(sessions::turns(&test.app.sessions.active().unwrap().dom).count(), 0);
+    assert_eq!(sessions::turns(&test.app.sessions().active().unwrap().dom).count(), 0);
     assert!(test.app.services.library.load(id.as_str()).unwrap().contains(target));
     let destination = test.active().unwrap().to_owned();
     drop(live);
     let mut restarted = test.reopen();
-    restarted.send(Message::Shell(shell::Msg::OpenRecent(destination.clone())));
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(destination.clone())));
     assert_eq!(restarted.active(), Some(destination.as_str()));
     assert_eq!(restarted.composer(), "rollback fixture target");
     install_claude_fixture(&mut restarted);
-    restarted.send(Message::Chat(chat::Msg::Composer(Some(destination.as_str().into()), composer::Message::Submit)));
-    restarted.until("the recovered prompt completes in the destination", |app| app.sessions.active().is_some_and(|s| {
+    restarted.send(Message::from(chat::Msg::Composer(Some(destination.as_str().into()), composer::Message::Submit)));
+    restarted.until("the recovered prompt completes in the destination", |app| app.sessions().active().is_some_and(|s| {
         sessions::turns(&s.dom).count() == 1 && !s.busy()
     }));
     assert!(sessions::can_send(&restarted.app, Some(&destination.as_str().into())).is_ok());
@@ -759,32 +1012,32 @@ fn a_lost_rewind_reply_preserves_history_across_reopen_and_offers_a_fresh_unsent
 
 #[test]
 fn a_child_without_a_live_feed_is_read_only() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let parent = omgui_bus::SessionId::from(test.session("hello"));
     let child = omgui_bus::SessionId::from(format!("subagent:{parent}:disconnected"));
-    let load = crate::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
+    let load = omgui_ui_session::sessions::load_child(&mut test.app, &child, &parent, omgui_core::Dom::new());
     test.run(load);
-    assert!(crate::sessions::can_send(&test.app, Some(&child)).is_err());
+    assert!(omgui_ui_session::sessions::can_send(&test.app, Some(&child)).is_err());
 }
 
 #[test]
 fn interrupting_an_idle_harness_releases_a_send_that_never_started_a_turn() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let id = test.session("hello");
-    test.app.sessions.get_mut(id.as_str()).expect("the session").sent = true;
+    test.app.sessions_mut().get_mut(id.as_str()).expect("the session").sent = true;
     test.command("session.interrupt");
-    test.until("the stuck send is released", |app| !crate::sessions::busy(app, Some(&omgui_bus::SessionId::from(id.as_str()))));
+    test.until("the stuck send is released", |app| !omgui_ui_session::sessions::busy(app, Some(&omgui_bus::SessionId::from(id.as_str()))));
 }
 
 #[test]
 fn outside_config_edits_reach_the_app_and_survive_its_saves() {
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let config = test.app.services.config.clone();
     config.edit(|c| (c.pinned.insert("outside".into()), c.project_tabs = true)).unwrap();
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     assert!(test.app.shell.sidebar.pins.contains("outside") && test.app.shell.workspace.project_tabs, "the check applies the edit");
     config.edit(|c| c.pinned_projects.insert("outside".into())).unwrap();
-    test.send(Message::Shell(shell::Msg::Sidebar(shell::sidebar::Msg::TogglePin("mine".into()))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::TogglePin("mine".into()))));
     let saved = config.load().unwrap();
     assert!(saved.pinned.contains("mine") && saved.pinned.contains("outside") && saved.pinned_projects.contains("outside"), "{saved:?}");
     assert!(test.app.shell.sidebar.pinned_projects.contains("outside"), "the app's save picks up the edit before it");
@@ -792,27 +1045,27 @@ fn outside_config_edits_reach_the_app_and_survive_its_saves() {
 
 #[test]
 fn delegation_limits_save_together_and_reject_invalid_values() {
-    use windows::InteropLimit::{Children, Depth, Live};
+    use omgui_ui_core::shell::windows::InteropLimit::{Children, Depth, Live};
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let config = test.app.services.config.clone();
-    let window = |msg| Message::Shell(shell::Msg::Window(msg));
-    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
-    test.send(window(windows::Msg::EditInteropLimit(Depth, "0".into())));
-    test.send(window(windows::Msg::EditInteropLimit(Children, "-1".into())));
-    test.send(window(windows::Msg::SaveInteropLimits));
+    let window = |msg| Message::Shell(omgui_ui_core::shell::Msg::Window(msg));
+    test.send(window(omgui_ui_core::shell::windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(omgui_ui_core::shell::windows::Msg::EditInteropLimit(Depth, "0".into())));
+    test.send(window(omgui_ui_core::shell::windows::Msg::EditInteropLimit(Children, "-1".into())));
+    test.send(window(omgui_ui_core::shell::windows::Msg::SaveInteropLimits));
     assert_eq!(config.load().unwrap().interop, Default::default());
 
     config.edit(|config| config.interop.max_live = 16).unwrap();
-    test.send(window(windows::Msg::EditInteropLimit(Children, "5".into())));
-    test.send(window(windows::Msg::SaveInteropLimits));
+    test.send(window(omgui_ui_core::shell::windows::Msg::EditInteropLimit(Children, "5".into())));
+    test.send(window(omgui_ui_core::shell::windows::Msg::SaveInteropLimits));
     let saved = config.load().unwrap().interop;
     assert_eq!((saved.max_depth, saved.max_children, saved.max_live), (0, 5, 16));
 
-    test.send(window(windows::Msg::EditInteropLimit(Live, "12".into())));
-    test.send(window(windows::Msg::CloseOverlay));
-    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
-    test.send(window(windows::Msg::SaveInteropLimits));
+    test.send(window(omgui_ui_core::shell::windows::Msg::EditInteropLimit(Live, "12".into())));
+    test.send(window(omgui_ui_core::shell::windows::Msg::CloseOverlay));
+    test.send(window(omgui_ui_core::shell::windows::Msg::OpenSettings(SettingsTab::Interop)));
+    test.send(window(omgui_ui_core::shell::windows::Msg::SaveInteropLimits));
     assert_eq!(config.load().unwrap().interop, saved);
 }
 
@@ -824,20 +1077,20 @@ fn split_row(ratio: f32, a: Tile, b: Tile) -> Tile {
     Tile::Split { split: Axis::Row, ratio, a: Box::new(a), b: Box::new(b) }
 }
 
-fn tile_message(msg: tiles::Msg) -> Message { Message::Shell(shell::Msg::Tiles(msg)) }
+fn tile_message(msg: omgui_ui_core::shell::tiles::Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Tiles(msg)) }
 fn detached_window_id(app: &App, tab: &str) -> iced::window::Id {
-    app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, windows::Detached::Tab(t) if t == tab).then_some(*id)).expect("the detached window")
+    app.shell.windows.detached.iter().find_map(|(id, what)| matches!(what, omgui_ui_core::shell::windows::Detached::Tab(t) if t == tab).then_some(*id)).expect("the detached window")
 }
 
 #[test]
 fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
 
     // tab.terminal joins the focused dock stack or splits right of chat.
     let with_dock = Layout { main: split_row(0.63, stack(&["diff"]), split_row(0.7, stack(&["chat"]), stack(&["files"]))), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&with_dock);
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&with_dock);
     let (dock, _) = test.app.shell.tiles.find("files").expect("files pane");
-    test.send(tile_message(tiles::Msg::Focus(dock)));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Focus(dock)));
     test.command("tab.terminal");
     let (pane, index) = test.app.shell.tiles.find("terminal").expect("tab.terminal opens terminal");
     assert_eq!(pane, dock, "terminal joins the focused dock stack");
@@ -845,57 +1098,57 @@ fn dock_commands_open_tabs_in_the_dock_and_toggle_it() {
     assert_eq!(test.app.shell.tiles.focus, Some(pane));
 
     let no_dock = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat"])), hidden: Vec::new(), windows: Vec::new() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&no_dock);
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&no_dock);
     assert!(test.app.shell.tiles.dock().is_none(), "there is no dock");
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
-    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Focus(chat)));
     test.command("tab.terminal");
-    assert_eq!(test.app.shell.tiles.to_layout().main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, split_row(0.19, stack(&["sidebar"]), split_row(0.70, stack(&["chat"]), stack(&["terminal"]))));
 
     // panel.toggle hides the dock stack and restores it exactly.
     let before = Layout { main: split_row(0.3125, stack(&["files", "diff"]), stack(&["chat"])), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&before);
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&before);
     test.command("panel.toggle");
-    let hidden = test.app.shell.tiles.to_layout();
+    let hidden = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert_eq!(hidden.main, stack(&["chat"]));
     assert_eq!(hidden.hidden.len(), 1, "the dock stack is recorded as hidden");
     assert_eq!(hidden.hidden[0].tabs, ["files", "diff"]);
     test.command("panel.toggle");
-    assert_eq!(test.app.shell.tiles.to_layout(), before, "the dock returns to the same side and ratio");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), before, "the dock returns to the same side and ratio");
 }
 
 #[test]
 fn detaching_and_reattaching_a_tab_tracks_its_saved_window_entry() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     assert!(!test.app.shell.windows.is_detached("files"));
 
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("files".into()))));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Detach("files".into()))));
     assert!(test.app.shell.windows.is_detached("files"), "detach records the tab's window");
     assert!(test.app.shell.tiles.contains("files"), "the inline placeholder remains");
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout().windows[0].tab, "files");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows[0].tab, "files");
 
     let id = detached_window_id(&test.app, "files");
     test.send(Message::Window(id, iced::window::Event::Resized(Size::new(900.0, 700.0))));
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert_eq!((layout.windows[0].width, layout.windows[0].height), (900.0, 700.0));
     test.flush_profile();
     let mut test = test.reopen();
     let id = detached_window_id(&test.app, "files");
-    assert_eq!(test.app.shell.tiles.to_layout().windows, layout.windows);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Reattach(id))));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows, layout.windows);
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Reattach(id))));
     assert!(!test.app.shell.windows.is_detached("files"), "reattach forgets the window");
     assert!(test.app.shell.tiles.contains("files"), "the tab is visible again");
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 }
 
 #[test]
 fn ctrl_alt_arrows_focus_adjacent_panes() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
 
-    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Focus(chat)));
     test.key(Key::Named(Named::ArrowRight), Modifiers::CTRL | Modifiers::ALT);
     assert_eq!(test.app.shell.tiles.focus, Some(dock), "Ctrl+Alt+Right focuses the pane right of chat");
 
@@ -905,10 +1158,10 @@ fn ctrl_alt_arrows_focus_adjacent_panes() {
 
 #[test]
 fn screens_route_to_tiles_or_detached_windows() {
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     // An inactive screen tile is selected without the chat fallback.
     let layout = Layout { main: split_row(0.19, stack(&["sidebar"]), stack(&["chat", "screen.projects"])), ..Layout::default() };
-    test.app.shell.tiles = tiles::Tiles::from_layout(&layout);
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&layout);
     let (pane, _) = test.app.shell.tiles.find("screen.projects").expect("the screen tile");
     assert_eq!(test.app.shell.tiles.grid.get(pane).unwrap().active, 0, "the screen starts inactive");
     let task = shell::show_screen(&mut test.app, "projects");
@@ -920,32 +1173,46 @@ fn screens_route_to_tiles_or_detached_windows() {
     // A detached screen shows only while its window is focused; closing it
     // dismisses the window without reattaching.
     test.app.shell.tiles.open("screen.projects", true);
-    test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("screen.projects".into()))));
-    assert!(!shell::screen_is(&test.app, "projects"), "a detached screen is inert until its window is focused");
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Detach("screen.projects".into()))));
+    assert!(!omgui_ui_core::shell::screen_is(&test.app, "projects"), "a detached screen is inert until its window is focused");
     let id = detached_window_id(&test.app, "screen.projects");
     test.send(Message::Window(id, iced::window::Event::Focused));
-    assert!(shell::screen_is(&test.app, "projects"), "the detached screen shows while its window is focused");
+    assert!(omgui_ui_core::shell::screen_is(&test.app, "projects"), "the detached screen shows while its window is focused");
     test.send(Message::Window(id, iced::window::Event::Unfocused));
-    assert!(!shell::screen_is(&test.app, "projects"), "inert once unfocused, even though the inline placeholder remains");
+    assert!(!omgui_ui_core::shell::screen_is(&test.app, "projects"), "inert once unfocused, even though the inline placeholder remains");
     let task = shell::show_screen(&mut test.app, "projects");
     test.run(task);
     assert!(test.app.shell.screen.is_none(), "and never sets the chat fallback");
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 
     // The last remaining tile cannot be closed; only the fallback clears.
-    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: stack(&["screen.projects"]), ..Layout::default() });
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&Layout { main: stack(&["screen.projects"]), ..Layout::default() });
     let task = shell::close_screen(&mut test.app, "projects");
     test.run(task);
     assert!(test.app.shell.screen.is_none(), "but the fallback is cleared");
 }
 
 #[test]
+fn agent_definitions_form_fits_default_dock() {
+    let mut test = TestApp::test("omp");
+    test.command("tab.screen.agents");
+    let size = Size::new(1600.0, 1000.0);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+    let new_agent = ui.find("New agent").unwrap().bounds(); // lint:allow
+    let description = ui.find("Description").unwrap().bounds(); // lint:allow
+    assert!(description.x + description.width <= size.width, "the field label is inside the dock: {description:?}");
+    let form_space = size.width - description.x;
+    let list_space = description.x - new_agent.x;
+    assert!(form_space > list_space, "the form needs the larger share of the dock: {form_space} vs {list_space}");
+}
+
+#[test]
 fn detached_unknown_tile_removal_dismisses_without_reattach() {
     fn detach(test: &mut TestApp, layout: &Layout) {
-        test.app.shell.tiles = tiles::Tiles::from_layout(layout);
-        test.send(Message::Shell(shell::Msg::Window(windows::Msg::Detach("mystery".into()))));
+        test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(layout);
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::Detach("mystery".into()))));
     }
     fn remove(test: &mut TestApp) {
         let id = detached_window_id(&test.app, "mystery");
@@ -956,12 +1223,12 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     }
 
     // Remove drops the inline placeholder and dismisses the window.
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let with_mystery = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery"])), ..Layout::default() };
     detach(&mut test, &with_mystery);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.tiles.contains("mystery"), "the inline placeholder is removed");
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
@@ -970,13 +1237,13 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     // With no inline placeholder left, Remove just dismisses without reattach.
     detach(&mut test, &with_mystery);
     let (pane, index) = test.app.shell.tiles.find("mystery").expect("inline placeholder");
-    test.send(tile_message(tiles::Msg::Close(pane, index)));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Close(pane, index)));
     assert!(!test.app.shell.tiles.contains("mystery"), "inline placeholder closed first");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window stays open");
     remove(&mut test);
     assert!(!test.app.shell.windows.is_detached("mystery"), "window dismissed");
     assert!(!test.app.shell.tiles.contains("mystery"), "nothing reattached");
-    assert!(test.app.shell.tiles.to_layout().windows.is_empty());
+    assert!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.is_empty());
 
     // Last remaining pane holding only the inline placeholder: removal is disabled.
     detach(&mut test, &Layout { main: stack(&["mystery"]), ..Layout::default() });
@@ -986,28 +1253,28 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
     assert!(ui.into_messages().next().is_none(), "removal is disabled for the last remaining tile");
     assert!(test.app.shell.tiles.contains("mystery"), "the grid is not emptied");
     assert!(test.app.shell.windows.is_detached("mystery"), "the window is kept");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["mystery"]));
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["mystery"]));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1);
 
     // The unknown tab persists in a hidden dock: Remove drops it from the hidden
     // stack without touching the sibling tabs.
-    let mut test = App::test("fake");
+    let mut test = TestApp::test("fake");
     let with_sibling = Layout { main: split_row(0.5, stack(&["chat"]), stack(&["mystery", "other"])), ..Layout::default() };
     detach(&mut test, &with_sibling);
     assert!(test.app.shell.tiles.contains("mystery"), "the unknown tile stays inline");
-    test.send(tile_message(tiles::Msg::ToggleDock));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::ToggleDock));
     assert!(!test.app.shell.tiles.contains("mystery"), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"]), "the dock is hidden");
-    assert_eq!(test.app.shell.tiles.to_layout().hidden.len(), 1);
-    assert_eq!(test.app.shell.tiles.to_layout().windows.len(), 1, "the detached tab has a serialized window before removal");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["chat"]), "the dock is hidden");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).hidden.len(), 1);
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).windows.len(), 1, "the detached tab has a serialized window before removal");
     remove(&mut test);
-    let layout = test.app.shell.tiles.to_layout();
+    let layout = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.windows.is_detached("mystery"), "the detached window is dismissed");
     assert!(layout.windows.is_empty(), "no window entry remains");
     assert_eq!(layout.hidden.len(), 1, "the sibling stack stays hidden");
     assert_eq!(layout.hidden[0].tabs, ["other"], "only the unknown tab is dropped from the hidden stack");
-    test.send(tile_message(tiles::Msg::ToggleDock));
-    let restored = test.app.shell.tiles.to_layout();
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::ToggleDock));
+    let restored = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(restored.hidden.is_empty(), "the restored dock is no longer hidden");
     assert_eq!(restored.main, split_row(0.5, stack(&["chat"]), stack(&["other"])), "the sibling returns, the unknown tab stays gone");
     assert!(!test.app.shell.tiles.contains("mystery"), "the unknown tab does not reappear");
@@ -1015,7 +1282,7 @@ fn detached_unknown_tile_removal_dismisses_without_reattach() {
 
 #[test]
 fn appearance_settings_and_user_themes_apply_live_and_persist() {
-    let mut test = App::test("appearance_theme");
+    let mut test = TestApp::test("appearance_theme");
     let scale = |app: &App| app.shell.appearance.overrides.get("scale.text").and_then(toml::Value::as_float);
 
     // Primary +/-/0 rescale text immediately.
@@ -1028,10 +1295,10 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
 
     // Profile saves are debounced to the 500 ms poll.
     let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
-    crate::shell::edit_appearance(&mut test.app, |appearance| {
+    omgui_ui_profiles::profiles::edit_appearance(&mut test.app, |appearance| {
         appearance.overrides.insert("scale.text".to_owned(), toml::Value::Float(1.1));
     });
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     assert_eq!(store.load("default").expect("profile loads").appearance.overrides.get("scale.text"), None);
     test.flush_profile();
     assert_eq!(store.load("default").expect("profile loads").appearance.overrides.get("scale.text").and_then(toml::Value::as_float), Some(1.1));
@@ -1041,7 +1308,7 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     std::fs::create_dir_all(&themes).expect("themes dir");
     let file = themes.join("moon.toml");
     std::fs::write(&file, "name = \"Moon\"\nbase = \"dark\"\ncolor.accent = \"#ff0000\"\n").expect("theme written");
-    let fonts = crate::shell::rescan_themes(&mut test.app);
+    let fonts = omgui_ui_core::shell::rescan_themes(&mut test.app);
     test.run(fonts);
     test.command("theme.moon");
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0xff0000));
@@ -1052,9 +1319,9 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     std::fs::File::options().write(true).open(&file).expect("theme opened")
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() + Duration::from_secs(60)))
         .expect("theme mtime bumped");
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
     assert_eq!(test.app.shell.theme.palette().primary, iced::color!(0x00ff00));
-    use crate::kit::{style, theme::{self, ColorRole, LineRole}};
+    use omgui_ui_kit::{style, theme::{self, ColorRole, LineRole}};
     assert_eq!(theme::line(LineRole::Prose), 2.0);
     assert_eq!(theme::hex_string(theme::tokens().color(ColorRole::Mention)), "#af55cf");
     let input = style::input(&test.app.shell.theme, iced::widget::text_input::Status::Active);
@@ -1070,11 +1337,117 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0x00ff00));
 }
 
+#[test]
+fn closing_an_active_omp_session_settles_before_releasing_its_journal() {
+    use omgui_bus::Policy;
+    use omgui_core::{Dom, ElementKind, attr};
+    use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
+    use omgui_harness::testing::{FakeProcess, handshake_v2};
+
+    for (interrupt, delete, replace, retire) in [
+        (false, false, false, false), (true, false, false, false), (false, true, false, false),
+        (false, true, true, false), (false, false, false, true),
+    ] {
+        let mut test = TestApp::test("fake");
+        let successor = omgui_bus::SessionId::from(test.session("the newer chat"));
+        let mut script = handshake_v2();
+        let reply = |script: &mut String, command: &str, data: &str| {
+            script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
+        };
+        for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] { reply(&mut script, command, "{}"); }
+        reply(&mut script, "get_state", r#"{"sessionId":"native-close","isStreaming":false}"#);
+        reply(&mut script, "live_stop", "null");
+        reply(&mut script, "prompt", r#"{"agentInvoked":true}"#);
+        script.push_str(concat!(
+            "> {\"type\":\"agent_start\"}\n",
+            "> {\"type\":\"subagent_lifecycle\",\"payload\":{\"id\":\"worker\",\"agent\":\"builder\",\"status\":\"started\"}}\n",
+        ));
+        if retire {
+            script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+        }
+        reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
+        if interrupt {
+            reply(&mut script, "abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#);
+            reply(&mut script, "get_state", r#"{"sessionId":"native-close","isStreaming":true}"#);
+        }
+        let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
+        let adapter = Arc::new(OmpAdapter::new(OmpAdapterConfig {
+            executable: fake.executable().to_owned(),
+            ..OmpAdapterConfig::new(test.app.services.node.key.as_str(), test.dir.path().join("state"))
+        }));
+        let id = omgui_bus::SessionId::from(sessions::new_session_id());
+        let library = Arc::clone(&test.app.services.library);
+        let live = library.create(id.as_str()).unwrap();
+        let writer = live.writer.clone();
+        let start: sessions::SpawnStart = Arc::new(move |mut config| {
+            config.executable = None;
+            config.host_tools.clear();
+            config.named = true;
+            let (adapter, writer) = (adapter.clone(), writer.clone());
+            Box::pin(async move {
+                let running = adapter.start(config, writer.clone()).await.map_err(|error| error.msg)?;
+                let (_, mut feed) = writer.subscribe(Policy::every_patch(32));
+                running.send(Prompt { text: "keep working".into(), ..Default::default() }).await.map_err(|error| error.msg)?;
+                // Publish the fixture's starting snapshot before activation requests its model picker.
+                while !writer.with_dom(|dom| {
+                    sessions::turns(dom).any(|turn| turn.is_open_turn() != retire)
+                        && dom.iter().any(|node| node.kind == ElementKind::Job && node.str_attr(attr::STATUS) == Some("running"))
+                }) {
+                    feed.recv().await.ok_or_else(|| "journal closed before the OMP fixture was ready".to_owned())?;
+                }
+                Ok(Arc::from(running))
+            })
+        });
+        let spawn = {
+            let _entered = test.runtime.enter();
+            sessions::spawn(&mut test.app, sessions::Spawn { id: id.clone(), harness: "omp".into(), start, prompt: None, delegated: None })
+        };
+        test.run_from("the OMP fixture launch and model picker".to_owned(), spawn);
+        assert_eq!(test.active(), Some(id.as_str()), "{}", test.notice());
+
+        let retirement = if retire {
+            assert!(!test.app.sessions().active().unwrap().busy());
+            let (_, task) = sessions::restart_for_access(&mut test.app, "omp");
+            assert!(test.app.sessions().active().unwrap().harness.is_none());
+            task
+        } else { Task::none() };
+        let close = if replace { sessions::replace(&mut test.app, id.as_str(), Some(successor.clone()), delete) }
+            else if delete { sessions::delete(&mut test.app, id.as_str()) }
+            else if interrupt { sessions::interrupt_and_close(&mut test.app, id.as_str()) }
+            else { sessions::close(&mut test.app, id.as_str(), false) };
+        assert_eq!(library.open(id.as_str()).err().unwrap().code, Errc::Busy);
+        let show = sessions::activate(&mut test.app, Some(successor.clone()));
+        test.run(show);
+        // Leave the access-change task unpolled: the close itself must await retirement.
+        test.run(close);
+        assert_eq!(test.app.sessions().active.as_ref(), Some(&successor));
+        assert!(test.app.sessions().active().unwrap().live_harness().is_some());
+        if interrupt {
+            assert!(fake.received().iter().any(|frame| frame["type"] == "abort_and_restore_queue"));
+        }
+        let terminal = |dom: &Dom| {
+            let turn = sessions::turns(dom).next().unwrap();
+            assert_eq!(turn.str_attr(attr::STATUS), Some(if retire { "done" } else { "cancelled" }));
+            assert!(turn.int_attr(attr::ENDED).is_some());
+            let job = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+            assert_eq!(job.str_attr(attr::STATUS), Some("cancelled"));
+            assert!(job.int_attr(attr::ENDED).is_some());
+        };
+        if delete {
+            live.writer.with_dom(terminal);
+            assert_eq!(library.store().read(id.as_str()).unwrap_err().code, Errc::NotFound);
+        } else {
+            terminal(&library.store().read(id.as_str()).unwrap());
+        }
+        test.run(retirement);
+    }
+}
+
 fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui_harness::testing::FakeProcess) {
     use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
     use omgui_harness::testing::{FakeProcess, handshake_v2};
 
-    let mut test = App::test("omp");
+    let mut test = TestApp::test("omp");
     let mut script = handshake_v2();
     let mut reply = |command: &str, data: &str| {
         script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
@@ -1113,14 +1486,14 @@ fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui
     test.run(spawn);
     assert_eq!(test.active(), Some(id.as_str()), "{}", test.notice());
     assert_eq!(test.composer(), "recovered prompt");
-    let running = test.app.sessions.active().and_then(|session| session.harness.as_ref()).unwrap();
+    let running = test.app.sessions().active().and_then(|session| session.harness.as_ref()).unwrap();
     assert_eq!(running.state(), SessionState::Idle, "{:?}", fake.received());
     (test, id, fake)
 }
 
 fn submit_recovered_draft(test: &mut TestApp) -> Task<Message> {
     let _entered = test.runtime.enter();
-    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), composer::Message::Submit));
+    let message = Message::from(chat::Msg::Composer(test.app.sessions().active.clone(), composer::Message::Submit));
     let send = test.app.update(message);
     assert!(test.composer().is_empty(), "{}", test.notice());
     send
@@ -1129,7 +1502,7 @@ fn submit_recovered_draft(test: &mut TestApp) -> Task<Message> {
 fn edit_draft_during_send(test: &mut TestApp) {
     let _entered = test.runtime.enter();
     let edit = composer::Message::Edit(Action::Edit(Edit::Paste(Arc::new("newer draft".into()))));
-    let message = Message::Chat(chat::Msg::Composer(test.app.sessions.active.clone(), edit));
+    let message = Message::from(chat::Msg::Composer(test.app.sessions().active.clone(), edit));
     // Keep the editor edit but do not ask the fixture for an autocomplete prediction.
     drop(test.app.update(message));
 }
@@ -1140,10 +1513,10 @@ fn draft_send_result(test: &TestApp, send: Task<Message>) -> Message {
         tokio::time::timeout(PATIENCE, async {
             while let Some(action) = messages.next().await {
                 if let RuntimeAction::Output(message) = action {
-                    match message {
-                        Message::Sessions(sessions::Msg::DraftSent { .. }) => return message,
-                        Message::Sessions(sessions::Msg::Started { result, .. }) => {
-                            panic!("the open harness did not receive the draft: {:?}", result.err());
+                    match message.feature::<sessions::Msg>() {
+                        Some(sessions::Msg::DraftSent { .. }) => return message,
+                        Some(sessions::Msg::Started { result, .. }) => {
+                            panic!("the open harness did not receive the draft: {:?}", result.as_ref().err());
                         }
                         _ => {}
                     }
@@ -1163,7 +1536,7 @@ fn rejected_recovered_prompt_and_newer_draft_survive_closing_the_tab() {
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("Rejected test prompt")));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("Rejected test prompt")));
     test.send(completion);
     let restored = "recovered prompt\n\nnewer draft";
     assert_eq!(test.composer(), restored);
@@ -1171,7 +1544,7 @@ fn rejected_recovered_prompt_and_newer_draft_survive_closing_the_tab() {
 
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(test.composer(), restored);
 }
 
@@ -1184,12 +1557,12 @@ fn accepted_recovered_prompt_stays_sent_if_desktop_exits_before_processing_the_r
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Ok(()), .. })));
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
     drop(completion);
 
     let mut restarted = test.reopen();
-    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
     assert_eq!(restarted.composer(), "newer draft");
     let dom = restarted.app.services.library.load(id.as_str()).unwrap();
@@ -1202,16 +1575,16 @@ fn lost_prompt_reply_keeps_uncertain_text_separate_until_the_user_resolves_it() 
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let completion = draft_send_result(&test, send);
-    assert!(matches!(&completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(_), .. })));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(_), .. })));
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
     drop(completion);
 
     let mut restarted = test.reopen();
-    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(restarted.active(), Some(id.as_str()), "{}", restarted.notice());
     assert_eq!(restarted.composer(), "newer draft");
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_err());
-    restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore: true }));
+    restarted.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore: true }));
     assert_eq!(restarted.composer(), "recovered prompt\n\nnewer draft");
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
     assert_eq!(fake.received().iter().filter(|frame| frame["message"] == "recovered prompt").count(), 1);
@@ -1236,16 +1609,16 @@ fn claude_recovered_delivery_requires_a_native_receipt_for_this_prompt_and_desti
         edit_draft_during_send(&mut test);
         let completion = draft_send_result(&test, send);
         let accepted = matches!(evidence, "replay" | "wrong session then correct");
-        assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { ref result, .. }) if result.is_ok() == accepted), "{evidence}");
+        assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result, .. }) if result.is_ok() == accepted), "{evidence}");
         drop(completion);
         let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
         assert_eq!(frames.lines().filter(|line| line.contains(&submitted)).count(), 1);
         let mut restarted = test.reopen();
-        restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
         assert_eq!(restarted.composer(), "newer draft");
         assert_eq!(sessions::can_send(&restarted.app, Some(&id)).is_ok(), accepted);
         if !accepted {
-            restarted.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+            restarted.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
             assert_eq!(restarted.composer(), format!("{submitted}\n\nnewer draft"));
         }
     }
@@ -1261,12 +1634,13 @@ fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_
     file.set_len(20_000_001).unwrap();
     drop(file);
     let png = test.dir.path().join("first.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nimage").unwrap();
     let task = chat::file_dropped(&mut test.app, pdf.clone());
     test.run(task);
     let task = chat::file_dropped(&mut test.app, png.clone());
     test.run(task);
     let submitted = test.composer().trim().to_owned();
-    assert!(submitted.contains("large report.pdf") && submitted.contains("[Image #1]"));
+    assert!(submitted.contains("[Image #1]") && !submitted.contains("large report.pdf"));
     let send = submit_recovered_draft(&mut test);
     edit_draft_during_send(&mut test);
     let newer = test.dir.path().join("second.png");
@@ -1275,15 +1649,25 @@ fn recovered_file_drop_and_newer_image_survive_a_local_attachment_rejection_and_
     let draft = test.composer();
     assert!(draft.contains("newer draft") && draft.contains("[Image #2]"));
     let completion = draft_send_result(&test, send);
-    assert!(matches!(completion, Message::Sessions(sessions::Msg::DraftSent { result: Err(ref error), .. }) if error.contains("20 MB")));
+    assert!(matches!(completion.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Err(error), .. }) if error.contains("20 MB")));
     drop(completion);
     let mut restarted = test.reopen();
-    restarted.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert!(sessions::can_send(&restarted.app, Some(&id)).is_ok());
     let (text, files) = chat::recovered_editor(&restarted.app, &id).unwrap();
     assert_eq!(text, format!("{submitted}\n\n{draft}"));
-    assert_eq!(files.mentions, [pdf.to_string_lossy()]);
+    assert_eq!(files.files, [pdf.to_string_lossy()]);
     assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, png), (2, newer)]);
+
+    let key = Some(id.clone());
+    restarted.send(composer::own(&key, composer::Message::Edit(Action::SelectAll)));
+    restarted.send(composer::own(&key, composer::Message::Edit(Action::Edit(Edit::Delete))));
+    let mut restarted = restarted.reopen();
+    restarted.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
+    let (text, files) = chat::recovered_editor(&restarted.app, &id).unwrap();
+    assert!(text.is_empty());
+    assert_eq!(files.files, [pdf.to_string_lossy()]);
+    assert!(sessions::rewind::has_draft(&restarted.app, &id));
 }
 
 #[test]
@@ -1293,7 +1677,7 @@ fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
 
     let mut test = claude_rewind_fixture("");
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
-    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).next().unwrap().id;
+    let target = sessions::turns(&test.app.sessions().active().unwrap().dom).next().unwrap().id;
     let rewind = sessions::rewind(&mut test.app, &id, target);
     test.run(rewind);
     test.type_text(" edited");
@@ -1307,7 +1691,7 @@ fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
 
     let mut test = test.reopen();
     assert!(test.app.services.library.open("empty").is_err());
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(test.composer(), text);
     let live = test.app.services.library.live(id.as_str()).unwrap();
     assert_eq!(sessions::turns(&live.writer.with_dom(Dom::clone)).count(), 0);
@@ -1317,11 +1701,11 @@ fn startup_retains_a_rewound_first_turn_and_an_unresolved_zero_turn_delivery() {
     drop(live);
 
     let mut test = test.reopen();
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     assert_eq!(test.active(), Some(id.as_str()));
     assert!(sessions::can_send(&test.app, Some(&id)).is_err());
     assert_eq!(test.composer(), "");
-    test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
+    test.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id, restore: true }));
     assert_eq!(test.composer(), text);
 }
 
@@ -1347,19 +1731,19 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
         let original = test.composer().trim().to_owned();
         test.prompt("");
         assert!(test.composer().is_empty(), "original image send failed: {}", test.notice());
-        test.until("the image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+        test.until("the image prompt settles", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
 
-        let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+        let target = sessions::turns(&test.app.sessions().active().unwrap().dom).last().unwrap().id;
         let rewind = sessions::rewind(&mut test.app, &source, target);
         test.run(rewind);
         if !ack.is_empty() {
-            test.send(Message::Sessions(sessions::Msg::RecoverRewind { session: source.clone(), fork }));
-            test.until("the recovery destination opens", |app| app.sessions.active.as_ref().is_some_and(|id| id != &source));
+            test.send(Message::from(sessions::Msg::RecoverRewind { session: source.clone(), fork }));
+            test.until("the recovery destination opens", |app| app.sessions().active.as_ref().is_some_and(|id| id != &source));
         }
         assert_eq!(test.composer(), original, "ack={ack}");
-        let id = test.app.sessions.active.clone().unwrap();
+        let id = test.app.sessions().active.clone().unwrap();
         let mut test = test.reopen();
-        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
         let drop_image = chat::file_dropped(&mut test.app, second.clone());
         test.run(drop_image);
         let (text, files) = chat::recovered_editor(&test.app, &id).unwrap();
@@ -1369,13 +1753,13 @@ fn rewinding_an_image_prompt_preserves_the_original_file_across_recovery_choices
         install_claude_fixture(&mut test);
         test.prompt("");
         assert!(test.composer().is_empty(), "recovered image send failed: {}", test.notice());
-        test.until("the recovered images reach the harness", |app| app.sessions.active().is_some_and(|s| {
+        test.until("the recovered images reach the harness", |app| app.sessions().active().is_some_and(|s| {
             s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
         }));
         test.until("the recovered image delivery settles", |app| !sessions::rewind::has_draft(app, &id));
         let ordinary = "rollback fixture literal [Image #1] and [Image #2]";
         test.prompt(ordinary);
-        test.until("the ordinary prompt settles", |app| app.sessions.active().is_some_and(|s| {
+        test.until("the ordinary prompt settles", |app| app.sessions().active().is_some_and(|s| {
             s.dom.iter().any(|n| n.is_user_message() && n.text == ordinary) && !s.busy()
         }));
         let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
@@ -1401,6 +1785,10 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
         let file = test.dir.path().join("pending.png");
         let drop_image = chat::file_dropped(&mut test.app, file.clone());
         test.run(drop_image);
+        let pending = test.dir.path().join("pending.txt");
+        std::fs::write(&pending, "pending").unwrap();
+        let drop_file = chat::file_dropped(&mut test.app, pending.clone());
+        test.run(drop_file);
         let text = test.composer();
         let live = test.app.services.library.live(id.as_str()).unwrap();
         let Some(journal::Recovery::Completed { operation, .. }) = journal::recover(&live).unwrap() else { panic!("missing editor") };
@@ -1409,14 +1797,17 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
         drop(live);
 
         let mut test = test.reopen();
-        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
         assert!(test.composer().is_empty());
-        test.send(Message::Sessions(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
+        assert!(chat::recovered_editor(&test.app, &id).unwrap().1.files.is_empty());
+        test.send(Message::from(sessions::Msg::ResolveDraftDelivery { session: id.clone(), restore }));
         if restore {
             assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.images, [(1, file)].into());
+            assert_eq!(chat::recovered_editor(&test.app, &id).unwrap().1.files, [pending.to_string_lossy()]);
         } else {
             test.type_text("literal [Image #1]");
             assert!(chat::recovered_editor(&test.app, &id).unwrap().1.images.is_empty());
+            assert!(chat::recovered_editor(&test.app, &id).unwrap().1.files.is_empty());
         }
     }
 }
@@ -1425,11 +1816,11 @@ fn resolving_an_uncertain_image_delivery_keeps_only_the_chosen_draft_bindings() 
 fn legacy_rewind_tokens_do_not_claim_the_next_dropped_image() {
     let mut test = claude_rewind_fixture("");
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first [Image #1]"));
-    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).next().unwrap().id;
+    let target = sessions::turns(&test.app.sessions().active().unwrap().dom).next().unwrap().id;
     let rewind = sessions::rewind(&mut test.app, &id, target);
     test.run(rewind);
     let mut test = test.reopen();
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     let file = test.dir.path().join("only-new.png");
     let drop_image = chat::file_dropped(&mut test.app, file.clone());
     test.run(drop_image);
@@ -1448,19 +1839,19 @@ fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen()
     let drop = chat::file_dropped(&mut test.app, saved.clone());
     test.run(drop);
     test.prompt("");
-    test.until("image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
-    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+    test.until("image prompt settles", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    let target = sessions::turns(&test.app.sessions().active().unwrap().dom).last().unwrap().id;
     let rewind = sessions::rewind(&mut test.app, &id, target);
     test.run(rewind);
     let text = test.composer();
-    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(id.clone()), msg));
+    let ui = |msg| Message::from(chat::Msg::Composer(Some(id.clone()), msg));
     test.send(ui(composer::Message::Undo));
     assert!(test.composer().is_empty());
     {
         let live = test.app.services.library.live(id.as_str()).unwrap();
         let remaining = live.writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
         let revision = live.writer.seq();
-        test.send(Message::Chat(chat::Msg::Transcript(Some(id.clone()), chat::transcript::Message::Rewind(remaining))));
+        test.send(Message::from(chat::Msg::Transcript(Some(id.clone()), chat::transcript::Message::Rewind(remaining))));
         assert_eq!(live.writer.seq(), revision, "a second rewind changed the live draft journal");
         assert!(test.notice().contains("previous rewind draft"), "{}", test.notice());
     }
@@ -1470,14 +1861,14 @@ fn redoing_an_empty_recovered_editor_persists_the_text_and_image_across_reopen()
     test.type_text(" edited");
     let text = test.composer();
     let mut test = test.reopen();
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     let (restored, files) = chat::recovered_editor(&test.app, &id).unwrap();
     assert_eq!(restored, text);
     assert_eq!(files.images.into_values().collect::<Vec<_>>(), [saved]);
 
     install_claude_fixture(&mut test);
     test.prompt("");
-    test.until("the redone image prompt settles", |app| app.sessions.active().is_some_and(|s| {
+    test.until("the redone image prompt settles", |app| app.sessions().active().is_some_and(|s| {
         s.dom.iter().any(|n| n.is_user_message() && n.text == text.trim()) && !s.busy()
     }));
     let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
@@ -1499,12 +1890,12 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
     let drop_image = chat::file_dropped(&mut test.app, saved.clone());
     test.run(drop_image);
     test.prompt("");
-    test.until("image prompt settles", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
-    let target = sessions::turns(&test.app.sessions.active().unwrap().dom).last().unwrap().id;
+    test.until("image prompt settles", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    let target = sessions::turns(&test.app.sessions().active().unwrap().dom).last().unwrap().id;
     test.type_text("unsent");
     let drop_image = chat::file_dropped(&mut test.app, edited.clone());
     test.run(drop_image);
-    let ui = |msg| Message::Chat(chat::Msg::Composer(Some(source.clone()), msg));
+    let ui = |msg| Message::from(chat::Msg::Composer(Some(source.clone()), msg));
     test.send(ui(composer::Message::RemoveImage(1)));
     assert!(!test.composer().contains("[Image #1]"));
     let rewind = sessions::rewind(&mut test.app, &source, target);
@@ -1527,10 +1918,10 @@ fn undo_and_redo_after_rewind_keep_the_unsent_and_submitted_images_distinct() {
 
 #[test]
 fn access_picker_follows_native_policy_leaves_plan_and_isolates_other_adapters() {
-    use crate::settings::harness::{Msg, access_options};
+    use omgui_ui_session::harness::{Msg, access_options};
     use omgui_harness::claude::HARNESS;
 
-    let mut test = App::test(HARNESS);
+    let mut test = TestApp::test(HARNESS);
     let script = include_str!("../../../omgui-harness/fixtures/claude/fake-cli.sh").replacen("#!/bin/sh",
         r#"#!/bin/sh
 ARGS_FILE="$0.args"
@@ -1541,7 +1932,7 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
     let omp = ScriptedAdapter::new("omp");
     test.app.services.harnesses.add_adapter(Arc::new(omp.clone()), "OMP", true, None, Some(test.dir.path().join("no-omp")));
 
-    test.send(Message::Harness(Msg::Access("auto".into())));
+    test.send(Message::from(Msg::Access("auto".into())));
     let id = test.session("rollback fixture first");
     assert_eq!(access_options(&test.app).1, "default");
     let mut retiring = Vec::with_capacity(2);
@@ -1550,23 +1941,23 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
         // child use its shutdown grace while the resumed turn proceeds.
         let stream = {
             let _entered = test.runtime.enter();
-            iced_runtime::task::into_stream(test.app.update(Message::Harness(Msg::Access(mode.into())))).expect("the old binding is retiring")
+            iced_runtime::task::into_stream(test.app.update(Message::from(Msg::Access(mode.into())))).expect("the old binding is retiring")
         };
         retiring.push(test.runtime.spawn(stream.collect::<Vec<_>>()));
         test.prompt("rollback fixture next");
-        test.until("the resumed prompt completed", |app| app.sessions.active().is_some_and(|s|
-            s.harness.is_some() && crate::sessions::turns(&s.dom).count() == turns && !s.busy()));
+        test.until("the resumed prompt completed", |app| app.sessions().active().is_some_and(|s|
+            s.harness.is_some() && omgui_ui_session::sessions::turns(&s.dom).count() == turns && !s.busy()));
         assert_eq!(access_options(&test.app).1, mode);
     };
     pick_and_resume(&mut test, "plan", 2);
     pick_and_resume(&mut test, "acceptEdits", 3);
-    let binding = test.app.sessions.active().unwrap().harness.clone().unwrap();
-    test.send(Message::Harness(Msg::Pick("omp".into())));
+    let binding = test.app.sessions().active().unwrap().harness.clone().unwrap();
+    test.send(Message::from(Msg::Pick("omp".into())));
     assert_eq!(access_options(&test.app).1, "always-ask");
     assert_eq!(omp.seen().configs.len(), 1);
     assert_eq!(omp.seen().configs[0].approval_mode, None);
-    test.send(Message::Harness(Msg::Access("write".into())));
-    let claude = test.app.sessions.get(&id).unwrap();
+    test.send(Message::from(Msg::Access("write".into())));
+    let claude = test.app.sessions().get(&id).unwrap();
     assert!(Arc::ptr_eq(claude.harness.as_ref().unwrap(), &binding));
     assert!(!claude.restart_for_access);
     let settings = test.app.services.config.load().unwrap();
@@ -1582,71 +1973,71 @@ FAKE_CLAUDE_POLICY_SOURCE=policySettings"#, 1);
 
 #[test]
 fn desktop_fork_inherits_plan_and_reopened_picker_can_reselect_it_after_exit() {
-    use crate::settings::harness::{Msg, access_options};
+    use omgui_ui_session::harness::{Msg, access_options};
     use omgui_core::{DomWriter, SessionMode, attr};
 
     let mut test = claude_rewind_fixture("");
-    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.send(Message::from(Msg::Access("plan".into())));
     let source = test.session("rollback fixture first");
-    let session = test.app.sessions.active().unwrap();
+    let session = test.app.sessions().active().unwrap();
     let writer = session.writer.clone().unwrap();
     let root = session.dom.root().unwrap().id;
     DomWriter::new(writer.as_ref()).set(root, attr::MODE, SessionMode::Normal).unwrap();
     drop(writer);
     test.command("sessions.fork");
     assert_ne!(test.active(), Some(source.as_str()), "{}", test.notice());
-    assert_eq!(test.app.sessions.active().unwrap().harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
+    assert_eq!(test.app.sessions().active().unwrap().harness.as_ref().unwrap().effective_approval_mode().as_deref(), Some("plan"));
 
-    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(source.clone())));
     test.command("composer.mode.normal");
     assert_eq!(access_options(&test.app).1, "default");
-    let source_session = test.app.sessions.active().unwrap();
+    let source_session = test.app.sessions().active().unwrap();
     DomWriter::new(source_session.writer.as_deref().unwrap()).set(root, attr::MODE, SessionMode::Plan).unwrap();
     let close = sessions::close(&mut test.app, &source, false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(source.clone())));
     test.prompt("rollback fixture resumed normally");
-    test.until("the normal mode persists on resume", |app| app.sessions.active().is_some_and(|s|
+    test.until("the normal mode persists on resume", |app| app.sessions().active().is_some_and(|s|
         s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("default") && !s.busy()));
     let close = sessions::close(&mut test.app, &source, false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
-    assert!(test.app.sessions.active().unwrap().harness.is_none());
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(source)));
+    assert!(test.app.sessions().active().unwrap().harness.is_none());
     assert_eq!(access_options(&test.app).1, "default");
-    test.send(Message::Harness(Msg::Access("plan".into())));
+    test.send(Message::from(Msg::Access("plan".into())));
     test.prompt("rollback fixture next");
-    test.until("the reopened session runs in Plan", |app| app.sessions.active().is_some_and(|s|
+    test.until("the reopened session runs in Plan", |app| app.sessions().active().is_some_and(|s|
         s.harness.as_ref().and_then(|h| h.effective_approval_mode()).as_deref() == Some("plan") && !s.busy()));
 }
 
 #[test]
 fn leaving_a_migrated_plan_preference_survives_resume_and_fork() {
-    use crate::settings::harness::access_options;
+    use omgui_ui_session::harness::access_options;
     use omgui_harness::claude::HARNESS;
 
     let test = claude_rewind_fixture("");
     std::fs::write(test.app.services.config.path(), "version = 1\n[harness]\ndefault = \"claude-code\"\napproval_mode = \"plan\"\n").unwrap();
     let mut test = test.reopen();
     install_claude_fixture(&mut test);
-    let preference = &test.app.harness.access[HARNESS];
+    let preference = &test.app.harness().access[HARNESS];
     assert_eq!(preference.mode, "plan");
     assert!(preference.selection.is_empty());
     let source = test.session("rollback fixture first");
-    let native_mode = |app: &App| app.sessions.active().and_then(|s| s.harness.as_ref())?.effective_approval_mode();
+    let native_mode = |app: &App| app.sessions().active().and_then(|s| s.harness.as_ref())?.effective_approval_mode();
     assert_eq!(native_mode(&test.app).as_deref(), Some("plan"));
     test.command("composer.mode.normal");
     assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
 
     let close = sessions::close(&mut test.app, &source, false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(source.clone())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(source.clone())));
     assert_eq!(access_options(&test.app).1, "default");
     test.command("sessions.fork");
     assert_ne!(test.active(), Some(source.as_str()));
     assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
-    test.send(Message::Shell(shell::Msg::OpenRecent(source)));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(source)));
     test.prompt("rollback fixture resumed");
-    test.until("the original finishes its resumed turn", |app| app.sessions.active().is_some_and(|s|
+    test.until("the original finishes its resumed turn", |app| app.sessions().active().is_some_and(|s|
         sessions::turns(&s.dom).count() == 2 && !s.busy()));
     assert_eq!(native_mode(&test.app).as_deref(), Some("default"));
 }
@@ -1657,9 +2048,9 @@ fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
     use omgui_core::{Dom, Draft, PatchSink, attr};
     use omgui_harness::claude::ClaudeAdapter;
 
-    let mut test = App::test("claude");
+    let mut test = TestApp::test("claude");
     test.session("Initial title");
-    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().active().unwrap().writer.clone().unwrap();
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(root, attr::NATIVE_ID, "cc-fake")).unwrap();
     writer.commit(Draft::set(root, attr::TITLE, "Initial title")).unwrap();
@@ -1678,7 +2069,7 @@ fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
         ClaudeAdapter::with_executable(path).resume(config, &dom, Arc::clone(&writer) as Arc<dyn PatchSink>).await.unwrap()
     });
     let session: Arc<dyn HarnessSession> = Arc::from(session);
-    test.app.sessions.active_mut().unwrap().harness = Some(Arc::clone(&session));
+    test.app.sessions_mut().active_mut().unwrap().harness = Some(Arc::clone(&session));
     let rename = crate::commands::find("sessions.rename").unwrap().0.run;
 
     let task = rename(&mut test.app, "Rejected title");
@@ -1715,13 +2106,13 @@ fn reopening_a_titled_claude_session_does_not_replay_its_title_during_recovery()
     use omgui_core::{Draft, PatchSink, attr};
 
     let (test, id) = live_claude_draft();
-    let writer = test.app.sessions.active().unwrap().writer.clone().unwrap();
+    let writer = test.app.sessions().active().unwrap().writer.clone().unwrap();
     let root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(root, attr::TITLE, "Cached title")).unwrap();
     drop(writer);
     let mut test = test.reopen();
     install_claude_fixture(&mut test);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     chat::replace_recovered_draft(&mut test.app, &id, "/rename Recovered title", Default::default());
     sessions::rewind::remember_draft(&mut test.app, &id);
     let send = submit_recovered_draft(&mut test);
@@ -1741,7 +2132,7 @@ fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
         let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
         let close = sessions::close(&mut test.app, id.as_str(), false);
         test.run(close);
-        test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+        test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
         let rename = crate::commands::find("sessions.rename").unwrap().0.run;
         for name in ["Earlier title", latest] {
             let task = rename(&mut test.app, name);
@@ -1751,13 +2142,13 @@ fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
         for _ in 0..2 {
             test = test.reopen();
             install_claude_fixture(&mut test);
-            test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+            test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
             let resume = sessions::resume(&mut test.app, id.clone(), None);
             test.run(resume);
             let frame_log = test.dir.path().join("claude-frames");
             let previous = std::fs::read_to_string(&frame_log).unwrap();
             test.prompt("rollback fixture confirmed destination");
-            test.until("the offline rename settles", |app| app.sessions.active().is_some_and(|session| {
+            test.until("the offline rename settles", |app| app.sessions().active().is_some_and(|session| {
                 !session.busy() && session.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
             }));
             let frames = std::fs::read_to_string(&frame_log).unwrap();
@@ -1767,7 +2158,7 @@ fn stopped_claude_title_edits_sync_once_after_destination_confirmation() {
             if !previous.contains("rename_session") {
                 assert!(frames.find("rollback fixture confirmed destination").unwrap() < frames.find("rename_session").unwrap());
             }
-            assert_eq!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned()), latest);
+            assert_eq!(test.app.sessions().active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE).unwrap().to_owned()), latest);
         }
     }
 }
@@ -1788,7 +2179,7 @@ fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
     let mut messages = iced_runtime::task::into_stream(send).unwrap();
     let completion = async move {
         while let Some(action) = messages.next().await {
-            if let RuntimeAction::Output(message @ Message::Sessions(sessions::Msg::DraftSent { .. })) = action { return message }
+            if let RuntimeAction::Output(message) = action && matches!(message.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { .. })) { return message }
         }
         panic!("the recovered rename must produce a receipt");
     };
@@ -1804,15 +2195,15 @@ fn recovered_rename_settles_before_an_access_change_retires_its_binding() {
             }) => result.unwrap(),
         }
     });
-    let dispatched = test.app.sessions.active().unwrap().writer.as_ref().unwrap().seq();
-    test.until("the idle journal feed observes the dispatched rename", |app| app.sessions.active().unwrap().dom.seq() >= dispatched);
-    test.send(Message::Harness(crate::settings::harness::Msg::Access("plan".into())));
-    assert!(test.app.sessions.active().unwrap().harness.is_some());
+    let dispatched = test.app.sessions().active().unwrap().writer.as_ref().unwrap().seq();
+    test.until("the idle journal feed observes the dispatched rename", |app| app.sessions().active().unwrap().dom.seq() >= dispatched);
+    test.send(Message::from(omgui_ui_session::harness::Msg::Access("plan".into())));
+    assert!(test.app.sessions().active().unwrap().harness.is_some());
     std::fs::write(&gate, "").unwrap();
     let receipt = test.runtime.block_on(completion);
-    assert!(matches!(&receipt, Message::Sessions(sessions::Msg::DraftSent { result: Ok(()), .. })));
+    assert!(matches!(receipt.feature::<sessions::Msg>(), Some(sessions::Msg::DraftSent { result: Ok(()), .. })));
     test.send(receipt);
-    let session = test.app.sessions.active().unwrap();
+    let session = test.app.sessions().active().unwrap();
     assert!(session.harness.is_none());
     assert!(!session.busy());
     assert!(test.composer().is_empty());
@@ -1825,26 +2216,26 @@ fn a_native_title_durably_supersedes_an_offline_edit_even_when_the_reply_is_lost
     let id = omgui_bus::SessionId::from(test.session("rollback fixture first"));
     let close = sessions::close(&mut test.app, id.as_str(), false);
     test.run(close);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     let rename = crate::commands::find("sessions.rename").unwrap().0.run;
     let edit = rename(&mut test.app, "Offline title with lost reply");
     test.run(edit);
     test.prompt("rollback fixture first resume");
     test.until("Claude publishes the newer title and exits before acknowledging", |app| {
-        app.sessions.active().is_some_and(|s| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Closed)
+        app.sessions().active().is_some_and(|s| s.harness.as_ref().is_some_and(|h| h.state() == SessionState::Closed)
             && s.with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")))
     });
 
     let mut test = test.reopen();
     install_claude_fixture(&mut test);
-    test.send(Message::Shell(shell::Msg::OpenRecent(id.to_string())));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::OpenRecent(id.to_string())));
     test.prompt("rollback fixture second resume");
-    test.until("the superseded edit is retired", |app| app.sessions.active().is_some_and(|s| {
+    test.until("the superseded edit is retired", |app| app.sessions().active().is_some_and(|s| {
         !s.busy() && s.with_journal(|dom| dom.root().unwrap().attr("x-omgui-host-offline-native-title").is_none())
     }));
     let frames = std::fs::read_to_string(test.dir.path().join("claude-frames")).unwrap();
     assert_eq!(frames.lines().filter(|line| line.contains("Offline title with lost reply")).count(), 1);
-    assert!(test.app.sessions.active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")));
+    assert!(test.app.sessions().active().unwrap().with_journal(|dom| dom.root().unwrap().str_attr(attr::TITLE) == Some("Newer native title")));
 }
 
 fn layout_lock_mods() -> Modifiers { Platform::current().primary() | Modifiers::SHIFT }
@@ -1854,7 +2245,7 @@ fn toggle_layout_lock(test: &mut TestApp) {
 }
 
 fn layout_lock_title(app: &App) -> String {
-    crate::commands::palette(app).into_iter()
+    omgui_ui_core::commands::palette(app).into_iter()
         .find(|row| row.id.as_str() == "layout.lock.toggle")
         .map(|row| row.title)
         .expect("the layout lock command is listed")
@@ -1862,14 +2253,14 @@ fn layout_lock_title(app: &App) -> String {
 
 #[test]
 fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
-    let mut test = App::test("layout_lock");
-    let before = test.app.shell.tiles.to_layout();
+    let mut test = TestApp::test("layout_lock");
+    let before = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
     assert!(!test.app.shell.layout_locked, "layouts start unlocked");
     assert_eq!(layout_lock_title(&test.app), "Lock tile layout");
 
     toggle_layout_lock(&mut test);
     assert!(test.app.shell.layout_locked, "Ctrl/Cmd+Shift+L locks the layout");
-    assert_eq!(test.app.shell.tiles.to_layout(), before, "locking leaves the tiles alone");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), before, "locking leaves the tiles alone");
     assert_eq!(layout_lock_title(&test.app), "Unlock tile layout");
     let saved = test.app.services.config.load().expect("config loads");
     assert!(saved.layout_locked, "the lock is saved in the config");
@@ -1888,7 +2279,7 @@ fn layout_lock_shortcut_toggles_persists_and_survives_restart() {
 
 #[test]
 fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
-    let mut test = App::test("layout_lock_profiles");
+    let mut test = TestApp::test("layout_lock_profiles");
     let store = ProfileStore::new(test.app.services.dirs.data.join("profiles"));
     let work = Profile {
         name: "Work".to_owned(),
@@ -1901,45 +2292,45 @@ fn switching_profiles_restores_their_layout_and_keeps_the_lock() {
     assert!(test.app.shell.layout_locked, "the lock is on");
 
     // The default profile holds an uncommitted custom layout when we switch.
-    test.app.shell.tiles = tiles::Tiles::from_layout(&Layout { main: split_row(0.5, stack(&["chat"]), stack(&["files"])), ..Layout::default() });
+    test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(&Layout { main: split_row(0.5, stack(&["chat"]), stack(&["files"])), ..Layout::default() });
     test.app.services.config.edit(|c| c.profile = "work".into()).expect("config switched");
-    test.send(Message::Shell(shell::Msg::CheckProfile));
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::CheckProfile));
 
-    assert_eq!(test.app.profiles.slug, "work", "the configured profile switch is applied");
-    assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"]), "the work profile's own layout is restored");
+    assert_eq!(test.app.profiles().slug, "work", "the configured profile switch is applied");
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab).main, stack(&["chat", "files"]), "the work profile's own layout is restored");
     assert!(test.app.shell.layout_locked, "the global lock preference survives the profile switch");
 }
 
 #[test]
 fn locked_layout_keeps_navigation_but_refuses_mutations() {
-    let mut test = App::test("layout_lock_nav");
+    let mut test = TestApp::test("layout_lock_nav");
     toggle_layout_lock(&mut test);
-    let locked = test.app.shell.tiles.to_layout();
+    let locked = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
 
     let (chat, _) = test.app.shell.tiles.find("chat").expect("chat pane");
     let (dock, _) = test.app.shell.tiles.find("files").expect("dock pane");
-    test.send(tile_message(tiles::Msg::Focus(chat)));
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Focus(chat)));
     test.key(Key::Named(Named::ArrowRight), Modifiers::CTRL | Modifiers::ALT);
     assert_eq!(test.app.shell.tiles.focus, Some(dock), "navigating between existing panes still works while locked");
 
     let (chat, index) = test.app.shell.tiles.find("chat").expect("chat pane");
-    test.send(tile_message(tiles::Msg::Close(chat, index)));
-    assert_eq!(test.app.shell.tiles.to_layout(), locked, "closing a tile is ignored while locked");
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Close(chat, index)));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), locked, "closing a tile is ignored while locked");
 
-    test.send(tile_message(tiles::Msg::Reset));
-    assert_eq!(test.app.shell.tiles.to_layout(), locked, "resetting is ignored while locked");
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Reset));
+    assert_eq!(test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab), locked, "resetting is ignored while locked");
 }
 
 #[test]
 fn failed_harness_switch_and_center_retry_preserve_draft_files() {
-    use crate::settings::harness::Msg::Pick;
+    use omgui_ui_session::harness::Msg::Pick;
     use omgui_contracts::harness::DraftAttachments;
 
-    let mut test = App::test("first");
+    let mut test = TestApp::test("first");
     let other = ScriptedAdapter::new("second");
     test.app.services.harnesses.add_adapter(Arc::new(other.clone()), "Second", true, None, None);
-    test.send(Message::Harness(Pick("first".into())));
-    test.until("first session is open", |app| app.sessions.active().is_some_and(|s| s.dom.root().is_some()));
+    test.send(Message::from(Pick("first".into())));
+    test.until("first session is open", |app| app.sessions().active().is_some_and(|s| s.dom.root().is_some()));
     let image = test.dir.path().join("submitted.png");
     let outside = tempfile::tempdir().unwrap();
     let mention = outside.path().join("notes.md");
@@ -1948,38 +2339,40 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
         test.run(task);
     }
     let draft = test.composer();
-    // Use an unopened store so the fixture never moves an active journal or lock.
-    let services = &mut test.app.services;
-    let blocked = test.dir.path().join("blocked-store");
-    let store = services.library.store().with_root(&blocked).unwrap();
-    std::fs::remove_dir(&blocked).unwrap();
-    std::fs::write(&blocked, "block session creation").unwrap();
-    let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
-    let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
-    test.send(Message::Harness(Pick("second".into())));
-    assert!(test.app.sessions.active.is_none());
+    // Block journal creation without swapping out the library that owns the old writer.
+    // Deletion uses the same gate, so run the deferred teardown after unblocking it.
+    let gate = test.app.services.library.store().root().join(".fork-publication.lock");
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::create_dir(&gate).unwrap();
+    let switch = {
+        let _entered = test.runtime.enter();
+        test.app.update(Message::from(Pick("second".into())))
+    };
+    assert!(test.app.sessions().active.is_none());
+    assert!(test.notice().contains("Can't create session"), "{}", test.notice());
     assert_eq!(test.composer(), draft);
     test.prompt("");
     assert_eq!(test.composer().trim(), draft.trim());
     assert!(test.notice().contains("Can't create session"), "{}", test.notice());
-    test.app.services.library = library;
+    std::fs::remove_dir(&gate).unwrap();
+    test.run(switch);
 
     test.command("session.new");
-    let unrelated = test.app.sessions.active.clone().unwrap();
+    let unrelated = test.app.sessions().active.clone().unwrap();
     assert!(test.composer().is_empty());
     assert_eq!(chat::draft_text(&test.app, None).trim(), draft.trim());
     let close = sessions::close(&mut test.app, unrelated.as_str(), false);
     test.run(close);
-    assert!(test.app.sessions.active.is_none());
-    test.send(Message::Harness(Pick("second".into())));
-    let id = test.app.sessions.active.clone().unwrap();
+    assert!(test.app.sessions().active.is_none());
+    test.send(Message::from(Pick("second".into())));
+    let id = test.app.sessions().active.clone().unwrap();
     let (restored, bindings) = chat::recovered_editor(&test.app, &id).unwrap();
     assert_eq!(restored.trim(), draft.trim());
     assert_eq!(bindings.images.get(&1), Some(&image));
-    assert_eq!(bindings.mentions, [mention.to_string_lossy().into_owned()]);
+    assert_eq!(bindings.files, [mention.to_string_lossy().into_owned()]);
     test.prompt("");
-    test.until("retry is recorded", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text == draft.trim()))));
-    let dom = &test.app.sessions.active().unwrap().dom;
+    test.until("retry is recorded", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text == draft.trim()))));
+    let dom = &test.app.sessions().active().unwrap().dom;
     let turn = sessions::turns(dom).next().unwrap();
     let message = dom.children(turn.id).find(|m| m.text == draft.trim()).unwrap();
     assert_eq!(DraftAttachments::from_message(message).unwrap(), bindings);
@@ -1987,30 +2380,33 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
 
 #[test]
 fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
-    let mut test = App::test("first");
+    let mut test = TestApp::test("first");
     let submitted = test.dir.path().join("submitted.png");
     let queued = test.dir.path().join("queued.png");
     let task = chat::file_dropped(&mut test.app, submitted.clone());
     test.run(task);
     let launch = {
         let _entered = test.runtime.enter();
-        test.app.update(Message::Chat(chat::Msg::Composer(None, composer::Message::Submit)))
+        test.app.update(Message::from(chat::Msg::Composer(None, composer::Message::Submit)))
     };
-    assert!(test.app.sessions.starting.is_some());
+    assert!(test.app.sessions().starting.is_some());
     let task = chat::file_dropped(&mut test.app, queued.clone());
     test.run(task);
     test.prompt("");
     test.type_text("still editing");
-    test.run(launch.map(|mut message| {
-        if let Message::Sessions(sessions::Msg::Started { result, .. }) = &mut message {
-            *result = fail(Errc::Io, "launch failed");
+    test.run(launch.map(|message| {
+        match message.into_feature::<sessions::Msg>() {
+            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: _ }) => {
+                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: fail(Errc::Io, "launch failed") })
+            }
+            Ok(other) => Message::from(other),
+            Err(message) => message,
         }
-        message
     }));
     assert_eq!(test.composer().split_whitespace().collect::<Vec<_>>().join(" "), "[Image #1] [Image #2] still editing");
     test.prompt("");
-    test.until("merged draft sent", |app| app.sessions.active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text.contains("still editing")))));
-    let dom = &test.app.sessions.active().unwrap().dom;
+    test.until("merged draft sent", |app| app.sessions().active().is_some_and(|s| sessions::turns(&s.dom).next().is_some_and(|turn| s.dom.children(turn.id).any(|m| m.text.contains("still editing")))));
+    let dom = &test.app.sessions().active().unwrap().dom;
     let turn = sessions::turns(dom).next().unwrap();
     let message = dom.children(turn.id).find(|m| m.text.contains("still editing")).unwrap();
     let files = omgui_contracts::harness::DraftAttachments::from_message(message).unwrap();

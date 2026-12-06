@@ -78,7 +78,7 @@ schema! {
         DecisionStatus { Waiting => "waiting", Answered => "answered", Expired => "expired", Cancelled => "cancelled" }
         JobKind { Shell => "shell", Subagent => "subagent" }
         JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
-        TodoState { Pending => "pending", InProgress => "in_progress", Done => "done", Cancelled => "cancelled" }
+        TodoState { Pending => "pending", InProgress => "in_progress", Blocked => "blocked", Done => "done", Cancelled => "cancelled" }
         SurfaceMode { Pixel => "pixel", Document => "document" }
         SurfaceStatus { Open => "open", Closed => "closed" }
         SessionMode { Normal => "normal", Plan => "plan" }
@@ -102,6 +102,12 @@ schema! {
         TYPE = "type", RAW = "raw", TODO_SERIES = "x-omgui-todo-series",
         EDITOR_FILES = "x-omgui-editor-files", PENDING_REWIND = "x-omgui-pending-rewind",
         CURRENT_TOOL = "x-job-current-tool", CANCELLABLE = "x-job-cancellable",
+        RUN_DETAILS = "x-omgui-host-agent-run",
+        READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
+        APPROVED = "approved",
+        PERMISSIONS = "permissions",
+        JAM_SETTINGS = "jam_settings",
+        RUN = "run", ORIGIN = "origin",
     }
     Session = "session" under [] {
         req ID: Str, req HARNESS: Str, req NODE: Str, req CREATED: Int, opt SCHEMA: Int, opt PROJECT: Str,
@@ -129,15 +135,16 @@ schema! {
     Decision = "decision" under [Turn, Call, Session] {
         req KIND: Str(DecisionKind), opt STATUS: Str(DecisionStatus), opt TITLE: Str, opt OPTIONS: List,
         opt MULTI: Bool, opt ANSWER: List, opt BY: Str, opt REASON: Str, opt CALL: Int, opt DEFAULT: List,
-        opt TIMEOUT_MS: Int, opt REQUEST_ID: Str, opt FIELDS: Str, opt CREATED: Int, opt ENDED: Int,
+        opt TIMEOUT_MS: Int, opt REQUEST_ID: Str, opt FIELDS: Str, opt CREATED: Int, opt ENDED: Int, opt HARNESS: Str,
     }
     Job = "job" under [Turn, Call, Session] {
         req KIND: Str(JobKind), opt STATUS: Str(JobStatus), opt ID: Str, opt TITLE: Str, opt COMMAND: Str,
         opt SESSION: Str, opt AGENT: Str, opt HARNESS: Str, opt MODEL: Str, opt REQUEST_ID: Str, opt DELEGATED_ACCESS: Str, opt EXIT_CODE: Int, opt CALL: Int, opt STARTED: Int, opt ENDED: Int,
         opt TRUNCATED: Bool, opt DELEGATION_DETACHED: Bool, opt RESULT_ACKNOWLEDGED: Bool, opt WAITING_FOR_INPUT: Bool,
         opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool, opt CONTEXT_TOKENS: Int, opt CONTEXT_WINDOW: Int,
+        opt RUN_DETAILS: Str,
     }
-    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
+    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str, opt ORIGIN: Str }
     Surface = "surface" under [Turn, Call, Session] {
         req URI: Str, req MODE: Str(SurfaceMode), opt NAME: Str, opt WIDTH: Int, opt HEIGHT: Int,
         opt SERVER: Str, opt STATUS: Str(SurfaceStatus),
@@ -151,6 +158,12 @@ schema! {
         opt POINTERS: List, opt MODEL: Str, opt CREATED: Int,
     }
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
+    Board = "board" under [] { req ID: Str, req CREATED: Int, opt APPROVED: List, opt PERMISSIONS: Str, opt JAM_SETTINGS: Str }
+    Member = "member" under [Board] { req SESSION: Str, req NAME: Str, opt STATUS: Str, opt STATE: Str, opt READ: List, opt CREATED: Int, opt NODE: Str, opt RUN: Str }
+    Channel = "channel" under [Board] { req NAME: Str, opt MEMBERS: List, opt BY: Str, opt CREATED: Int, opt ORIGIN: Str }
+    Post = "post" under [Channel] { req ID: Str, req TITLE: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
+    Reply = "reply" under [Post] { req ID: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
+    Run = "run" under [Board] { req ID: Str, req NAME: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
 }
 
 /// Adapters can use the x-omgui-host- namespace for new private journal attributes.
@@ -168,6 +181,10 @@ pub mod native_attr {
         CLAUDE_RESUME_AT = "x-claude-resume-at",
         CLAUDE_UUID = "x-claude-uuid",
         OMP_ENTRY = "x-omp-entry",
+        OMP_GOAL_BUDGET = "x-goal-budget",
+        OMP_GOAL_OBJECTIVE = "x-goal-objective",
+        OMP_GOAL_STATUS = "x-goal-status",
+        OMP_GOAL_TOKENS = "x-goal-tokens",
         OMP_SESSION_FILE = "x-omp-session-file",
         OMP_REWIND_ENTRY = "x-rewind-entry",
         OPENCODE_MESSAGE = "x-message",
@@ -179,7 +196,7 @@ pub mod native_attr {
 }
 
 pub fn is_host_only_attr(name: &str) -> bool {
-    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
+    matches!(name, attr::NATIVE_ID | attr::EDITOR_FILES | attr::PENDING_REWIND | attr::RUN_DETAILS) || native_attr::contains(name) || name.starts_with("x-omgui-host-")
 }
 
 /// Turn and message IDs identify native transcript checkpoints. Session IDs are public.

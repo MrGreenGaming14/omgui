@@ -1,25 +1,20 @@
 use super::{Control, Group, Limits, Owner, Protection, Snapshot, Usage};
 use crate::LockExt;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt};
+use std::os::unix::{fs::{FileExt, MetadataExt}, process::CommandExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const CGROUP: &str = "/sys/fs/cgroup";
 const SCOPE_PREFIX: &str = "omgui-work-";
 const MAX_GROUPS: usize = 128;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
 
-// Keep the scope alive on a close-on-exec pipe owned by the desktop. Move the
-// keeper out of the workload budget so it can clean up even if that budget is
-// exhausted. EOF also runs cleanup if the desktop is killed.
 const KEEPER: &str = r#"
 IFS=: read -r id controllers rel </proc/self/cgroup
 [ "$id" = 0 ] && [ -z "$controllers" ] || exit 1
@@ -40,8 +35,6 @@ printf '%s\n' "$work"
 read -r shutdown || :
 "#;
 
-// Deliberately not lazy: linking the utilities into a CLI, test or child stub
-// must not start a systemd scope on its first process launch.
 static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
 
 pub(super) fn init() -> Protection {
@@ -98,21 +91,17 @@ struct Leaf {
     stopped: Arc<AtomicBool>,
 }
 
-/// Holds a fresh cgroup open until its command can enter it, even when empty.
 pub struct Enrollment(Arc<Leaf>);
 
 impl Enrollment {
     pub fn cgroup_procs(&self) -> &Path { &self.0.procs }
 
     pub(super) fn attach(self, command: &mut Command) -> io::Result<()> {
-        let procs = CString::new(self.cgroup_procs().as_os_str().as_bytes())?;
-        // SAFETY: The closure only uses async-signal-safe Linux I/O and constructs
-        // an errno-backed io::Error. Holding the leaf prevents it being reaped
-        // between construction of the command and its fork.
+        let procs = OpenOptions::new().write(true).open(self.cgroup_procs())?;
         unsafe {
             command.pre_exec(move || {
                 if self.0.stopped.load(Ordering::Relaxed) {
-                    return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
                 join_after_fork(&procs)
             });
@@ -126,32 +115,16 @@ impl Manager {
         let mut nonce = [0_u8; 8];
         getrandom::fill(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;
         let scope = format!("{SCOPE_PREFIX}{}-{:016x}.scope", std::process::id(), u64::from_ne_bytes(nonce));
-        let mut child = Command::new("systemd-run")
+        let child = Command::new("systemd-run")
             .args(["--user", "--scope", "--quiet", "--collect", "--unit", &scope,
                 "-p", "Delegate=cpu memory pids", "-p", "TasksMax=infinity", "--", "/bin/sh", "-euc", KEEPER, "omgui-keeper"])
             .args([limits.tasks, limits.cpu_percent * 1000, limits.memory_high, limits.memory_max, limits.memory_max / 8].map(|n| n.to_string()))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let stdin = child.stdin.take().expect("keeper stdin piped");
-        let stdout = child.stdout.take().expect("keeper stdout piped");
-        let root = (|| {
-            readable(stdout.as_fd(), STARTUP_TIMEOUT)?;
-            let mut line = String::new();
-            BufReader::new(stdout).read_line(&mut line)?;
-            let root = PathBuf::from(line.trim_end_matches('\n'));
-            if !root.starts_with(CGROUP) || root.file_name().is_none_or(|name| name != "work")
-                || root.parent().and_then(Path::file_name).is_none_or(|name| name != scope.as_str()) {
-                return Err(io::Error::other("systemd did not initialize the delegated workload scope"));
-            }
-            Ok(root)
-        })();
-        if root.is_err() { let _ = child.kill(); }
-        std::thread::Builder::new().name("omgui-workload-keeper".into()).spawn(move || { let _ = child.wait(); })?;
+        let (root, stdin) = start_keeper(child, scope, STARTUP_TIMEOUT)?;
         let manager = Self {
-            root: root?, limits, keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
+            root, limits, keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
         };
 
-        // A desktop started outside the user manager's delegation (e.g. certain
-        // SSH logins) may be able to create the scope but not migrate children.
         let group = manager.enroll(Owner::Job("Process protection probe".into()))?;
         let mut probe = Command::new("/bin/true");
         group.attach(&mut probe)?;
@@ -171,9 +144,6 @@ impl Manager {
         }
         let max_groups = MAX_GROUPS.min(self.limits.tasks as usize);
         if groups.rows.len() >= max_groups { groups.reap(); }
-        // pids.max restricts fork/clone *inside* a cgroup, not migration of a
-        // just-spawned root. Bound root admissions too. Concurrent forks can
-        // still fill the remaining slots before a root enters.
         let pending = groups.rows.values().filter(|leaf| Arc::strong_count(leaf) > 1).count() as u64;
         if groups.rows.len() >= max_groups || number(&self.root, "pids.current")?.saturating_add(pending) >= self.limits.tasks {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "OMGUI workload task budget is full; stop or wait for a workload"));
@@ -226,8 +196,6 @@ impl Drop for Manager {
 
 impl Groups {
     fn reap(&mut self) {
-        // Cgroupfs allows rmdir on empty groups even though they expose files;
-        // the kernel refuses populated ones, including those with detached jobs.
         self.rows.retain(|_, leaf| Arc::strong_count(leaf) > 1 || match fs::remove_dir(&leaf.path) {
             Ok(()) => false,
             Err(error) => error.kind() != io::ErrorKind::NotFound,
@@ -255,8 +223,6 @@ fn host_limits() -> io::Result<Limits> {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "not enough resources for a separate workload budget"));
     }
     let memory_max = memory / 4 * 3;
-    // Cargo's implicit parallelism comes from Rust's available_parallelism,
-    // which reads the enclosing cgroup's quota. Don't override user job settings.
     let budget_cores = (cores * 3 / 4).min((memory_max / (1024 * 1024 * 1024)).max(1));
     Ok(Limits { tasks, memory_high: memory / 5 * 3, memory_max, cpu_percent: (budget_cores * 100).max(50) })
 }
@@ -286,14 +252,18 @@ fn field(text: &str, key: &str) -> u64 {
     }).unwrap_or_default()
 }
 
-/// PTY bootstrap: portable-pty does not expose the native pre-exec hook.
-/// Only accept a workload leaf under a scope of the shape created above.
 pub fn join_terminal(procs: &Path) -> io::Result<()> {
     let (scope, owner) = terminal_scope(procs)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid OMGUI workload cgroup"))?;
-    // SAFETY: getppid/geteuid only query the bootstrap process's credentials.
-    let (parent, uid) = unsafe { (libc::getppid() as u32, libc::geteuid()) };
-    if owner != parent || fs::metadata(scope)?.uid() != uid {
+    let status = fs::read_to_string("/proc/self/status")?;
+    let parent = field(&status, "PPid:");
+    let uid = status.lines().find_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        if words.next()? != "Uid:" { return None; }
+        words.next()?;
+        words.next()?.parse::<u32>().ok()
+    }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing effective UID in /proc/self/status"))?;
+    if u64::from(owner) != parent || fs::metadata(scope)?.uid() != uid {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "PTY cgroup is not owned by the launching desktop"));
     }
     OpenOptions::new().write(true).open(procs)?.write_all(b"0")
@@ -314,37 +284,58 @@ fn terminal_scope(procs: &Path) -> Option<(&Path, u32)> {
     Some((scope, pid.parse().ok()?))
 }
 
-fn join_after_fork(path: &CStr) -> io::Result<()> {
-    // SAFETY: path is a NUL-terminated preallocated string, and write reads one
-    // byte from static storage. close follows every successful open.
-    unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-        if fd < 0 { return Err(io::Error::last_os_error()); }
-        let result = loop {
-            if libc::write(fd, b"0".as_ptr().cast(), 1) == 1 { break Ok(()); }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted { break Err(error); }
-        };
-        libc::close(fd);
-        result
+fn join_after_fork(procs: &File) -> io::Result<()> {
+    loop {
+        match procs.write_at(b"0", 0) {
+            Ok(1) => return Ok(()),
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
     }
 }
 
-fn readable(fd: std::os::fd::BorrowedFd<'_>, timeout: Duration) -> io::Result<()> {
-    let start = Instant::now();
-    let mut event = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    while let Some(remaining) = timeout.checked_sub(start.elapsed()) {
-        // SAFETY: poll receives a valid mutable pollfd and never retains it.
-        match unsafe { libc::poll(&mut event, 1, remaining.as_millis() as i32) } {
-            ready if ready > 0 => return Ok(()),
-            0 => break,
-            _ => {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+fn start_keeper(mut child: Child, scope: String, timeout: Duration) -> io::Result<(PathBuf, ChildStdin)> {
+    let stdin = child.stdin.take().expect("keeper stdin piped");
+    let stdout = child.stdout.take().expect("keeper stdout piped");
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let (child_tx, child_rx) = mpsc::sync_channel::<Child>(1);
+    let reaper = std::thread::Builder::new().name("omgui-workload-keeper".into()).spawn(move || {
+        let root = (|| {
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line)?;
+            let root = PathBuf::from(line.trim_end_matches('\n'));
+            if !root.starts_with(CGROUP) || root.file_name().is_none_or(|name| name != "work")
+                || root.parent().and_then(Path::file_name).is_none_or(|name| name != scope.as_str()) {
+                return Err(io::Error::other("systemd did not initialize the delegated workload scope"));
             }
+            Ok(root)
+        })();
+        let _ = ready_tx.send(root);
+        if let Ok(mut child) = child_rx.recv() { let _ = child.wait(); }
+    });
+    let root = reaper.and_then(|_| ready_rx.recv_timeout(timeout).map_err(|error| match error {
+        mpsc::RecvTimeoutError::Timeout => io::Error::new(io::ErrorKind::TimedOut, "systemd workload scope did not become ready"),
+        mpsc::RecvTimeoutError::Disconnected => io::Error::other("systemd workload keeper stopped before becoming ready"),
+    })).and_then(|root| root);
+    match root {
+        Ok(root) => match child_tx.send(child) {
+            Ok(()) => Ok((root, stdin)),
+            Err(error) => {
+                drop(stdin);
+                let mut child = error.0;
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(io::Error::other("systemd workload keeper reaper stopped"))
+            }
+        },
+        Err(error) => {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(error)
         }
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "systemd workload scope did not become ready"))
 }
 
 #[cfg(test)]

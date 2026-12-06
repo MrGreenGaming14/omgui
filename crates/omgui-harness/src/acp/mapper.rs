@@ -1,16 +1,17 @@
 use super::HARNESS;
 use super::host::Host;
 use crate::kit::TurnLedger;
-use omgui_contracts::harness::{Answer, Prompt};
+use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
-    SessionMode, TodoState, TurnStatus, Value, answer, attr,
+    SessionMode, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
 };
 use omgui_util::error::{Errc, Error, Result};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const X_MODE: &str = "x-acp-mode";
@@ -118,6 +119,7 @@ struct Todo {
     text: String,
     state: TodoState,
     priority: Option<String>,
+    legacy: bool,
 }
 
 fn respond(id: Json, result: Json) -> Json {
@@ -126,6 +128,23 @@ fn respond(id: Json, result: Json) -> Json {
 
 fn cancelled(id: Json) -> Json {
     respond(id, json!({ "outcome": { "outcome": "cancelled" } }))
+}
+
+/// A delegated child's scratch folder, removed when the session closes (or the mapper is dropped).
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A mapper's scratch folder for a delegated child with a private folder.
+    fn for_config(config: &SessionConfig) -> Option<Self> {
+        let private = config.private_dir.as_ref().filter(|_| config.delegated_access.is_some())?;
+        Some(Self(private.join("tmp")))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 pub struct AcpMapper {
@@ -142,26 +161,36 @@ pub struct AcpMapper {
     decisions: HashMap<NodeId, (Json, Vec<PermissionOption>)>,
     replay: bool,
     pub(super) host: Arc<Host>,
+    pub(super) scratch: Option<Scratch>,
+    /// A delegated child may read the client's files but never write them or run client terminals.
+    pub(super) delegated: bool,
 }
 
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false }
+    }
+
+    /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
+    pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
+        self.scratch = Scratch::for_config(config);
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
-        let root = self.root();
+        let root = dom.get(self.root());
         self.todos = dom
-            .children_of_kind(root, E::Todo)
+            .children_of_kind(self.root(), E::Todo)
+            .filter(|todo| root.is_some_and(|root| is_harness_root_todo(root, todo)))
             .map(|todo| Todo {
                 node: todo.id,
                 text: todo.text.clone(),
                 state: todo.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending),
                 priority: todo.str_attr(X_PRIORITY).map(str::to_owned),
+                legacy: todo.str_attr(attr::ORIGIN).is_none(),
             })
             .collect();
-        self.mode_id = dom.get(root).and_then(|r| r.str_attr(X_MODE)).map(str::to_owned);
+        self.mode_id = root.and_then(|r| r.str_attr(X_MODE)).map(str::to_owned);
     }
 
     pub(crate) fn root(&self) -> NodeId {
@@ -452,12 +481,15 @@ impl AcpMapper {
                 PlanStatus::Completed => TodoState::Done,
             };
             let Some(todo) = self.todos.get_mut(index) else {
-                let mut attrs = vec![(attr::STATE, Value::from(state))];
+                let mut attrs = vec![(attr::STATE, Value::from(state)), (attr::ORIGIN, "harness".into())];
                 attrs.extend(entry.priority.as_deref().map(|p| (X_PRIORITY, p.into())));
                 let node = w.insert(self.root(), E::Todo, attrs, entry.content.as_str())?;
-                self.todos.push(Todo { node, text: entry.content, state, priority: entry.priority });
+                self.todos.push(Todo { node, text: entry.content, state, priority: entry.priority, legacy: false });
                 continue;
             };
+            if todo.legacy {
+                w.set(todo.node, attr::ORIGIN, "harness")?;
+            }
             if todo.text != entry.content {
                 w.set(todo.node, TEXT, entry.content.as_str())?;
             }
@@ -470,7 +502,7 @@ impl AcpMapper {
                     None => w.clear(todo.node, X_PRIORITY)?,
                 }
             }
-            *todo = Todo { node: todo.node, text: entry.content, state, priority: entry.priority };
+            *todo = Todo { node: todo.node, text: entry.content, state, priority: entry.priority, legacy: false };
         }
         for gone in self.todos.split_off(kept.min(self.todos.len())) {
             w.remove(gone.node)?;
@@ -566,4 +598,43 @@ fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a P
         _ => return options.iter().find(|o| o.option_id == value).or_else(|| options.iter().find(|o| o.name == value)),
     };
     kinds.iter().find_map(|kind| options.iter().find(|o| o.kind == *kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::insert_root;
+    use omgui_contracts::harness::SessionConfig;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn current_todos_promote_retained_legacy_acp_rows_without_touching_plan_rows() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let plan = w.insert(root, E::Todo, [(attr::ORIGIN, "plan"), (X_PRIORITY, "high")], "Plan note").unwrap();
+        let ambiguous = w.insert(root, E::Todo, [(attr::STATE, "pending")], "Anonymous note").unwrap();
+        let legacy = w.insert(root, E::Todo, [(X_PRIORITY, "high")], "Compile").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let resume = || {
+            let mut mapper = AcpMapper::new(root, None, Host::new(temp.path()).unwrap());
+            mapper.adopt(&sink.dom());
+            mapper
+        };
+        let mut mapper = resume();
+        mapper.update(&w, json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Compile", "status": "completed"}, {"content": "Review", "status": "pending"}
+        ]})).unwrap();
+
+        let dom = sink.dom();
+        let owned: Vec<_> = dom.children_of_kind(root, E::Todo).filter(|todo| todo.str_attr(attr::ORIGIN) == Some("harness")).collect();
+        let [first, second] = owned.as_slice() else { panic!("expected two harness todos, got {}", owned.len()) };
+        assert_eq!((first.id, first.str_attr(attr::STATE), first.attr(X_PRIORITY)), (legacy, Some("done"), None));
+        assert_eq!(second.text, "Review");
+
+        resume().update(&w, json!({"sessionUpdate": "plan", "entries": []})).unwrap();
+        let dom = sink.dom();
+        let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
+        assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
+    }
 }

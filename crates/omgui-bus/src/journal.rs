@@ -20,6 +20,9 @@ const MAGIC: [u8; 8] = *b"LOAJRNL\0";
 const SNAP_MAGIC: [u8; 8] = *b"LOASNAP\0";
 const VERSION: u32 = 1;
 const BATCH_VERSION: u32 = 2;
+/// Snapshot format 2 stores each node's insert time; format 1 snapshots are ignored and the
+/// journal is replayed instead, so those times come back from the patches.
+const SNAP_VERSION: u32 = 2;
 const BATCH_FLAG: u32 = 1 << 31;
 const SNAP_HEADER: usize = 52;
 const PREAMBLE: usize = 12;
@@ -74,7 +77,7 @@ pub enum Listing {
 fn le32(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes")) }
 fn le64(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().expect("8 bytes")) }
 
-fn preamble(magic: [u8; 8]) -> Vec<u8> { magic.iter().copied().chain(VERSION.to_le_bytes()).collect() }
+fn preamble(magic: [u8; 8], version: u32) -> Vec<u8> { magic.iter().copied().chain(version.to_le_bytes()).collect() }
 pub fn lineage(root: NodeId, id: &str, parent: &str, at_seq: u64) -> [Draft; 3] {
     [Draft::set(root, attr::ID, id), Draft::set(root, attr::PARENT_SESSION, parent), Draft::set(root, attr::FORKED_AT, Value::from(at_seq))]
 }
@@ -279,7 +282,7 @@ impl Snapshot {
             let mut h = [0u8; SNAP_HEADER];
             if seq.is_none_or(|s| s.parse::<u64>().is_err())
                 || File::open(&path).and_then(|mut f| f.read_exact(&mut h)).is_err()
-                || h[..PREAMBLE] != preamble(SNAP_MAGIC)
+                || h[..PREAMBLE] != preamble(SNAP_MAGIC, SNAP_VERSION)
                 || le32(&h, 48) != crc32fast::hash(&h[..48])
             {
                 continue;
@@ -307,7 +310,7 @@ impl Snapshot {
     fn write(dir: &Path, dom: &Dom, offset: u64, prev_offset: u64) -> Result<Snapshot> {
         let body = proto::Dom::from(dom).encode_to_vec();
         let (seq, body_len, body_crc) = (dom.seq(), body.len() as u64, crc32fast::hash(&body));
-        let mut buf = preamble(SNAP_MAGIC);
+        let mut buf = preamble(SNAP_MAGIC, SNAP_VERSION);
         [seq, offset, prev_offset, body_len].iter().for_each(|field| buf.extend(field.to_le_bytes()));
         buf.extend(body_crc.to_le_bytes());
         buf.extend(crc32fast::hash(&buf).to_le_bytes());
@@ -360,7 +363,7 @@ impl Journal {
         let lock = lock(dir)?;
         drop(namespace);
         let path = dir.join(JOURNAL_FILE);
-        let mut bytes = preamble(MAGIC);
+        let mut bytes = preamble(MAGIC, VERSION);
         put(&mut bytes, &header)?;
         let mut file = OpenOptions::new().read(true).append(true).create_new(true).open(&path).with_context(|| path.display())?;
         file.write_all(&bytes).with_context(|| path.display())?;

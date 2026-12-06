@@ -38,8 +38,42 @@ pub struct Library {
     store: Store,
     local: NodeKey,
     authorize: Arc<dyn Authorize>,
-    live: Mutex<HashMap<String, Live>>,
+    live: Mutex<HashMap<String, Entry>>,
     cache: Mutex<HashMap<String, (u64, Arc<Dom>)>>,
+}
+
+struct Entry {
+    live: Live,
+    closing: bool,
+}
+
+/// Reserves a particular writer for shutdown without closing it to final patches.
+pub struct Closing {
+    library: Arc<Library>,
+    writer: Arc<SessionWriter>,
+}
+
+impl Closing {
+    pub fn writer(&self) -> &SessionWriter { &self.writer }
+
+    fn reserved<'a>(&self, entries: &'a mut HashMap<String, Entry>) -> Option<&'a mut Entry> {
+        entries.get_mut(self.writer.session().as_str())
+            .filter(|entry| entry.closing && Arc::ptr_eq(&entry.live.writer, &self.writer))
+    }
+
+    pub fn finish(&self, delete: bool) -> Result<bool> {
+        let mut entries = self.library.live.locked();
+        if self.reserved(&mut entries).is_none() { return Ok(false) }
+        self.library.finish_close(&mut entries, self.writer.session().as_str(), delete)
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        if let Some(entry) = self.reserved(&mut self.library.live.locked()) {
+            entry.closing = false;
+        }
+    }
 }
 
 fn no_turn() -> Error {
@@ -61,8 +95,9 @@ impl Library {
     }
 
     pub fn open(&self, id: &str) -> Result<Live> {
-        if let Some(live) = self.live(id) {
-            return Ok(live);
+        if let Some(entry) = self.live.locked().get(id) {
+            if entry.closing { return fail(Errc::Busy, format!("session {id} is still closing")) }
+            return Ok(entry.live.clone());
         }
         let journal = self.store.open(id)?;
         let dom = journal.load()?;
@@ -101,38 +136,90 @@ impl Library {
         if live.contains_key(id) {
             return fail(Errc::AlreadyExists, format!("session {id} is already open"));
         }
-        let writer = Arc::new(SessionWriter::new(WriterConfig {
+        let writer = Arc::new(self.writer(id, Arc::clone(&journal), dom));
+        let session = Live { writer, journal, rewind: Arc::default() };
+        live.insert(id.to_owned(), Entry { live: session.clone(), closing: false });
+        Ok(session)
+    }
+
+    fn writer(&self, id: &str, journal: Arc<Journal>, dom: Dom) -> SessionWriter {
+        SessionWriter::new(WriterConfig {
             session: id.into(),
             owner: self.local,
             local: self.local,
             dom,
-            persist: Box::new(Arc::clone(&journal)),
+            persist: Box::new(journal),
             authorize: Arc::clone(&self.authorize),
-        }));
-        let session = Live { writer, journal, rewind: Arc::default() };
-        live.insert(id.to_owned(), session.clone());
-        Ok(session)
+        })
+    }
+
+    pub fn edit(&self, id: &str, edit: impl FnOnce(&SessionWriter) -> Result<()>) -> Result<()> {
+        if let Some(live) = self.live(id) {
+            return edit(&live.writer);
+        }
+        let journal = match self.store.open(id) {
+            Ok(journal) => Arc::new(journal),
+            Err(error) if error.code == Errc::Locked => {
+                return match self.live(id) {
+                    Some(live) => edit(&live.writer),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let writer = self.writer(id, Arc::clone(&journal), journal.load()?);
+        edit(&writer)?;
+        journal.close()?;
+        let dom = writer.into_dom();
+        self.cache.locked().insert(id.to_owned(), (dom.seq(), Arc::new(dom)));
+        Ok(())
     }
 
     pub fn live(&self, id: &str) -> Option<Live> {
-        self.live.locked().get(id).cloned()
+        self.live.locked().get(id).filter(|entry| !entry.closing).map(|entry| entry.live.clone())
+    }
+
+    pub fn defer_close(self: &Arc<Self>, writer: &Arc<SessionWriter>) -> Result<Closing> {
+        let id = writer.session();
+        let mut entries = self.live.locked();
+        let entry = entries.get_mut(id.as_str()).filter(|entry| Arc::ptr_eq(&entry.live.writer, writer))
+            .ok_or_else(|| Error::new(Errc::Conflict, format!("session {id} no longer owns this writer")))?;
+        if entry.closing { return fail(Errc::Busy, format!("session {id} is still closing")) }
+        entry.closing = true;
+        Ok(Closing { library: Arc::clone(self), writer: Arc::clone(writer) })
     }
 
     pub fn close(&self, id: &str) -> Result<bool> {
-        let Some(live) = self.live.locked().remove(id) else { return Ok(false) };
-        live.writer.close();
-        live.journal.close()?;
-        Ok(true)
+        let mut entries = self.live.locked();
+        if entries.get(id).is_some_and(|entry| entry.closing) { return Ok(false) }
+        self.finish_close(&mut entries, id, false)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        self.close(id)?;
-        self.cache.locked().remove(id);
-        self.store.delete(id)
+        let mut entries = self.live.locked();
+        if entries.get(id).is_some_and(|entry| entry.closing) {
+            return fail(Errc::Busy, format!("session {id} is still closing"));
+        }
+        self.finish_close(&mut entries, id, true).map(drop)
+    }
+
+    fn finish_close(&self, entries: &mut HashMap<String, Entry>, id: &str, delete: bool) -> Result<bool> {
+        // Keep the name reserved through journal close and deletion.
+        let entry = entries.remove(id);
+        if let Some(entry) = &entry {
+            entry.live.writer.close();
+            entry.live.journal.close()?;
+        }
+        if delete {
+            self.cache.locked().remove(id);
+            self.store.delete(id)?;
+        }
+        Ok(entry.is_some())
     }
 
     fn live_dom(&self, id: &str) -> Option<Arc<Dom>> {
-        self.live(id).map(|live| Arc::new(live.writer.with_dom(Dom::clone)))
+        let writer = self.live.locked().get(id).map(|entry| Arc::clone(&entry.live.writer))?;
+        Some(Arc::new(writer.with_dom(Dom::clone)))
     }
 
     pub fn load(&self, id: &str) -> Result<Arc<Dom>> {
@@ -182,10 +269,10 @@ impl Library {
     }
 
     fn journal(&self, id: &str) -> Result<Arc<Journal>> {
-        match self.live(id) {
-            Some(live) => Ok(live.journal),
-            None => Ok(Arc::new(self.store.open(id)?)),
+        if let Some(entry) = self.live.locked().get(id) {
+            return Ok(Arc::clone(&entry.live.journal));
         }
+        Ok(Arc::new(self.store.open(id)?))
     }
 
     fn load_at(&self, id: &str, seq: u64) -> Result<Dom> {

@@ -141,6 +141,31 @@ async fn sessions_persist_fork_import_and_export() {
     assert!(lib.export_xml("imp-1", &out).is_ok() && std::fs::read_to_string(&out).unwrap().contains("<session"));
 }
 
+#[test]
+fn deferred_close_keeps_the_journal_writable_and_never_closes_a_reopened_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Arc::new(library(dir.path()));
+    let old = library.create("chat").unwrap();
+    let root = old.writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
+        [(attr::ID, "chat".into()), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
+    let turn = old.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
+    let close = library.defer_close(&old.writer).unwrap();
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::Busy);
+    assert_eq!(library.delete("chat").unwrap_err().code, Errc::Busy);
+    assert!(!library.close("chat").unwrap(), "a worker release cannot overtake shutdown");
+    old.writer.commit(Draft::set(turn, attr::STATUS, "cancelled")).unwrap();
+    assert!(close.finish(false).unwrap());
+
+    let reopened = library.open("chat").unwrap();
+    reopened.writer.with_dom(|dom| assert_eq!(dom.get(turn).unwrap().str_attr(attr::STATUS), Some("cancelled")));
+    let delete = library.defer_close(&reopened.writer).unwrap();
+    assert!(!close.finish(true).unwrap(), "replaying the old completion cannot delete the new journal");
+    drop(close);
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::Busy, "the old guard cannot unreserve the replacement");
+    assert!(delete.finish(true).unwrap());
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::NotFound);
+}
+
 #[tokio::test]
 async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,6 +336,77 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
         }
         lib.close("s1").unwrap();
         assert_eq!(rewind::recover(&lib.open("s1").unwrap()).unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
+    use omgui_contracts::harness::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
+    use omgui_core::TodoState;
+    use omgui_session::rewind::{self, Recovery};
+
+    for len in [0, 1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = library(dir.path());
+        let turns = two_turns(&lib, &EchoAdapter::default()).await;
+        let live = lib.open("s1").unwrap();
+        let root = root_of(&lib, "s1").id;
+        live.writer.commit(Draft::set(root, attr::HARNESS, "omp")).unwrap();
+        let insert = |parent, attrs, text| live.writer.commit(Draft::insert(parent, K::Todo, attrs, text)).unwrap().node;
+        let legacy = insert(root, vec![(attr::ID, "1"), (attr::STATE, "pending"), (attr::PHASE, "future phase")], "future legacy");
+        let plan = insert(root, vec![(attr::STATE, "in_progress")], "review the plan");
+        let other = insert(root, vec![(attr::ID, "0"), (attr::ORIGIN, "app")], "another root todo");
+        let current = insert(root, vec![(attr::ID, "0"), (attr::ORIGIN, "harness"), (attr::STATE, "done")], "future current");
+        let history = insert(turns[0], vec![(attr::ID, "0"), (attr::STATE, "done")], "retained turn todo");
+        let discarded = insert(turns[1], vec![(attr::STATE, "pending")], "discarded turn todo");
+        let protected = live.writer.with_dom(|dom| [plan, other, history].map(|id| dom.get(id).unwrap().clone()));
+
+        let todos = &[
+            ("reopened task", TodoState::Blocked, None),
+            ("in the earlier phase", TodoState::InProgress, Some("earlier phase")),
+            ("was already done", TodoState::Done, None),
+        ][..len];
+        let target = turns[1];
+        let op = rewind::begin(&live, live.writer.seq(), target, "draft").unwrap();
+        let mut receipt = RewindReceipt {
+            binding: RewindBinding { session_id: "s1".into(), operation_id: op.to_string(), target },
+            editor_text: "second".into(),
+            root_attrs: vec![(OMP_REWIND_TODOS_ATTR.into(), Some(r#"[["unrecognized state","unknown",null]]"#.into()))],
+        };
+        assert!(rewind::confirm(&live, op, &receipt).is_err());
+        receipt.root_attrs[0].1 = Some(serde_json::to_string(todos).unwrap());
+        rewind::confirm(&live, op, &receipt).unwrap();
+        let confirmed_revision = live.writer.seq();
+        rewind::confirm(&live, op, &receipt).unwrap();
+        assert_eq!(live.writer.seq(), confirmed_revision);
+        assert!(live.writer.with_dom(|dom| dom.contains(discarded) && dom.get(legacy).unwrap().text == "future legacy"));
+        lib.close("s1").unwrap();
+
+        let live = lib.open("s1").unwrap();
+        let result = Recovery::Completed { operation: op, draft: "draft".into() };
+        assert_eq!(rewind::recover(&live).unwrap(), Some(result));
+        let recovered = live.writer.with_dom(Dom::clone);
+        assert!(recovered.contains(turns[0]) && !recovered.contains(turns[1]));
+        assert!(!recovered.contains(discarded));
+        assert_eq!(recovered.root().unwrap().str_attr(OMP_REWIND_TODOS_ATTR), None);
+        for node in &protected { assert_eq!(recovered.get(node.id), Some(node)); }
+        let expected_ids = [legacy, current];
+        let kept = recovered.children_of_kind(root, K::Todo)
+            .filter(|node| node.id != plan && node.id != other)
+            .collect::<Vec<_>>();
+        assert_eq!(kept.len(), len);
+        for (index, (&node, &(text, state, phase))) in kept.iter().zip(todos).enumerate() {
+            if let Some(id) = expected_ids.get(index) { assert_eq!(node.id, *id); }
+            assert_eq!(node.text, text);
+            assert_eq!(node.str_attr(attr::ID), Some(index.to_string().as_str()));
+            assert_eq!(node.str_attr(attr::ORIGIN), Some("harness"));
+            assert_eq!(node.str_attr(attr::STATE), Some(state.as_str()));
+            assert_eq!(node.str_attr(attr::PHASE), phase);
+        }
+        lib.close("s1").unwrap();
+        let live = lib.open("s1").unwrap();
+        assert_eq!(rewind::recover(&live).unwrap(), Some(Recovery::Completed { operation: op, draft: "draft".into() }));
+        assert_eq!(live.writer.with_dom(Dom::clone), recovered, "replaying recovery leaves the replacement in place");
     }
 }
 

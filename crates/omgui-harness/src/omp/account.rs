@@ -1,3 +1,4 @@
+use super::OmpProgram;
 use super::rpc::{self as wire, Command, RpcClient, SpawnOptions};
 use crate::account_support::process;
 use crate::kit::rpc::RpcError;
@@ -16,33 +17,34 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 #[derive(Debug, Clone)]
 pub struct OmpLaunch {
-    pub executable: PathBuf,
+    pub executable: OmpProgram,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(OsString, OsString)>,
 }
 
 impl Default for OmpLaunch {
     fn default() -> Self {
-        Self { executable: PathBuf::from("omp"), cwd: None, env: Vec::new() }
+        Self { executable: PathBuf::from("omp").into(), cwd: None, env: Vec::new() }
     }
 }
 
 impl OmpLaunch {
     fn agent_dir(&self) -> Result<PathBuf> {
-        let mut command = std::process::Command::new(omgui_util::exec::resolve(&self.executable));
+        let executable = self.executable.path();
+        let mut command = std::process::Command::new(omgui_util::exec::resolve(&executable));
         command.no_window();
         command.args(["config", "path"]).envs(self.env.iter().cloned()).stdin(std::process::Stdio::null());
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
         track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
-        let out = command.output().with_context(|| format!("running {} config path", self.executable.display()))?;
+        let out = command.output().with_context(|| format!("running {} config path", executable.display()))?;
         let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !out.status.success() || dir.is_empty() {
             return fail(Errc::Io, format!("`omp config path` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -75,6 +77,7 @@ fn login_frame(request: &wire::UiRequest) -> bool {
 }
 
 struct Client {
+    executable: Arc<Path>,
     rpc: RpcClient,
     login: Arc<Mutex<Option<UnboundedSender<wire::UiRequest>>>>,
 }
@@ -86,8 +89,8 @@ impl Drop for Client {
 }
 
 impl Client {
-    async fn spawn(launch: &OmpLaunch) -> Result<Self> {
-        let mut options = SpawnOptions::new(&launch.executable);
+    async fn spawn(launch: &OmpLaunch, executable: Arc<Path>) -> Result<Self> {
+        let mut options = SpawnOptions::new(executable.as_ref());
         options.args.push("--no-session".into());
         options.cwd = launch.cwd.clone();
         options.env = launch.env.clone();
@@ -105,11 +108,24 @@ impl Client {
                 }
             }
         });
-        Ok(Self { rpc, login })
+        Ok(Self { executable, rpc, login })
     }
 
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.rpc.request(command).await.map_err(rpc_error)
+    }
+
+    async fn login(&self, provider_id: &str, ui: UnboundedSender<wire::UiRequest>) -> Result<String> {
+        {
+            let mut slot = self.login.locked();
+            if slot.as_ref().is_some_and(|running| !running.is_closed()) {
+                return fail(Errc::Rejected, "omp login failed: another login is already running");
+            }
+            *slot = Some(ui);
+        }
+        let result = self.request::<Json>(Command::Login { provider_id: provider_id.to_owned() }).await;
+        self.login.locked().take();
+        result.map(|_| provider_id.to_owned())
     }
 }
 
@@ -125,34 +141,17 @@ impl OmpService {
 
     async fn client(&self) -> Result<Arc<Client>> {
         let mut slot = self.client.lock().await;
-        if let Some(client) = slot.as_ref().filter(|client| !client.rpc.has_exited()) {
+        let executable = self.launch.executable.path();
+        if let Some(client) = slot.as_ref().filter(|client| client.executable == executable && !client.rpc.has_exited()) {
             return Ok(client.clone());
         }
-        let client = Arc::new(Client::spawn(&self.launch).await?);
+        let client = Arc::new(Client::spawn(&self.launch, executable).await?);
         *slot = Some(client.clone());
         Ok(client)
     }
 
     async fn request<T: DeserializeOwned>(&self, command: Command) -> Result<T> {
         self.client().await?.request(command).await
-    }
-
-    pub(crate) async fn login(&self, provider_id: &str, ui: UnboundedSender<wire::UiRequest>) -> Result<String> {
-        let client = self.client().await?;
-        {
-            let mut slot = client.login.locked();
-            if slot.as_ref().is_some_and(|running| !running.is_closed()) {
-                return fail(Errc::Rejected, "omp login failed: another login is already running");
-            }
-            *slot = Some(ui);
-        }
-        let result = client.request::<Json>(Command::Login { provider_id: provider_id.to_owned() }).await;
-        client.login.locked().take();
-        result.map(|_| provider_id.to_owned())
-    }
-
-    pub(crate) async fn respond_ui(&self, response: wire::UiResponse) -> Result<()> {
-        self.client().await?.rpc.respond_ui(&response).map_err(rpc_error)
     }
 }
 
@@ -168,6 +167,11 @@ impl OmpRpc for OmpService {
 
     async fn get_available_models(&self) -> Result<Vec<ModelInfo>> {
         Ok(self.request::<wire::Models>(Command::GetAvailableModels).await?.models)
+    }
+
+    async fn model_efforts(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let picker = self.request::<wire::RpcModelPickerResult>(Command::GetModelPicker { query: None, limit: Some(10_000) }).await?;
+        Ok(picker.rows.into_iter().map(|row| (format!("{}/{}", row.provider, row.id), row.thinking)).collect())
     }
 
     async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<LogoutAccount>> {
@@ -286,8 +290,15 @@ impl LoginStrategy for OmpOAuthLogin {
             let _ = updates.send(LoginUpdate::Failed(format!("omp offers no login for {} now", self.provider.name))).await;
             return;
         }
+        let client = match self.rpc.client().await {
+            Ok(client) => client,
+            Err(error) => {
+                let _ = updates.send(LoginUpdate::Failed(error.to_string())).await;
+                return;
+            }
+        };
         let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
-        let mut login = std::pin::pin!(self.rpc.login(&self.provider.id, ui_tx));
+        let mut login = std::pin::pin!(client.login(&self.provider.id, ui_tx));
         let mut pending: Option<String> = None;
         let mut controls_open = true;
         loop {
@@ -299,7 +310,7 @@ impl LoginStrategy for OmpOAuthLogin {
                 control = controls.recv(), if controls_open => match control {
                     Some(LoginControl::SubmitInput(value)) => {
                         if let Some(id) = pending.take()
-                            && let Err(err) = self.rpc.respond_ui(wire::UiResponse::Value { id, value }).await
+                            && let Err(err) = client.rpc.respond_ui(&wire::UiResponse::Value { id, value }).map_err(rpc_error)
                         {
                             let _ = updates.send(LoginUpdate::Failed(err.to_string())).await;
                             return;
@@ -307,7 +318,7 @@ impl LoginStrategy for OmpOAuthLogin {
                     }
                     Some(LoginControl::Cancel) => {
                         if let Some(id) = pending.take() {
-                            let _ = self.rpc.respond_ui(wire::UiResponse::Cancelled { id }).await;
+                            let _ = client.rpc.respond_ui(&wire::UiResponse::Cancelled { id });
                         }
                         let _ = updates.send(LoginUpdate::Cancelled).await;
                         return;
@@ -362,18 +373,18 @@ impl OmpOAuthLogin {
 
 #[derive(Clone, Debug)]
 pub struct OmpSettingsValidator {
-    pub program: PathBuf,
+    program: OmpProgram,
 }
 
 impl OmpSettingsValidator {
-    pub fn new(program: impl Into<PathBuf>) -> Self {
-        Self { program: program.into() }
+    pub fn new(program: OmpProgram) -> Self {
+        Self { program }
     }
 
     async fn command(&self, text: &str, file: &str, args: &[&str]) -> Result<String> {
         let dir = tempfile::tempdir().context("creating a temporary omp agent directory")?;
         std::fs::write(dir.path().join(file), text).with_context(|| format!("writing a temporary {file}"))?;
-        let mut spec = CommandSpec::new(&self.program, args.iter().copied());
+        let mut spec = CommandSpec::new(self.program.path().as_ref(), args.iter().copied());
         let agent_dir = dir.path().to_string_lossy().into_owned();
         spec.env.extend([("PI_CODING_AGENT_DIR".into(), agent_dir), ("OMP_PROFILE".into(), "default".into()), ("PI_CONFIG_FILES".into(), String::new())]);
         spec.current_dir = Some(dir.path().to_path_buf());

@@ -149,6 +149,8 @@ impl GateCheck {
 pub enum Verdict {
     Pass,
     Harmful,
+    /// The check failed to run; it blocks the update like a harmful one, but found nothing.
+    Unrun,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,7 +174,7 @@ impl CheckResult {
     }
 
     pub fn failed_to_run(check: GateCheck, error: impl fmt::Display) -> Self {
-        Self::harmful(check, vec![format!("check could not run: {error}")])
+        Self { check, verdict: Verdict::Unrun, details: vec![format!("check could not run: {error}")] }
     }
 }
 
@@ -182,6 +184,9 @@ pub struct GateReport {
     pub from: Version,
     pub to: Version,
     pub checks: Vec<CheckResult>,
+    /// The app build whose gate code made this report; a report from another build is stale.
+    #[serde(default)]
+    pub gated_by: Option<Version>,
 }
 
 impl GateReport {
@@ -192,13 +197,25 @@ impl GateReport {
     pub fn harmful(&self) -> impl Iterator<Item = &CheckResult> {
         self.checks.iter().filter(|c| c.verdict == Verdict::Harmful)
     }
+
+    pub fn unrun(&self) -> impl Iterator<Item = &CheckResult> {
+        self.checks.iter().filter(|c| c.verdict == Verdict::Unrun)
+    }
+
+    /// "2 harmful checks", "1 check that could not run", or both joined.
+    pub fn summary(&self) -> String {
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let (harmful, unrun) = (self.harmful().count(), self.unrun().count());
+        let parts = [(harmful > 0).then(|| format!("{harmful} harmful check{}", plural(harmful))), (unrun > 0).then(|| format!("{unrun} check{} that could not run", plural(unrun)))];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" and ")
+    }
 }
 
 impl fmt::Display for GateReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "{} {} -> {}", self.product, self.from, self.to)?;
         for check in &self.checks {
-            let verdict = if check.verdict == Verdict::Pass { "pass" } else { "HARMFUL" };
+            let verdict = match check.verdict { Verdict::Pass => "pass", Verdict::Harmful => "HARMFUL", Verdict::Unrun => "COULD NOT RUN" };
             writeln!(f, "  {}: {verdict}", check.check.label())?;
             check.details.iter().try_for_each(|line| writeln!(f, "    {line}"))?;
         }

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use omgui_contracts::harness::{
-    AccessLevel, Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
+    AccessLevel, Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
 };
 use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
@@ -18,6 +18,8 @@ pub struct Seen {
     pub interrupts: usize,
     pub promoted: Vec<String>,
     pub removed: Vec<(QueueKind, String)>,
+    /// Model and effort switches in the order the session received them.
+    pub calls: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -27,6 +29,7 @@ pub struct ScriptedAdapter {
     effort: bool,
     models: Vec<HarnessModel>,
     delegation_access: &'static [AccessLevel],
+    launch_review: Vec<LaunchReviewFile>,
     question: bool,
     prediction: Option<String>,
     seen: Arc<Mutex<Seen>>,
@@ -34,7 +37,7 @@ pub struct ScriptedAdapter {
 
 impl ScriptedAdapter {
     pub fn new(id: &'static str) -> Self {
-        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], question: false, prediction: None, seen: Arc::default() }
+        Self { id, capabilities: Capabilities::builder().build(), effort: false, models: Vec::new(), delegation_access: &[], launch_review: Vec::new(), question: false, prediction: None, seen: Arc::default() }
     }
 
     pub fn with_question(self) -> Self { Self { question: true, ..self } }
@@ -54,6 +57,9 @@ impl ScriptedAdapter {
     }
 
     pub fn with_delegation_access(self, delegation_access: &'static [AccessLevel]) -> Self { Self { delegation_access, ..self } }
+
+    /// Reports these files from `launch_review`, whatever the cwd.
+    pub fn with_launch_review(self, launch_review: Vec<LaunchReviewFile>) -> Self { Self { launch_review, ..self } }
 
     pub fn effort(self) -> Self {
         Self { effort: true, ..self }
@@ -91,6 +97,8 @@ impl Adapter for ScriptedAdapter {
     }
 
     fn delegation_access(&self) -> &'static [AccessLevel] { self.delegation_access }
+
+    fn launch_review(&self, _cwd: &std::path::Path) -> Result<Vec<LaunchReviewFile>> { Ok(self.launch_review.clone()) }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let w = DomWriter::new(&*sink);
@@ -183,6 +191,7 @@ impl HarnessSession for ScriptedSession {
         if !self.adapter.models.iter().any(|model| model.id == selection.model) {
             return fail(Errc::Protocol, format!("unknown model {}", selection.model));
         }
+        self.adapter.seen.locked().calls.push(format!("model:{}", selection.model));
         self.set(attr::MODEL, selection.model)
     }
 
@@ -201,6 +210,7 @@ impl HarnessSession for ScriptedSession {
         if !self.adapter.effort {
             return Err(unsupported(self.adapter.id, "set_effort"));
         }
+        self.adapter.seen.locked().calls.push(format!("effort:{effort}"));
         self.set(attr::EFFORT, effort)
     }
 

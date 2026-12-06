@@ -1,0 +1,25 @@
+{
+  "capabilities": ["session.read", "prompt"],
+  "steps": [
+    { "init": {}, "expect": { "session": null, "busy": false, "status": "idle", "events": 0 } },
+    { "subscriptions": {}, "expect": [{ "sub": "session_events", "id": "session" }] },
+    { "event": { "kind": "session", "id": "session", "value": { "session": "s1", "busy": true, "status": "working" } },
+      "expect": { "state": { "session": "s1", "busy": true, "status": "working", "events": 1 }, "effects": [] } },
+    { "view": {},
+      "expect": { "type": "column", "children": [
+        { "type": "text", "props": { "text": "Session: s1" } },
+        { "type": "row", "children": [
+          { "type": "badge", "props": { "text": "working", "tone": "warn" } },
+          { "type": "text", "props": { "text": "1 events", "tone": "muted" } }
+        ] },
+        { "type": "button", "id": "nudge", "props": { "label": "Continue", "disabled": true } }
+      ] } },
+    { "event": { "kind": "press", "id": "nudge", "value": null },
+      "expect": { "state": { "session": "s1", "busy": true, "status": "working", "events": 1 }, "effects": [] } },
+    { "event": { "kind": "session", "id": "session", "value": { "session": "s1", "busy": false, "status": "idle" } },
+      "expect": { "state": { "session": "s1", "busy": false, "status": "idle", "events": 2 }, "effects": [] } },
+    { "event": { "kind": "press", "id": "nudge", "value": null },
+      "expect": { "state": { "session": "s1", "busy": false, "status": "idle", "events": 2 },
+                  "effects": [{ "effect": "prompt", "text": "continue" }] } }
+  ]
+}

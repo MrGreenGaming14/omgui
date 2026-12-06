@@ -18,6 +18,15 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+mod subagents;
+pub(super) use subagents::{AgentRunUpdate, task_run_results};
+
+pub(super) struct TaskRunResult {
+    pub id: String,
+    pub index: Option<i64>,
+    pub update: AgentRunUpdate,
+}
+
 const MIN_PROTOCOL: u32 = 1;
 const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
@@ -336,21 +345,6 @@ pub struct PromptError {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TodoStatus {
-    Pending,
-    InProgress,
-    Completed,
-    Abandoned,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct TodoItem {
-    pub content: String,
-    pub status: TodoStatus,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
     Started,
@@ -367,6 +361,10 @@ pub struct SubagentLifecycle {
     pub description: Option<String>,
     pub status: SubagentStatus,
     pub session_file: Option<String>,
+    pub index: Option<i64>,
+    pub parent_tool_call_id: Option<String>,
+    agent_source: Option<String>,
+    detached: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -376,6 +374,12 @@ pub struct SubagentProgress {
     pub parent_tool_call_id: Option<String>,
     #[serde(default)]
     pub progress: Value,
+    pub session_file: Option<String>,
+    pub(super) agent: Option<String>,
+    agent_source: Option<String>,
+    task: Option<String>,
+    assignment: Option<String>,
+    detached: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -408,7 +412,7 @@ pub enum Event {
     ExtensionError { extension_path: String, event: String, error: String },
     ConfigWarningsChanged,
     ThinkingLevelChanged { thinking_level: Option<String> },
-    TodoReminder { #[serde(default)] todos: Vec<TodoItem> },
+    TodoReminder,
     TodoAutoClear,
     Notice { #[serde(default)] level: String, #[serde(default)] message: String, source: Option<String> },
     PromptResult { id: Option<String>, #[serde(default)] agent_invoked: bool, status: PromptStatus, error: Option<PromptError> },

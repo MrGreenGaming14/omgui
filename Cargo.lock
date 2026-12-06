@@ -4923,7 +4923,6 @@ dependencies = [
 name = "omgui"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "arboard",
  "async-trait",
  "bytes",
@@ -4941,19 +4940,33 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-harness",
+ "omgui-jam",
  "omgui-mcp",
  "omgui-models",
  "omgui-p2p",
  "omgui-projects",
- "omgui-remote",
- "omgui-sandbox",
  "omgui-session",
  "omgui-settings",
  "omgui-surfaces",
  "omgui-trust",
+ "omgui-ui-chat",
+ "omgui-ui-core",
+ "omgui-ui-decisions",
+ "omgui-ui-jam",
+ "omgui-ui-kit",
+ "omgui-ui-lifecycle",
+ "omgui-ui-panels",
+ "omgui-ui-profiles",
+ "omgui-ui-sandbox",
+ "omgui-ui-session",
+ "omgui-ui-settings",
+ "omgui-ui-surfaces",
+ "omgui-ui-terminal",
+ "omgui-ui-tools",
+ "omgui-ui-usage",
  "omgui-updater",
  "omgui-util",
- "portable-pty",
+ "omgui-workspace-hack",
  "process-wrap",
  "pulldown-cmark",
  "ratex-katex-fonts",
@@ -4962,12 +4975,9 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "rhai",
- "schemars",
  "semver",
- "serde",
  "serde_json",
  "sha2 0.11.1",
- "similar",
  "tempfile",
  "tokio",
  "toml",
@@ -4986,6 +4996,7 @@ dependencies = [
  "crc32fast",
  "omgui-core",
  "omgui-util",
+ "omgui-workspace-hack",
  "prost 0.14.6",
  "tempfile",
  "tokio",
@@ -5000,6 +5011,7 @@ dependencies = [
  "futures",
  "omgui-core",
  "omgui-util",
+ "omgui-workspace-hack",
  "schemars",
  "serde",
  "serde_json",
@@ -5013,6 +5025,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "omgui-util",
+ "omgui-workspace-hack",
  "serde",
 ]
 
@@ -5033,6 +5046,7 @@ dependencies = [
  "omgui-session",
  "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "process-wrap",
  "quick-xml 0.42.0",
  "regex",
@@ -5046,6 +5060,25 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "omgui-jam"
+version = "0.1.0"
+dependencies = [
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "zip 9.7.2",
 ]
 
 [[package]]
@@ -5065,6 +5098,7 @@ dependencies = [
  "omgui-harness",
  "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "process-wrap",
  "reqwest",
  "rmcp",
@@ -5087,6 +5121,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "serde_json",
  "tempfile",
  "tokio",
@@ -5101,6 +5136,7 @@ dependencies = [
  "libc",
  "omgui-trust",
  "omgui-util",
+ "omgui-workspace-hack",
  "process-wrap",
  "serde",
  "serde_json",
@@ -5123,6 +5159,7 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
+ "omgui-workspace-hack",
  "prost 0.14.6",
  "rusqlite",
  "serde",
@@ -5140,7 +5177,9 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-session",
+ "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "schemars",
  "serde",
  "serde_json",
@@ -5162,6 +5201,7 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
+ "omgui-workspace-hack",
  "rusqlite",
  "schemars",
  "serde",
@@ -5180,6 +5220,7 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "postcard",
  "schemars",
  "serde",
@@ -5197,6 +5238,7 @@ dependencies = [
  "libc",
  "omgui-sandbox",
  "omgui-util",
+ "omgui-workspace-hack",
  "process-wrap",
 ]
 
@@ -5211,6 +5253,7 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
+ "omgui-workspace-hack",
  "serde",
  "serde_json",
  "tempfile",
@@ -5226,6 +5269,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-util",
+ "omgui-workspace-hack",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -5259,6 +5303,7 @@ dependencies = [
  "omgui-core",
  "omgui-mcp",
  "omgui-util",
+ "omgui-workspace-hack",
  "prost 0.14.6",
  "quick-xml 0.42.0",
  "resvg",
@@ -5277,6 +5322,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-tile-api"
+version = "0.1.0"
+dependencies = [
+ "omgui-workspace-hack",
+ "rhai",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "omgui-trust"
 version = "0.1.0"
 dependencies = [
@@ -5289,12 +5344,365 @@ dependencies = [
  "omgui-bus",
  "omgui-core",
  "omgui-util",
+ "omgui-workspace-hack",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-chat"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "chrono",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "image",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "pulldown-cmark",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-svg",
+ "ratex-types",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-core"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-harness",
+ "omgui-jam",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-kit",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-decisions"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "notify-rust",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde_json",
+]
+
+[[package]]
+name = "omgui-ui-jam"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-jam",
+ "omgui-settings",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-workspace-hack",
+ "serde_json",
+]
+
+[[package]]
+name = "omgui-ui-kit"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "iced",
+ "iced_graphics",
+ "iced_test",
+ "image",
+ "omgui-settings",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "similar",
+ "tempfile",
+ "tokio",
+ "toml",
+ "windows-sys 0.61.2",
+ "zip 9.7.2",
+]
+
+[[package]]
+name = "omgui-ui-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-updater",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-panels"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_test",
+ "ignore",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-profiles"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "futures",
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-tile-api",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "process-wrap",
+ "rhai",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "omgui-ui-sandbox"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-p2p",
+ "omgui-sandbox",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-session"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-jam",
+ "omgui-p2p",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-updater",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-settings"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-mcp",
+ "omgui-models",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-updater",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "semver",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "omgui-ui-surfaces"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "iced",
+ "iced_runtime",
+ "iced_test",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-mcp",
+ "omgui-settings",
+ "omgui-surfaces",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "bytes",
+ "futures",
+ "iced",
+ "omgui-remote",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "portable-pty",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-tools"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "iced",
+ "omgui-bus",
+ "omgui-contracts",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-jam",
+ "omgui-mcp",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-sandbox",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "process-wrap",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-ui-usage"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-harness",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "serde_json",
 ]
 
 [[package]]
@@ -5311,6 +5719,7 @@ dependencies = [
  "omgui-core",
  "omgui-harness",
  "omgui-util",
+ "omgui-workspace-hack",
  "reqwest",
  "semver",
  "serde",
@@ -5332,7 +5741,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
- "libc",
+ "omgui-workspace-hack",
  "process-wrap",
  "rustls",
  "serde",
@@ -5342,6 +5751,128 @@ dependencies = [
  "tokio",
  "webpki-roots",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "omgui-workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "aho-corasick",
+ "arrayvec",
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "axum",
+ "axum-core",
+ "biscuit-parser",
+ "bit-set",
+ "bit-vec",
+ "bitflags 2.13.2",
+ "byteorder",
+ "bytes",
+ "cc",
+ "chrono",
+ "cipher",
+ "const-oid 0.9.6",
+ "crossbeam-utils",
+ "der 0.7.10",
+ "digest 0.10.7",
+ "digest 0.11.3",
+ "either",
+ "euclid",
+ "fastrand",
+ "flate2",
+ "fontdb",
+ "form_urlencoded",
+ "futures",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-util",
+ "generic-array",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "half",
+ "hashbrown 0.17.1",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "iced_core",
+ "iced_futures",
+ "iced_graphics",
+ "iced_renderer",
+ "image",
+ "indexmap",
+ "inout",
+ "libc",
+ "linux-raw-sys 0.12.1",
+ "log",
+ "memchr",
+ "moxcms",
+ "num-rational",
+ "num-traits",
+ "once_cell",
+ "percent-encoding",
+ "phf",
+ "phf_shared",
+ "process-wrap",
+ "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "reqwest",
+ "rmcp",
+ "rustix 1.1.6",
+ "rustls",
+ "rustls-webpki",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "sha2 0.10.9",
+ "sha2 0.11.1",
+ "simd-adler32",
+ "slab",
+ "smallvec",
+ "stable_deref_trait",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "sync_wrapper",
+ "tar",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml_datetime",
+ "toml_edit",
+ "toml_parser",
+ "toml_writer",
+ "tower",
+ "tracing",
+ "ttf-parser",
+ "typenum",
+ "unicode-normalization",
+ "uuid",
+ "wayland-backend",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "winnow",
+ "x11rb",
+ "x11rb-protocol",
+ "yoke",
+ "zbus 5.19.0",
+ "zbus_macros 5.19.0",
+ "zerocopy",
+ "zerofrom",
+ "zeroize",
+ "zlib-rs",
 ]
 
 [[package]]

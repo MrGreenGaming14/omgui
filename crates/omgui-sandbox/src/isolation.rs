@@ -14,7 +14,6 @@ fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     checkout_output(cmd)
 }
 
-// Cleanup must still be able to remove an abandoned checkout during shutdown.
 fn checkout_output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output()?;
     if !out.status.success() {

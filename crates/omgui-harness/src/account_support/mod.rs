@@ -60,7 +60,6 @@ impl UrlOpener for SystemUrlOpener {
 }
 
 fn spawn_opener(program: &str, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<()> {
-    // A desktop opener may hand off to a user-owned browser or editor that outlives OMGUI.
     let mut command = std::process::Command::new(program);
     command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = command.spawn().context("starting the opener")?;

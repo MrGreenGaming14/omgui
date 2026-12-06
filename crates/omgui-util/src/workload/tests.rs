@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 
 #[track_caller]
 fn eventually(mut check: impl FnMut() -> bool) {
@@ -27,10 +28,13 @@ fn delegated_budget_and_controls() {
     assert!(!own_cgroup.contains(SCOPE_PREFIX), "the control process must not share the workload budget");
     assert_eq!(fs::read_to_string(manager.root.join("cpu.max")).unwrap().trim(), "100000 100000");
 
+    let (_, mut reusable) = command(&manager, Owner::Job("reusable command".into()), "/bin/true");
+    for _ in 0..2 { assert!(reusable.status().unwrap().success()); }
+    drop(reusable);
+
     let (terminal, mut shell) = command(&manager, Owner::Terminal { id: 3, label: "test shell".into() }, "/bin/sh");
     assert!(shell.args(["-c", "setsid /bin/sleep 20 </dev/null >/dev/null 2>&1 &"]).status().unwrap().success());
     drop(shell);
-    // The original shell has exited. Its child left the original session too.
     eventually(|| manager.snapshot().unwrap().groups.iter().any(|g| g.id == terminal && g.usage.tasks == 1));
     manager.control(terminal, Control::Pause).unwrap();
     eventually(|| manager.snapshot().unwrap().groups.iter().any(|g| g.id == terminal && g.paused));
@@ -65,8 +69,6 @@ fn delegated_budget_and_controls() {
             sample.groups.iter().any(|g| g.id == id && (8 * MIB..48 * MIB).contains(&g.usage.resident))
         })
     });
-    // Exercise the two limits separately; reclaim throttling otherwise slows
-    // the test allocator before it reaches the hard limit.
     fs::write(manager.root.join("memory.high"), "max").unwrap();
     let (_, mut third) = alloc(120 * MIB);
     eventually(|| {
@@ -74,7 +76,6 @@ fn delegated_budget_and_controls() {
         total.oom_kills > 0 && total.memory <= 100 * MIB
     });
 
-    // Shutdown also covers still-running and detached children, without IDs.
     manager.shutdown();
     assert!(manager.enroll(Owner::Job("late launch".into())).is_err());
     for child in [&mut first, &mut second, &mut third] { eventually(|| child.try_wait().unwrap().is_some()); }
@@ -88,4 +89,59 @@ fn terminal_bootstrap_rejects_an_unrelated_file() {
     fs::write(&candidate, "original content").unwrap();
     assert_eq!(join_terminal(&candidate).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     assert_eq!(fs::read_to_string(candidate).unwrap(), "original content");
+}
+
+#[test]
+fn enrollment_can_reuse_a_command_without_advancing_the_file_offset() {
+    let temp = tempfile::tempdir().unwrap();
+    let procs = temp.path().join("cgroup.procs");
+    fs::write(&procs, "original").unwrap();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let enrollment = Enrollment(Arc::new(Leaf {
+        owner: Owner::Job("reusable command".into()),
+        path: temp.path().into(),
+        procs: procs.clone(),
+        stopped: Arc::clone(&stopped),
+    }));
+    let mut command = Command::new("/bin/true");
+    enrollment.attach(&mut command).unwrap();
+    for _ in 0..2 { assert!(command.status().unwrap().success()); }
+    assert_eq!(fs::read_to_string(procs).unwrap(), "0riginal");
+    stopped.store(true, Ordering::Relaxed);
+    assert!(command.spawn().is_err());
+}
+
+#[test]
+fn keeper_timeout_kills_and_reaps_an_incomplete_handshake() {
+    let child = Command::new("/bin/sh").args(["-c", "printf incomplete; exec sleep 20"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let process = PathBuf::from(format!("/proc/{}", child.id()));
+    let started = Instant::now();
+    let error = start_keeper(child, "omgui-work-test.scope".into(), Duration::from_millis(50)).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(!process.exists());
+}
+
+#[test]
+fn keeper_rejects_and_reaps_an_invalid_handshake() {
+    let child = Command::new("/bin/sh").args(["-c", "printf '/invalid\\n'; exec sleep 20"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let process = PathBuf::from(format!("/proc/{}", child.id()));
+    assert!(start_keeper(child, "omgui-work-test.scope".into(), Duration::from_secs(2)).is_err());
+    assert!(!process.exists());
+}
+
+#[test]
+fn keeper_reaps_after_its_input_closes() {
+    let scope = "omgui-work-123-0123456789abcdef.scope";
+    let expected = Path::new(CGROUP).join(scope).join("work");
+    let child = Command::new("/bin/sh")
+        .args(["-c", "printf '%s\\n' \"$1\"; read -r shutdown || :", "keeper"])
+        .arg(&expected).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let process = PathBuf::from(format!("/proc/{}", child.id()));
+    let (root, stdin) = start_keeper(child, scope.into(), Duration::from_secs(2)).unwrap();
+    assert_eq!(root, expected);
+    drop(stdin);
+    eventually(|| !process.exists());
 }

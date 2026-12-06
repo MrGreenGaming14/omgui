@@ -1,5 +1,3 @@
-//! Desktop-owned resource groups. Enrollment is opt-in for a launcher, before it runs user code.
-
 use std::{io, process::Command};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +61,6 @@ impl Snapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control { Pause, Resume, Kill }
 
-/// Called once, before the desktop starts any workload. Child tools do not initialize it.
 pub fn init() -> Protection { platform::init() }
 
 pub fn shutdown() { platform::shutdown() }

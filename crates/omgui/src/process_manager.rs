@@ -7,13 +7,14 @@ use omgui_bus::SessionId;
 use omgui_contracts::harness::HarnessSession;
 use omgui_util::workload::{self, Control, Group, Owner, Protection, Snapshot, Usage};
 
-use crate::app::{App, Message};
-use crate::chat::composer::Activity;
-use crate::kit::style::{ButtonKind, Tone};
-use crate::kit::text::format_bytes;
-use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{confirm, label, scroll, section, text_button};
-use crate::{sessions, terminal};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_chat::chat::composer::Activity;
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::text::format_bytes;
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{confirm, label, scroll, section, text_button};
+use omgui_ui_session::sessions::{self, StateAccess as _};
+use omgui_ui_terminal::terminal;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -42,6 +43,16 @@ pub(crate) struct State {
     pressure: Pressure,
     pressure_binding: Option<Weak<dyn HarnessSession>>,
     auto_note: Option<String>,
+}
+
+trait StateAccess {
+    fn process_manager(&self) -> &State;
+    fn process_manager_mut(&mut self) -> &mut State;
+}
+
+impl StateAccess for App {
+    fn process_manager(&self) -> &State { self.state() }
+    fn process_manager_mut(&mut self) -> &mut State { self.state_mut() }
 }
 
 struct Reading {
@@ -83,7 +94,11 @@ impl Pressure {
     }
 }
 
-fn own(msg: Msg) -> Message { Message::ProcessManager(msg) }
+impl omgui_ui_core::app::FeatureMsg for Msg {
+    fn update(self, app: &mut App) -> Task<Message> { update(app, self) }
+}
+
+fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub(crate) fn boot() -> Task<Message> { Task::done(own(Msg::Refresh)) }
 
@@ -92,8 +107,6 @@ pub(crate) fn subscription() -> Subscription<Message> {
 }
 
 fn sample(state: &mut State) -> Task<Message> {
-    // A delayed UI may receive more than one queued tick; don't count those
-    // as sustained pressure measured in rapid succession.
     if state.sampling || state.sample.as_ref().is_some_and(|s| s.at.elapsed() < SAMPLE_INTERVAL / 2) {
         return Task::none();
     }
@@ -109,7 +122,7 @@ fn sample(state: &mut State) -> Task<Message> {
 }
 
 pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    let state = &mut app.process_manager;
+    let state = app.process_manager_mut();
     match msg {
         Msg::Refresh => return sample(state),
         Msg::Sampled(result) => {
@@ -178,13 +191,11 @@ fn active_group(state: &State, id: u64) -> Option<&Group> {
 
 fn session_for_group<'a>(app: &'a App, group: &Group) -> Option<&'a sessions::Session> {
     let Owner::Session(id) = &group.owner else { return None };
-    let sample = active_reading(&app.process_manager)?;
-    // Native interruption addresses a live conversation, not a cgroup. Don't
-    // pick a process tree when two launches of that conversation overlap.
+    let sample = active_reading(app.process_manager())?;
     if sample.snapshot.groups.iter().any(|g| g.id != group.id && g.usage.tasks > 0 && g.owner == group.owner) {
         return None;
     }
-    app.sessions.get(id).filter(|s| s.is_local())
+    app.sessions().get(id).filter(|s| s.is_local())
 }
 
 fn live_binding(session: Option<&sessions::Session>) -> Option<&Arc<dyn HarnessSession>> {
@@ -192,12 +203,12 @@ fn live_binding(session: Option<&sessions::Session>) -> Option<&Arc<dyn HarnessS
 }
 
 fn can_interrupt(app: &App, group: &Group) -> bool {
-    let state = &app.process_manager;
+    let state = app.process_manager();
     !group.paused && group.usage.tasks > 0 && !state.pending.as_ref().is_some_and(|p| p.id == group.id)
 }
 
 fn interrupt(app: &mut App, id: u64, binding: Option<Weak<dyn HarnessSession>>) -> Task<Message> {
-    let Some(group) = active_group(&app.process_manager, id).filter(|g| can_interrupt(app, g)) else { return Task::none() };
+    let Some(group) = active_group(app.process_manager(), id).filter(|g| can_interrupt(app, g)) else { return Task::none() };
     match &group.owner {
         Owner::Session(session) => {
             let live = live_binding(session_for_group(app, group));
@@ -216,8 +227,8 @@ fn interrupt(app: &mut App, id: u64, binding: Option<Weak<dyn HarnessSession>>) 
 }
 
 fn control(app: &mut App, id: u64, action: Control) -> Task<Message> {
-    if app.process_manager.pending.is_some() { return Task::none() }
-    let Some(group) = active_group(&app.process_manager, id) else { return Task::none() };
+    if app.process_manager().pending.is_some() { return Task::none() }
+    let Some(group) = active_group(app.process_manager(), id) else { return Task::none() };
     let terminal = matches!(group.owner, Owner::Terminal { .. });
     let verb = match action {
         Control::Pause if terminal && !group.paused => "pause",
@@ -226,8 +237,8 @@ fn control(app: &mut App, id: u64, action: Control) -> Task<Message> {
         _ => return Task::none(),
     };
     let name = group_label(app, &group.owner);
-    app.process_manager.pending = Some(Pending { id, finished: None });
-    app.process_manager.control_error = None;
+    app.process_manager_mut().pending = Some(Pending { id, finished: None });
+    app.process_manager_mut().control_error = None;
     Task::perform(async move {
         let result = tokio::task::spawn_blocking(move || workload::control(id, action).map(|()| Instant::now())).await;
         result.map_err(std::io::Error::other).and_then(|result| result)
@@ -236,8 +247,6 @@ fn control(app: &mut App, id: u64, action: Control) -> Task<Message> {
 }
 
 fn dominant_group(snapshot: &Snapshot) -> Option<&Group> {
-    // Compare anonymous resident bytes with the full budget charge, so a
-    // mostly file-cache/kernel charge isn't blamed on any one session.
     let required = snapshot.total.memory - snapshot.total.memory / 3;
     let mut candidates = snapshot.groups.iter().filter(|g| g.usage.resident >= required);
     let first = candidates.next()?;
@@ -245,16 +254,14 @@ fn dominant_group(snapshot: &Snapshot) -> Option<&Group> {
 }
 
 fn check_pressure(app: &mut App) -> Task<Message> {
-    let state = &app.process_manager;
+    let state = app.process_manager();
     let Some(current) = active_reading(state) else {
-        app.process_manager.pressure.run = None;
-        app.process_manager.pressure_binding = None;
+        app.process_manager_mut().pressure.run = None;
+        app.process_manager_mut().pressure_binding = None;
         return Task::none();
     };
     let snapshot = &current.snapshot;
     let soft = snapshot.limits.as_ref().map(|limits| limits.memory_high);
-    // Reclaim can pull memory just below the threshold between samples even
-    // while memory.high throttles allocations. Repeated events remain required.
     let over_soft = soft.is_some_and(|soft| snapshot.total.memory >= soft - soft / 50);
     if over_soft && state.pressure.interrupted { return Task::none() }
     let new_hit = state.previous.as_ref().is_some_and(|previous| {
@@ -270,23 +277,23 @@ fn check_pressure(app: &mut App) -> Task<Message> {
     }).flatten();
     let same_binding = candidate.as_ref().zip(state.pressure_binding.as_ref()).is_some_and(|((_, binding), previous)| binding.ptr_eq(previous));
     let id = candidate.as_ref().map(|(id, _)| *id);
-    app.process_manager.pressure_binding = candidate.map(|(_, binding)| binding);
-    if !app.process_manager.pressure.observe(over_soft, id, new_hit && same_binding) { return Task::none() }
-    let state = &app.process_manager;
+    app.process_manager_mut().pressure_binding = candidate.map(|(_, binding)| binding);
+    if !app.process_manager_mut().pressure.observe(over_soft, id, new_hit && same_binding) { return Task::none() }
+    let state = app.process_manager();
     let (Some(id), Some(soft), Some(sample)) = (id, soft, active_reading(state)) else { return Task::none() };
     let Some(group) = sample.group(id) else { return Task::none() };
     let name = group_label(app, &group.owner);
     let note = format!("Process Manager requested an interrupt for {name}: shared memory stayed near or above {} with repeated throttling; the session had {} resident out of {} charged to the budget.",
         format_bytes(soft), format_bytes(group.usage.resident), format_bytes(sample.snapshot.total.memory));
     let binding = state.pressure_binding.clone();
-    app.process_manager.auto_note = Some(note.clone());
+    app.process_manager_mut().auto_note = Some(note.clone());
     app.add_notice(note);
     interrupt(app, id, binding)
 }
 
 fn group_label(app: &App, owner: &Owner) -> String {
     match owner {
-        Owner::Session(id) => match app.sessions.summary(id).map(|summary| summary.title.as_str()).filter(|title| !title.is_empty() && *title != id.as_str()) {
+        Owner::Session(id) => match app.sessions().summary(id).map(|summary| summary.title.as_str()).filter(|title| !title.is_empty() && *title != id.as_str()) {
             Some(title) => format!("Session: {title} ({id})"),
             None => format!("Session: {id}"),
         },
@@ -328,7 +335,7 @@ fn events(usage: &Usage) -> String {
 }
 
 fn group_view<'a>(app: &'a App, group: &Group, cpu: String) -> Element<'a, Message> {
-    let state = &app.process_manager;
+    let state = app.process_manager();
     let name = group_label(app, &group.owner);
     let active = group.usage.tasks > 0;
     let controllable = active && state.pending.is_none();
@@ -371,7 +378,7 @@ fn group_view<'a>(app: &'a App, group: &Group, cpu: String) -> Element<'a, Messa
 }
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
-    let state = &app.process_manager;
+    let state = app.process_manager();
     let mut content = column![label("Process Manager", T::Title, Tone::Normal)].spacing(sp(Sp::M)).width(Fill);
     if let Some(error) = state.sample_error.as_deref() {
         content = content.push(label(error, T::Body, Tone::Danger));
@@ -421,6 +428,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::TestApp;
 
     #[test]
     fn attribution_requires_one_group_to_dominate_the_total_charge() {
@@ -432,32 +440,31 @@ mod tests {
         assert!(dominant_group(&snapshot).is_none());
         snapshot.groups[0].usage.resident = 200;
         assert_eq!(dominant_group(&snapshot).map(|group| group.id), Some(1));
-        // Inconsistent reads during allocation should not pick a group.
         snapshot.groups[1].usage.resident = 200;
         assert!(dominant_group(&snapshot).is_none());
     }
 
     #[test]
     fn the_palette_command_opens_the_tile() {
-        let mut test = App::test("process-manager");
+        let mut test = TestApp::test("process-manager");
         test.send(Message::Run("tab.process-manager".into()));
         assert!(test.app.shell.tiles.contains("process-manager"));
     }
 
     #[test]
     fn force_stop_confirmation_cannot_be_replayed_for_another_or_departed_group() {
-        let mut test = App::test("process-manager-stop");
+        let mut test = TestApp::test("process-manager-stop");
         let group = Group { id: 1, owner: Owner::Job("job".into()), usage: Usage { tasks: 1, ..Usage::default() }, paused: false };
         let snapshot = |groups| Snapshot { protection: Protection::Active, limits: None, total: Usage::default(), groups };
         test.send(own(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group]))))));
         test.send(own(Msg::AskStop(1)));
         test.send(own(Msg::ConfirmStop(2)));
-        assert_eq!(test.app.process_manager.confirmation, Some(1));
-        assert!(test.app.process_manager.pending.is_none());
+        assert_eq!(test.app.process_manager().confirmation, Some(1));
+        assert!(test.app.process_manager().pending.is_none());
         test.send(own(Msg::Sampled(Ok((Instant::now(), snapshot(Vec::new()))))));
         test.send(own(Msg::ConfirmStop(1)));
-        assert_eq!(test.app.process_manager.confirmation, None);
-        assert!(test.app.process_manager.pending.is_none());
+        assert_eq!(test.app.process_manager().confirmation, None);
+        assert!(test.app.process_manager().pending.is_none());
     }
 
     #[test]

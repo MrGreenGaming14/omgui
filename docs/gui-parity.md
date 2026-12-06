@@ -24,7 +24,7 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P4 | `session.interrupt` | Interrupt session | Esc (Esc is intercepted first by `app.rs::escape`, see §2) | — | Always | app | app/keys.rs:49 |
 | P5 | `project.tabs.toggle` | "Show project tabs" / "Hide project tabs"; toggles shell project tabs and saves `config.project_tabs` (notice `Can't save the settings: {error}`) | — | — | When (title by state) | app | app/keys.rs:50 |
 | P6 | `palette.toggle` | Command palette | Primary+K (runs even while palette open) | — | Always | app | app/keys.rs:57 |
-| P7 | `tab.<id>` | "Open {title} tab" per listed-able panel tab except `agents`; hint = Primary+Alt+n by tab position | (hinted Primary+Alt+n) | — | Each | app | app/keys.rs:58 |
+| P7 | `tab.<id>` | "Open {title} tab" per listed-able panel tab except `agents` and `notes`; hint = Primary+Alt+n by tab position | (hinted Primary+Alt+n) | — | Each | app | app/keys.rs:58 |
 | P8 | `theme.<key>` | "Theme: {label}" per `kit::theme::THEMES`; sets theme + saves `appearance.theme`; bad key → notice `Unknown command theme.{arg}` | — | — | Each | app | app/keys.rs:60 |
 | P9 | `session.next` | Next session (wraps; empty → notice `No sessions yet`) | Ctrl+Tab | — | Always | app | app/keys.rs:67 |
 | P10 | `session.previous` | Previous session | Ctrl+Shift+Tab | — | Always | app | app/keys.rs:68 |
@@ -320,8 +320,8 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P285 | Sessions: hooks | Advisor note can't be recorded | Notice `Can't record the advisor's note: {error}` | areas/sessions/hooks.rs:61 |
 | P286 | Sessions: panels | Job inserted (shell / subagent) | Reveals Background Jobs / Agents tab | areas/sessions/mod.rs:582 |
 | P287 | Sessions: panels | Running jobs or live subagent tab | 1 s tick updates elapsed times and polls selected subagent transcript | areas/sessions/mod.rs:625 |
-| P288 | Agents tab | Panel tab "Agents" (Bot icon) | Shows subagent jobs; header `{n} running` + `wait blocked` badge; empty `No subagents` | panel/agents.rs:202 |
-| P289 | Background Jobs tab | Panel tab "Background Jobs" (Terminal icon) | Shows shell jobs; empty `No background jobs` | panel/agents.rs:207 |
+| P288 | Agents tab | Panel tab "Agents" (Bot icon) | Shows subagent jobs, newest first; header `{n} running` + `wait blocked` badge; empty `No subagents` | panel/agents.rs:202 |
+| P289 | Background Jobs tab | Panel tab "Background Jobs" (Terminal icon) | Shows shell jobs, newest first; empty `No background jobs` | panel/agents.rs:207 |
 | P290 | Agents tab | Click subagent title row / "Open" button | Opens/selects subagent tab in center and fetches its transcript | panel/agents.rs:225 |
 | P291 | Agents tab | "Transcript" button (tooltip `Read-only copy in a window`) | Detaches read-only transcript window for the subagent session | panel/agents.rs:237 |
 | P292 | Agents tab | Transcript of unknown local file | Notice `The subagent's session {reference} isn't on this machine` | areas/sessions/subagents.rs:261 |
@@ -502,11 +502,11 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P467 | Projects screen | Concurrent op on same project | Notice `Wait for the current project operation to finish` | areas/projects/mod.rs:241 |
 | P468 | Projects screen | "New chat" button | New chat in this project | settings/projects/mod.rs:268 |
 | P469 | Projects screen | Shared instructions editor | Edits instructions (placeholder "Conventions, constraints, where things live…") | settings/projects/mod.rs:274 |
-| P470 | Projects screen | Ideas editor (when readable, not reloading) | Edits notes; "Changed outside Oh My GUI — reload before saving" + "Reload"; "Reloading the notes…" | settings/projects/mod.rs:278 |
-| P471 | Projects screen | "Use ideas as agent context" checkbox | Toggles ideas_in_context | settings/projects/mod.rs:275 |
+| P470 | Notes tile | Notes editor (when readable, not reloading); "Save" / "Saving…", "Revert" | Edits and saves notes; "Changed outside Oh My GUI — reload before saving" + "Reload"; "Loading notes…" / "Reloading the notes…" | settings/projects/mod.rs:278 |
+| P471 | Notes tile | "Use notes as agent context" checkbox | Toggles notes_in_context | settings/projects/mod.rs:275 |
 | P472 | Projects screen | Pinned files list: path input + Enter / + ; "Why it matters (optional)" + Enter; X | Adds pin (trimmed, unique path, optional note) / removes | settings/projects/mod.rs:151 |
 | P473 | Projects screen | "Digest model" field (placeholder "@smol") | Edits digest model | settings/projects/mod.rs:288 |
-| P474 | Projects screen | "Save" / "Saving…" (enabled when dirty, not saving/reloading) | Saves settings+ideas; error shown in caption; notes changed on disk → reload banner; "All changes saved" when clean | areas/projects/mod.rs:187 |
+| P474 | Projects screen | "Save" / "Saving…" (enabled when dirty, not saving) | Saves instructions, pins and digest model; error shown in caption; "All changes saved" when clean | areas/projects/mod.rs:187 |
 | P475 | Projects screen | "Revert" (when dirty) | Resets draft, clears error | settings/projects/mod.rs:163 |
 | P476 | Projects screen: Sessions | Click session row | Closes screen, opens session | areas/projects/mod.rs:375 |
 | P477 | Projects screen: Sessions | "In context" checkbox | set_excluded async; failure page error `Can't change the session's context toggle: {error}` | areas/projects/mod.rs:371 |
@@ -839,13 +839,13 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P | area / screen | user action | observable effect | old anchor |
 |---|---|---|---|---|
 | P796 | Transcript: rows | User message row | Right-aligned raised bubble (max 40 em), selectable text; `Rewind` button (hidden when read-only/detached) and `Copy message` button | session/transcript/rows.rs:205 |
-| P797 | Transcript: rows | Assistant message row | Markdown prose (streamed incrementally) or selectable plain text; `[interrupted]` when cancelled; `Copy message` when non-empty; red `Failed` on error status | session/transcript/rows.rs:217 |
+| P797 | Transcript: rows | Assistant message row | Markdown prose (streamed incrementally) or selectable plain text; `[interrupted]` when cancelled; muted local time (`14:02:31`, `Dec 3 14:02:31` on other days) and `Copy message` when non-empty; red `Failed` on error status | session/transcript/rows.rs:217 |
 | P798 | Transcript: rows | System message row | Muted label-size text | session/transcript/rows.rs:36 |
-| P799 | Transcript: rows | Thinking row | Collapsed italic note `Thinking…` while streaming / `Thought`; click header toggles expanded body (muted italic text) | session/transcript/rows.rs:37 |
+| P799 | Transcript: rows | Thinking row | Time + collapsed italic note `Thinking…` while streaming / `Thought`; click header toggles expanded body (muted italic text). A thought next to tool calls joins their run (P801) | session/transcript/rows.rs:37 |
 | P800 | Transcript: rows | Compaction row | Note `Conversation compacted` / `Compacted 1 turn` / `Compacted {n} turns`; click expands text | session/transcript/rows.rs:41 |
-| P801 | Transcript: rows | Tool calls row (consecutive same-tool calls grouped) | Header `{verb} {title}` (single) or `{verb} {n} {noun(s)}` (Read/Edited/Wrote/Ran/Searched/Listed/Fetched/Searched the web for/Ran agent; unknown tool: `{tool} {n} calls`); `running…` or duration; `{n} failed` red; `cancelled`; icon red on error | session/transcript/rows.rs:236 |
-| P802 | Transcript: rows | Expand tool calls row | Per call: `{verb} {title}` line, `Input` / `Result` / red `Error` captions with mono well (first MAX_LINES/MAX_BYTES, `… {bytes} more`), `Failed` when errored without result | session/transcript/rows.rs:254 |
-| P803 | Transcript: rows | Job row | `Agent` (Cpu) or `Shell` (Terminal), name (title/command/agent) mono, status word (`running…`/`done`/`failed`/`cancelled`), `exit {code}` red when nonzero; expand shows tail of output with `… {bytes} more` | session/transcript/rows.rs:272 |
+| P801 | Transcript: rows | Activity run (thoughts and tool calls between two messages, folded into one row) | Start time; header `{verb} {title}` (single) or `{verb} {n} {noun(s)}` (Read/Edited/Wrote/Ran/Searched/Listed/Fetched/Searched the web for/Ran agent; unknown tool: `{tool} {n} calls`), mixed runs add `{n} thought(s)`; `running…` / `thinking…` or duration; `{n} failed` red; `cancelled`; icon red on error | session/transcript/rows.rs:236 |
+| P802 | Transcript: rows | Expand activity run | Same-tool runs: per call a time + `{verb} {title}` line, `Input` / `Result` / red `Error` captions with mono well (first MAX_LINES/MAX_BYTES, `… {bytes} more`), `Failed` when errored without result. Mixed runs: one foldable row per thought, call and job, each with its time | session/transcript/rows.rs:254 |
+| P803 | Transcript: rows | Job row | Start time, `Agent` (Cpu) or `Shell` (Terminal), name (title/command/agent) mono, status word (`running…`/`done`/`failed`/`cancelled`), `exit {code}` red when nonzero; expand shows tail of output with `… {bytes} more` | session/transcript/rows.rs:272 |
 | P804 | Transcript: rows | Todo row | ☐ pending / ◐ in progress / ☑ done (muted) / ☒ cancelled (muted) + text | session/transcript/rows.rs:51 |
 | P805 | Transcript: rows | Surface row | `Surface` + name/uri mono + mode | session/transcript/rows.rs:61 |
 | P806 | Transcript: rows | Ext event row (non-suppressed) | Wrench, harness, type (`event` default); expand shows raw/text block | session/transcript/rows.rs:65 |

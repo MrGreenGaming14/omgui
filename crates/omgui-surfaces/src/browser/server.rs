@@ -47,7 +47,6 @@ const CHROMIUM_CGROUP: &str = "_OMGUI_CHROMIUM_CGROUP";
 #[cfg(target_os = "linux")]
 const CHROMIUM_BINARY: &str = "_OMGUI_CHROMIUM_BINARY";
 
-/// Early entry point for the local Chromium launcher. Does nothing in the desktop process.
 #[cfg(target_os = "linux")]
 pub fn bootstrap_chromium() -> std::io::Result<()> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -124,15 +123,12 @@ impl Instance {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
             builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
         }
-        // Chromiumoxide owns the child and has no pre-exec hook. Let it start our
-        // binary with the exact Chrome arguments, then enter the cgroup and exec Chrome.
         #[cfg(target_os = "linux")]
         let enrollment = workload::enroll(Owner::Job(if app { "MCP app browser".into() } else { "Browser surface".into() }))?;
         #[cfg(target_os = "linux")]
         if let Some(group) = &enrollment {
             use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-            // Match Chromiumoxide's path handling: Snap dispatches using the original basename.
             let canonical = tokio::fs::canonicalize(&config.executable).await?;
             let executable = if canonical.ends_with("snap") { std::path::absolute(&config.executable)? } else { canonical };
             builder = builder.chrome_executable(std::env::current_exe()?)
@@ -235,7 +231,8 @@ impl BrowserServer {
 
     fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
         let label = Mutex::new(uri.name().to_owned());
-        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), label, capture }
+        let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
+        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), input_slots, label, capture }
     }
 
     async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {
@@ -267,14 +264,20 @@ impl BrowserServer {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
+        let capture = tokio::task::spawn_blocking(move || {
+            let capture = X11Capture::connect(&socket)?;
+            if let Err(error) = capture.set_refresh_rate(240) {
+                tracing::warn!(%error, "keeping Xvfb's default refresh rate");
+            }
+            Ok::<_, Error>(capture)
+        }).await??;
         let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;
-            let capture = tokio::task::spawn_blocking(move || X11Capture::connect(&socket)).await??;
-            Ok::<_, Error>((page, capture))
+            Ok::<_, Error>(page)
         };
-        let (page, capture) = match opened.await {
+        let page = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
                 let _ = instance.shutdown().await;

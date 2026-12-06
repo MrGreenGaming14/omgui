@@ -242,6 +242,13 @@ async fn interactive_shell_delivers_data_resize_and_exit_status() {
     assert_eq!(shell.reader.read().await, ShellRead::Data(bytes::Bytes::from_static(b"echo")));
     assert_eq!(shell.reader.read().await, ShellRead::Closed { exit_status: Some(7) });
     assert_eq!(rig.server.seen("pty"), ["80 24"]);
+    // The test server logs window-change on its request loop while another goroutine echoes
+    // and exits the shell, so the record can land after the exit status.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while rig.server.seen("resize").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
     assert_eq!(rig.server.seen("resize"), ["120 40"]);
 
     let mut shell = rig.service.open_shell("box", 80, 24).await.unwrap();

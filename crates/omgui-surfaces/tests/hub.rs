@@ -198,17 +198,26 @@ async fn network_viewers_get_video_or_source_frames_documents_and_rejections() {
     update.send(()).unwrap();
     for (accepted, datagrams, encoding) in [(&ALL[..], Some(1200), Encoding::H264), (&ALL[..3], None, Encoding::Rgba)] {
         let (server_end, viewer_end) = memory_pair(datagrams);
-        tokio::spawn(serve(hub.network_surface(&vm.info.uri).await.unwrap(), server_end));
+        let network = hub.network_surface(&vm.info.uri).await.unwrap();
+        tokio::spawn(serve(network.clone(), server_end));
         let Ok(Viewer::Pixel(mut viewer)) = open(viewer_end, &vm.info.uri, ViewerOptions::new(accepted.to_vec())).await else {
             panic!("expected a pixel surface");
         };
-        let shown = loop {
-            vm.surface.request_keyframe().await.unwrap();
-            if let Ok(Ok(ViewerEvent::Frame(f))) = tokio::time::timeout(Duration::from_millis(200), viewer.next_event()).await
-                && f.encoding == encoding
-            {
-                break f;
+        let mut seen = Vec::new();
+        let wait = async {
+            loop {
+                vm.surface.request_keyframe().await.unwrap();
+                match tokio::time::timeout(Duration::from_millis(200), viewer.next_event()).await {
+                    Ok(Ok(ViewerEvent::Frame(f))) if f.encoding == encoding => break f,
+                    Ok(Ok(ViewerEvent::Frame(f))) => seen.push(f.encoding),
+                    Ok(Err(error)) => panic!("the viewer stream ended while waiting for {encoding:?}: {error}"),
+                    _ => {}
+                }
             }
+        };
+        // A stalled or fallen-back encoder must fail the test, not hang CI.
+        let Ok(shown) = tokio::time::timeout(PATIENCE, wait).await else {
+            panic!("no {encoding:?} frame within {PATIENCE:?}; other frames: {seen:?}; stream: {:?}", network.stream());
         };
         assert_eq!((shown.width, shown.height), (8, 4));
         assert_eq!(viewer.input().send(Input::MouseMove { x: 3.0, y: 2.0 }).unwrap(), 1);

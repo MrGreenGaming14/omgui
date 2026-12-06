@@ -2,7 +2,7 @@ use crate::kit::{EndEvent, TurnLedger};
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
-    SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr,
+    SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
 };
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -265,9 +265,16 @@ pub struct Mapper {
     parts: HashMap<String, Part>,
     calls: HashMap<String, (NodeId, NodeId)>,
     decisions: BTreeMap<NodeId, Pending>,
-    todos: Vec<(NodeId, Todo)>,
+    todos: Vec<TrackedTodo>,
     children: HashMap<String, Child>,
     model: Option<String>,
+}
+
+struct TrackedTodo {
+    node: NodeId,
+    todo: Todo,
+    legacy: bool,
+    raw_status: bool,
 }
 
 fn model_at(v: &Json, provider: &str, model: &str) -> Option<String> {
@@ -828,31 +835,36 @@ impl Mapper {
     fn sync_todos(&mut self, w: &DomWriter, todos: &[Todo]) -> Result<()> {
         for (i, todo) in todos.iter().enumerate() {
             let state = todo_state(&todo.status);
-            let Some((node, current)) = self.todos.get_mut(i) else {
-                let mut attrs: Attrs = vec![(attr::STATE, state.unwrap_or(TodoState::Pending).into())];
+            let Some(TrackedTodo { node, todo: current, legacy, raw_status }) = self.todos.get_mut(i) else {
+                let mut attrs: Attrs = vec![(attr::STATE, state.unwrap_or(TodoState::Pending).into()), (attr::ORIGIN, "harness".into())];
                 attrs.extend(state.is_none().then(|| (X_STATUS, todo.status.as_str().into())));
                 attrs.extend((!todo.priority.is_empty()).then(|| (X_PRIORITY, todo.priority.as_str().into())));
                 let node = w.insert(self.root, K::Todo, attrs, todo.content.as_str())?;
-                self.todos.push((node, todo.clone()));
+                self.todos.push(TrackedTodo { node, todo: todo.clone(), legacy: false, raw_status: state.is_none() });
                 continue;
             };
+            if *legacy {
+                w.set(*node, attr::ORIGIN, "harness")?;
+                *legacy = false;
+            }
             if current.content != todo.content {
                 w.set_text(*node, todo.content.as_str())?;
             }
-            if current.status != todo.status {
+            if current.status != todo.status || (state.is_some() && *raw_status) {
                 w.set(*node, attr::STATE, state.unwrap_or(TodoState::Pending))?;
                 match state {
-                    Some(_) if todo_state(&current.status).is_none() => w.clear(*node, X_STATUS)?,
+                    Some(_) if *raw_status => w.clear(*node, X_STATUS)?,
                     Some(_) => {}
                     None => w.set(*node, X_STATUS, todo.status.as_str())?,
                 }
+                *raw_status = state.is_none();
             }
             if current.priority != todo.priority {
                 w.set(*node, X_PRIORITY, todo.priority.as_str())?;
             }
             *current = todo.clone();
         }
-        for (node, _) in self.todos.drain(todos.len().min(self.todos.len())..) {
+        for TrackedTodo { node, .. } in self.todos.drain(todos.len().min(self.todos.len())..) {
             w.remove(node)?;
         }
         Ok(())
@@ -999,13 +1011,15 @@ impl Mapper {
         for child in dom.children(root.id) {
             match child.kind {
                 K::Turn => m.index_turn(dom, child),
-                K::Todo => {
-                    let status = child.str_attr(X_STATUS).map(str::to_owned).unwrap_or_else(|| match child.str_attr(attr::STATE) {
+                K::Todo if is_harness_root_todo(root, child) => {
+                    let raw_status = child.str_attr(X_STATUS);
+                    let status = raw_status.map(str::to_owned).unwrap_or_else(|| match child.str_attr(attr::STATE) {
                         Some("done") => "completed".to_owned(),
                         other => other.unwrap_or("pending").to_owned(),
                     });
                     let priority = child.str_attr(X_PRIORITY).unwrap_or_default().to_owned();
-                    m.todos.push((child.id, Todo { content: child.text.clone(), status, priority }));
+                    let todo = Todo { content: child.text.clone(), status, priority };
+                    m.todos.push(TrackedTodo { node: child.id, todo, legacy: child.str_attr(attr::ORIGIN).is_none(), raw_status: raw_status.is_some() });
                 }
                 K::Compaction => {
                     let last = child.attr(attr::COVERS).and_then(Value::as_list).and_then(|l| l.iter().filter_map(Value::as_int).max());
@@ -1140,4 +1154,38 @@ fn update_call(w: &DomWriter, call: &mut Call, oc: &mut String, tool: &ToolState
         oc.clone_from(&tool.oc);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn current_todos_promote_retained_legacy_opencode_rows_without_touching_plan_rows() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let config = SessionConfig { session_id: "session".into(), ..SessionConfig::default() };
+        let root = Mapper::start(&w, &config, json!({"id": "native"})).unwrap().root();
+        let plan = w.insert(root, K::Todo, [(attr::ORIGIN, "plan"), (X_PRIORITY, "high")], "Plan note").unwrap();
+        let ambiguous = w.insert(root, K::Todo, [(attr::STATE, "pending")], "Anonymous note").unwrap();
+        let legacy = w.insert(root, K::Todo, [(X_STATUS, "blocked"), (attr::STATE, "pending")], "Compile").unwrap();
+        let update = |mapper: &mut Mapper, todos: Json| {
+            let event = serde_json::from_value(json!({"type": "todo.updated", "properties": {"sessionID": "native", "todos": todos}})).unwrap();
+            mapper.apply_event(&w, event).unwrap();
+        };
+        let mut mapper = Mapper::from_dom(&sink.dom()).unwrap();
+        update(&mut mapper, json!([{"content": "Compile", "status": "blocked"}, {"content": "Review", "status": "pending"}]));
+
+        let dom = sink.dom();
+        let owned: Vec<_> = dom.children_of_kind(root, K::Todo).filter(|todo| todo.str_attr(attr::ORIGIN) == Some("harness")).collect();
+        let [first, second] = owned.as_slice() else { panic!("expected two harness todos, got {}", owned.len()) };
+        assert_eq!((first.id, first.str_attr(attr::STATE), first.attr(X_STATUS)), (legacy, Some("blocked"), None));
+        assert_eq!(second.text, "Review");
+
+        update(&mut Mapper::from_dom(&dom).unwrap(), json!([]));
+        let dom = sink.dom();
+        let remaining: Vec<_> = dom.children_of_kind(root, K::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
+        assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
+    }
 }

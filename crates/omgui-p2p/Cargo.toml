@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 data-encoding = "2"
+omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-harness = { path = "../omgui-harness", default-features = false, features = ["opencode"] }

@@ -5,7 +5,7 @@ use crate::kit::rpc::id_key;
 use omgui_contracts::harness::{Answer, Prompt};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_core::schema::{self, TEXT};
-use omgui_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, answer, attr};
+use omgui_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, answer, attr, is_harness_root_todo};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -72,7 +72,7 @@ fn dest(e: Element, prop: &str) -> Option<&'static str> {
 fn enum_value(e: Element, name: &str, raw: &str) -> Option<&'static str> {
     let table: &[(&str, &'static str)] = match (e, name) {
         (E::Call, attr::STATUS) => &[("arguments", "pending"), ("running", "running"), ("ok", "done"), ("error", "error"), ("cancelled", "cancelled"), ("aborted", "cancelled")],
-        (E::Todo, attr::STATE) => &[("pending", "pending"), ("blocked", "pending"), ("in_progress", "in_progress"), ("completed", "done"), ("abandoned", "cancelled")],
+        (E::Todo, attr::STATE) => &[("pending", "pending"), ("blocked", "blocked"), ("in_progress", "in_progress"), ("completed", "done"), ("abandoned", "cancelled")],
         (E::Job | E::Subagent, attr::STATUS) => &[("running", "running"), ("completed", "done"), ("done", "done"), ("ok", "done"), ("failed", "error"), ("error", "error"), ("cancelled", "cancelled"), ("killed", "cancelled"), ("aborted", "cancelled")],
         (E::Block, attr::KIND) => &[("text", "text"), ("thinking", "thinking")],
         _ => &[],
@@ -173,7 +173,11 @@ impl Omp2Mapper {
 
     pub fn from_dom(dom: &Dom) -> Self {
         let mut mapper = Self::with_ledger(TurnLedger::from_dom(dom));
+        let root = dom.get(mapper.ledger.session);
         for node in dom.iter() {
+            if root.is_some_and(|root| node.kind == K::Todo && node.parent == root.id && !is_harness_root_todo(root, node)) {
+                continue;
+            }
             if let Some(h) = node.int_attr(HANDLE_ATTR).and_then(|h| u64::try_from(h).ok()) {
                 mapper.bind(Handle(h), node.id, node.parent);
             }
@@ -463,6 +467,9 @@ impl Omp2Mapper {
         }
         let node = self.node(h)?;
         let mut attrs = fixed_attrs(e, &node.tag);
+        if e == E::Todo && parent_kind == Some(K::Session) {
+            attrs.insert(attr::ORIGIN.to_owned(), "harness".into());
+        }
         if matches!(e, E::Turn | E::Call | E::Job | E::Subagent) && !self.replaying {
             attrs.insert(attr::STARTED.to_owned(), Value::Int(w.now()));
         }
@@ -720,5 +727,37 @@ impl Omp2Mapper {
             w.set(turn, attr::STATUS, TurnStatus::Running)?;
         }
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::insert_root;
+    use omgui_contracts::harness::SessionConfig;
+    use omgui_core::{MemorySink, current_todos};
+    use serde_json::json;
+
+    #[test]
+    fn current_todos_keep_wire_identity_and_map_blocked_distinctly() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let legacy = w.insert(root, K::Todo, [(HANDLE_ATTR, 3_i64)], "Before").unwrap();
+        let plan = w.insert(root, K::Todo, [(HANDLE_ATTR, Value::Int(4)), (attr::ORIGIN, "plan".into())], "Plan note").unwrap();
+        let mut mapper = Omp2Mapper::from_dom(&sink.dom());
+        let snapshot = json!({"kind": "snapshot@1", "data": {"high_water": 4, "nodes": [
+            {"handle": 1, "parent": null, "node": {"tag": "session", "kids": [2]}},
+            {"handle": 2, "parent": 1, "node": {"tag": "todo", "kids": [3, 4]}},
+            {"handle": 3, "parent": 2, "node": {"tag": "item", "props": [["label", "Compile"], ["status", "blocked"]]}},
+            {"handle": 4, "parent": 2, "node": {"tag": "item", "props": [["label", "Review"], ["status", "pending"]]}}
+        ]}});
+        mapper.input(&w, Input::Dom(serde_json::from_value(snapshot).unwrap())).unwrap();
+
+        let dom = sink.dom();
+        let todos: Vec<_> = current_todos(&dom).into_iter().map(|todo| (todo.text.as_str(), todo.str_attr(attr::STATE), todo.str_attr(attr::ORIGIN))).collect();
+        assert_eq!(todos, [("Compile", Some("blocked"), None), ("Review", Some("pending"), Some("harness"))]);
+        assert_eq!(dom.get(legacy).unwrap().text, "Compile");
+        assert_eq!(dom.get(plan).unwrap().text, "Plan note");
     }
 }

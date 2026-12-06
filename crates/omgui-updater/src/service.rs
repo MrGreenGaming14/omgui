@@ -56,6 +56,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
+        ("agy", "Antigravity", Harness("antigravity".into()), "manifest:https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json", None, (!cfg!(windows)).then_some("antigravity")),
         ("opencode", "OpenCode", Harness("opencode".into()), "npm:opencode-ai", None, None),
     ];
     let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };
@@ -70,6 +71,10 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
             Some(("gh", repo)) => {
                 let (owner, repo) = repo.split_once('/').unwrap_or_default();
                 Feed::GitHub { owner: owner.into(), repo: repo.into() }
+            }
+            Some(("manifest", url)) => {
+                let arch = if arch == "x64" { "amd64" } else { arch };
+                Feed::Manifest { url: url.replace("{platform}", &format!("{os}_{arch}")) }
             }
             _ => Feed::Npm { package: feed.trim_start_matches("npm:").into() },
         };
@@ -150,6 +155,13 @@ fn not_installed(id: &str, reason: &str) -> Error {
     Error::new(Errc::NotFound, format!("{id} is not installed: {reason}"))
 }
 
+fn app_version(products: &[Product]) -> Option<&Version> {
+    products.iter().find_map(|p| match (&p.kind, &p.installed) {
+        (ProductKind::App, Installed::Running(version)) => Some(version),
+        _ => None,
+    })
+}
+
 impl Updater {
     pub fn open(config: UpdaterConfig) -> Result<Self> {
         let cache = match read_json(&config.root.join("feeds.json")) {
@@ -158,7 +170,7 @@ impl Updater {
         };
         Ok(Self(Arc::new(Inner {
             client: feeds::client()?,
-            state: Mutex::new(UpdaterState::load(&config.root)?),
+            state: Mutex::new(UpdaterState::load(&config.root, app_version(&config.products))?),
             cache: Mutex::new(cache.unwrap_or_default()),
             installed: Mutex::default(),
             signatures: Mutex::default(),
@@ -175,6 +187,11 @@ impl Updater {
 
     fn product(&self, id: &str) -> Result<&Product> {
         self.0.config.products.iter().find(|p| p.id == id).ok_or_else(|| Error::new(Errc::NotFound, format!("unknown product {id}")))
+    }
+
+    /// The running app build, which also identifies the gate code in use.
+    fn app_version(&self) -> Option<&Version> {
+        app_version(&self.0.config.products)
     }
 
     fn note<T>(&self, id: &str, result: Result<T>) -> Result<T> {
@@ -291,7 +308,13 @@ impl Updater {
                 }
             }
             self.edit(|state| state.last_check_unix.insert(id.to_owned(), now_secs()))?;
-            self.offered(p).await
+            let offered = self.offered(p).await?;
+            if let Some(release) = &offered
+                && self.0.state.locked().held.get(id).is_some_and(|h| h.version < release.version)
+            {
+                self.edit(|state| state.supersede_hold(id, &release.version))?;
+            }
+            Ok(offered)
         }
         .await;
         self.note(id, result)
@@ -350,7 +373,7 @@ impl Updater {
                 Gates::None => Vec::new(),
                 _ => self.run_checks(p, &current, &staged_executable(p, &staged)?, &release.version).await,
             };
-            let report = GateReport { product: id.to_owned(), from: current.version, to: release.version, checks };
+            let report = GateReport { product: id.to_owned(), from: current.version, to: release.version, checks, gated_by: self.app_version().cloned() };
             self.edit(|state| {
                 state.record(&report, now_secs());
                 state.reports.insert(id.to_owned(), report.clone());
@@ -408,11 +431,13 @@ impl Updater {
     }
 
     pub fn unpin(&self, id: &str) -> Result<()> {
-        self.product(id)?;
-        self.edit(|state| {
-            state.pins.remove(id);
-            state.waits.remove(id);
-        })
+        let result = self.product(id).and_then(|_| {
+            self.edit(|state| {
+                state.pins.remove(id);
+                state.waits.remove(id);
+            })
+        });
+        self.note(id, result)
     }
 
     pub async fn apply_pending(&self, turns: &TurnGate) -> Vec<(String, Result<SwapOutcome>)> {
@@ -538,10 +563,11 @@ impl Updater {
         });
         let changelog = offer.as_ref().map(|o| self.changelog(p, &version, &o.version)).unwrap_or_default();
         let signature = offer.as_ref().and_then(|o| self.0.signatures.locked().get(&(id.clone(), o.version.clone())).cloned());
-        let restart_required = matches!(&p.installed, Installed::Running(running) if active.as_ref().is_some_and(|a| a.current != *running));
+        let restart_required = matches!(&p.installed, Installed::Running(running) if active.as_ref().is_some_and(|a| a.current > *running));
         let source = match &p.feed {
             Feed::GitHub { owner, repo } => format!("GitHub {owner}/{repo}"),
             Feed::Npm { package } => format!("npm {package}"),
+            Feed::Manifest { .. } => format!("{} manifest", p.label),
         };
         let state = self.0.state.locked();
         ProductStatus {

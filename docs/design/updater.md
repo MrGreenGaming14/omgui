@@ -1,35 +1,38 @@
 # Updater
 
-The updater watches the app, omp and every harness the adapters use. It installs a new omp only after checking that nothing the app depends on broke.
+For operating instructions, see [Updates](../updates.md) and the [Release runbook](../release-runbook.md).
+
+The updater checks GitHub for the app and omp, npm for Claude Code, Codex and OpenCode, and Google's platform-specific manifest for Antigravity (`agy`). An offer is not necessarily installable: it needs a suitable artifact and checksum, and the Updates screen does not offer an install action for undetected harnesses. Omp has compatibility probes, other harnesses are configured for changelog review only, and app activation has a separate provenance requirement.
 
 ```mermaid
 flowchart LR
-  F["Release feeds<br/>GitHub, npm"] --> S["Stage new version<br/>side by side"]
-  S --> G{"Gate checks"}
-  G -->|"clean"| SW["Swap between sessions<br/>keep old for rollback"]
-  G -->|"harmful"| H["Hold and show report"]
+  F["Release feeds<br/>GitHub, npm, Antigravity manifest"] --> S["Stage new version<br/>side by side"]
+  S --> G{"Harness compatibility checks<br/>App provenance before activation"}
+  G -->|"eligible"| SW["Swap when idle<br/>Keep previous managed version, if any"]
+  G -->|"compatibility hold"| H["Hold and show report"]
+  G -->|"required proof fails"| R["Reject activation"]
 ```
 
-## Gate checks
+## Omp compatibility gates
 
 | Check | Harmful if |
 | --- | --- |
-| Tool schemas (old vs new) | A tool the app uses is removed, or a field it uses is renamed or made required |
+| Tool schemas (old vs new) | A tool the app uses is removed, a field it uses disappears, or a used tool gains a required field |
 | Session format version | It changes and the adapter has no migration for it |
 | Config schema | A key the app writes is removed or renamed |
 | RPC protocol version | It changes in a way the omp adapter doesn't support |
 | Adapter contract tests | Round trip of golden sessions no longer matches |
 | Changelog | The `smol` role flags a breaking or removed entry |
 
-Additions and fixes pass. Anything harmful holds the update and shows the diff, with options to update anyway, pin the current version, or wait.
+Harmful checks and checks that could not run both hold the update. The report distinguishes them. A user can retry the checks, update anyway, pin the current version, or skip the offered version and older ones. The override applies only to compatibility checks; it cannot bypass mandatory artifact verification. The app product does not run these compatibility probes.
 
 ## Rules
 
-- Updates apply between sessions, never mid turn
-- The previous version stays installed for one click rollback
+- An activation waits for running turns to finish; an app restart also checks for local running work. New harness sessions use the activated installation.
+- Rollback needs a previous managed version; the initial activation does not register the original launcher or system harness as a previous managed version.
 - App updates must prove where they came from before swapping: a Sigstore build attestation from the project's `nightly.yml` workflow on `main` (see below), or a signature by a key in `updater.trusted_keys`
 - Archive entry parents must be real directories, not symlinks; safe links within the payload remain supported. Staged executables must resolve inside the payload.
-- Peers on different versions still talk through versioned ALPNs, and the Peers list shows who is behind
+- Peers with different app versions can still be compatible if they share the required protocol versions. The Updates screen's Peers section shows version standing and protocol compatibility separately.
 - The app never patches omp or changes omp's tools. New behavior ships as new tools (RPC host tools or app hosted MCP servers)
 
 ## App channels
@@ -38,13 +41,13 @@ Additions and fixes pass. Anything harmful holds the update and shows the diff, 
 
 | Channel | Offers |
 | --- | --- |
-| `stable` (default) | Tagged releases |
-| `nightly` | GitHub prereleases too: `.github/workflows/nightly.yml` publishes one for every push to `main`, versioned `X.Y.(Z+1)-nightly.<run>` so it sorts above the current release and below the next |
+| `stable` (default) | Newer non-prerelease versions only; the channel setting does not imply stable assets have been published |
+| `nightly` | Also considers GitHub prereleases. `ci.yml` publishes one for every pull request merged into `main` once that run's CI has passed, versioned `X.Y.(Z+1)-nightly.<ci run number>` from workspace version `X.Y.Z`. |
 
 Switching back to stable never downgrades: the nightly build stays until a newer release.
 
-Each nightly release carries `omgui-<platform>.tar.gz` (`omgui` and `omgui-sandbox-stub` at the root), its `.sha256`, and `.sigstore.json`. The workflow creates the attestation with `actions/attest` (keyless: a short-lived Fulcio certificate for the workflow run, logged in Rekor), checks it with `gh attestation verify`, then publishes. The app verifies the bundle offline against Sigstore's embedded public-good trust root and requires the certificate identity `https://github.com/MrGreenGaming14/omp-gui/.github/workflows/nightly.yml@refs/heads/main` from issuer `https://token.actions.githubusercontent.com`, and that the attested statement names the artifact's SHA-256. No signing secret exists to leak or rotate. The workflow keeps the newest 10 nightlies.
+Each nightly or stable release carries `omgui-<platform>.tar.gz` (`omgui`, `omgui-sandbox-stub`, and `omgui-netd` at the root; `.exe` on Windows), its `.sha256`, and `.sigstore.json`. `ci.yml`'s `publish` job calls `nightly.yml`, which creates the keyless attestation with `actions/attest`, checks it with `gh attestation verify`, then publishes. For a called workflow the certificate names the called file, so the identity stays `nightly.yml`; the job attests only in this repository, since any public repository could call the workflow. The app verifies the bundle offline against Sigstore's embedded public-good trust root and requires the certificate identity `https://github.com/MrGreenGaming14/omp-gui/.github/workflows/nightly.yml@refs/heads/main` from issuer `https://token.actions.githubusercontent.com`, and that the attested statement covers the artifact's SHA-256. The workflow keeps the newest 10 nightlies.
 
 ## App handoff
 
-An app swap only records the new version in `updates/versions/app/active.json`. At launch, before anything else, the app looks there: if the active version is newer than the running build and its staged payload has the app executable, it starts that executable with the same arguments (`exec` on Unix, spawn and exit on Windows) and sets `OMGUI_UPDATE_HANDOFF=1` so the child never hands off again. An older active version (a rollback to the installed build) runs the installed build.
+An app swap records the selected version in `updates/versions/app/active.json` under the app data directory and requests a restart. On desktop startup (after bridge subcommand handling), the launcher starts a newer active build if its staged payload contains the app executable, passes the same arguments, and sets `OMGUI_UPDATE_HANDOFF=1` to avoid a second handoff. The child remembers the launcher in `OMGUI_LAUNCHER`; restart returns through that launcher with both variables cleared. A rolled-back managed build can still be newer than the launcher; when it isn't, the launcher itself runs. Version activation does not restore a prior snapshot of user data.

@@ -13,6 +13,7 @@ use omgui_contracts::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use mapper::{Mapper, Reply};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -305,6 +306,8 @@ impl CodexSession {
         let boot = async move {
             let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);
+            track_tokio(&mut command, Owner::Session(config.session_id.clone()))
+                .map_err(|error| startup_error("Codex", "spawn", RpcError::Io(error)))?;
             let (method, params) = open_request(&config, &open);
             let (state, session_id) = (watch::Sender::new(SessionState::Idle), config.session_id.clone());
             let shared = Arc::new(Shared { mapper: Mutex::new(None), sink, writer: OnceLock::new(), state, session_id, host_tools: config.host_tools.into() });

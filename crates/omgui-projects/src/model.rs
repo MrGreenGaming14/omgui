@@ -1,4 +1,5 @@
 use omgui_core::NodeId;
+use omgui_settings::app::JamOverrides;
 use omgui_util::fs::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -20,8 +21,10 @@ pub struct ProjectSettings {
     pub digest_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ideas_in_context: bool,
+    #[serde(default, rename = "ideas_in_context", skip_serializing_if = "std::ops::Not::not")]
+    pub notes_in_context: bool,
+    #[serde(default, skip_serializing_if = "JamOverrides::is_empty")]
+    pub jam: JamOverrides,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -69,13 +72,12 @@ pub struct SessionRow {
 }
 
 #[derive(Clone, Debug)]
-pub struct Ideas { pub text: String, pub file: Snapshot }
+pub struct Notes { pub text: String, pub file: Snapshot }
 
 #[derive(Clone, Debug)]
 pub struct ProjectOverview {
     pub name: String,
     pub cwd: Option<String>,
     pub settings: ProjectSettings,
-    pub ideas: Result<Ideas, String>,
     pub sessions: Vec<SessionRow>,
 }

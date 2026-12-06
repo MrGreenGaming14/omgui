@@ -100,7 +100,6 @@ impl Sandbox {
     }
 
     pub async fn stop(mut self) -> Result<()> {
-        // Teardown may have to reach an external daemon after workload shutdown.
         if let Some((cmd, gone)) = self.teardown.take()
             && let Err(error) = run_checked(Command::from(cmd)).await
             && !gone.is_some_and(|gone| error.msg.contains(gone))

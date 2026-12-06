@@ -108,7 +108,6 @@ impl RpcChild {
 // The guardian is the process group leader. The desktop owns the only writable end
 // of its stdin pipe (close-on-exec). Even SIGKILL of the desktop delivers EOF.
 // Signalling group 0 from inside it avoids storing or trusting a reusable PID.
-// Keep it outside the workload so it can signal the group even under pressure.
 #[cfg(unix)]
 fn group_guardian() -> io::Result<(Child, i32)> {
     let mut command = Command::new("/bin/sh");

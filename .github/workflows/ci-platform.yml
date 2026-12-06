@@ -1,0 +1,282 @@
+name: ci-platform
+# One operating system's CI pipeline, called from ci.yml once per OS so each
+# OS's tests start as soon as that OS's builds finish (#661).
+#
+# precheck ───────────────┐
+# build (× variant) ──────┴─ test (× shard)
+# package
+# With release-version set, package builds the release profile at that version
+# for ci.yml's publish job.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: linux or windows
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      variants:
+        description: >-
+          JSON array of test archives to build in parallel: lib (each crate's
+          unit tests), rest (bin unit tests, integration tests, doctests) and
+          remote-video
+        type: string
+        required: true
+      shards:
+        description: JSON array of test shard numbers, e.g. [1, 2]
+        type: string
+        required: true
+      release-version:
+        description: >-
+          Workspace version of the release this run publishes, or empty for
+          none. Set, package builds the release profile instead of ci.
+        type: string
+        default: ""
+
+jobs:
+  precheck:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - name: Test omgui-netd with the race detector
+        working-directory: netd
+        run: go test -race -count=1 -tags omgui_netd_test ./...
+      - name: Enforce SSH agent-only authentication
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13
+          working-directory: netd
+          args: --enable-only=forbidigo --build-tags=omgui_netd_test
+      - name: Build omgui-netd for workspace tests
+        shell: bash
+        run: go build -C netd -tags omgui_netd_test -o "$RUNNER_TEMP/netd/omgui-netd${{ inputs.os == 'windows' && '.exe' || '' }}" ./cmd/omgui-netd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netd-${{ inputs.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/netd/
+          if-no-files-found: error
+          retention-days: 1
+
+  # One job per test archive, each on its own runner, all sharing the `ci`
+  # dependency cache; build (lib) is its only writer. The omgui-workspace-hack
+  # crate (cargo-hakari, #666) pins every third-party feature to the
+  # `--workspace` set, including dev-dependency features, so `-p` subsets and
+  # package resolve the same dependency graph. remote-video turns on a
+  # default-off workspace feature the hack does not cover: it restores the
+  # cache read-only and compiles that feature's extra crates on top.
+  build:
+    name: build (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.variants) }}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: ci
+          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.variant == 'lib' }}
+          trusted: ${{ github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Archive ${{ matrix.variant }} tests
+        shell: bash
+        run: |
+          case "${{ matrix.variant }}" in
+            lib) select=(--workspace --lib) ;;
+            rest) select=(--workspace --bins --test '*') ;;
+            remote-video) select=(-p omgui-surfaces -p omgui-ui-surfaces -p omgui --features omgui/remote-video) ;;
+            *) echo "unknown variant ${{ matrix.variant }}" >&2; exit 2 ;;
+          esac
+          mkdir -p target/nextest
+          cargo nextest archive "${select[@]}" --cargo-profile ci --locked --timings --archive-file "target/nextest/${{ matrix.variant }}.tar.zst"
+      # Tests take the stub from OMGUI_SANDBOX_STUB instead of running cargo on the test runner.
+      - name: Build the sandbox stub for test shards
+        if: matrix.variant == 'rest'
+        shell: bash
+        run: |
+          cargo build -p omgui-sandbox-stub --profile ci --locked
+          cp "target/ci/omgui-sandbox-stub${{ inputs.os == 'windows' && '.exe' || '' }}" target/nextest/
+      - name: Run doctests
+        if: inputs.os == 'linux' && matrix.variant == 'rest'
+        run: cargo test --workspace --doc --profile ci --locked --offline
+      - name: Upload test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ inputs.os }}-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: target/nextest/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Upload Cargo build timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-build-timings-${{ inputs.os }}-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-${{ inputs.os }}-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: target/sccache-stats.json
+          retention-days: 14
+
+  # Release payload, in parallel with build. Without a release, thanks to the
+  # workspace-hack crate, `-p omgui -p omgui-sandbox-stub` resolves the same
+  # third-party features as `--workspace`, so package restores build (lib)'s
+  # `ci` entry read-only instead of keeping its own (#666). It must not save
+  # there: an entry without the dev-dependency crates would shadow lib's fuller
+  # one. A release builds the optimized `release` profile, whose artifacts no
+  # other job shares, so it keeps its own `release` entry and main saves it.
+  package:
+    runs-on: ${{ inputs.runner }}
+    env:
+      RELEASE_VERSION: ${{ inputs.release-version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: ${{ inputs.release-version != '' && 'release' || 'ci' }}
+          save-cache: ${{ inputs.release-version != '' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      # stage-release.sh builds the production omgui-netd.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      # After the rust action, so the version is not part of the cache key.
+      - name: Set release workspace version
+        if: inputs.release-version != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v v="$RELEASE_VERSION" '
+            /^\[workspace\.package\]/ {s=1; print; next}
+            /^\[/ {s=0}
+            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
+            {print}
+          ' Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
+          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
+          cargo update --workspace
+      - name: Stage and validate app release archive
+        shell: bash
+        env:
+          OMGUI_RELEASE_PROFILE: ${{ inputs.release-version != '' && 'release' || 'ci' }}
+        run: bash scripts/stage-release.sh
+      - name: Upload staged app release archive (${{ inputs.os }}-x64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: omgui-release-${{ inputs.os }}-x64-${{ github.run_attempt }}
+          path: |
+            target/release/omgui-${{ inputs.os }}-x64.tar.gz
+            target/release/omgui-${{ inputs.os }}-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-${{ inputs.os }}-package-${{ github.run_attempt }}
+          path: target/sccache-stats.json
+          retention-days: 14
+
+  test:
+    name: test (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [precheck, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    env:
+      PARTITION: slice:${{ matrix.shard }}/${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux test runtime
+        if: inputs.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+      - name: Add Git for Windows Bash for test fixtures
+        if: inputs.os == 'windows'
+        shell: pwsh
+        run: |
+          $git = (Get-Command git.exe).Source
+          $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
+          Add-Content $env:GITHUB_PATH $bin
+      - name: Install OMP for bridge integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/omgui-ci-omp"
+          mkdir -p "$dir"
+          if [ "${{ inputs.os }}" = windows ]; then
+            asset=omp-windows-x64.exe sum=36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941 bin=omp.exe
+          else
+            asset=omp-linux-x64 sum=c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf bin=omp
+          fi
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/$asset" -o "$dir/$bin"
+          echo "$sum  $dir/$bin" | sha256sum --check
+          chmod +x "$dir/$bin"
+          echo "$dir" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: netd-${{ inputs.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/netd
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tests-${{ inputs.os }}-*-${{ github.run_attempt }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/nextest
+      - name: Point workspace tests at omgui-netd and the sandbox stub
+        shell: bash
+        run: |
+          netd="$RUNNER_TEMP/netd/omgui-netd${{ inputs.os == 'windows' && '.exe' || '' }}"
+          stub="$RUNNER_TEMP/nextest/omgui-sandbox-stub${{ inputs.os == 'windows' && '.exe' || '' }}"
+          chmod +x "$netd" "$stub"
+          echo "OMGUI_NETD=$netd" >> "$GITHUB_ENV"
+          echo "OMGUI_SANDBOX_STUB=$stub" >> "$GITHUB_ENV"
+          if [ "${{ inputs.os }}" = windows ]; then echo "ICED_TEST_BACKEND=tiny-skia" >> "$GITHUB_ENV"; fi
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Run lib tests
+        shell: bash
+        run: >-
+          ${{ inputs.os == 'linux' && 'xvfb-run -a' || '' }} cargo nextest run --no-fail-fast --partition "$PARTITION"
+          --archive-file "$RUNNER_TEMP/nextest/lib.tar.zst" --workspace-remap .
+      - name: Run bin and integration tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: >-
+          ${{ inputs.os == 'linux' && 'xvfb-run -a' || '' }} cargo nextest run --no-fail-fast --partition "$PARTITION"
+          --archive-file "$RUNNER_TEMP/nextest/rest.tar.zst" --workspace-remap .
+      - name: Run remote-video tests (default-off feature)
+        if: ${{ !cancelled() && contains(fromJSON(inputs.variants), 'remote-video') }}
+        shell: bash
+        run: >-
+          xvfb-run -a cargo nextest run --no-fail-fast --partition "$PARTITION"
+          --archive-file "$RUNNER_TEMP/nextest/remote-video.tar.zst" --workspace-remap .
+          -E 'package(omgui-surfaces) | package(omgui-ui-surfaces) | (package(omgui) & test(surface))'

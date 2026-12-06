@@ -1,0 +1,42 @@
+{
+  "steps": [
+    { "init": { "params": { "title": "Groceries" }, "saved": [{ "id": "i0", "text": "milk", "done": true }] },
+      "expect": { "title": "Groceries", "items": [{ "id": "i0", "text": "milk", "done": true }], "draft": "", "all": false } },
+    { "init": { "params": {}, "saved": null },
+      "expect": { "title": "Checklist", "items": [], "draft": "", "all": false } },
+    { "event": { "kind": "change", "id": "new", "value": "eggs" },
+      "expect": { "state": { "title": "Checklist", "items": [], "draft": "eggs", "all": false }, "effects": [] } },
+    { "view": {},
+      "expect": { "type": "column", "props": { "spacing": "s" }, "children": [
+        { "type": "text", "props": { "text": "Checklist", "role": "heading" } },
+        { "type": "row", "children": [
+          { "type": "input", "id": "new", "props": { "label": "New item", "value": "eggs", "placeholder": "Add an item" } },
+          { "type": "button", "id": "add", "props": { "label": "Add", "tone": "primary", "disabled": false } }
+        ] },
+        { "type": "list", "id": "items", "props": { "label": "Items", "items": [] } },
+        { "type": "checkbox", "id": "all", "props": { "label": "All done", "checked": false } }
+      ] } },
+    { "event": { "kind": "submit", "id": "new", "value": "eggs" },
+      "expect": { "state": { "title": "Checklist", "items": [{ "id": "i0", "text": "eggs", "done": false }], "draft": "", "all": false },
+                  "effects": [{ "effect": "persist", "value": [{ "id": "i0", "text": "eggs", "done": false }] }] } },
+    { "event": { "kind": "press", "id": "add", "value": null },
+      "expect": { "state": { "title": "Checklist", "items": [{ "id": "i0", "text": "eggs", "done": false }], "draft": "", "all": false }, "effects": [] } },
+    { "event": { "kind": "select", "id": "items", "value": "i0" },
+      "expect": { "state": { "title": "Checklist", "items": [{ "id": "i0", "text": "eggs", "done": true }], "draft": "", "all": false },
+                  "effects": [{ "effect": "persist", "value": [{ "id": "i0", "text": "eggs", "done": true }] }] } },
+    { "view": {},
+      "expect": { "type": "column", "props": { "spacing": "s" }, "children": [
+        { "type": "text", "props": { "text": "Checklist", "role": "heading" } },
+        { "type": "row", "children": [
+          { "type": "input", "id": "new", "props": { "label": "New item", "value": "", "placeholder": "Add an item" } },
+          { "type": "button", "id": "add", "props": { "label": "Add", "tone": "primary", "disabled": true } }
+        ] },
+        { "type": "list", "id": "items", "props": { "label": "Items", "items": [{ "id": "i0", "text": "eggs", "tone": "muted" }] } },
+        { "type": "checkbox", "id": "all", "props": { "label": "All done", "checked": false } }
+      ] } },
+    { "event": { "kind": "toggle", "id": "all", "value": false },
+      "expect": { "state": { "title": "Checklist", "items": [{ "id": "i0", "text": "eggs", "done": false }], "draft": "", "all": false },
+                  "effects": [{ "effect": "persist", "value": [{ "id": "i0", "text": "eggs", "done": false }] }] } },
+    { "subscriptions": {}, "expect": [] }
+  ]
+}

@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::tests::TestApp;
-use crate::kit::theme::{GroundGradient, GroundPattern, Paint, Variant, builtin_tokens, set_active};
+use omgui_ui_kit::theme::{GroundGradient, GroundPattern, Paint, Variant, builtin_tokens, set_active};
 
 const WHITE: Color = Color::WHITE;
 const BLACK: Color = Color::BLACK;
@@ -175,7 +175,7 @@ fn renders_probe(app: &App, per_tile: bool) -> bool {
 
 #[test]
 fn without_a_ground_nothing_wraps_the_content() {
-    let test: TestApp = App::test("ground-none");
+    let test: TestApp = crate::app::tests::TestApp::test("ground-none");
     activate(None);
     assert!(!active(&test.app));
     assert!(layers::<Message>(&test.app, Mode::Tile(0)).is_none());
@@ -184,7 +184,7 @@ fn without_a_ground_nothing_wraps_the_content() {
 
 #[test]
 fn gradient_only_theme_draws_behind_the_content() {
-    let test: TestApp = App::test("ground-gradient");
+    let test: TestApp = crate::app::tests::TestApp::test("ground-gradient");
     let mut spec = ground(None, true);
     spec.pattern = None;
     activate(Some(spec));
@@ -195,7 +195,7 @@ fn gradient_only_theme_draws_behind_the_content() {
 
 #[test]
 fn tile_attachment_draws_per_pane_and_only_the_base_at_the_root() {
-    let test: TestApp = App::test("ground-tile");
+    let test: TestApp = crate::app::tests::TestApp::test("ground-tile");
     let mut spec = ground(None, true);
     spec.attach = GroundAttach::Tile;
     activate(Some(spec));
@@ -207,23 +207,23 @@ fn tile_attachment_draws_per_pane_and_only_the_base_at_the_root() {
 fn a_white_image_under_light_text_gives_one_notice_and_a_passing_tint() {
     let dir = tempfile::tempdir().unwrap();
     let path = png(dir.path(), "white.png", 32, 32, [255, 255, 255, 255]);
-    let mut test: TestApp = App::test("ground-contrast");
+    let mut test: TestApp = crate::app::tests::TestApp::test("ground-contrast");
     test.app.shell.notice = None;
     activate(Some(ground(Some(path.clone()), false)));
     drop(sync(&mut test.app));
-    assert!(test.app.shell.ground.loading(), "the decode starts off the UI thread");
-    let ticket = test.app.shell.ground.ticket;
+    assert!(test.app.ground().loading(), "the decode starts off the UI thread");
+    let ticket = test.app.ground().ticket;
     decoded(&mut test.app, ticket, decode(&path));
-    assert!(test.app.shell.ground.image().is_some());
+    assert!(test.app.ground().image().is_some());
     let notice = test.app.shell.notice.clone().expect("a contrast notice");
     assert_eq!(notice.matches("leaves text").count(), 1, "{notice}");
-    let Fix::Tint(tint) = test.app.shell.ground.fix() else { panic!("a tint was chosen") };
+    let Fix::Tint(tint) = test.app.ground().fix() else { panic!("a tint was chosen") };
     drop(sync(&mut test.app));
     drop(sync(&mut test.app));
     assert_eq!(test.app.shell.notice.as_deref(), Some(notice.as_str()), "the same verdict isn't announced again");
 
     let text = tokens().color(ColorRole::Text);
-    let samples = Arc::clone(&test.app.shell.ground.image().unwrap().samples);
+    let samples = Arc::clone(&test.app.ground().image().unwrap().samples);
     let verdict = evaluate(&Input { tint: Some(tint), ..input(&samples, text, 4.5) });
     assert!(matches!(verdict, Verdict::Fine(worst) if worst >= 4.5), "{verdict:?}");
 }
@@ -232,22 +232,22 @@ fn a_white_image_under_light_text_gives_one_notice_and_a_passing_tint() {
 fn a_missing_image_reports_once_and_keeps_the_rest_of_the_ground() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gone.png");
-    let mut test: TestApp = App::test("ground-missing");
+    let mut test: TestApp = crate::app::tests::TestApp::test("ground-missing");
     test.app.shell.notice = None;
     activate(Some(ground(Some(path.clone()), true)));
     drop(sync(&mut test.app));
-    let ticket = test.app.shell.ground.ticket;
+    let ticket = test.app.ground().ticket;
     decoded(&mut test.app, ticket, decode(&path));
-    assert!(test.app.shell.ground.failed() && test.app.shell.ground.image().is_none());
+    assert!(test.app.ground().failed() && test.app.ground().image().is_none());
     assert!(test.app.shell.notice.as_deref().is_some_and(|n| n.contains("can't use the ground image")));
     assert!(renders_probe(&test.app, false), "the gradient and pattern still draw");
     drop(sync(&mut test.app));
-    assert_eq!(test.app.shell.ground.ticket, ticket, "a failed image isn't retried until it changes");
+    assert_eq!(test.app.ground().ticket, ticket, "a failed image isn't retried until it changes");
 }
 
 #[test]
 fn detached_windows_draw_the_full_ground_even_for_tile_attachment() {
-    let test: TestApp = App::test("ground-detached");
+    let test: TestApp = crate::app::tests::TestApp::test("ground-detached");
     let mut spec = ground(None, true);
     spec.attach = GroundAttach::Tile;
     activate(Some(spec));

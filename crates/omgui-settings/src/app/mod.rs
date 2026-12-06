@@ -5,9 +5,13 @@ mod validate;
 
 pub use button_validation::valid_control_id;
 
-pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
+pub use profile::{
+    Axis, Bar, Button, HiddenStack, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, TileDef, TileInstance,
+    WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
+};
 pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
+    JAM_MAX_DEPTH, JamOverrides, JamSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings,
 };
 
@@ -134,6 +138,36 @@ fn encode(config: &Config) -> Result<String> {
         }
     }
     toml::to_string(&doc).map_err(serialize)
+}
+
+#[cfg(test)]
+mod jam_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_persisted_jam_settings_name_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::in_dir(dir.path());
+        for (key, value, reason) in [
+            ("project_dir", "'nested/../jams'", "relative"),
+            ("project_dir", "'/jams'", "relative"),
+            ("graph_dirs", "['~/graphs', 'relative']", "absolute"),
+            ("model", "'@bad role'", "role"),
+            ("effort", "'fastest'", "thinking level"),
+            ("program_timeout_secs", "0", "positive"),
+            ("program_timeout_secs", "9223372036854775807", "seconds"),
+            ("max_depth", "9", "1 and 8"),
+            ("concurrency", "0", "at least 1"),
+            ("max_live", "0", "at least 1"),
+            ("digest_items", "51", "1 and 50"),
+            ("first_prompt_titles", "101", "0 and 100"),
+        ] {
+            std::fs::write(store.path(), format!("version = 1\n[jam]\n{key} = {value}\n")).unwrap();
+            let error = store.load().unwrap_err();
+            assert_eq!(error.code, Errc::InvalidArgument);
+            assert!(error.msg.contains(&format!("jam.{key}")) && error.msg.contains(reason), "{}", error.msg);
+        }
+    }
 }
 
 fn segments(path: &serde_ignored::Path<'_>) -> Option<Vec<String>> {

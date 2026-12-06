@@ -141,7 +141,7 @@ Custom icons must be single-colour: the theme's tint replaces their colours, and
 
 ## Motion
 
-The working indicator and spinner. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
+Spinners (the working indicator, running sessions and projects in the sidebar, running buttons and tool actions) and the working-indicator shimmer. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
@@ -203,6 +203,7 @@ Set under `[color]`. Every role, with its built-in value:
 | `shimmer.peak` | `#7fb7a4` | `#2f7a66` | Sweep highlight of the shimmer; follows `accent` until set |
 | `shimmer.mid` | `#7fb7a48c` | `#2f7a668c` | The band between them; follows `shimmer.peak` at `alpha.muted` until set |
 | `loader` | `#7fb7a4` | `#2f7a66` | Spinner colour; follows `accent` until set |
+| `done` | `#6fbf73` | `#2f8f5b` | Mark beside a sidebar session (and its project) whose work finished while you were elsewhere; follows `ok` until set |
 
 ### Syntax colours
 
@@ -221,7 +222,7 @@ Code highlighting, in chat code blocks and the editor tile, uses the `syntax.*` 
 | `syntax.number` | `warn` | `#f0b866` |
 
 
-Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` the spinner. Until set, they follow another role, like the syntax colours above.
+Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` every spinner. `done` colours the finished mark. Until set, they follow another role, like the syntax colours above. A `custom` icon set restyles their glyphs with `loader-circle.svg` and `circle-check.svg`.
 ## Text sizes
 
 Set under `[text]`, in logical pixels. Each is multiplied by `scale.text`.
@@ -353,7 +354,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `popup.width` | `520` | Width of popups like the command palette and model picker |
 | `content.width` | `760` | Maximum width of forms and content pages |
 | `label.column` | `160` | Width of the label column in forms |
-| `composer.inset` | `190` | Side inset of the floating composer |
+| `composer.inset` | `190` | Space kept clear below the transcript until the floating composer, including any todo panel, is measured |
 | `main.width` | `1440` | Initial width of the main window |
 | `main.height` | `900` | Initial height of the main window |
 | `window.width` | `900` | Width of the settings and config overlays |
@@ -366,6 +367,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `min.height` | `280` | Minimum window height |
 | `bar.height` | `52` | Height of the top bar and custom bars |
 | `scrollbar.width` | `6` | Width of the transcript and tab-strip scrollbars, 2–24 |
+| `todos.height` | `128` | Maximum height of the expanded todo list, excluding its header |
 
 ## Style recipes
 
@@ -629,6 +631,7 @@ mention = "#c49bff"         # nebula violet
 "shimmer.peak" = "accent"
 "shimmer.mid" = "accent@0.5"
 loader = "accent"
+done = "ok"
 
 # Window and ground
 [window]
@@ -747,7 +750,7 @@ Every key a theme can set, as a full dotted path. Recipes are listed at the comp
 
 Top level: `name`, `base`, `extends`.
 
-Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`.
+Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`, `color.done`.
 
 Text sizes: `text.title`, `text.heading`, `text.body`, `text.label`, `text.caption`, `text.mono`.
 
@@ -761,7 +764,7 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`.
 
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
-Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`.
+Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`, `layout.todos.height`.
 Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.plain`.
 
 Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.
