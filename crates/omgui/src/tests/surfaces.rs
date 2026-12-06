@@ -13,13 +13,14 @@ use omgui_ui_surfaces::surfaces::*;
 
 #[test]
 fn new_project_sessions_exclude_disabled_surface_tools() {
+    use omgui_ui_settings::settings::projects::{Msg as ProjectMsg, own};
+
     let mut test = crate::app::tests::TestApp::test("omp");
     let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
     (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
     test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
     let tools = omgui_settings::app::ProjectTools { disabled_tools: ["surface_list".into()].into(), ..Default::default() };
-    test.app.services.config.edit(|config| config.projects.insert("demo".into(), tools.into())).unwrap();
-    use omgui_ui_settings::settings::projects::{Msg as ProjectMsg, own};
+    test.app.services.config.edit(|config| config.projects.insert("demo".into(), tools)).unwrap();
     test.send(own(ProjectMsg::Activate("demo".into())));
     test.send(Message::Run("session.new".into()));
     test.until("the session started", |app| app.sessions().active.is_some());

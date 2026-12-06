@@ -198,9 +198,11 @@ pub fn open_ref(app: &mut App, file: FileRef, os: bool) -> Task<Message> {
         return crate::surfaces::open_document(app, path);
     }
     let id = tab_id(&path);
-    let doc = app.editor_mut().docs.entry(id.clone()).and_modify(|doc| {
-        if !doc.dirty && matches!(doc.body, Body::Unreadable(_)) { doc.reload() }
-    }).or_insert_with(|| {
+    let docs = &mut app.editor_mut().docs;
+    if docs.get(&id).is_some_and(|doc| matches!(doc.body, Body::Unreadable(_))) {
+        docs.remove(&id);
+    }
+    let doc = docs.entry(id.clone()).or_insert_with(|| {
         let (body, stamp) = load(&path);
         let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
         // Markdown and SVG open rendered, unless the reference points at a line to edit.

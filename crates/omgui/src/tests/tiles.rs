@@ -92,8 +92,8 @@ fn local_tile_renders_and_buttons_update_the_view() {
 
 #[test]
 fn workspace_switches_redraw_running_tiles() {
-    use omgui_ui_core::shell::{self, sidebar};
-    use omgui_ui_settings::settings::projects::{FormEdit, Msg, own};
+    use omgui_ui_core::shell;
+    use omgui_ui_settings::settings::projects::{Msg, own};
 
     let script = r#"
 fn init(params, saved) { () }
@@ -105,24 +105,15 @@ fn update(state, event, ctx) { state }
     let tile = TileDef { file: "workspace.rhai".into(), ..def("workspace", Instances::Single) };
     let tab = "tile.workspace";
     let mut test = setup_with(Origin::Local, vec![tile], split(stack(&["chat"]), stack(&[tab])), &[("scripts/workspace.rhai", script)]);
-    let alpha = test.dir.path().join("alpha");
-    let beta = test.dir.path().join("beta");
-    for (name, folder) in [("Alpha", &alpha), ("Beta", &beta)] {
-        std::fs::create_dir(folder).unwrap();
-        test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject)));
-        test.send(own(Msg::Form(FormEdit::Name(name.into()))));
-        test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
-        test.send(own(Msg::Create));
-    }
-    for (name, folder) in [("Alpha", &alpha), ("Beta", &beta)] {
-        test.send(crate::shell::sidebar::open_project(name));
-        assert!(shows(&test, tab, &format!("Project: {name}")));
-        assert!(shows(&test, tab, &format!("Folder: {}", folder.display())));
-    }
-    let alpha = alpha.canonicalize().unwrap();
-    test.send(Message::Shell(shell::Msg::Folder(alpha.clone())));
-    assert!(shows(&test, tab, "Project: Beta"));
-    assert!(shows(&test, tab, &format!("Folder: {}", alpha.display())));
+    test.send(own(Msg::Activate("demo".into())));
+    assert!(shows(&test, tab, "Project: demo"));
+
+    let folder = test.dir.path().join("other");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    test.send(Message::Shell(shell::Msg::Folder(folder.clone())));
+    assert!(shows(&test, tab, "Project: demo"));
+    assert!(shows(&test, tab, &format!("Folder: {}", folder.display())));
 }
 
 #[test]

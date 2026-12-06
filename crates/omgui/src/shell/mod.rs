@@ -142,13 +142,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::CancelScript => {
             if confirming_script(app) { omgui_ui_profiles::script::close_overlay(app); }
         }
-        Msg::Tiles(msg) => {
-            let refresh_diff = matches!(msg, omgui_ui_core::shell::tiles::Msg::Select(pane, index) if shell.tiles.find("diff") == Some((pane, index)));
-            let task = tiles::update(app, msg);
-            return if refresh_diff {
-                Task::batch([task, omgui_ui_session::hooks::diff_refresh(app)])
-            } else { task };
-        }
+        Msg::Tiles(msg) => return tiles::update(app, msg),
         Msg::TabsWheel(id, delta) => {
             let x = match delta {
                 mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,

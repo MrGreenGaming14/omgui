@@ -41,6 +41,7 @@ fn sending_in_a_saved_chat_with_a_missing_folder_keeps_its_draft() {
     let mut test = crate::app::tests::TestApp::test("fake");
     let folder = test.dir.path().join("removed-project");
     std::fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
     test.send(Message::Shell(shell::Msg::FolderChosen(Some(folder.clone()))));
     let id = test.session("The saved chat");
     let close = sessions::close(&mut test.app, &id, false);
@@ -82,23 +83,20 @@ fn project_rename_blocks_a_fork_from_a_different_workspace() {
 
 #[test]
 fn files_lists_a_directory_created_during_a_completed_turn() {
-    use omgui_contracts::harness::Answer;
     use omgui_ui_core::shell;
     use omgui_ui_panels::panels::files;
+    use omgui_ui_session::sessions;
 
     let mut test = crate::app::tests::TestApp::test("omp");
     let project = test.dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
     test.send(Message::Shell(shell::Msg::FolderChosen(Some(project.clone()))));
-    test.prompt("ask");
-    test.until("the turn is waiting", |app| app.sessions().active().is_some_and(|s| s.dom.iter().any(|n| n.is_waiting_decision())));
-    let session = test.app.sessions().active.clone().unwrap();
-    let decision = test.app.sessions().active().unwrap().dom.iter().find(|n| n.is_waiting_decision()).unwrap().id;
+    let session = test.session("First turn");
+    test.prompt("Second turn");
+    test.command("session.new");
+    assert!(!test.app.sessions().is_active(&session));
     std::fs::create_dir(project.join("created-by-turn")).unwrap();
-    let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
-    let complete = omgui_ui_decisions::decisions::answer(&mut test.app, session, decision, answer);
-    test.run(complete);
-    test.until("the turn settles", |app| app.sessions().active().is_some_and(|s| !s.busy()));
+    test.until("the background turn settles", |app| app.sessions().get(&session).is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
     assert!(files::paths(&test.app).iter().any(|path| path == "created-by-turn"));
 }
 

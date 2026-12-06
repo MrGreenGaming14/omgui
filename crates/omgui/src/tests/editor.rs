@@ -88,7 +88,7 @@ fn reopening_unreadable_file_retries_read() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut test = TestApp::test("fake");
-    let path = file(&test, "locked.txt", "now readable");
+    let path = file(&test, "locked.md", "now readable");
     let id = tab_id(&path);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&path).is_ok() { return }
@@ -98,6 +98,7 @@ fn reopening_unreadable_file_retries_read() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     open(&mut test, &path, None, None, false);
     assert_eq!(buffer(&test, &id), "now readable");
+    assert!(matches!(test.app.editor().docs[&id].preview, Some(Preview::Markdown(_))));
 }
 
 #[test]

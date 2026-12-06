@@ -215,12 +215,9 @@ pub fn observe(app: &mut App) -> Task<Message> {
             }
         }
     }
-    let host = app.tile_host_mut();
-    if std::mem::take(&mut host.context_changed) {
-        let running: Vec<_> = host.instances.iter().filter_map(|(tab, instance)| {
-            matches!(instance.phase, Phase::Running).then(|| tab.clone())
-        }).collect();
-        for tab in running { refresh(app, &tab) }
+    if std::mem::take(&mut app.tile_host_mut().context_changed) {
+        let tabs: Vec<String> = app.tile_host().instances.keys().cloned().collect();
+        for tab in tabs { refresh(app, &tab) }
     }
     for tab in omgui_ui_core::shell::tiles::shown_ids(app) {
         if !app.tile_host().instances.contains_key(&tab) && parse_tile_tab(&tab).is_some_and(|(id, _)| app.tile_host().defs.contains_key(id)) {
