@@ -344,21 +344,6 @@ pub struct PromptError {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TodoStatus {
-    Pending,
-    InProgress,
-    Completed,
-    Abandoned,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct TodoItem {
-    pub content: String,
-    pub status: TodoStatus,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
     Started,
@@ -426,7 +411,7 @@ pub enum Event {
     ExtensionError { extension_path: String, event: String, error: String },
     ConfigWarningsChanged,
     ThinkingLevelChanged { thinking_level: Option<String> },
-    TodoReminder { #[serde(default)] todos: Vec<TodoItem> },
+    TodoReminder,
     TodoAutoClear,
     Notice { #[serde(default)] level: String, #[serde(default)] message: String, source: Option<String> },
     PromptResult { id: Option<String>, #[serde(default)] agent_invoked: bool, status: PromptStatus, error: Option<PromptError> },

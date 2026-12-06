@@ -1,10 +1,11 @@
 use super::HARNESS;
-use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, TodoItem, TodoStatus, UiRequest, UiResponse, task_run_results};
+use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event, Incoming, PromptError, PromptStatus, SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult, UiRequest, UiResponse, task_run_results};
+use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
 use omgui_contracts::agent_run::RunDetails;
 use omgui_contracts::harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -83,7 +84,7 @@ pub struct Mapper {
     subagents: HashMap<String, Vec<SubagentJob>>,
     queued: VecDeque<(String, Prompt)>,
     turns: Vec<NodeId>,
-    todos: HashMap<String, NodeId>,
+    pub(super) todos: CurrentTodos,
     status_items: BTreeMap<String, String>,
     current_message: Option<String>,
     commands: Option<Json>,
@@ -96,7 +97,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), turns: Vec::new(), todos: HashMap::new(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -235,8 +236,8 @@ impl Mapper {
             Event::ToolExecutionStart { tool_call_id, tool_name, args, intent } => self.tool_start(w, tool_call_id, tool_name, args.as_ref(), intent.as_deref()),
             Event::ToolExecutionUpdate { tool_call_id, args, partial_result } => self.tool_update(w, tool_call_id, args.as_ref(), partial_result.as_ref()),
             Event::ToolExecutionEnd { tool_call_id, result, is_error } => self.tool_end(w, tool_call_id, result.as_ref(), *is_error),
-            Event::TodoReminder { todos } => self.update_todos(w, todos),
-            Event::TodoAutoClear => self.todos.values().try_for_each(|id| w.set(*id, attr::STATE, TodoState::Cancelled)),
+            // Reminders contain only incomplete tasks; auto-clear is HUD visibility.
+            Event::TodoReminder | Event::TodoAutoClear => Ok(()),
             Event::SubagentLifecycle(l) => self.subagent(w, l),
             Event::SubagentProgress(progress) => self.subagent_progress(w, progress),
             Event::AutoCompactionStart { reason, .. } => self.compaction_start(w, Some(reason.as_str())),
@@ -424,6 +425,12 @@ impl Mapper {
                     self.apply_run_result(w, &run, Some(id))?;
                 }
             }
+        }
+        if self.open.tools.get(id).map(String::as_str) == Some("todo")
+            && let Some(todos) = result.and_then(|result| todo::tool_snapshot(result, is_error))
+        {
+            let root = self.session();
+            self.todos.replace(w, root, todos)?;
         }
         Ok(())
     }
@@ -781,31 +788,6 @@ impl Mapper {
         Ok(())
     }
 
-
-    fn update_todos(&mut self, w: &DomWriter, todos: &[TodoItem]) -> Result<()> {
-        for (index, todo) in todos.iter().enumerate() {
-            let key = index.to_string();
-            let state = match todo.status {
-                TodoStatus::Pending => TodoState::Pending,
-                TodoStatus::InProgress => TodoState::InProgress,
-                TodoStatus::Completed => TodoState::Done,
-                TodoStatus::Abandoned => TodoState::Cancelled,
-            };
-            match self.todos.get(&key) {
-                Some(id) => {
-                    w.set(*id, attr::STATE, state)?;
-                    w.set(*id, TEXT, todo.content.as_str())?;
-                }
-                None => {
-                    let node = w.insert(self.session(), K::Todo, [(attr::ID, key.as_str()), (attr::STATE, state.as_str())], todo.content.as_str())?;
-                    self.todos.insert(key, node);
-                }
-            }
-        }
-        let gone: Vec<NodeId> = self.todos.iter().filter(|(key, _)| key.parse::<usize>().is_ok_and(|i| i >= todos.len())).map(|(_, node)| *node).collect();
-        gone.into_iter().try_for_each(|node| w.set(node, attr::STATE, TodoState::Cancelled))
-    }
-
     fn ui(&mut self, w: &DomWriter, request: &UiRequest) -> Result<()> {
         if !request.is_dialog() {
             return match request {
@@ -880,7 +862,13 @@ impl Mapper {
             }
             _ => return Ok(()),
         };
+        // RPC omits the call id from its approval Select. Only the generated header and a
+        // unique, still-running call in this turn can identify the tool.
+        let call = if kind == DecisionKind::Approval && matches!(request, UiRequest::Select { .. }) {
+            self.approval_call(&title)
+        } else { None };
         let mut attrs = vec![(attr::KIND, kind.into()), (attr::STATUS, DecisionStatus::Waiting.into()), (attr::REQUEST_ID, request.id().into()), (attr::TITLE, title.into()), (attr::OPTIONS, options.into()), (attr::MULTI, multi.into())];
+        attrs.extend(call.map(|call| (attr::CALL, call.into())));
         attrs.extend(timeout.map(|t| (attr::TIMEOUT_MS, Value::Int(t as i64))));
         if !default_values.is_empty() {
             attrs.push((attr::DEFAULT, default_values.into()));
@@ -893,6 +881,15 @@ impl Mapper {
         self.open.requests.insert(node, request.clone());
         self.ledger.wait(node);
         w.set(turn, attr::STATUS, TurnStatus::Waiting)
+    }
+
+    fn approval_call(&self, title: &str) -> Option<NodeId> {
+        let tool = title.strip_prefix("Allow tool: ")?;
+        let mut matching = self.open.calls.iter().filter_map(|(id, call)| {
+            (!self.open.closed.contains(call) && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
+        });
+        let call = matching.next()?;
+        matching.next().is_none().then_some(call)
     }
 
     fn sync_status(&self, w: &DomWriter) -> Result<()> {
@@ -1283,6 +1280,30 @@ mod tests {
         let call = dom.iter().find(|node| node.kind == K::Call).unwrap();
         let job = dom.iter().find(|node| node.kind == K::Job).unwrap();
         assert_eq!(job.attr(attr::CALL), Some(&Value::from(call.id)));
+    }
+
+    #[test]
+    fn tool_approval_links_only_an_exact_unique_running_call() {
+        let (sink, mut mapper) = setup();
+        let w = DomWriter::new(&sink);
+        mapper.tool_start(&w, "first", "delegate", None, None).unwrap();
+        let first = mapper.open.calls["first"];
+        let approval = |mapper: &mut Mapper, id: &str, title: &str| {
+            let event = Incoming::from_json(json!({
+                "type": "extension_ui_request", "id": id, "method": "select", "title": title,
+                "options": ["Approve", "Deny"],
+            }));
+            mapper.apply(Input::Frame(event), &w).unwrap();
+            sink.with_dom(|dom| dom.get(mapper.open.decisions[id]).unwrap().attr(attr::CALL).cloned())
+        };
+        assert_eq!(approval(&mut mapper, "exact", "Allow tool: delegate\nArguments: {}"), Some(first.into()));
+        assert_eq!(approval(&mut mapper, "wrong", "Allow tool: delegate_extra"), None);
+        assert_eq!(approval(&mut mapper, "embedded", "Question\nAllow tool: delegate"), None);
+        mapper.tool_start(&w, "second", "delegate", None, None).unwrap();
+        assert_eq!(approval(&mut mapper, "ambiguous", "Allow tool: delegate"), None);
+        mapper.tool_end(&w, "first", None, false).unwrap();
+        mapper.tool_end(&w, "second", None, false).unwrap();
+        assert_eq!(approval(&mut mapper, "closed", "Allow tool: delegate"), None);
     }
 
     #[test]

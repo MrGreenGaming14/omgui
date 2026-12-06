@@ -16,6 +16,7 @@ use iced::widget::{self as w, button, column, container, row, scrollable, space,
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
+use omgui_contracts::harness::mention;
 use omgui_core::NodeId;
 use omgui_session::rewind::DraftAttachments;
 use omgui_settings::app::Place;
@@ -72,6 +73,7 @@ pub enum Message {
     PasteImage,
     ImagePasted(Result<Option<(PathBuf, u32, u32)>, String>),
     RemoveImage(u32),
+    RemoveFile(PathBuf),
     Predicted(u64, String, Option<String>),
     PredictDue(u64),
     PromptPredicted(NodeId, Vec<String>),
@@ -95,14 +97,16 @@ pub(super) struct Draft {
     text: String,
     cursor: Cursor,
     images: Vec<Image>,
+    files: Vec<PathBuf>,
     mentions: Vec<String>,
     next_image: u32,
 }
 
 impl Draft {
-    pub(super) fn is_empty(&self) -> bool { self.text.is_empty() }
+    pub(super) fn is_empty(&self) -> bool { self.text.is_empty() && self.files.is_empty() }
 
     pub(super) fn prepend(&mut self, earlier: Draft) {
+        extend_files(&mut self.files, earlier.files);
         if earlier.text.is_empty() {
             return;
         }
@@ -147,6 +151,8 @@ pub struct State {
     dismissed: Option<Trigger>,
     #[doc(hidden)]
     pub images: Vec<Image>,
+    #[doc(hidden)]
+    pub files: Vec<PathBuf>,
     next_image: u32,
     // Includes unresolved legacy tokens and tokens in a recovered submission awaiting a receipt.
     reserved_images: HashSet<u32>,
@@ -183,6 +189,7 @@ impl Default for State {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
             dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, prediction: None, file_picker: None, editor: w::Id::unique(),
+            files: Vec::new(),
         }
     }
 }
@@ -196,7 +203,8 @@ impl State {
             .into_iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
         let images = self.images.iter().filter(|image| text.contains(&highlight::image_token(image.n)))
             .map(|image| (image.n, image.path.clone())).collect();
-        DraftAttachments { mentions, images }
+        let files = self.files.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        DraftAttachments { mentions, images, files }
     }
 
     fn select_mention(&mut self, path: String) {
@@ -206,6 +214,7 @@ impl State {
 
     pub(super) fn restore_attachments(&mut self, files: DraftAttachments) {
         self.file_picker = None;
+        extend_files(&mut self.files, files.files.into_iter().map(PathBuf::from));
         for mention in files.mentions {
             self.select_mention(mention);
         }
@@ -219,7 +228,7 @@ impl State {
 
     pub fn has_restorable_text(&self) -> bool { self.history.texts().any(|text| !text.is_empty()) }
 
-    pub(super) fn is_idle(&self) -> bool { self.draft().is_empty() && self.queue.items.is_empty() }
+    pub(super) fn is_idle(&self) -> bool { self.files.is_empty() && self.queue.items.is_empty() && self.draft().is_empty() }
 
     fn snapshot(&self) -> Snapshot { Snapshot { text: self.content.text(), cursor: self.content.cursor(), mentions: self.selected_mentions.clone() } }
 
@@ -229,10 +238,11 @@ impl State {
         self.clear_ghost();
         self.unqueue();
         let (text, cursor) = (self.content.text(), self.content.cursor());
+        let files = std::mem::take(&mut self.files);
         let draft = if self.queue.items.is_empty() {
-            Draft { text, cursor, images: std::mem::take(&mut self.images), mentions: std::mem::take(&mut self.mentions), next_image: std::mem::take(&mut self.next_image) }
+            Draft { text, cursor, images: std::mem::take(&mut self.images), files, mentions: std::mem::take(&mut self.mentions), next_image: std::mem::take(&mut self.next_image) }
         } else {
-            Draft { text, cursor, images: self.images.clone(), mentions: self.mentions.clone(), next_image: self.next_image }
+            Draft { text, cursor, images: self.images.clone(), files, mentions: self.mentions.clone(), next_image: self.next_image }
         };
         self.selected_mentions.clear();
         self.content = Content::new();
@@ -243,12 +253,12 @@ impl State {
     pub(super) fn prepend(&mut self, draft: Draft) {
         self.clear_ghost();
         let images = std::mem::take(&mut self.images);
-        let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
+        let mut current = Draft { text: self.content.text(), cursor: self.content.cursor(), images, files: std::mem::take(&mut self.files), mentions: std::mem::take(&mut self.mentions), next_image: self.next_image };
         current.prepend(draft);
         self.content = Content::with_text(&current.text);
         self.content.move_to(current.cursor);
         self.selected_mentions.clone_from(&current.mentions);
-        (self.images, self.mentions, self.next_image) = (current.images, current.mentions, current.next_image);
+        (self.images, self.files, self.mentions, self.next_image) = (current.images, current.files, current.mentions, current.next_image);
         self.reset_editing();
     }
 
@@ -482,7 +492,10 @@ impl State {
 
     pub(super) fn unqueue(&mut self) {
         self.clear_ghost();
-        let queued: Vec<String> = self.queue.items.drain(..).map(|m| m.text).collect();
+        let queued: Vec<String> = self.queue.items.drain(..).map(|m| {
+            extend_files(&mut self.files, m.files);
+            m.text
+        }).collect();
         if queued.is_empty() {
             return;
         }
@@ -496,7 +509,7 @@ impl State {
     }
 
     #[doc(hidden)]
-    pub fn prompt(&mut self, message: &str, files: &[String], recovered: bool) -> Prompt {
+    pub fn prompt(&mut self, message: &str, files: &[String], attached: Vec<PathBuf>, recovered: bool) -> Prompt {
         let mut attachments = input::resolve(message, |path| {
             if recovered { self.selected_mentions.iter().any(|name| name == path) }
             else { self.mentions.iter().chain(files).any(|name| name == path) }
@@ -509,6 +522,13 @@ impl State {
                 attachments.push(Attachment { path: image.path.clone(), mime: omgui_util::text::mime_of(&image.path).map(str::to_owned) });
             }
         }
+        let names = attached.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+        for path in attached {
+            if !attachments.iter().any(|a| a.path == path) {
+                let mime = omgui_util::text::mime_of(&path).map(str::to_owned);
+                attachments.push(Attachment { path, mime });
+            }
+        }
         if recovered {
             self.reserved_images.extend(highlight::image_tokens(message).map(|(_, n)| n));
         }
@@ -516,7 +536,7 @@ impl State {
         if !recovered && self.queue.items.is_empty() && self.content.is_empty() && self.history.texts().next().is_none() {
             self.mentions.clear();
         }
-        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images }, by: String::new() }
+        Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images, files: names }, by: String::new() }
     }
 
     fn accept(&mut self, row: Option<usize>) {
@@ -529,7 +549,7 @@ impl State {
             PopupKind::Model => format!("{name} "),
             PopupKind::File => {
                 let path = name.clone();
-                let token = input::token(&path);
+                let token = mention(&path);
                 self.select_mention(path);
                 format!("{token} ")
             }
@@ -695,7 +715,7 @@ pub fn release(app: &mut App, key: &Key) -> Task<AppMessage> {
         return Task::none();
     }
     let Some(next) = state.queue.pop_sendable() else { return Task::none() };
-    dispatch_text(app, key, next.text.trim(), true, false)
+    dispatch_text(app, key, next.text.trim(), next.files, true, false)
 }
 
 pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
@@ -707,13 +727,9 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
     key.as_ref().map_or_else(Task::none, |id| sessions::interrupt(app, id))
 }
 
-pub fn send_text(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
-    dispatch_text(app, key, text, false, false)
-}
-
-fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: bool) -> Task<AppMessage> {
+fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, queued: bool, recovered: bool) -> Task<AppMessage> {
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) {
-        if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned()) }
+        if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned(), attached) }
         return Task::none();
     }
     if !local(app, key) && let Some(id) = key.clone() {
@@ -739,7 +755,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, queued: bool, recovered: 
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
     let files = omgui_ui_session::hooks::files_paths(app);
-    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, recovered)) else { return Task::none() };
+    let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, attached, recovered)) else { return Task::none() };
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
         Some(id) => sessions::send(app, id, prompt),
@@ -767,12 +783,17 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
         state.prediction = None;
         state.reset_editing();
     }
-    let task = if recovered { dispatch_text(app, key, &message, false, true) } else { script_prompt(app, key, &message) };
+    let attached = composer(app, key).map(|state| std::mem::take(&mut state.files)).unwrap_or_default();
+    let task = if recovered { dispatch_text(app, key, &message, attached, false, true) } else { submit_prompt(app, key, &message, attached) };
     if let Some(state) = composer(app, key) && state.content.is_empty() { state.selected_mentions.clear(); }
     task
 }
 
 pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    submit_prompt(app, key, text, Vec::new())
+}
+
+fn submit_prompt(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>) -> Task<AppMessage> {
     let text = text.trim();
     if text.is_empty() { return Task::none() }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
@@ -782,11 +803,11 @@ pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
     let slash = omgui_ui_core::commands::find_slash(app, text);
     let native = slash.as_ref().is_some_and(|(command, _)| command.native) && native_slash(app, key, text);
     let immediate = !native && slash.is_some_and(|(command, _)| command.when.is_some());
-    if busy && (!steer || !plain) && !immediate {
-        if let Some(state) = composer(app, key) { state.queue.push(text.to_owned()); }
+    if busy && (!steer || !plain || !attached.is_empty()) && !immediate {
+        if let Some(state) = composer(app, key) { state.queue.push(text.to_owned(), attached); }
         return Task::none();
     }
-    send_text(app, key, text)
+    dispatch_text(app, key, text, attached, false, false)
 }
 
 pub fn script_insert(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
@@ -816,6 +837,12 @@ fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<App
     w::operation::focus(editor)
 }
 
+fn extend_files(files: &mut Vec<PathBuf>, paths: impl IntoIterator<Item = PathBuf>) {
+    for path in paths {
+        if !files.contains(&path) { files.push(path); }
+    }
+}
+
 fn attach_file(app: &mut App, key: &Key, path: PathBuf) -> Option<w::Id> {
     if !local(app, key) {
         app.notify("This conversation takes text only".to_owned());
@@ -825,8 +852,11 @@ fn attach_file(app: &mut App, key: &Key, path: PathBuf) -> Option<w::Id> {
         let size = image::image_dimensions(&path).ok();
         return attach_image(app, key, path, size);
     }
-    let path = path.to_string_lossy().into_owned();
-    insert(app, key, &input::token(&path), |state| state.select_mention(path.clone()))
+    let state = composer(app, key)?;
+    extend_files(&mut state.files, [path]);
+    let editor = state.editor.clone();
+    if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
+    Some(editor)
 }
 
 fn free_image(last: u32, used: &HashSet<u32>) -> u32 {
@@ -881,7 +911,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     }
     let edited = matches!(msg, Message::Edit(Action::Edit(_)) | Message::Undo | Message::Redo | Message::PopupAccept(_)
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
-        | Message::RemoveImage(_));
+        | Message::RemoveImage(_) | Message::RemoveFile(_));
     let is_local = local(app, &key);
     let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
@@ -1021,6 +1051,10 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         }
         Message::RemoveImage(n) => {
             state.remove_image(n);
+            Task::none()
+        }
+        Message::RemoveFile(path) => {
+            state.files.retain(|file| file != &path);
             Task::none()
         }
         Message::RemoveQueued(kind, text) => {
@@ -1248,7 +1282,7 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
     let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
-    let images = (!shown.is_empty()).then(|| image_cards(shown, &own));
+    let attachments = (!shown.is_empty() || !state.files.is_empty()).then(|| attachment_cards(shown, &state.files, &own));
     let started = match activity(app, key) {
         Activity::Working { started, .. } => started,
         _ => None,
@@ -1258,13 +1292,13 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
-    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
+    let frame = container(column![slot(working), slot(attachments), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_session::hooks::jam_chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
@@ -1280,7 +1314,7 @@ fn dictation_phase(state: &str) -> &'static str {
     }
 }
 
-fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+fn attachment_cards<'a>(images: Vec<&'a Image>, files: &'a [PathBuf], own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Caption) };
     let cards = images.into_iter().map(|image| {
         let color = highlight::image_color(image.n);
@@ -1291,7 +1325,14 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
         let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
         container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: omgui_ui_kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
     });
-    container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
+    let chips = files.iter().map(|path| {
+        let full = path.to_string_lossy();
+        let name = path.file_name().map_or_else(|| full.clone(), |name| name.to_string_lossy());
+        let remove = button(muted(Icon::X, ts(T::Caption))).padding(sp(Sp::Xs) / 2.0).style(kit::button(ButtonKind::Ghost)).on_press(own(Message::RemoveFile(path.clone())));
+        let chip = row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Caption), remove].spacing(sp(Sp::Xs)).align_y(Center);
+        tip(container(chip).padding(sp(Sp::Xs)).style(kit::container(Surface::Card)), full, Top)
+    });
+    container(row(cards.chain(chips)).spacing(sp(Sp::S)).align_y(Center).wrap()).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
 }
 
 #[doc(hidden)]
@@ -1406,7 +1447,7 @@ mod tests {
         let text = "@local.png @original.png";
         let files = DraftAttachments { mentions: vec!["original.png".into()], ..Default::default() };
         let _ = state.restore_draft(text, files, "", &visible);
-        let prompt = state.prompt(text, &visible, true);
+        let prompt = state.prompt(text, &visible, Vec::new(), true);
         assert_eq!(prompt.editor_files.mentions, ["original.png"]);
         assert_eq!(prompt.attachments.iter().map(|a| a.path.as_path()).collect::<Vec<_>>(), [Path::new("original.png")]);
         // Accept the very same filename in the visible file picker.
@@ -1414,10 +1455,10 @@ mod tests {
             matches: vec![("local.png".into(), String::new())] });
         state.accept(None);
         let text = state.draft();
-        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["local.png", "original.png"]);
+        assert_eq!(state.prompt(&text, &visible, Vec::new(), true).editor_files.mentions, ["local.png", "original.png"]);
         state.step(History::undo);
         let text = state.draft();
-        assert_eq!(state.prompt(&text, &visible, true).editor_files.mentions, ["original.png"]);
+        assert_eq!(state.prompt(&text, &visible, Vec::new(), true).editor_files.mentions, ["original.png"]);
         state.step(History::redo);
         let text = state.draft();
         assert_eq!(state.draft_attachments(&text).mentions, ["local.png", "original.png"]);
@@ -1453,17 +1494,29 @@ mod tests {
         let _ = state.restore_draft("", DraftAttachments { images: bindings, ..Default::default() }, "[Image #1]", &[]);
         state.set_text("[Image #2]");
         state.set_text("[Image #3]");
-        state.queue.push("[Image #4]".into());
+        state.queue.push("[Image #4]".into(), Vec::new());
         state.finish_image_delivery();
-        assert!(state.prompt("literal [Image #1]", &[], false).attachments.is_empty());
+        assert!(state.prompt("literal [Image #1]", &[], Vec::new(), false).attachments.is_empty());
         assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
         state.step(History::undo);
         assert_eq!(state.draft_attachments(&state.draft()).images, [(2, "2.png".into())].into());
         let queued = state.queue.pop_sendable().unwrap();
-        assert_eq!(state.prompt(&queued.text, &[], false).editor_files.images, [(4, "4.png".into())].into());
-        assert!(state.prompt("literal [Image #4]", &[], false).attachments.is_empty());
+        assert_eq!(state.prompt(&queued.text, &[], queued.files, false).editor_files.images, [(4, "4.png".into())].into());
+        assert!(state.prompt("literal [Image #4]", &[], Vec::new(), false).attachments.is_empty());
         state.step(History::redo);
         assert_eq!(state.draft_attachments(&state.draft()).images, [(3, "3.png".into())].into());
+    }
+
+    #[test]
+    fn unqueue_restores_files_without_inserting_mentions() {
+        let mut state = State::default();
+        let file = PathBuf::from("my notes.txt");
+        state.files.push(file.clone());
+        state.queue.push("first followup".into(), vec![file.clone(), "report.pdf".into()]);
+        state.queue.push("second followup".into(), vec![file]);
+        state.unqueue();
+        assert_eq!(state.draft(), "first followup\n\nsecond followup");
+        assert_eq!(state.draft_attachments(&state.draft()).files, ["my notes.txt", "report.pdf"]);
     }
 
 }

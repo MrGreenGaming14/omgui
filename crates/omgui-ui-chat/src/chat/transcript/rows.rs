@@ -68,13 +68,13 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
         }
         ItemKind::Activity => activity(item, cx, apps),
         ItemKind::Todo => {
-            let (mark, done) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
-                TodoState::Pending => ("☐", false),
-                TodoState::InProgress => ("◐", false),
-                TodoState::Done => ("☑", true),
-                TodoState::Cancelled => ("☒", true),
+            let (mark, tone) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
+                TodoState::Pending => ("☐", Tone::Normal),
+                TodoState::InProgress => ("◐", Tone::Normal),
+                TodoState::Blocked => ("⊘ Blocked", Tone::Warn),
+                TodoState::Done => ("☑", Tone::Muted),
+                TodoState::Cancelled => ("☒", Tone::Muted),
             };
-            let tone = if done { Tone::Muted } else { Tone::Normal };
             inline([label(mark, T::Body, tone).into(), label(node.text.as_str(), T::Body, tone).into()])
         }
         ItemKind::Surface => {

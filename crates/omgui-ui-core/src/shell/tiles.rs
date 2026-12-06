@@ -23,7 +23,7 @@ pub enum Msg {
     Focus(Pane),
     Select(Pane, usize),
     Close(Pane, usize),
-    Menu(Pane, Option<pane_grid::Axis>),
+    Menu(Pane, Option<pane_grid::Direction>),
     DismissMenu(Pane),
     AddKind(Pane, String),
     Maximize(Pane),

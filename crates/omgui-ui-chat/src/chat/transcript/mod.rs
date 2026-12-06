@@ -12,7 +12,7 @@ use omgui_ui_kit::widgets::{Heights, VirtualList, plain};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -86,7 +86,8 @@ struct Span {
 pub struct State {
     session: Option<NodeId>,
     items: Vec<Item>,
-    heights: Heights,
+    heights: RefCell<Heights>,
+    hidden_todos: RefCell<HashSet<NodeId>>,
     pos: HashMap<NodeId, usize>,
     owner: HashMap<NodeId, NodeId>,
     spans: HashMap<NodeId, Span>,
@@ -113,7 +114,8 @@ impl Default for State {
         Self {
             session: None,
             items: Vec::new(),
-            heights: Heights::default(),
+            heights: RefCell::default(),
+            hidden_todos: RefCell::default(),
             pos: HashMap::new(),
             owner: HashMap::new(),
             spans: HashMap::new(),
@@ -174,8 +176,8 @@ impl State {
         self.width.set(None);
         if let Some(dom) = dom {
             for (index, item) in self.items.iter().enumerate() {
-                let height = self.estimate(dom, item);
-                self.heights.set(index, height);
+                let height = self.projected_height(dom, item);
+                self.heights.get_mut().set(index, height);
             }
         }
     }
@@ -198,7 +200,8 @@ impl State {
 
     pub fn load(&mut self, dom: &Dom) {
         self.items.clear();
-        self.heights = Heights::default();
+        self.heights = RefCell::default();
+        self.hidden_todos.get_mut().clear();
         self.pos.clear();
         self.owner.clear();
         self.spans.clear();
@@ -230,6 +233,7 @@ impl State {
             }
             Op::Remove if Some(patch.node) == self.session => self.load(dom),
             Op::Remove => {
+                self.hidden_todos.get_mut().remove(&patch.node);
                 let top = if self.spans.contains_key(&patch.node) { Some(patch.node) } else { self.owner.get(&patch.node).and_then(|k| self.pos.get(k)).map(|i| self.items[*i].top) };
                 if let Some(top) = top {
                     self.restructure(dom, top);
@@ -253,7 +257,8 @@ impl State {
                 let Some(&index) = self.pos.get(&key) else { return Task::none() };
                 let Some(activity) = self.activities.get_mut(&key) else { return Task::none() };
                 activity.page = page;
-                self.restore(Some(self.heights.prefix(index) as f32))
+                let offset = self.heights.get_mut().prefix(index) as f32;
+                self.restore(Some(offset))
             }
             Message::ToggleActivityEntry(key) => {
                 if !self.expanded_entries.remove(&key) {
@@ -279,13 +284,16 @@ impl State {
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
-        let window = self.window();
-        let above = self.heights.prefix(window.start) as f32;
-        let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
+    pub(super) fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], tasks: &[&Node], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+        self.hide_panel_todos(dom, tasks);
+        let heights = self.heights.borrow();
+        let hidden = self.hidden_todos.borrow();
+        let window = self.window(&heights, &hidden);
+        let above = heights.prefix(window.start) as f32;
+        let below = (heights.total() - heights.prefix(window.end)) as f32;
         let default_width = width(LayoutRole::ComposerWidth);
         let message_width = self.line_width().unwrap_or(default_width);
-        let (keys, children) = self.items[window].iter().map(|item| {
+        let (keys, children) = self.items[window].iter().filter(|item| !hidden.contains(&item.key)).map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
                     _ if item.kind == ItemKind::Decision => slot(key),
@@ -317,13 +325,37 @@ impl State {
         root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
     }
 
-    fn window(&self) -> Range<usize> {
+    // The same row index serves editable and read-only views. Zero the heights as well as
+    // omitting their widgets so a hidden list never occupies space in the virtual transcript.
+    fn hide_panel_todos(&self, dom: &Dom, tasks: &[&Node]) {
+        let projected = tasks.iter().filter(|task| Some(task.parent) == self.session).map(|task| task.id);
+        let mut hidden = self.hidden_todos.borrow_mut();
+        if projected.clone().count() == hidden.len() && projected.clone().all(|id| hidden.contains(&id)) { return }
+        let mut heights = self.heights.borrow_mut();
+        for id in hidden.drain() {
+            if let Some(&index) = self.pos.get(&id) {
+                heights.set(index, self.height_of(dom, &self.items[index]));
+            }
+        }
+        hidden.extend(projected);
+        for id in hidden.iter() {
+            if let Some(&index) = self.pos.get(id) { heights.set(index, 0.0) }
+        }
+    }
+
+    fn window(&self, heights: &Heights, hidden: &HashSet<NodeId>) -> Range<usize> {
         let n = self.items.len();
         let viewport = Some(self.metrics.viewport).filter(|v| self.known && *v > 0.0).unwrap_or(DEFAULT_VIEWPORT) as f64;
-        let bottom = (self.heights.total() - viewport).max(0.0);
+        let bottom = (heights.total() - viewport).max(0.0);
         let top = if self.follow { bottom } else { f64::from(self.metrics.offset).clamp(0.0, bottom) };
-        let range = self.heights.window(top, viewport, f64::from(OVERSCAN));
-        if self.follow && range.end == n { n - (n - range.start).min(MAX_WINDOW)..n } else { range.start..range.end.min(range.start + MAX_WINDOW) }
+        let range = heights.window(top, viewport, f64::from(OVERSCAN));
+        if range.len() <= MAX_WINDOW { return range }
+        let visible = |i: &usize| !hidden.contains(&self.items[*i].key);
+        if self.follow && range.end == n {
+            range.clone().rev().filter(visible).nth(MAX_WINDOW - 1).unwrap_or(range.start)..n
+        } else {
+            range.start..range.clone().filter(visible).nth(MAX_WINDOW - 1).map_or(range.end, |i| i + 1)
+        }
     }
 
     fn scrolled(&mut self, metrics: ScrollMetrics) -> Task<Message> {
@@ -341,19 +373,25 @@ impl State {
         } else if self.known && metrics.offset + HEIGHT_EPSILON < self.metrics.offset {
             self.follow = false;
         }
+        // The slack only reads scroll intent; content that grew under a following transcript (a taller
+        // composer inset, a streamed line) snaps to the exact end.
+        let grew = self.known && metrics.content > self.metrics.content + HEIGHT_EPSILON;
+        let at_end = metrics.offset + metrics.viewport >= metrics.content - HEIGHT_EPSILON;
         (self.metrics, self.known) = (metrics, true);
-        if self.follow && !at_bottom { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
+        if self.follow && (!at_bottom || (grew && !at_end)) { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
-        let Some((index, old)) = self.pos.get(&key).and_then(|&i| Some((i, self.heights.get(i)?))) else { return Task::none() };
+        if self.hidden_todos.get_mut().contains(&key) { return Task::none() }
+        let heights = self.heights.get_mut();
+        let Some((index, old)) = self.pos.get(&key).and_then(|&i| Some((i, heights.get(i)?))) else { return Task::none() };
         self.measured.insert(key, height);
         let delta = height - old;
         if delta.abs() < HEIGHT_EPSILON {
             return Task::none();
         }
-        let above_viewport = self.heights.prefix(index + 1) <= f64::from(self.metrics.offset);
-        self.heights.set(index, height);
+        let above_viewport = heights.prefix(index + 1) <= f64::from(self.metrics.offset);
+        heights.set(index, height);
         if self.follow || !above_viewport {
             return Task::none();
         }
@@ -463,7 +501,8 @@ impl State {
         }
         for index in start..self.items.len() {
             self.prepare_row(index);
-            self.heights.push(self.height_of(dom, &self.items[index]));
+            let height = self.projected_height(dom, &self.items[index]);
+            self.heights.get_mut().push(height);
             self.pos.insert(self.items[index].key, index);
         }
         let added = self.items.len() - start;
@@ -536,8 +575,8 @@ impl State {
         let (start, added) = (range.start, fresh.len());
         self.items.splice(range.clone(), fresh);
         (start..start + added).for_each(|index| self.prepare_row(index));
-        let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.height_of(dom, r)).collect();
-        self.heights.splice(range, heights);
+        let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.projected_height(dom, r)).collect();
+        self.heights.get_mut().splice(range, heights);
         for (index, row) in self.items.iter().enumerate().skip(start) {
             self.pos.insert(row.key, index);
         }
@@ -598,9 +637,14 @@ impl State {
 
     fn reestimate(&mut self, dom: &Dom, id: NodeId) {
         let Some(key) = self.owner.get(&id).copied().filter(|k| !self.measured.contains_key(k)) else { return };
+        if self.hidden_todos.get_mut().contains(&key) { return }
         let Some(&index) = self.pos.get(&key) else { return };
         let estimate = self.estimate(dom, &self.items[index]);
-        self.heights.set(index, estimate);
+        self.heights.get_mut().set(index, estimate);
+    }
+
+    fn projected_height(&self, dom: &Dom, row: &Item) -> f32 {
+        if self.hidden_todos.borrow().contains(&row.key) { 0.0 } else { self.height_of(dom, row) }
     }
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
@@ -703,6 +747,17 @@ mod tests {
         assert_eq!(following.saved_scroll(), None, "a following transcript keeps following through a remount");
     }
 
+    #[test]
+    fn growth_under_a_following_transcript_snaps_to_the_exact_end() {
+        let at = |offset, content| Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content });
+        let snaps = |task: Task<Message>| iced_runtime::task::into_stream(task).is_some();
+        let mut state = State::default();
+        assert!(!snaps(state.update(at(400.0, 1000.0))), "already at the end");
+        assert!(snaps(state.update(at(400.0, 1005.0))), "a taller composer inset within the slack still reaches the end");
+        assert!(!snaps(state.update(at(405.0, 1005.0))), "at the end again");
+        assert!(!snaps(state.update(at(401.0, 1005.0))), "a small scroll up with unchanged content stays where the user put it");
+    }
+
     fn transcript_dom(user: &str, assistant: &str, system: Option<&str>) -> Dom {
         use omgui_core::{DomWriter, MemorySink, TurnStatus, Value};
         let sink = MemorySink::new();
@@ -732,7 +787,7 @@ mod tests {
             }).unwrap()
         }
         fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, None, |_| false, &[], &[], |m| m, |_| space().into()));
             text_width(text, &mut ui)
         }
         let text = "the quick brown fox jumps over the lazy dog".repeat(20);
@@ -772,7 +827,7 @@ mod tests {
         let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
         let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
         let measured = |state: &State, size: Size| {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, None, |_| false, &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, None, |_| false, &[], &[], |m| m, |_| space().into()));
             let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
             for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
             let mut heights: HashMap<NodeId, f32> = HashMap::new();
@@ -805,16 +860,16 @@ mod tests {
         let dom = transcript_dom(&user, &assistant, None);
         let mut state = State::default();
         state.load(&dom);
-        let before: Vec<f32> = (0..state.heights.len()).map(|i| state.heights.get(i).unwrap()).collect();
+        let before: Vec<f32> = (0..state.heights.get_mut().len()).map(|i| state.heights.get_mut().get(i).unwrap()).collect();
         let user_index = state.items.iter().position(|i| i.kind == ItemKind::User).unwrap();
         let assistant_index = state.items.iter().position(|i| i.kind == ItemKind::Assistant).unwrap();
         let _ = state.measure(state.items[user_index].key, 100.0);
         state.set_line_length(Some(40), Some(&dom));
         assert!(state.measured.is_empty(), "width changes drop stale measurements");
-        assert!(state.heights.get(user_index).unwrap() > before[user_index], "user estimate grows under a narrower line length");
-        assert!(state.heights.get(assistant_index).unwrap() > before[assistant_index], "assistant estimate grows under a narrower line length");
+        assert!(state.heights.get_mut().get(user_index).unwrap() > before[user_index], "user estimate grows under a narrower line length");
+        assert!(state.heights.get_mut().get(assistant_index).unwrap() > before[assistant_index], "assistant estimate grows under a narrower line length");
         state.set_line_length(None, Some(&dom));
-        assert_eq!((0..state.heights.len()).map(|i| state.heights.get(i).unwrap()).collect::<Vec<_>>(), before, "theme default restores original estimates");
+        assert_eq!((0..state.heights.get_mut().len()).map(|i| state.heights.get_mut().get(i).unwrap()).collect::<Vec<_>>(), before, "theme default restores original estimates");
     }
 
     #[test]

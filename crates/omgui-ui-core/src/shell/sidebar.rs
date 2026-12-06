@@ -32,6 +32,21 @@ pub struct State {
     pub show_delegated: bool,
     pub machines_open: bool,
     pub move_menu: Option<String>,
+    pub rename: Option<Rename>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RenameTarget { Session(String), Project(String) }
+
+#[derive(Debug)]
+pub struct Rename {
+    pub target: RenameTarget,
+    pub name: String,
+    pub saving: bool,
+}
+
+impl Rename {
+    pub fn can_save(&self) -> bool { !self.saving && !self.name.trim().is_empty() }
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +62,10 @@ pub enum Msg {
     ShowDelegated(bool),
     ToggleMoveMenu(String),
     MoveTo { id: String, project: Option<String> },
+    StartRename(RenameTarget),
+    RenameInput(String),
+    SaveRename,
+    CancelRename,
     Delete(String),
     OpenProject(String),
     NewProject,
@@ -57,6 +76,12 @@ pub enum Msg {
 
 impl State {
     pub fn recents_limit(&self) -> usize { RECENTS_PAGE * (self.recents_pages + 1) }
+
+    pub fn renaming_project(&self, project: &str) -> bool {
+        self.rename.as_ref().is_some_and(|r| {
+            r.saving && matches!(&r.target, RenameTarget::Project(from) if from == project || r.name.trim() == project)
+        })
+    }
 }
 
 pub fn save_pin(app: &mut App, project: bool, key: &str, on: bool) {
