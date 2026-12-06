@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use futures::future::BoxFuture;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
-use omgui_contracts::Summarize;
-use omgui_contracts::harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_base::Summarize;
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, SessionMode, Value, attr};
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 use omgui_session::library::Library;
@@ -268,7 +268,7 @@ fn opening_a_live_session_twice_is_refused() {
 
 #[tokio::test]
 async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the_draft() {
-    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
     // Model process exit after intent, receipt, cursor, and each suffix removal.
@@ -341,7 +341,7 @@ async fn rewind_reopens_at_each_journal_boundary_without_resending_or_losing_the
 
 #[tokio::test]
 async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
-    use omgui_contracts::harness::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
+    use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, RewindBinding, RewindReceipt};
     use omgui_core::TodoState;
     use omgui_session::rewind::{self, Recovery};
 
@@ -412,7 +412,7 @@ async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
 
 #[tokio::test]
 async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
-    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_session::rewind;
     let dir = tempfile::tempdir().unwrap();
     let lib = library(dir.path());
@@ -479,7 +479,7 @@ async fn staged_destination_draft_survives_restart_without_a_native_rewind() {
 
 #[tokio::test]
 async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
-    use omgui_contracts::harness::{PreparedRewindFork, VerifiedRewindCheckpoint};
+    use omgui_contracts_harness::{PreparedRewindFork, VerifiedRewindCheckpoint};
     use omgui_session::rewind::{self, Recovery};
 
     let dir = tempfile::tempdir().unwrap();
@@ -531,7 +531,7 @@ async fn rewind_fork_publishes_initialized_identity_and_draft_before_launch() {
 
 #[tokio::test]
 async fn a_torn_rewind_projection_never_exposes_partial_truncation() {
-    use omgui_contracts::harness::{RewindBinding, RewindReceipt};
+    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_session::rewind::{self, Recovery};
 
     for after_restart_edit in [false, true] {

@@ -5,7 +5,7 @@ use iced::keyboard::{self, Key, key};
 use iced::widget::canvas::{self, Action, Event, Path, Stroke};
 use iced::widget::image::Handle;
 use iced::{Point, Rectangle, Renderer, Size, Theme, mouse};
-use omgui_contracts::surface::{Encoding, Input, Modifiers, MouseButton};
+use omgui_contracts_base::surface::{Encoding, Input, Modifiers, MouseButton};
 use omgui_surfaces::pixels::{self, STILL_ENCODINGS};
 use std::collections::VecDeque;
 

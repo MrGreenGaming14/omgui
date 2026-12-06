@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::widget::{column, row, scrollable, space, text_input};
 use iced::{Alignment, Element, Fill, Task};
-use omgui_contracts::harness::AvailabilityStatus;
+use omgui_contracts_harness::AvailabilityStatus;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;

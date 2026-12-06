@@ -17,7 +17,7 @@ pub(crate) struct SessionInfo {
 impl SessionInfo {
     pub fn from_dom(dom: &Dom) -> Option<Self> {
         let root = dom.root()?;
-        let title = omgui_contracts::session::title(dom);
+        let title = omgui_contracts_base::session::title(dom);
         let created = root.int_attr(attr::CREATED).unwrap_or(0);
         let turns = dom.children_of_kind(root.id, ElementKind::Turn);
         let last_active = turns.flat_map(|t| [t.int_attr(attr::STARTED), t.int_attr(attr::ENDED)]).flatten().fold(created, i64::max);

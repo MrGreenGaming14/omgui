@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Length, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Prompt;
+use omgui_contracts_harness::Prompt;
 use omgui_harness::native::{self, NativeSession};
 use omgui_util::time::ago;
 
@@ -26,7 +26,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.export", "Export session as native file", "Session", |app, _| export(app, false, None)).shown(omgui_ui_session::sessions::has_active),
     Command::new("sessions.export.native", "", "", export_slash).slash_only().slash("export", "Export the session the way omp does; other harnesses write a native session file"),
     Command::new("sessions.export-xml", "Export session as XML (debug)", "Session", |app, _| export(app, true, None)).shown(omgui_ui_session::sessions::has_active).slash("export-xml", "Export the session as XML for debugging"),
-    Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions().active().and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts::harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
+    Command::new("sessions.export-html", "Export session as HTML", "Session", |app, _| export_html(app)).shown(|app| app.sessions().active().and_then(Session::harness_id).is_some_and(|h| app.services.harnesses.has(h, omgui_contracts_harness::Feature::SessionExtras))).slash("export-html", "Export the session as HTML"),
 ];
 
 fn show(app: &mut App) -> Task<Message> {

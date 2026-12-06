@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use iced::Task;
-use omgui_contracts::tools::{CallCtx, ToolOutput};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};
 use omgui_jam::graph;
 use omgui_ui_core::app::{App, Message};

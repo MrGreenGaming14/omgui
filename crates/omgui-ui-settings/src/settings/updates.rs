@@ -6,7 +6,7 @@ use std::time::Duration;
 use iced::widget::{Column, Space, button, column, container, row, rule};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Prompt;
+use omgui_contracts_harness::Prompt;
 use omgui_updater::model::{GateReport, HoldChoice, InstalledStatus, Overview, PeerInfo, PeerStanding, ProductKind, ProductStatus, SignatureStatus, Standing, Verdict};
 use omgui_updater::{SwapOutcome, TurnGate, Updater, UpdaterConfig, default_products, peers};
 use omgui_settings::app::UpdateChannel;

@@ -2,7 +2,7 @@ use super::HARNESS;
 use super::mapper::{message_model, usage};
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
-use omgui_contracts::harness::OmpRewindTodo;
+use omgui_contracts_harness::OmpRewindTodo;
 use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time;

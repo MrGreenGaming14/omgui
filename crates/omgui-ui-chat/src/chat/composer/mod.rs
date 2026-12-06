@@ -15,8 +15,8 @@ use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
 use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
-use omgui_contracts::harness::mention;
+use omgui_contracts_harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
+use omgui_contracts_harness::mention;
 use omgui_core::NodeId;
 use omgui_session::rewind::DraftAttachments;
 use omgui_settings::app::Place;
@@ -885,7 +885,7 @@ fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)
     Some(editor)
 }
 
-pub fn is_image(path: &Path) -> bool { omgui_util::text::mime_of(path).is_some_and(omgui_contracts::harness::is_inline_image) }
+pub fn is_image(path: &Path) -> bool { omgui_util::text::mime_of(path).is_some_and(omgui_contracts_harness::is_inline_image) }
 
 fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, String> {
     let Ok(mut clipboard) = arboard::Clipboard::new() else { return Ok(None) };
@@ -1338,7 +1338,7 @@ fn attachment_cards<'a>(images: Vec<&'a Image>, files: &'a [PathBuf], own: &impl
 #[doc(hidden)]
 pub fn promotion_binding(session: &sessions::Session) -> Option<&Arc<dyn HarnessSession>> {
     if session.binding_send_block().is_some() { return None }
-    session.harness.as_ref().filter(|harness| harness.state() != omgui_contracts::harness::SessionState::Closed)
+    session.harness.as_ref().filter(|harness| harness.state() != omgui_contracts_harness::SessionState::Closed)
 }
 
 fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone + 'a, omp: Option<&'a sessions::Session>) -> Element<'a, AppMessage> {

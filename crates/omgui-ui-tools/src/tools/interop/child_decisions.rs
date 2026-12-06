@@ -4,8 +4,8 @@ use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, S
 use omgui_ui_session::decision::Decision;
 use omgui_ui_session::hooks;
 use omgui_ui_session::sessions::{self, Change};
-use omgui_contracts::harness::{Answer, Prompt, SessionState};
-use omgui_contracts::tools::ToolSpec;
+use omgui_contracts_harness::{Answer, Prompt, SessionState};
+use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, Value, attr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

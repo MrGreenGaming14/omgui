@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use iced::Size;
 use iced_test::Simulator;
-use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Answer, Capabilities};
 use omgui_core::{ElementKind, NodeId, TurnStatus, attr};
 use omgui_jam::run::{Run, RunStatus};
 use omgui_ui_core::app::App;

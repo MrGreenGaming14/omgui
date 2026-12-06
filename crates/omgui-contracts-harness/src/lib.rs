@@ -1,21 +1,16 @@
-mod account;
 mod availability;
 mod audio;
 mod capabilities;
-mod delegation;
-pub use delegation::{AccessLevel, check_delegation_limits};
 mod editor_files;
 
-pub use account::{
-    CommandSpec, HarnessAccount, HarnessTraits, LoginControl, LoginKind, LoginStrategy, LoginUpdate, ModelSettings,
-    SignInMethod, SignInState, UrlOpener,
-};
 pub use audio::{AudioCommand, AudioEvent, AudioResponse, AudioRequest, LivePhase, LiveRole};
 pub use availability::{Availability, AvailabilityStatus};
 pub use editor_files::DraftAttachments;
 pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, ModelSwitch};
 
-use crate::tools::ToolSpec;
+use omgui_contracts_account::McpServerSpec;
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_base::tools::ToolSpec;
 use async_trait::async_trait;
 use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
 use omgui_util::error::{Errc, Error, Result};
@@ -106,18 +101,6 @@ impl VerifiedRewindCheckpoint {
     pub fn prepare(&self, config: &SessionConfig, dom: &Dom) -> Result<PreparedRewindFork> {
         (self.0)(config, dom)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum McpTransport {
-    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
-    Http { url: String, headers: BTreeMap<String, String> },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct McpServerSpec {
-    pub name: String,
-    pub transport: McpTransport,
 }
 
 #[derive(Clone)]

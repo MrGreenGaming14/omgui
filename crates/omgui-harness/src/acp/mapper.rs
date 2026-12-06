@@ -2,7 +2,7 @@ use super::HARNESS;
 use super::host::Host;
 use crate::antigravity::policy::{Decision, Policy, PolicyRequest};
 use crate::kit::TurnLedger;
-use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
+use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, MessageKind, MessageStatus, NodeId, Role,
@@ -639,7 +639,7 @@ fn pick_option<'a>(options: &'a [PermissionOption], value: &str) -> Option<&'a P
 mod tests {
     use super::*;
     use crate::kit::insert_root;
-    use omgui_contracts::harness::SessionConfig;
+    use omgui_contracts_harness::SessionConfig;
     use omgui_core::MemorySink;
 
     #[test]

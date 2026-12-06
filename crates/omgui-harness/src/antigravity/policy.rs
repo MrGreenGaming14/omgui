@@ -4,7 +4,8 @@
 //! requests the app may answer itself at the Edits and Full access levels. Anything it can't prove safe
 //! stays a question for the user, so the policy only ever narrows the asking, never the isolation.
 
-use omgui_contracts::harness::{AccessLevel, SessionConfig};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::SessionConfig;
 use serde_json::Value as Json;
 use std::ffi::OsStr;
 use std::io;

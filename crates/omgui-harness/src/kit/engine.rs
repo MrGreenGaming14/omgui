@@ -1,10 +1,8 @@
 use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    AccessLevel, Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig,
-    SessionState, unsupported,
-};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};

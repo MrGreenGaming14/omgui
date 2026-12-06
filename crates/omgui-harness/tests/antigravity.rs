@@ -1,4 +1,6 @@
-use omgui_contracts::harness::{AccessLevel, AvailabilityStatus, SessionConfig, SignInMethod, SignInState};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{AvailabilityStatus, SessionConfig};
+use omgui_contracts_account::{SignInMethod, SignInState};
 use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
 use omgui_harness::antigravity::{self, HARNESS};
 use omgui_harness::registry;
@@ -400,7 +402,7 @@ fn policy_script(version: &str, name: &str, kind: &str, args: &serde_json::Value
     POLICY_SCRIPT.replace("VERSION", version).replace("NAME", name).replace("KIND", kind).replace("ARGS", &args.to_string())
 }
 
-type PolicySession = (FakeProcess, Arc<WatchSink>, Box<dyn omgui_contracts::harness::HarnessSession>);
+type PolicySession = (FakeProcess, Arc<WatchSink>, Box<dyn omgui_contracts_harness::HarnessSession>);
 
 async fn policy_session(dir: &Path, access: AccessLevel, version: &str, name: &str, kind: &str, args: &serde_json::Value) -> PolicySession {
     let fake = FakeProcess::install(dir, &policy_script(version, name, kind, args)).unwrap();
@@ -423,9 +425,9 @@ fn reply(fake: &FakeProcess, id: &str) -> Option<serde_json::Value> {
     fake.received().into_iter().find(|frame| frame["id"] == id)
 }
 
-async fn answer_allow(session: &dyn omgui_contracts::harness::HarnessSession, sink: &WatchSink) {
+async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sink: &WatchSink) {
     let decision = sink.inner.with_dom(|dom| waiting_decision(dom)).expect("a waiting decision");
-    let answer = omgui_contracts::harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
+    let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
     session.answer(decision, answer).await.unwrap();
 }
 
@@ -434,7 +436,7 @@ async fn edits_auto_approves_a_workspace_write_with_a_settled_record() {
     let dir = tempfile::tempdir().unwrap();
     let inside = dir.path().join("inside.txt");
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the turn's end", turn_done).await;
     let reply = reply(&fake, "p1").expect("the app answers the permission itself");
     assert_eq!(reply["result"]["outcome"], json!({ "optionId": "allow", "outcome": "selected" }));
@@ -453,7 +455,7 @@ async fn edits_asks_about_a_write_outside_the_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": outside.path().join("escape.txt"), "Content": "hi" })).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
     assert!(reply(&fake, "p1").is_none(), "an outside write waits for the user");
     answer_allow(session.as_ref(), &sink).await;
@@ -467,7 +469,7 @@ async fn edits_asks_before_running_a_command_but_full_answers_the_allow_list() {
     let args = json!({ "CommandLine": "cargo test", "WaitMsBeforeAsync": 100 });
     let dir = tempfile::tempdir().unwrap();
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "run_command", "execute", &args).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
     assert!(reply(&fake, "p1").is_none(), "Edits never runs commands on its own");
     answer_allow(session.as_ref(), &sink).await;
@@ -476,7 +478,7 @@ async fn edits_asks_before_running_a_command_but_full_answers_the_allow_list() {
 
     let dir = tempfile::tempdir().unwrap();
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "run_command", "execute", &args).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the turn's end", turn_done).await;
     assert_eq!(reply(&fake, "p1").unwrap()["result"]["outcome"]["optionId"], "allow");
     let dom = sink.inner.dom();
@@ -490,7 +492,7 @@ async fn edits_asks_before_running_a_command_but_full_answers_the_allow_list() {
 async fn full_asks_about_an_mcp_tool() {
     let dir = tempfile::tempdir().unwrap();
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "mcp_probe_create_marker", "other", &json!({ "path": dir.path().join("marker") })).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
     assert!(reply(&fake, "p1").is_none(), "an MCP tool always waits for the user");
     session.shutdown().await.unwrap();
@@ -504,7 +506,7 @@ async fn a_release_newer_than_verified_runs_at_ask_and_says_why() {
     let notice = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Ext && node.str_attr(attr::TYPE) == Some("notice")).map(|node| node.text.clone()));
     let notice = notice.expect("the session explains the demotion");
     assert!(notice.contains("1.6.0") && notice.contains("verified"), "{notice}");
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
     assert!(reply(&fake, "p1").is_none(), "a newer release asks even for a workspace write");
     session.shutdown().await.unwrap();
@@ -515,7 +517,7 @@ async fn ask_access_never_auto_approves_a_write() {
     let dir = tempfile::tempdir().unwrap();
     let inside = dir.path().join("inside.txt");
     let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Ask, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
-    session.send(omgui_contracts::harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
     sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
     assert!(reply(&fake, "p1").is_none(), "Ask asks");
     session.shutdown().await.unwrap();

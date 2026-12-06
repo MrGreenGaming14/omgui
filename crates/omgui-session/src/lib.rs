@@ -4,8 +4,8 @@ pub mod plan;
 pub mod rewind;
 
 use library::Library;
-use omgui_contracts::Summarize;
-use omgui_contracts::harness::{Adapter, Capabilities, Feature, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
+use omgui_contracts_base::Summarize;
+use omgui_contracts_harness::{Adapter, Capabilities, Feature, HarnessSession, ModelSelection, ModelSwitch, SessionConfig, SessionState};
 use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, PatchSink, Value, attr};
 use omgui_settings::models::selector::Selector;
 use omgui_util::error::{Errc, Error, Result, fail};

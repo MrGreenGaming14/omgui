@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Prompt;
+use omgui_contracts_harness::Prompt;
 use omgui_jam::{USER, board::{Board, Event, Unread}};
 use omgui_ui_core::{app::{App, Message}, watch::watch};
 use omgui_ui_session::sessions::{self, StateAccess as _};
