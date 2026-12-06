@@ -57,6 +57,10 @@ dir='@DIR@'
 if [[ "$1" == "--version" ]]; then cat "$dir/version"; exit 0; fi
 printf '%s\n' "$@" > "$dir/args"
 env > "$dir/env"
+# MSYS bash on Windows rewrites the temp variables to /tmp; record the Windows folders the harness was given.
+if command -v cygpath > /dev/null; then
+  for key in TEMP TMP TMPDIR; do [[ -n "${!key-}" ]] && printf '%s=%s\n' "$key" "$(cygpath -w "${!key}")" >> "$dir/env"; done
+fi
 : > "$dir/stdin.log"
 declare -A ids
 exec 3< "$dir/script"
