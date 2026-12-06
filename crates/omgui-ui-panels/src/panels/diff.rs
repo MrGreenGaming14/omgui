@@ -11,6 +11,7 @@ use omgui_ui_kit::widgets::{label, plain};
 
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
+const READING: &str = "Reading changes…";
 
 pub struct State { root: PathBuf, files: Vec<FileDiff>, selected: usize, split: bool, rows: Vec<Row>, offset: f32, height: f32, collapsed: bool, note: Option<String>, scroll: Id }
 
@@ -26,7 +27,7 @@ impl StateAccess for omgui_ui_core::app::App {
 }
 
 impl Default for State {
-    fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: None, scroll: Id::unique() } }
+    fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: Some(READING.into()), scroll: Id::unique() } }
 }
 #[derive(Clone, Debug)]
 pub enum Msg { Mounted, Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
@@ -37,11 +38,10 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 fn file_row_height() -> f32 { ts(T::Label) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
 fn on(m: Msg) -> Message { Message::from(m) }
-pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();
     let s = app.diff_mut();
-    if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some("Reading changes…".into()), Vec::new(), Vec::new()) }
+    if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some(READING.into()), Vec::new(), Vec::new()) }
     let read = async move {
         let output = tokio::process::Command::new("git").no_window().args(["diff", "--no-color", "--no-ext-diff", "HEAD"]).current_dir(&cwd).output().await.ok()?;
         let patch = output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())?;
