@@ -2339,21 +2339,23 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
         test.run(task);
     }
     let draft = test.composer();
-    // Use an unopened store so the fixture never moves an active journal or lock.
-    let services = &mut test.app.services;
-    let blocked = test.dir.path().join("blocked-store");
-    let store = services.library.store().with_root(&blocked).unwrap();
-    std::fs::remove_dir(&blocked).unwrap();
-    std::fs::write(&blocked, "block session creation").unwrap();
-    let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
-    let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
-    test.send(Message::from(Pick("second".into())));
+    // Block journal creation without swapping out the library that owns the old writer.
+    // Deletion uses the same gate, so run the deferred teardown after unblocking it.
+    let gate = test.app.services.library.store().root().join(".fork-publication.lock");
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::create_dir(&gate).unwrap();
+    let switch = {
+        let _entered = test.runtime.enter();
+        test.app.update(Message::from(Pick("second".into())))
+    };
     assert!(test.app.sessions().active.is_none());
+    assert!(test.notice().contains("Can't create session"), "{}", test.notice());
     assert_eq!(test.composer(), draft);
     test.prompt("");
     assert_eq!(test.composer().trim(), draft.trim());
     assert!(test.notice().contains("Can't create session"), "{}", test.notice());
-    test.app.services.library = library;
+    std::fs::remove_dir(&gate).unwrap();
+    test.run(switch);
 
     test.command("session.new");
     let unrelated = test.app.sessions().active.clone().unwrap();
