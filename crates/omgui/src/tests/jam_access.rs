@@ -198,6 +198,40 @@ fn writable_worktree_launch_preserves_the_lead_checkout() {
 }
 
 #[test]
+fn agent_node_rejects_blank_rendered_cwd_before_starting_worker() {
+    const WHITESPACE: &str = "   ";
+    for (kind, checkout) in [("optional", None), ("required", Some("")), ("required", Some(WHITESPACE))] {
+        let mut test = TestApp::test("omp");
+        let repo = test.dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--template="], None).unwrap();
+        #[cfg(unix)]
+        if checkout == Some(WHITESPACE) {
+            std::fs::create_dir(repo.join(WHITESPACE)).unwrap();
+        }
+        test.app.shell.workspace.cwd = repo;
+        let root = lead(&mut test, Some("yolo"), "tools");
+        let source = format!(
+            "args = {{ checkout = '{kind}' }}\n[[node]]\nid = 'worker'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{{{{args.checkout}}}}'\n"
+        );
+        let args = checkout.into_iter().map(|dir| ("checkout".into(), dir.into())).collect();
+        let task = {
+            let _entered = test.runtime.enter();
+            hooks::jam_start_source(&mut test.app, &root, &source, args, false, false).unwrap()
+        };
+        test.run(task);
+        test.until("worker fails or starts", |app| {
+            let run = record(app, &root);
+            let node = &run.nodes[0];
+            node.state == NodeState::Failed || node.session.as_deref()
+                .is_some_and(|id| app.sessions().get(id).is_some_and(|session| session.live_harness().is_some()))
+        });
+        assert!(test.harness.seen().configs.iter().all(|config| config.session_id == root), "worker started for {checkout:?}");
+        assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Failed, "{checkout:?}");
+    }
+}
+
+#[test]
 fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
     let mut test = TestApp::test("omp");
     let (repo, other) = (test.dir.path().join("repo"), test.dir.path().join("other"));
@@ -213,12 +247,15 @@ fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
     test.app.shell.workspace.cwd = repo.clone();
     let root = lead(&mut test, Some("yolo"), "tools");
     let node = |id: &str, cwd: &str| format!("[[node]]\nid = '{id}'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{cwd}'\n\n");
-    apply(&mut test, &root, &format!("{}{}", node("worker", ".claude/worktrees/issue-7"), node("stray", "../other")));
+    apply(&mut test, &root, &format!("{}{}{}", node("worker", ".claude/worktrees/issue-7"), node("local", "."), node("stray", "../other")));
     let worker = child(&mut test, &root, "worker");
+    let local = child(&mut test, &root, "local");
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
     assert_eq!(config.cwd, omgui_util::fs::canonicalize(&checkout).unwrap());
     assert_eq!(config.delegation_source_cwd.as_deref(), Some(repo.as_path()));
+    let config = seen.configs.iter().find(|config| config.session_id == local).unwrap();
+    assert_eq!(config.cwd, omgui_util::fs::canonicalize(&repo).unwrap());
     assert_eq!(test.app.sessions().get(&root).unwrap().cwd().unwrap(), repo);
     // A Git checkout of another repository is refused rather than started in.
     test.until("stray node fails", |app| record(app, &root).nodes.iter().any(|node| node.path == "stray" && node.state == NodeState::Failed));

@@ -783,6 +783,7 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
 
 /// `dir`, resolved against `source`, when it is an existing checkout of `source`'s Git repository.
 pub fn repository_checkout(source: &Path, dir: &str) -> Result<PathBuf, String> {
+    if dir.trim().is_empty() { return Err("cwd must not be empty".into()); }
     let path = omgui_util::fs::canonicalize(source.join(dir)).map_err(|error| format!("cwd {dir}: {error}"))?;
     if !path.is_dir() { return Err(format!("cwd {dir} is not a directory")); }
     let common = |cwd: &Path| git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)
