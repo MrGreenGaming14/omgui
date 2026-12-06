@@ -55,7 +55,8 @@ pub enum Msg {
     SwitchImported,
     DismissImport,
     AskRename(String),
-    Rename(String, String),
+    RenameDraft(String),
+    Rename,
     CancelRename,
     AskDelete(String),
     Delete,
@@ -134,7 +135,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let current = app.profiles().rows.iter().find(|(s, _)| s == &slug).map(|(_, name)| name.clone()).unwrap_or_else(|| slug.clone());
             app.profile_ui_mut().renaming = Some((slug, current));
         }
-        Msg::Rename(slug, name) => rename(app, &slug, &name),
+        Msg::RenameDraft(name) => {
+            if let Some((_, draft)) = &mut app.profile_ui_mut().renaming { *draft = name; }
+        }
+        Msg::Rename => {
+            if let Some((slug, name)) = app.profile_ui_mut().renaming.take() { rename(app, &slug, &name); }
+        }
         Msg::CancelRename => app.profile_ui_mut().renaming = None,
         Msg::AskDelete(slug) => {
             if slug == app.profiles().slug { app.notify(format!("profile `{slug}` is active and can't be deleted")); }
@@ -187,7 +193,6 @@ fn rename(app: &mut App, slug: &str, name: &str) {
     } else {
         app.profiles().store.rename(slug, name)
     };
-    app.profile_ui_mut().renaming = None;
     match saved {
         Ok(()) => profiles::refresh_rows(app),
         Err(error) => app.notify(format!("Can't rename {slug}: {error}")),
@@ -274,8 +279,8 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     if let Some((renaming, draft)) = &app.profile_ui().renaming
         && renaming == slug
     {
-        let input = field("Name", draft, move |value| own(Msg::Rename(slug.to_owned(), value)));
-        let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename(slug.to_owned(), draft.clone()))));
+        let input = field("Name", draft, |value| own(Msg::RenameDraft(value))).id("profile-rename");
+        let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename)));
         let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelRename)));
         return row![title.width(Fill), input, save, cancel].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into();
     }

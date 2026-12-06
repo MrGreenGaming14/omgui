@@ -43,6 +43,28 @@ fn profiles_tile_creates_from_current_and_switches() {
 }
 
 #[test]
+fn profile_rename_keeps_edits_as_a_draft_until_saved() {
+    let mut test = TestApp::test("fake");
+    let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Profile::default() }).unwrap();
+    profiles::refresh_rows(&mut test.app);
+    test.send(own(Msg::AskRename(slug.clone())));
+
+    let mut ui = render(&test.app);
+    ui.click(iced::advanced::widget::Id::new("profile-rename")).unwrap();
+    ui.tap_key(iced::keyboard::key::Named::End);
+    ui.typewrite(" Name");
+    for message in ui.into_messages() {
+        test.send(message);
+        assert!(render(&test.app).find("Save").is_ok(), "typing closed the rename editor");
+        assert_eq!(test.app.profiles().store.load(&slug).unwrap().name, "Other");
+    }
+
+    tap(&mut test, "Save");
+    assert_eq!(test.app.profiles().store.load(&slug).unwrap().name, "Other Name");
+    assert!(render(&test.app).find("Save").is_err());
+}
+
+#[test]
 fn profiles_command_reveals_tab_from_general_settings() {
     use omgui_ui_core::shell::{self, windows::{self, Overlay, SettingsTab}};
 
