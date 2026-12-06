@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Prompt;
+use omgui_contracts_harness::Prompt;
 use omgui_settings::models::config::RoleAssignment;
 use omgui_settings::models::selector::Selector;
 use omgui_util::error::{Errc, Error, fail};
@@ -159,5 +159,5 @@ fn release_held(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 pub(super) fn before_send(app: &mut App, id: &SessionId, prompt: &mut Prompt) {
-    if let Some(role) = app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.note.take()) { prompt.text = format!("{}\n\n{}", omgui_contracts::session::role_note(&role), prompt.text) }
+    if let Some(role) = app.sessions_mut().get_mut(id.as_str()).and_then(|s| s.role.note.take()) { prompt.text = format!("{}\n\n{}", omgui_contracts_base::session::role_note(&role), prompt.text) }
 }

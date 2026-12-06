@@ -13,7 +13,7 @@ use bytes::Bytes;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
-use omgui_contracts::surface::{Document, Frame, Input, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Document, Frame, Input, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, OrCode, Result};
 use omgui_util::time::now_us;

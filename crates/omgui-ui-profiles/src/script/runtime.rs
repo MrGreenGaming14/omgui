@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use iced::Task;
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Feature, Prompt};
+use omgui_contracts_harness::{Feature, Prompt};
 use omgui_settings::app::Origin;
 
 use super::{Action, Context, process};

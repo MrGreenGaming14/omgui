@@ -1,6 +1,6 @@
 use super::Message;
 use futures::Stream;
-use omgui_contracts::surface::{Encoding, Frame, Rect};
+use omgui_contracts_base::surface::{Encoding, Frame, Rect};
 use omgui_util::LockExt;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast::{Receiver, error::{RecvError, TryRecvError}};

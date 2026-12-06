@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionStatus, Dom, DomWriter, ElementKind as E, JobStatus, MessageStatus, NodeId, Role, SCHEMA_VERSION, TurnStatus,
     Value, attr,

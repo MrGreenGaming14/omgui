@@ -2,7 +2,7 @@ use crate::account_support::cli::CliLogin;
 use crate::account_support::configdoc::{ConfigDoc, JsonDoc, edit_file, load};
 use crate::account_support::{process, validate_effort, validate_model_name};
 use async_trait::async_trait;
-use omgui_contracts::harness::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
+use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
 use omgui_util::error::{Errc, Result, fail};
 use serde_json::{Map, Value};
 use std::path::PathBuf;

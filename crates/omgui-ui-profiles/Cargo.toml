@@ -12,7 +12,7 @@ omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-util.workspace = true
 iced.workspace = true
 omgui-core.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-tile-api = { path = "../omgui-tile-api" }

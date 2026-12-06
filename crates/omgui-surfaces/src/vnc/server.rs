@@ -1,6 +1,6 @@
 use crate::not_found;
 use crate::vnc::RfbSurface;
-use omgui_contracts::surface::{Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
 use std::collections::HashMap;

@@ -102,7 +102,7 @@ fn files_lists_a_directory_created_during_a_completed_turn() {
 
 #[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
-    use omgui_contracts::harness::{Prompt, RewindBinding, RewindReceipt};
+    use omgui_contracts_harness::{Prompt, RewindBinding, RewindReceipt};
     use omgui_session::rewind as journal;
 
     use omgui_ui_session::harness::set_access;
@@ -110,7 +110,7 @@ fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
 
     for confirmed in [true, false] {
         let mut test = crate::app::tests::TestApp::test("omp");
-        let caps = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SubagentMessages]).build();
+        let caps = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SubagentMessages]).build();
         test.app.services.harnesses.add_adapter(std::sync::Arc::new(test.harness.clone().capabilities(caps)), "OMP", true, None, None);
         let access = set_access(&mut test.app, "yolo".into());
         test.run(access);
@@ -181,7 +181,7 @@ fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
 
 #[test]
 fn new_access_applies_to_the_prompt_waiting_for_an_earlier_launch() {
-    use omgui_contracts::harness::Prompt;
+    use omgui_contracts_harness::Prompt;
 
     use omgui_ui_session::harness::set_access;
 
@@ -238,7 +238,7 @@ fn a_goal_event_is_authoritative_over_an_empty_inspection() {
 
 #[test]
 fn goal_inspection_fills_a_goal_no_event_projected() {
-    use omgui_contracts::harness::GoalInfo;
+    use omgui_contracts_harness::GoalInfo;
     use omgui_ui_core::app::Message;
     use omgui_ui_session::sessions::{self, goal};
 

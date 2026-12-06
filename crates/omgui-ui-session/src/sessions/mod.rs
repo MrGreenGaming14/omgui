@@ -19,8 +19,8 @@ use std::sync::{Arc, Weak};
 
 use iced::Task;
 use omgui_bus::{Event, SessionId, SessionWriter};
-use omgui_contracts::harness::{BtwRecord, Capabilities, Feature, HarnessSession, NoticeSender, Prompt, SessionConfig, SessionEvent, SessionState};
-use omgui_contracts::session::SessionSummary;
+use omgui_contracts_harness::{BtwRecord, Capabilities, Feature, HarnessSession, NoticeSender, Prompt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_base::session::SessionSummary;
 use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Patch, PatchSink, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::TurnHooks;
 use omgui_session::library::Library;
@@ -163,8 +163,8 @@ pub enum Msg {
     Rewound { session: SessionId, writer: Arc<SessionWriter>, result: rewind::Finished },
     RecoverRewind { session: SessionId, fork: bool },
     ResolveDraftDelivery { session: SessionId, restore: bool },
-    StatsLoaded { session: SessionId, result: Result<omgui_contracts::harness::SessionStats, String> },
-    GoalLoaded { session: SessionId, announce: bool, result: Result<Option<omgui_contracts::harness::GoalInfo>, String> },
+    StatsLoaded { session: SessionId, result: Result<omgui_contracts_harness::SessionStats, String> },
+    GoalLoaded { session: SessionId, announce: bool, result: Result<Option<omgui_contracts_harness::GoalInfo>, String> },
     StopSubagents(SessionId),
     Notify(Result<String, String>),
 }
@@ -291,8 +291,8 @@ pub struct Session {
     pub turns: Option<Vec<(NodeId, u64)>>,
     pub tabbed: bool,
     pub model_pick: std::cell::RefCell<Option<ModelPick>>,
-    pub surfaces: Vec<(omgui_contracts::surface::SurfaceUri, NodeId)>,
-    pub stats: Option<omgui_contracts::harness::SessionStats>,
+    pub surfaces: Vec<(omgui_contracts_base::surface::SurfaceUri, NodeId)>,
+    pub stats: Option<omgui_contracts_harness::SessionStats>,
 }
 
 /// A session's decision cards; the decisions feature owns what is inside and creates it on first use.

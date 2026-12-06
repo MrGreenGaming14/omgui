@@ -8,7 +8,7 @@ use crate::app::Lifecycle as _;
 use omgui_ui_profiles::screens::profiles::*;
 use crate::app::tests::TestApp;
 use iced::Size;
-use omgui_contracts::harness::UrlOpener;
+use omgui_contracts_account::UrlOpener;
 use omgui_settings::app::Profile;
 use omgui_util::error::{Errc, Result, fail};
 use std::path::Path;

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId};
-use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::SMALL_MODEL;
 
@@ -208,7 +208,7 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     };
     if let Some(access) = attr(attr::DELEGATED_ACCESS) {
         let mut config = SessionConfig {
-            delegated_access: Some(omgui_contracts::harness::AccessLevel::parse(access).unwrap_or(omgui_contracts::harness::AccessLevel::ReadOnly)),
+            delegated_access: Some(omgui_contracts_base::delegation::AccessLevel::parse(access).unwrap_or(omgui_contracts_base::delegation::AccessLevel::ReadOnly)),
             approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
             private_dir: Some(app.services.dirs.delegated_harness(target.session.as_str())),
             named: true, ..base

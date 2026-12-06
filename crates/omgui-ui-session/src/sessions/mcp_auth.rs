@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{HarnessSession, McpAuthChallenge, McpAuthStatus};
+use omgui_contracts_harness::{HarnessSession, McpAuthChallenge, McpAuthStatus};
 use omgui_util::error::Result;
 use iced::Element;
 use omgui_ui_core::app::{App, Message};

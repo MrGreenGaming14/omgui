@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Prompt, SessionConfig};
 use omgui_core::{ElementKind as K, answer, attr};
 use omgui_harness::kit::EngineAdapter;
 use omgui_harness::omp2::DIALECT;

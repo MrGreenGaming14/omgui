@@ -1,7 +1,7 @@
 use crate::sessions::{LiveSessions, blocking, is_excluded, not_found, session_project};
-use omgui_contracts::session::shared_text;
+use omgui_contracts_base::session::shared_text;
 use omgui_core::schema::is_shared_field;
-use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Value, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::text::clip;

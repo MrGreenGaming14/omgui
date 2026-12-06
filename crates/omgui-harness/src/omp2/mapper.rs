@@ -2,7 +2,7 @@ use super::HARNESS;
 use super::wire::{BODY, DomEvent, Frame, Handle, Input, NodeSpec, Op, ROOT, Reply, Snapshot, SnapshotNode, StreamOp, Tag};
 use crate::kit::TurnLedger;
 use crate::kit::rpc::id_key;
-use omgui_contracts::harness::{Answer, Prompt};
+use omgui_contracts_harness::{Answer, Prompt};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_core::schema::{self, TEXT};
 use omgui_core::{Attrs, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, NodeId, TurnStatus, Value, ValueType, answer, attr, is_harness_root_todo};
@@ -734,7 +734,7 @@ impl Omp2Mapper {
 mod tests {
     use super::*;
     use crate::kit::insert_root;
-    use omgui_contracts::harness::SessionConfig;
+    use omgui_contracts_harness::SessionConfig;
     use omgui_core::{MemorySink, current_todos};
     use serde_json::json;
 
