@@ -353,7 +353,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `popup.width` | `520` | Width of popups like the command palette and model picker |
 | `content.width` | `760` | Maximum width of forms and content pages |
 | `label.column` | `160` | Width of the label column in forms |
-| `composer.inset` | `190` | Side inset of the floating composer |
+| `composer.inset` | `190` | Space kept clear below the transcript for the floating composer, until the composer is measured |
 | `main.width` | `1440` | Initial width of the main window |
 | `main.height` | `900` | Initial height of the main window |
 | `window.width` | `900` | Width of the settings and config overlays |
