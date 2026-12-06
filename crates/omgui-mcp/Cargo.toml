@@ -12,7 +12,8 @@ base64 = "0.22"
 bytes.workspace = true
 futures.workspace = true
 http = "1"
-omgui-contracts.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp"] }
 http-body-util = "0.1"

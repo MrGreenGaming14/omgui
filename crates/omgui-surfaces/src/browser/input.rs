@@ -4,7 +4,7 @@ use chromiumoxide::cdp::browser_protocol::input::{
 };
 use chromiumoxide::keys::{USKEYBOARD_LAYOUT, get_key_definition};
 use crate::pixels::MAX_EDGE;
-use omgui_contracts::surface::{Input, Modifiers, MouseButton};
+use omgui_contracts_base::surface::{Input, Modifiers, MouseButton};
 use std::time::{Duration, Instant};
 
 const MULTI_CLICK_TIME: Duration = Duration::from_millis(500);

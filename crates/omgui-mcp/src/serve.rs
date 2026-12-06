@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures::FutureExt;
-use omgui_contracts::harness::{McpServerSpec, McpTransport};
-use omgui_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use rmcp::model::{

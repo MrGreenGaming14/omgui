@@ -1,5 +1,5 @@
 use super::mapper::{UUID_ATTR, confirmed_message};
-use omgui_contracts::harness::SessionConfig;
+use omgui_contracts_harness::SessionConfig;
 use omgui_core::{Dom, ElementKind, attr};
 use serde_json::Value;
 use std::collections::HashSet;

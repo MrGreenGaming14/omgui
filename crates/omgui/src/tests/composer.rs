@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 use iced::widget::text_editor::{Action, Edit};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, QueueKind};
+use omgui_contracts_harness::{Answer, QueueKind};
 use omgui_session::rewind::DraftAttachments;
 
 use crate::app::Lifecycle as _;
@@ -226,7 +226,7 @@ fn reduce_motion_leaves_the_composer_without_shimmer_subscriptions() {
 fn predicting(reply: &'static str, alternatives: bool) -> (crate::app::tests::TestApp, Key, Arc<AtomicUsize>) {
     let mut test = crate::app::tests::TestApp::test("omp");
     let asked = Arc::new(AtomicUsize::new(0));
-    let model: omgui_contracts::Summarize = {
+    let model: omgui_contracts_base::Summarize = {
         let asked = asked.clone();
         Arc::new(move |_: String, _: String| -> futures::future::BoxFuture<'static, omgui_util::error::Result<String>> {
             asked.fetch_add(1, SeqCst);

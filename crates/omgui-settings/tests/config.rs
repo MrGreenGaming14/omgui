@@ -1,4 +1,4 @@
-use omgui_contracts::harness::McpTransport;
+use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
 use omgui_settings::app::{Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
 use omgui_util::error::Errc;

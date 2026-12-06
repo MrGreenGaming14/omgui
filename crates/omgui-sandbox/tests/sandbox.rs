@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use omgui_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
-use omgui_contracts::tools::{CallCtx, ToolSpec, call};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig, SessionState};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
 use omgui_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterConfig};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
 use omgui_sandbox::isolation::{apply_patch, patch_files};

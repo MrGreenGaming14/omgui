@@ -13,7 +13,7 @@ use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
 use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
-use omgui_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_surfaces::{docs::{Fonts, Format, open_pages, source}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
 use std::sync::Arc;
 use std::time::Instant;

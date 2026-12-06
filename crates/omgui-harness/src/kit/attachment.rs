@@ -38,7 +38,7 @@ pub(crate) async fn read_bounded(
 
 #[cfg(any(feature = "omp", feature = "omp2"))]
 pub(crate) async fn image_base64<'a>(
-    attachment: &'a omgui_contracts::harness::Attachment,
+    attachment: &'a omgui_contracts_harness::Attachment,
     remaining: &mut usize,
 ) -> omgui_util::error::Result<Option<(&'a str, String)>> {
     use base64::Engine as _;
@@ -85,7 +85,7 @@ mod tests {
     #[cfg(any(feature = "omp", feature = "omp2"))]
     #[tokio::test]
     async fn inline_images_charge_one_prompt_budget_and_keep_declared_types() {
-        use omgui_contracts::harness::Attachment;
+        use omgui_contracts_harness::Attachment;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("picture.bmp");
         std::fs::write(&path, b"BMdata").unwrap();

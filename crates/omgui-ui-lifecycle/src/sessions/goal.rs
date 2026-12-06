@@ -2,7 +2,7 @@
 
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::GoalInfo;
+use omgui_contracts_harness::GoalInfo;
 use omgui_core::schema::native_attr;
 use omgui_core::{Dom, Draft, ElementKind, Value};
 

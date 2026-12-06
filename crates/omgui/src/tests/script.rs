@@ -112,7 +112,7 @@ fn insert_appends_and_prompt_queues_without_replacing_the_draft() {
     let first = SessionId::from(first.as_str());
     let decision = test.app.sessions().active().unwrap().dom.iter()
         .find(|node| node.kind == ElementKind::Decision).expect("the waiting approval").id;
-    let answer = omgui_contracts::harness::Answer {
+    let answer = omgui_contracts_harness::Answer {
         values: vec![omgui_core::answer::ALLOW_ONCE.into()],
         by: "user".into(),
         ..Default::default()

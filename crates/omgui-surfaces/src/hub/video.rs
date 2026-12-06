@@ -1,7 +1,7 @@
 use crate::hub::{Opened, Origin};
 use crate::proto::video::ffmpeg::FfmpegConfig;
 use crate::proto::video::{LiveVideo, VideoSurface};
-use omgui_contracts::surface::{Surface, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Surface, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
 use omgui_util::error::Result;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,7 +1,7 @@
 use super::{HARNESS, canonical, str_at};
 use crate::kit::rpc::id_key;
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,

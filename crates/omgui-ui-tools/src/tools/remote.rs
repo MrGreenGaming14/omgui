@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Answer;
-use omgui_contracts::tools::ToolSpec;
+use omgui_contracts_harness::Answer;
+use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, NodeId, Value, answer, attr};
 use omgui_util::time::now_ms;
 use omgui_remote::{Action, Approval, Audit, AuditRecord, HostKeyChange, Prompt, PromptQueue, PromptView, RemoteHttp, RemoteService, RemoteServiceConfig, host_name};

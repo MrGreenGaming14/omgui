@@ -5,11 +5,9 @@ pub mod rollout;
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    Adapter, Answer, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSelection, ModelSwitch, Prompt,
-    SessionConfig, SessionState, unsupported,
-};
-use omgui_contracts::tools::{self, CallCtx, ToolSpec};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_account::McpTransport;
+use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -63,8 +61,8 @@ impl Adapter for CodexAdapter {
         HARNESS
     }
 
-    async fn availability(&self) -> omgui_contracts::harness::Availability {
-        omgui_contracts::harness::Availability::probe(&self.executable, &["--version"]).await
+    async fn availability(&self) -> omgui_contracts_harness::Availability {
+        omgui_contracts_harness::Availability::probe(&self.executable, &["--version"]).await
     }
 
     fn capabilities(&self) -> Capabilities {
