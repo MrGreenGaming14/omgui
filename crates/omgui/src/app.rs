@@ -275,7 +275,6 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         settings::workflows::boot(&mut app),
         terminal::boot(&mut app),
         panels::files::boot(&mut app),
-        panels::diff::boot(&mut app),
         usage::boot(&mut app),
         process_manager::boot(),
         // Before the profile boots so its theme refresh sees the theme fonts as loading.

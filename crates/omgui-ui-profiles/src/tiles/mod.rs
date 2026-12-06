@@ -6,4 +6,4 @@ mod host;
 mod io;
 
 pub use host::{Choice, Msg, State, StateAccess, error, observe, subscription, update, view};
-pub(crate) use host::recompile;
+pub(crate) use host::{context_changed, recompile};

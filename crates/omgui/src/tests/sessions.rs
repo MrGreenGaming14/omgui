@@ -34,6 +34,38 @@ fn rename_an_unopened_session_without_switching_chats() {
 }
 
 #[test]
+fn sending_in_a_saved_chat_with_a_missing_folder_keeps_its_draft() {
+    use omgui_ui_core::shell;
+    use omgui_ui_session::sessions;
+
+    let mut test = crate::app::tests::TestApp::test("fake");
+    let folder = test.dir.path().join("removed-project");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    test.send(Message::Shell(shell::Msg::FolderChosen(Some(folder.clone()))));
+    let id = test.session("The saved chat");
+    let close = sessions::close(&mut test.app, &id, false);
+    test.run(close);
+    std::fs::remove_dir(&folder).unwrap();
+    test.send(Message::Shell(shell::Msg::FolderChosen(Some(test.dir.path().to_owned()))));
+    test.send(Message::Shell(shell::Msg::OpenRecent(id.clone())));
+    let saved = test.app.sessions().active().unwrap();
+    assert_eq!(saved.cwd().as_ref(), Some(&folder));
+    assert!(saved.harness.is_none());
+
+    test.prompt("Keep this in the saved chat");
+
+    let active = test.app.sessions().active.as_ref();
+    assert_eq!(active.map(|id| id.as_str()), Some(id.as_str()));
+    assert_eq!(test.app.services.library.ids().unwrap(), [id]);
+    assert_eq!(test.harness.seen().configs.len(), 1);
+    assert_eq!(omgui_ui_chat::chat::draft_text(&test.app, active), "Keep this in the saved chat");
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| {
+        notice.contains("Can't resume") && notice.contains(folder.to_str().unwrap())
+    }));
+}
+
+#[test]
 fn project_rename_blocks_a_fork_from_a_different_workspace() {
     use omgui_ui_core::shell::sidebar::{Rename, RenameTarget};
 
@@ -47,6 +79,25 @@ fn project_rename_blocks_a_fork_from_a_different_workspace() {
     assert_eq!(test.app.services.library.ids().unwrap(), [source]);
     assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Wait for the project rename to finish")));
     assert!(test.app.sessions().starting.is_none());
+}
+
+#[test]
+fn files_lists_a_directory_created_during_a_completed_turn() {
+    use omgui_ui_core::shell;
+    use omgui_ui_panels::panels::files;
+    use omgui_ui_session::sessions;
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let project = test.dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    test.send(Message::Shell(shell::Msg::FolderChosen(Some(project.clone()))));
+    let session = test.session("First turn");
+    test.prompt("Second turn");
+    test.command("session.new");
+    assert!(!test.app.sessions().is_active(&session));
+    std::fs::create_dir(project.join("created-by-turn")).unwrap();
+    test.until("the background turn settles", |app| app.sessions().get(&session).is_some_and(|s| sessions::turns(&s.dom).count() == 2 && !s.busy()));
+    assert!(files::paths(&test.app).iter().any(|path| path == "created-by-turn"));
 }
 
 #[test]

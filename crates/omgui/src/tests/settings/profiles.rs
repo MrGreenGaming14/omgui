@@ -43,6 +43,56 @@ fn profiles_tile_creates_from_current_and_switches() {
 }
 
 #[test]
+fn profile_delete_confirmation_fits_narrow_dock() {
+    use iced_test::selector::{Candidate, Selector as _};
+
+    let mut test = TestApp::test("fake");
+    let name = "Quarterly planning notes for Lagoon";
+    let slug = test.app.profiles().store.create(name, &Profile { name: name.into(), ..Profile::default() }).unwrap();
+    profiles::refresh_rows(&mut test.app);
+    test.send(own(Msg::AskDelete(slug)));
+
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(360.0, 800.0), view(&test.app));
+    let ask = ui.find("Delete").unwrap().bounds();
+    let mut seen = 0;
+    let confirm = ui.find(|candidate: Candidate<'_>| "Delete".select(candidate).filter(|_| { seen += 1; seen == 2 })).unwrap().bounds();
+    assert_eq!(confirm.width, ask.width, "the confirmation's Delete is squeezed: {confirm:?}");
+}
+
+#[test]
+fn profile_rename_keeps_edits_as_a_draft_until_saved() {
+    let mut test = TestApp::test("fake");
+    let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Profile::default() }).unwrap();
+    profiles::refresh_rows(&mut test.app);
+    test.send(own(Msg::AskRename(slug.clone())));
+
+    let mut ui = render(&test.app);
+    ui.click(iced::advanced::widget::Id::new("profile-rename")).unwrap();
+    ui.tap_key(iced::keyboard::key::Named::End);
+    ui.typewrite(" Name");
+    for message in ui.into_messages() { test.send(message); }
+    assert_eq!(test.app.profiles().store.load(&slug).unwrap().name, "Other");
+
+    tap(&mut test, "Save");
+    assert_eq!(test.app.profiles().store.load(&slug).unwrap().name, "Other Name");
+    assert!(render(&test.app).find("Save").is_err());
+}
+
+#[test]
+fn profiles_command_reveals_tab_from_general_settings() {
+    use omgui_ui_core::shell::{self, windows::{self, Overlay, SettingsTab}};
+
+    let mut test = TestApp::test("fake");
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::OpenSettings(SettingsTab::General))));
+    assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)));
+
+    test.command("profiles.open");
+
+    assert_eq!(test.app.shell.windows.overlay, None);
+    assert!(test.app.shell.tiles.rendered("profiles"));
+}
+
+#[test]
 fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette() {
     let mut test = crate::app::tests::TestApp::test("fake");
     for slug in ["new", "import", "export"] {
