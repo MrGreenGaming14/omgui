@@ -82,6 +82,24 @@ fn open_ref_routes_to_editor_surfaces_os_or_notice() {
     assert_eq!(test.app.editor().docs.len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn reopening_unreadable_file_retries_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut test = TestApp::test("fake");
+    let path = file(&test, "locked.txt", "now readable");
+    let id = tab_id(&path);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() { return }
+    open(&mut test, &path, None, None, false);
+    assert!(matches!(test.app.editor().docs[&id].body, Body::Unreadable(_)));
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    open(&mut test, &path, None, None, false);
+    assert_eq!(buffer(&test, &id), "now readable");
+}
+
 #[test]
 fn dirty_tabs_ask_before_closing() {
     let mut test = crate::app::tests::TestApp::test("fake");
