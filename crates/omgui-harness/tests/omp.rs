@@ -6,7 +6,7 @@ use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness::omp::mapper::{Input, Mapper};
 use omgui_harness::omp::rpc::Incoming;
-use omgui_harness::omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
+use omgui_harness::omp::{GOAL_CONTINUATION, MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
 use omgui_settings::models::login::OmpProviderAccount;
 use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, OmpRpc};
@@ -531,9 +531,8 @@ async fn delegated_omp_scopes_native_tools_and_approval_to_the_granted_level() {
         assert_eq!(args.iter().any(|arg| arg == "--no-tools"), level == AccessLevel::ReadOnly);
         assert_eq!(args.iter().any(|arg| arg == "--no-extensions"), level != AccessLevel::Full);
         if level == AccessLevel::Full {
-            let overlays: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--config").collect();
-            assert_eq!(overlays.len(), 1, "Full should not overlay native per-tool policy");
-            assert_eq!(std::fs::read_to_string(&overlays[0][1]).unwrap(), MEMORY_OFF);
+            let overlays: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--config").map(|pair| std::fs::read_to_string(&pair[1]).unwrap()).collect();
+            assert_eq!(overlays, [MEMORY_OFF, GOAL_CONTINUATION], "Full should not overlay native per-tool policy");
         }
         assert_eq!(args.windows(2).find(|pair| pair[0] == "--approval-mode").map(|pair| pair[1].as_str()), Some(mode));
         assert!(args.iter().any(|arg| arg == "--thinking=low"));
