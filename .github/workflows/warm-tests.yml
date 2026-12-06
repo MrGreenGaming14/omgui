@@ -1,0 +1,127 @@
+name: warm-tests
+# Rust test lanes of the warm candidate, both operating systems. Each job
+# restores the seeded `ci` target in place (warm-target), compiles only what
+# changed since the seed and runs nextest straight from target/: no test
+# archive, upload, download or compile barrier between build and test jobs.
+#
+# rust (linux, default 1/2 + doctests)   lib + bin + integration tests, doctests
+# rust (linux, default 2/2)
+# rust (linux, remote-video)             default-off feature, production selector
+# rust (windows, default 1/4 .. 4/4)
+#
+# Compile semantics are production's (ci-platform.yml `build`): the default
+# lanes build and run `--workspace --lib --bins --test '*'`, the union of the
+# lib and rest archives. Both are `--workspace` test-mode builds with one
+# feature set, so the union compiles the same units and test binaries, and
+# every binary-id is production's. One nextest run (not lib, then rest) drops
+# the barrier between the two and a second startup; only the scheduling of
+# tests across the shard's threads differs. remote-video keeps its
+# `-p … --features` selector and filter. Doctests and the sandbox stub use
+# production's commands.
+#
+# Runtime as production's test job: pinned OMP, Xvfb + Mesa on Linux,
+# tiny-skia on Windows, the sandbox stub built here, and the test-tagged
+# omgui-netd from warm-go.yml's `netd (<os>)` job in the same run, fetched
+# while cargo compiles (not after Go race/lint). scripts/warm-tests.py
+# overlaps all of that runtime setup with the compile.
+on:
+  workflow_call:
+    inputs:
+      seed-run:
+        description: warm-seed.yml run ID whose target directories warm-target restores
+        type: string
+        required: true
+      seed-sha:
+        description: Product SHA the seed run compiled
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }}, ${{ matrix.lane }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }}${{ matrix.doctests && ' + doctests' || '' }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, lane: default, shard: 1, shards: 2, doctests: true }
+          - { os: linux, lane: default, shard: 2, shards: 2 }
+          - { os: linux, lane: remote-video }
+          - { os: windows, lane: default, shard: 1, shards: 4 }
+          - { os: windows, lane: default, shard: 2, shards: 4 }
+          - { os: windows, lane: default, shard: 3, shards: 4 }
+          - { os: windows, lane: default, shard: 4, shards: 4 }
+    env:
+      PARTITION: slice:${{ matrix.shard }}/${{ matrix.shards }}
+      XVFB: ${{ matrix.os == 'linux' && 'xvfb-run -a' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # As .github/actions/rust, minus rust-cache and sccache: warm-target
+      # supplies the target and registry, and refuses RUSTC_WRAPPER.
+      - name: Configure Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HTTP_CHECK_REVOKE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          if (Test-Path $lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using Windows linker: $lld"
+          } else {
+            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
+          }
+      - id: warm
+        uses: ./.github/actions/warm-target
+        with:
+          seed-run: ${{ inputs.seed-run }}
+          seed-sha: ${{ inputs.seed-sha }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Add Git for Windows Bash for test fixtures
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $git = (Get-Command git.exe).Source
+          $bin = Join-Path (Split-Path (Split-Path $git)) 'bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git for Windows Bash not found at $bin" }
+          Add-Content $env:GITHUB_PATH $bin
+      - id: build
+        name: Compile ${{ matrix.lane }} tests and prepare the test runtime
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/warm-tests.py build ${{ matrix.lane }}
+
+      - name: Run lib, bin and integration tests
+        if: matrix.lane == 'default'
+        shell: bash
+        run: >-
+          $XVFB cargo nextest run --no-fail-fast --partition "$PARTITION"
+          --workspace --lib --bins --test '*' --cargo-profile ci --locked
+      - name: Run doctests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.doctests }}
+        run: cargo test --workspace --doc --profile ci --locked --offline
+      - name: Run remote-video tests (default-off feature)
+        if: matrix.lane == 'remote-video'
+        shell: bash
+        run: >-
+          xvfb-run -a cargo nextest run --no-fail-fast
+          -p omgui-surfaces -p omgui-ui-surfaces -p omgui --features omgui/remote-video --cargo-profile ci --locked
+          -E 'package(omgui-surfaces) | package(omgui-ui-surfaces) | (package(omgui) & test(surface))'
+
+      - name: Upload Cargo build timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-cargo-timings-${{ matrix.os }}-${{ matrix.lane }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 14

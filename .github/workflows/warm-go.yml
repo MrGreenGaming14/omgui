@@ -1,0 +1,64 @@
+name: warm-go
+# omgui-netd lane of the warm candidate, both operating systems: ci-platform's
+# precheck split into three independent jobs per OS that start together.
+#
+# netd (os)  test-tagged omgui-netd for the Rust workspace tests, uploaded as
+#            warm-netd-<os>-<run_attempt> (just omgui-netd[.exe] at the root)
+# race (os)  go test -race, never reusing a cached test result (-count=1)
+# lint (os)  golangci-lint forbidigo (netd/.golangci.yml: SSH agent-only
+#            authentication), production version and arguments
+#
+# Rust test jobs must not `needs:` this workflow's caller job, which would make
+# them wait for race and lint; they fetch the netd artifact from the run
+# instead. The caller's gate still needs every job here.
+#
+# Go caches are production's: setup-go with the same version file and
+# dependency path resolves the key main's ci-platform writes, readable from any
+# branch. A miss saves into the run's own ref scope only (GitHub isolates PR
+# caches), never into main's.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: ${{ matrix.role }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+        role: [netd, race, lint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+
+      - name: Build omgui-netd for workspace tests
+        if: matrix.role == 'netd'
+        shell: bash
+        run: go build -C netd -tags omgui_netd_test -o "$RUNNER_TEMP/netd/omgui-netd${{ matrix.os == 'windows' && '.exe' || '' }}" ./cmd/omgui-netd
+      - if: matrix.role == 'netd'
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-netd-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/netd/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test omgui-netd with the race detector
+        if: matrix.role == 'race'
+        working-directory: netd
+        run: go test -race -count=1 -tags omgui_netd_test ./...
+
+      - name: Enforce SSH agent-only authentication
+        if: matrix.role == 'lint'
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13
+          working-directory: netd
+          args: --enable-only=forbidigo --build-tags=omgui_netd_test

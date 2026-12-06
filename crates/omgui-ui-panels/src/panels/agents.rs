@@ -14,8 +14,8 @@ use omgui_ui_kit::icons::{Icon, icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::format_duration;
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{Tab, badge, code, label, plain, tab_strip, text_button, tip};
-use omgui_ui_session::sessions::{self, Change, Session};
+use omgui_ui_kit::widgets::{badge, code, label, plain, text_button, tip};
+use omgui_ui_session::sessions::{self, Change};
 
 mod details;
 
@@ -27,7 +27,7 @@ const TITLE_LINES: u16 = 3;
 const PREVIEW_LINES: u16 = 2;
 
 #[derive(Clone, Debug)]
-pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), ToggleDetails(SessionId, NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId), Show(Presence) }
+pub enum Msg { Tick(i64), Toggle(NodeId), ToggleFull(NodeId), ToggleDetails(SessionId, NodeId), Open(NodeId), Transcript(NodeId), Detach(NodeId), Cancel(NodeId) }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
@@ -40,17 +40,6 @@ pub struct State {
     full: HashSet<NodeId>,
     details: HashMap<SessionId, HashSet<NodeId>>,
     now: i64,
-    presence: Presence,
-}
-
-/// Live agents run a turn, idle ones finished it but keep their process in memory, asleep ones exist only as a transcript on disk.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Presence { #[default] Live, Idle, Asleep }
-
-impl Presence {
-    const ALL: [Self; 3] = [Self::Live, Self::Idle, Self::Asleep];
-    fn label(self) -> &'static str { ["Live", "Idle", "Asleep"][self as usize] }
-    fn empty(self) -> &'static str { ["No live agents", "No idle agents", "No asleep agents"][self as usize] }
 }
 
 impl State {
@@ -128,7 +117,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return app.sessions().active.clone().map_or_else(Task::none, |id| sessions::interrupt(app, &id));
             }
         }
-        Msg::Show(presence) => app.jobs_mut().presence = presence,
     }
     Task::none()
 }
@@ -149,10 +137,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
     match app.sessions().get(id.as_str()).and_then(|s| s.dom.get(patch.node)).and_then(job_kind) {
         Some(JobKind::Shell) => omgui_ui_core::shell::reveal_tab(app, "jobs"),
-        Some(JobKind::Subagent) => {
-            app.jobs_mut().presence = Presence::Live;
-            omgui_ui_core::shell::reveal_tab(app, "agents")
-        }
+        Some(JobKind::Subagent) => omgui_ui_core::shell::reveal_tab(app, "agents"),
         None => Task::none(),
     }
 }
@@ -168,80 +153,29 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
         "jobs" => (JobKind::Shell, "No background jobs"),
         _ => return None,
     };
-    let Some((parent, session)) = app.sessions().active.as_ref().and_then(|id| Some((id, app.sessions().get(id.as_str())?))) else {
+    let Some((parent, dom)) = app.sessions().active.as_ref().and_then(|id| Some((id, &app.sessions().get(id.as_str())?.dom))) else {
         return Some(container(label(empty, T::Label, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::L)]).into());
     };
-    let (dom, state) = (&session.dom, app.jobs());
+    let state = &app.jobs();
     let wait = waiting(dom);
-    let (header, shown, empty): (Element<'a, Message>, Vec<(&Node, bool)>, _) = if kind == JobKind::Subagent {
-        let agents = agents(app, session);
-        let count = |p: Presence| agents.iter().filter(|(_, q)| *q == p).count();
-        let tabs = Presence::ALL.map(|p| Tab {
-            label: p.label(), icon: None, active: state.presence == p, on: own(Msg::Show(p)), id: None,
-            trailing: Some(label(count(p).to_string(), T::Caption, Tone::Muted).into()),
-        });
-        let blocked = (wait && count(Presence::Live) > 0).then(|| badge("wait blocked", Tone::Muted));
-        (row![tab_strip(tabs), blocked].spacing(sp(Sp::S)).align_y(Center).into(), listed(&agents, state.presence), state.presence.empty())
-    } else {
-        let running = sessions::running_jobs(dom, kind).count();
-        let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
-        let shown = recent(dom, kind).into_iter().map(|job| (job, !detached(job) && job_status(job) == JobStatus::Running)).collect();
-        (row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center).into(), shown, empty)
-    };
-    let none = shown.is_empty().then(|| label(empty, T::Label, Tone::Muted));
-    let list = Column::new().push(header).push(none).extend(shown.into_iter().map(|(job, running)| {
-        let open_local = attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(Session::is_local));
-        job_view(state, dom, job, running, (kind == JobKind::Subagent).then_some(parent), wait, open_local)
+    let running = sessions::running_jobs(dom, kind).count();
+    let blocked = (wait && running > 0).then(|| badge("wait blocked", Tone::Muted));
+    let header = row![label(format!("{running} running"), T::Caption, Tone::Muted), blocked].spacing(sp(Sp::S)).align_y(Center);
+    let jobs = recent(dom, kind);
+    let none = jobs.is_empty().then(|| label(empty, T::Label, Tone::Muted));
+    let list = Column::new().push(header).push(none).extend(jobs.into_iter().map(|job| {
+        let open_local = attr_of(job, attr::SESSION).is_some_and(|id| app.sessions().get(id).is_some_and(|s| s.is_local()));
+        job_view(state, dom, job, (kind == JobKind::Subagent).then_some(parent), wait, open_local)
     }));
     Some(scrollable(list.spacing(sp(Sp::S)).padding([sp(Sp::Xs), sp(Sp::L)])).height(Fill).into())
 }
 
-/// The latest job of each subagent, newest first, with its presence. A resumed agent keeps its ID across job rows.
-fn agents<'a>(app: &App, parent: &'a Session) -> Vec<(&'a Node, Presence)> {
-    let mut latest: Vec<&Node> = Vec::new();
-    for job in recent(&parent.dom, JobKind::Subagent) {
-        match attr_of(job, attr::ID).and_then(|id| latest.iter_mut().find(|seen| attr_of(seen, attr::ID) == Some(id))) {
-            Some(seen) => *seen = if job.id > seen.id { job } else { seen },
-            None => latest.push(job),
-        }
-    }
-    latest.into_iter().map(|job| (job, presence(app, parent, job))).collect()
-}
 
-/// The agents under one tab. Running agents lead and live agents blocked on input follow; the stable sort keeps newest first within each group.
-fn listed<'a>(agents: &[(&'a Node, Presence)], presence: Presence) -> Vec<(&'a Node, bool)> {
-    let mut shown: Vec<_> = agents.iter().filter(|(_, p)| *p == presence).map(|&(job, p)| (job, p == Presence::Live)).collect();
-    shown.sort_by_key(|&(job, live)| !live || job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true));
-    shown
-}
-
-fn presence(app: &App, parent: &Session, job: &Node) -> Presence {
-    let running = !detached(job) && job_status(job) == JobStatus::Running;
-    // A native subagent lives inside its parent's process; once its run ends only the transcript remains.
-    if job.attr(attr::DELEGATED_ACCESS).is_none() {
-        let parent_live = parent.live_harness().is_some() || !parent.is_local();
-        return if running && parent_live { Presence::Live } else { Presence::Asleep };
-    }
-    let Some(id) = attr_of(job, attr::SESSION) else { return Presence::Asleep };
-    match app.sessions().get(id).filter(|child| child.is_local()) {
-        Some(child) if child.busy() => Presence::Live,
-        Some(child) if child.live_harness().is_some() => Presence::Idle,
-        _ if running && omgui_ui_session::hooks::starting_delegation(app, id) => Presence::Live,
-        _ => Presence::Asleep,
-    }
-}
-
-
-/// `running` is the caller's verdict: a follow-up can run a finished job's agent again, and a stale running row can outlive its process.
-fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, parent: Option<&SessionId>, wait: bool, open_local: bool) -> Element<'a, Message> {
-    let (n, subagent) = (job.id, parent.is_some());
-    let status = match job_status(job) {
-        _ if running => JobStatus::Running,
-        JobStatus::Running => JobStatus::Cancelled,
-        status => status,
-    };
+fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, parent: Option<&SessionId>, wait: bool, open_local: bool) -> Element<'a, Message> {
+    let (n, status, subagent) = (job.id, job_status(job), parent.is_some());
     let details = subagent.then(|| RunDetails::from_job(job)).flatten();
     let run = subagent.then(|| details::Card::new(dom, job, details.as_ref()));
+    let running = !detached(job) && status == JobStatus::Running;
     let waiting = running && job.bool_attr(attr::WAITING_FOR_INPUT) == Some(true);
     let (state_label, tone) = match status {
         JobStatus::Running if running && details.as_ref().and_then(|d| d.pending) == Some(true) => ("Pending", Tone::Muted),
@@ -344,7 +278,7 @@ mod tests {
     #[test]
     fn footer_names_each_job_state() {
         let (state, dom, jobs) = (State::default(), Dom::new(), jobs());
-        let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, j.str_attr(attr::STATUS) == Some("running"), None, false, false)));
+        let list = iced::widget::Column::with_children(jobs.iter().map(|j| job_view(&state, &dom, j, None, false, false)));
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0), list);
         for word in ["Running", "Stopped", "Failed", "exit 2", "Done"] { assert!(ui.find(word).is_ok(), "{word}"); }
     }
@@ -366,7 +300,7 @@ mod tests {
         agent.attrs.insert(attr::RUN_DETAILS.into(), Value::from(snapshot.encode()));
         fn render<'a>(state: &'a State, dom: &'a Dom, agent: &'a Node, parent: &SessionId) -> iced_test::Simulator<'a, omgui_ui_core::app::Message> {
             iced_test::Simulator::with_size(
-                iced::Settings::default(), iced::Size::new(230.0, 650.0), job_view(state, dom, agent, true, Some(parent), false, false),
+                iced::Settings::default(), iced::Size::new(230.0, 650.0), job_view(state, dom, agent, Some(parent), false, false),
             )
         }
 
@@ -423,7 +357,7 @@ mod tests {
         let mut state = State::default();
         state.toggle_details(parent.clone(), id);
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(250.0, 750.0),
-            job_view(&state, &dom, dom.get(id).unwrap(), false, Some(&parent), false, false));
+            job_view(&state, &dom, dom.get(id).unwrap(), Some(&parent), false, false));
         for text in ["Oak.Elm", "Stopped", "8s", "Parent tool call: task", "Parent agent: Review", "Input tokens: 0", "Cost: $0",
             "Abort reason: Interrupted by user", "Transcript available: Yes", "Transcript"] {
             assert!(ui.find(text).is_ok(), "{text}");

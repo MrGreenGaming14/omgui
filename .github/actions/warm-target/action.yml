@@ -1,0 +1,128 @@
+name: warm-target
+description: >-
+  Install the Rust toolchain exactly like ./.github/actions/rust (Windows
+  rust-lld), then restore the compiled Cargo target/ci and locked registry of a
+  trusted warm-seed.yml run so only units whose inputs changed since the seed
+  rebuild. Freshness stays cargo's own: files whose path, content and mode equal
+  the seed's get the seed's fixed source date, everything else (changed, new,
+  renamed) is dated now and deleted files are missing, so cargo rebuilds every
+  unit that reads them; toolchain, flags, features and Cargo.lock are in cargo's
+  fingerprints and gated here too. Uplifted binaries are deleted after restore,
+  so any binary in target/ci/ was built or validated by cargo in this job. Any
+  doubt about the seed (provenance, digests, product ancestry, toolchain,
+  runner image, paths, env, disk) is a miss: nothing is restored and the job
+  builds online, by default with the production read-only rust-cache and sccache.
+  Read-only: never saves or uploads anything. Needs `permissions: actions:
+  read, contents: read`. Design: scripts/warm-target.py.
+inputs:
+  seed-run:
+    description: >-
+      Workflow run ID of a successful warm-seed.yml run. Empty means a miss
+      (cold build); there is no auto-discovery.
+    default: ""
+  seed-sha:
+    description: >-
+      Product SHA the seed compiled (the manifest's `sha`, not the seed run's
+      carrier head_sha). Empty accepts the manifest's product; it must still
+      be an ancestor of the pull request base (or of the checked-out commit).
+    default: ""
+  trusted-branches:
+    description: >-
+      Comma-separated branches a seed run may be pushed/dispatched on. The run
+      must also be a push or workflow_dispatch run of
+      .github/workflows/warm-seed.yml in this repository (never a fork or
+      pull request).
+    default: ci/warm-track-lab,main
+  require-image:
+    description: "'true' misses unless ImageOS/ImageVersion/RUNNER_ARCH equal the seed runner's."
+    default: "true"
+  fallback:
+    description: >-
+      On a miss: 'rust' runs ./.github/actions/rust exactly as a production
+      pull-request job does (rust-cache `ci` and sccache, both read-only), so a
+      miss costs what control costs; 'none' builds fully cold. Both build online.
+    default: rust
+  sccache:
+    description: >-
+      fallback=rust only: pass production's expression (vars.SCCACHE_DISABLE
+      != 'true') from the caller; composite actions cannot read vars.
+    default: "true"
+  toolchain:
+    description: >-
+      Rust toolchain for dtolnay/rust-toolchain (production uses stable). Empty
+      skips the install and Windows linker setup when the caller did both.
+    default: stable
+  github-token:
+    description: Token with actions:read on this repository.
+    default: ${{ github.token }}
+outputs:
+  hit:
+    description: "'true' if the seed was restored, 'false' on a miss."
+    value: ${{ steps.restore.outputs.hit || 'false' }}
+  reason:
+    description: Why the seed was or was not used.
+    value: ${{ steps.restore.outputs.reason }}
+  seed-sha:
+    description: Product SHA of the restored seed (empty on a miss).
+    value: ${{ steps.restore.outputs.seed-sha }}
+  changed:
+    description: Number of workspace files dated now (changed, new or renamed since the seed).
+    value: ${{ steps.restore.outputs.changed }}
+  removed:
+    description: Number of seed files missing from this checkout.
+    value: ${{ steps.restore.outputs.removed }}
+  seconds:
+    description: Download + verify + extract wall seconds (empty on a miss).
+    value: ${{ steps.restore.outputs.seconds }}
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      shell: bash
+      env:
+        FALLBACK: ${{ inputs.fallback }}
+        REQUIRE_IMAGE: ${{ inputs.require-image }}
+      run: |
+        case "$FALLBACK" in rust | none) ;; *) echo "::error::warm-target: fallback must be rust or none, got '$FALLBACK'"; exit 2 ;; esac
+        case "$REQUIRE_IMAGE" in true | false) ;; *) echo "::error::warm-target: require-image must be true or false"; exit 2 ;; esac
+    - if: inputs.toolchain != ''
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ inputs.toolchain }}
+    # Identical to ./.github/actions/rust and warm-seed.yml, so seed and consumers link alike.
+    - name: Configure Windows toolchain
+      if: inputs.toolchain != '' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        "CARGO_HTTP_CHECK_REVOKE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        $sysroot = (rustc --print sysroot).Trim()
+        $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+        if (Test-Path $lld) {
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using Windows linker: $lld"
+        } else {
+          Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
+        }
+    - id: restore
+      name: Restore warm target
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        SEED_RUN: ${{ inputs.seed-run }}
+        SEED_SHA: ${{ inputs.seed-sha }}
+        TRUSTED: ${{ inputs.trusted-branches }}
+        REQUIRE_IMAGE: ${{ inputs.require-image }}
+      run: |
+        set -euo pipefail
+        py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+        "$py" "$GITHUB_ACTION_PATH/../../../scripts/warm-target.py" restore --root "$GITHUB_WORKSPACE" \
+          --seed-run "$SEED_RUN" --seed-sha "$SEED_SHA" --trusted-branches "$TRUSTED" --require-image "$REQUIRE_IMAGE"
+    # A miss gets exactly what a production pull-request job gets: read-only caches.
+    - name: Fall back to the production Rust setup (read-only caches)
+      if: steps.restore.outputs.hit != 'true' && inputs.fallback == 'rust'
+      uses: ./.github/actions/rust
+      with:
+        cache-key: ci
+        save-cache: "false"
+        trusted: "false"
+        sccache: ${{ inputs.sccache }}
