@@ -194,7 +194,8 @@ fn invalid_graphs_report_the_source_line_without_starting_a_child() {
         test.prompt("jammin invalid");
         test.until("the load diagnostic is displayed", |app| app.shell.notice.as_ref().is_some_and(|text| text.contains(error)));
         let notice = test.app.shell.notice.as_deref().unwrap();
-        assert!(notice.contains(&format!("{}:{line}:", file.display())), "{notice}");
+        let (source, _) = notice.split_once(&format!(":{line}:")).expect(notice);
+        assert_eq!(std::path::Path::new(source), file);
         assert!(test.app.services.boards.load(&root).unwrap().runs.is_empty());
         assert_eq!(test.harness.seen().configs.len(), 1, "only the root session was started");
     }
