@@ -114,6 +114,10 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             let info = &init["agentInfo"];
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
+                e.with(|m, _| {
+                    m.usage_version(info["version"].as_str());
+                    Ok(())
+                })?;
             }
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {

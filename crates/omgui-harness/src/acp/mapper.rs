@@ -1,5 +1,6 @@
 use super::HARNESS;
 use super::host::Host;
+use crate::antigravity::usage::Recorder;
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
@@ -162,6 +163,8 @@ pub struct AcpMapper {
     replay: bool,
     pub(super) host: Arc<Host>,
     pub(super) scratch: Option<Scratch>,
+    /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
+    pub(super) usage: Option<Recorder>,
     /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
 }
@@ -169,12 +172,24 @@ pub struct AcpMapper {
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
     pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
         self.scratch = Scratch::for_config(config);
+    }
+
+    /// Reports this session's model usage after each turn, when the harness can say what it used.
+    pub(crate) fn attach_usage(&mut self, usage: Option<Recorder>) {
+        self.usage = usage;
+    }
+
+    /// Tells the usage recorder which harness version writes its database, once `initialize` reports it.
+    pub(crate) fn usage_version(&mut self, version: Option<&str>) {
+        if let Some(usage) = self.usage.as_mut() {
+            usage.set_version(version);
+        }
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -358,6 +373,12 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
+        // The turn's tokens are already spent; a usage problem must never fail it.
+        if matches!(turn_status, TurnStatus::Done | TurnStatus::Error) {
+            if let Some(usage) = self.usage.as_mut() {
+                usage.turn_end(self.native.as_deref(), self.model.as_deref());
+            }
+        }
         Ok(frames)
     }
 
@@ -636,5 +657,36 @@ mod tests {
         let dom = sink.dom();
         let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
         assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
+    }
+
+    #[test]
+    fn a_finished_turn_reports_the_usage_its_harness_recorded() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let conversations = temp.path().join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        // One model call: field 9 holding input 7, output 3 and thinking 1.
+        let connection = rusqlite::Connection::open(conversations.join("native-1.db")).unwrap();
+        connection
+            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB); INSERT INTO steps (idx, metadata) VALUES (0, x'4a080805100718034801')")
+            .unwrap();
+        drop(connection);
+        std::fs::create_dir_all(temp.path().join("agent").join("tokenmunchers")).unwrap();
+        let mut recorder = Recorder::at(conversations, Some(temp.path().join("agent")), None);
+        recorder.set_version(Some("1.5.25"));
+        let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp.path()).unwrap());
+        mapper.load("native-1");
+        mapper.attach_usage(Some(recorder));
+
+        mapper.prompt(&w, "p1".into(), &Prompt::default()).unwrap();
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "end_turn" }))).unwrap();
+
+        let text = std::fs::read_to_string(temp.path().join("agent").join("tokenmunchers").join("external-usage.jsonl")).unwrap();
+        let line: Json = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(line["id"], "native-1:0");
+        assert_eq!(line["model"], "gemini-3.1-pro");
+        assert_eq!((&line["input_tokens"], &line["output_tokens"], &line["cache_read_tokens"]), (&json!(7), &json!(3), &json!(0)));
     }
 }

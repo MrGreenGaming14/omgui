@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{AccessLevel, LaunchReviewFile, Prompt, SessionConfig, check_delegation_limits, same_launch_review};
+use omgui_contracts::harness::{AccessLevel, LaunchReviewFile, Prompt, SessionConfig, UsageParent, check_delegation_limits, same_launch_review};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_core::schema::native_attr;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
@@ -519,7 +520,7 @@ fn start_job(
         }
         None => graph.then_some(AccessLevel::ReadOnly),
     };
-    let (access, call, container, cwd, project) = writer.read(|dom| -> Result<_, &'static str> {
+    let (access, call, container, cwd, project, usage_parent) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
         let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root)) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
@@ -527,7 +528,11 @@ fn start_job(
         validate(args)?;
         let call = if graph { None } else { Some(call_node(dom, args).ok_or("parent_call_pending")?) };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
-        Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
+        let usage_parent = root.str_attr(attr::NATIVE_ID).map(|session_id| UsageParent {
+            session_id: session_id.to_owned(),
+            session_file: root.str_attr(native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
+        });
+        Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned), usage_parent))
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions().starting.is_some() { return Err("session_starting"); }
@@ -539,7 +544,7 @@ fn start_job(
         session_id: id.clone(), node: app.services.node.key.clone(), cwd: cwd.clone(), project,
         private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
-        model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+        model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true, usage_parent,
         ..Default::default()
     };
     let text = make_prompt(app, &id, role)?;

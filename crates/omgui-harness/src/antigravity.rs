@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
+pub(crate) mod usage;
+
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 pub(crate) const AUTH_REQUIRED: &str = "-32000";
@@ -30,11 +32,13 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
         mapper.attach_scratch(config);
+        mapper.attach_usage(usage::Recorder::for_config(config));
         Ok(mapper)
     },
     resume_mapper: |dom, config| {
         let mut mapper = (acp::DIALECT.resume_mapper)(dom, config)?;
         mapper.attach_scratch(config);
+        mapper.attach_usage(usage::Recorder::for_config(config));
         Ok(mapper)
     },
     ..acp::DIALECT
