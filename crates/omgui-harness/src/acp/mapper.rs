@@ -1,5 +1,6 @@
 use super::HARNESS;
 use super::host::Host;
+use crate::antigravity::policy::{Decision, Policy, PolicyRequest};
 use crate::kit::TurnLedger;
 use omgui_contracts::harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
@@ -36,6 +37,7 @@ struct ToolCall {
     kind: Option<String>,
     status: Option<ToolCallStatus>,
     content: Option<Vec<Json>>,
+    locations: Option<Json>,
     raw_input: Option<Json>,
     raw_output: Option<Json>,
 }
@@ -164,17 +166,30 @@ pub struct AcpMapper {
     pub(super) scratch: Option<Scratch>,
     /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
+    /// Answers some permission requests itself; only a delegated Antigravity child ever gets one (#842).
+    pub(super) policy: Policy,
 }
 
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false, policy: Policy::default() }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
     pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
         self.scratch = Scratch::for_config(config);
+    }
+
+    /// Applies the delegated auto-approval policy; a session that isn't delegated keeps asking (#842).
+    pub(crate) fn attach_policy(&mut self, config: &SessionConfig) {
+        self.policy = Policy::for_config(config);
+    }
+
+    /// Drops auto-approval back to Ask policy and records why, for a harness version the policy wasn't verified against.
+    pub(crate) fn restrict_policy(&mut self, w: &DomWriter, notice: &str) -> Result<()> {
+        self.policy = Policy::default();
+        w.ext(self.root(), HARNESS, "notice", notice).map(drop)
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -515,6 +530,15 @@ impl AcpMapper {
             Ok(request) => request,
             Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": crate::kit::jsonrpc::INVALID_PARAMS, "message": e.to_string() } })]),
         };
+        let decision = self.policy.classify(self.host.root(), &PolicyRequest {
+            name: request.tool_call.name.as_deref(),
+            args: request.tool_call.raw_input.as_ref().filter(|value| !value.is_null()),
+            locations: request.tool_call.locations.as_ref(),
+        });
+        let auto = match (&decision, request.options.iter().find(|option| option.kind == OptionKind::AllowOnce)) {
+            (Decision::Approve { rule, reason }, Some(option)) => Some((*rule, reason.clone(), option.option_id.clone())),
+            _ => None,
+        };
         let title = request.tool_call.title.clone();
         let input = request.tool_call.raw_input.as_ref().filter(|v| !v.is_null()).map(Json::to_string);
         let content = request.tool_call.content.clone().unwrap_or_default();
@@ -528,15 +552,26 @@ impl AcpMapper {
         let request_id = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_owned);
         let offered = |a: &&str| options.iter().any(|o| canonical(o.kind) == *a);
         let canonical = [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY].into_iter().filter(offered).map(Value::from).collect();
-        let mut attrs = vec![(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into())];
+        let mut attrs = vec![(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, if auto.is_some() { DecisionStatus::Answered } else { DecisionStatus::Waiting }.into())];
         attrs.extend([(attr::OPTIONS, Value::List(canonical)), (X_OPTION_IDS, list(|o| o.option_id.clone())), (X_OPTION_KINDS, list(|o| o.kind.as_str().to_owned()))]);
         attrs.extend([(attr::REQUEST_ID, request_id.into()), (attr::CREATED, w.now().into())]);
         attrs.extend(call.map(|call| (attr::CALL, Value::from(call))));
         attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+        // The settled decision is the audit record: who answered and why, next to the call it allowed.
+        if let Some((rule, reason, option_id)) = &auto {
+            attrs.push((attr::ANSWER, Value::List(vec![answer::ALLOW_ONCE.into()])));
+            attrs.push((attr::BY, "antigravity-policy".into()));
+            attrs.push((attr::REASON, format!("Auto-approved: {reason} (rule: {rule})").into()));
+            attrs.push((attr::ENDED, w.now().into()));
+            attrs.push((X_OPTION, option_id.as_str().into()));
+        }
         let node = w.insert(parent, E::Decision, attrs, input.unwrap_or_default())?;
         for mut item in content {
             item.sort_all_objects();
             w.ext(node, HARNESS, "tool_call_content", item)?;
+        }
+        if let Some((_, _, option_id)) = auto {
+            return Ok(vec![respond(rpc_id, json!({ "outcome": { "optionId": option_id, "outcome": "selected" } }))]);
         }
         if let Some(turn) = self.turn_node() {
             w.set(turn, attr::STATUS, TurnStatus::Waiting)?;

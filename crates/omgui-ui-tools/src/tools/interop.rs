@@ -540,6 +540,7 @@ fn start_job(
         private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+        delegated_commands: policy.commands(&args.harness),
         ..Default::default()
     };
     let text = make_prompt(app, &id, role)?;
