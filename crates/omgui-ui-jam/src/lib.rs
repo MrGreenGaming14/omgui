@@ -6,6 +6,7 @@ mod empty;
 mod graph;
 mod header;
 mod keys;
+mod preview;
 mod runs;
 
 use std::{collections::HashMap, sync::Arc};
@@ -25,6 +26,8 @@ const NARROW: f32 = 600.0;
 #[derive(Default)]
 pub struct State {
     jams: HashMap<String, JamUi>,
+    /// Saved configs for the active session while it has no jam: (session, configs).
+    available: Option<(String, Result<Vec<omgui_jam::graph::ConfigInfo>, String>)>,
 }
 
 pub trait StateAccess {
@@ -54,6 +57,8 @@ pub(crate) struct JamUi {
     pub graph: graph::State,
     pub runs: Vec<Result<Run, String>>,
     pub history: Option<String>,
+    /// A saved config shown in the graph view before it runs; replaces the selected run there.
+    pub preview: Option<preview::Preview>,
     unread: Vec<Unread>,
     chip_open: bool,
     pages: [Page; 3],
@@ -63,7 +68,7 @@ pub(crate) struct JamUi {
 
 impl Default for JamUi {
     fn default() -> Self {
-        Self { snapshot: None, board: board::State::default(), graph: graph::State::default(), runs: Vec::new(), history: None,
+        Self { snapshot: None, board: board::State::default(), graph: graph::State::default(), runs: Vec::new(), history: None, preview: None,
             unread: Vec::new(), chip_open: false, pages: [Page::Board, Page::Board, Page::Graph], headers: std::array::from_fn(|_| header::State::default()), error: None }
     }
 }
@@ -81,6 +86,10 @@ impl JamUi {
 pub(crate) enum Msg {
     Load(String), Changed(Result<Event, u64>), Board(board::Msg), Graph(graph::Msg), Header(Tile, header::Msg), Chip(chip::Msg),
     ShowNode { run: Option<String>, path: String }, ShowPosts { author: String }, ShowChannel(String), PrimeComposer,
+    /// List the saved configs a session without a jam can open.
+    List(String),
+    /// Open a jam on the active session (if it has none) and preview a saved config in it.
+    OpenConfig(String),
 }
 
 impl FeatureMsg for Msg {
@@ -98,9 +107,12 @@ pub(crate) fn current_mut(app: &mut App) -> Option<&mut JamUi> {
 pub fn subscription(app: &App) -> Subscription<Message> {
     let boards = app.services.boards.clone();
     let changes = omgui_ui_core::watch::watch("jam-ui", move || boards.subscribe(), |event| Some(Message::from(Msg::Changed(event))));
-    let load = active_root(app).map_or_else(Subscription::none, |root| Subscription::run_with(root, |root| {
-        stream::iter([Message::from(Msg::Load(root.clone()))]).chain(stream::pending())
-    }));
+    let load = match active_root(app) {
+        Some(root) => Subscription::run_with(root, |root| stream::iter([Message::from(Msg::Load(root.clone()))]).chain(stream::pending())),
+        None => app.sessions().active.as_ref().map_or_else(Subscription::none, |session| Subscription::run_with(session.as_str().to_owned(), |session| {
+            stream::iter([Message::from(Msg::List(session.clone()))]).chain(stream::pending())
+        })),
+    };
     Subscription::batch([changes, load])
 }
 
@@ -151,6 +163,23 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Header(tile, msg) => return header::update(app, tile, msg),
         Msg::Chip(msg) => return chip::update(app, msg),
         Msg::PrimeComposer => return empty::prime(app),
+        Msg::List(session) => {
+            let configs = hooks::jam_list(app, &session);
+            app.jam_mut().available = Some((session, configs));
+        }
+        Msg::OpenConfig(name) => {
+            let tile = keys::focused_tile(app).unwrap_or(Tile::Jam);
+            let Some(session) = app.sessions().active.as_ref().map(|id| id.as_str().to_owned()) else { return Task::none() };
+            let opened = match active_root(app) { Some(root) => Ok(root), None => hooks::jam_open(app, &session) };
+            let result = opened.and_then(|root| {
+                refresh(app, root.clone());
+                preview::open(app, &root, &name)
+            });
+            match result {
+                Ok(()) => if let Some(ui) = current_mut(app) { ui.pages[tile.index()] = Page::Graph; },
+                Err(error) => app.notify(format!("Can't open jam {name}: {error}")),
+            }
+        }
         Msg::ShowNode { run, path } => {
             let tile = keys::focused_tile(app).unwrap_or(Tile::Jam);
             if let Some(ui) = current_mut(app) { ui.pages[tile.index()] = Page::Graph; ui.history = run; }
@@ -176,6 +205,10 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 fn open(app: &mut App, tile: Tile, page: Page) -> Task<Message> {
+    if active_root(app).is_none() && let Some(session) = app.sessions().active.as_ref().map(|id| id.as_str().to_owned()) {
+        let configs = hooks::jam_list(app, &session);
+        app.jam_mut().available = Some((session, configs));
+    }
     if let Some(root) = active_root(app) {
         refresh(app, root);
         if let Some(ui) = current_mut(app) { ui.pages[tile.index()] = page; if page == Page::Graph { ui.history = None; } }
@@ -195,7 +228,7 @@ fn view_tile(app: &App, tile: Tile) -> Element<'_, Message> {
     responsive(move |size| {
         let body = match ui.pages[tile.index()] {
             Page::Board => board::view(app, size.width),
-            Page::Graph if ui.selected_run().is_none() => empty::no_graph(),
+            Page::Graph if ui.selected_run().is_none() && ui.preview.is_none() => empty::no_graph(),
             Page::Graph => graph::view(app, size.width),
         };
         column![header::top(app, ui, tile, size.width), header::status(ui, tile, size.width), body].height(Fill).into()

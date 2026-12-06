@@ -35,6 +35,32 @@ pub struct Graph {
 /// File extension of a jam folder's graphs: `<name>/<name>.jam`, TOML inside.
 pub const JAM_EXT: &str = "jam";
 
+/// Where a saved graph keeps its node positions: `layout.json` in a jam folder, `<name>.layout.json` next to a `.toml`.
+pub fn layout_path(config: &Path) -> PathBuf {
+    if config.extension().is_some_and(|ext| ext == JAM_EXT) {
+        config.with_file_name("layout.json")
+    } else {
+        config.with_extension("layout.json")
+    }
+}
+
+/// Set (or, when blank, remove) a node's `description` in a saved graph, keeping the rest of the file as written.
+pub fn set_description(config: &Path, node: &str, text: &str) -> Result<(), String> {
+    let at = |error: &dyn std::fmt::Display| format!("{}: {error}", config.display());
+    let source = std::fs::read_to_string(config).map_err(|e| at(&e))?;
+    let mut doc: toml_edit::DocumentMut = source.parse().map_err(|e| at(&e))?;
+    let tables = doc.get_mut("node").and_then(toml_edit::Item::as_array_of_tables_mut).ok_or_else(|| at(&"no [[node]] tables"))?;
+    let table = tables.iter_mut().find(|table| table.get("id").and_then(toml_edit::Item::as_str) == Some(node))
+        .ok_or_else(|| at(&format!("no node {node:?}")))?;
+    let text = text.trim();
+    if text.is_empty() {
+        table.remove("description");
+    } else {
+        table.insert("description", toml_edit::value(text));
+    }
+    std::fs::write(config, doc.to_string()).map_err(|e| at(&e))
+}
+
 impl Graph {
     /// The jam folder this graph was loaded from, for its scripts, agents and sibling graphs.
     pub fn folder(&self) -> Option<&Path> {
@@ -74,6 +100,9 @@ pub struct Node {
     pub after: Vec<String>,
     /// Agent node: the private channel its workers share. Graph node: the channel the child's `#main` maps to.
     pub channel: Option<String>,
+    /// What the node is for, written by whoever designs the graph; shown when the node is selected.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -347,6 +376,7 @@ pub fn to_toml(graph: &Graph) -> String {
         for_each: Option<&'a str>,
         after: &'a [String],
         channel: Option<&'a str>,
+        description: Option<&'a str>,
         #[serde(flatten)]
         kind: Kind<'a>,
     }
@@ -366,6 +396,7 @@ pub fn to_toml(graph: &Graph) -> String {
     let node = graph.nodes.iter().map(|node| Row {
         id: &node.id, outcomes: (!node.outcomes.is_empty()).then_some(&node.outcomes),
         for_each: node.for_each.as_deref(), after: &node.after, channel: node.channel.as_deref(),
+        description: node.description.as_deref(),
         kind: match &node.kind {
             NodeKind::Agent(agent) => Kind::Agent(agent),
             NodeKind::Graph { graph, args } => Kind::Graph { graph, args },
@@ -657,7 +688,8 @@ fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: 
         }
     };
     Ok(Node { id: id.into(), kind, outcomes, for_each: table.read("for_each")?,
-        after: table.read("after")?.unwrap_or_default(), channel: table.read("channel")? })
+        after: table.read("after")?.unwrap_or_default(), channel: table.read("channel")?,
+        description: table.read::<String>("description")?.filter(|text| !text.trim().is_empty()) })
 }
 
 fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {

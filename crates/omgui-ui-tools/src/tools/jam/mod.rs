@@ -198,19 +198,31 @@ fn invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
     omgui_jam::graph::parse_invocation(&format!("jammin{}", &text[prefix.len()..]))
 }
 
+/// Attach a jam board to the session's root, as `jammin` does; `(root, newly created)`.
+fn create(app: &mut App, session: &str) -> Result<(String, bool), String> {
+    let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
+    let config = app.read_config("jam defaults").unwrap_or_default();
+    let mode = match config.jam.permissions.as_str() { mode @ ("tools" | "full") => mode, _ => "ask" };
+    let created = app.services.boards.create(&root, "lead", mode).map_err(|error| error.to_string())?;
+    Ok((root, created))
+}
+
+/// Open a jam on the session from the Jam tile, without a prompt; returns its root.
+pub fn open(app: &mut App, session: &str) -> Result<String, String> {
+    let (root, _) = create(app, session)?;
+    Ok(root)
+}
+
 pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     let mut first = false;
     let mut design_graph = false;
     let id = session.as_str();
     let root = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
-        let Ok(mut lineage) = interop::ancestors(app, id) else { return };
-        let Some(root) = lineage.pop() else { return };
-        let config = app.read_config("jam defaults").unwrap_or_default();
-        let mode = match config.jam.permissions.as_str() { mode @ ("tools" | "full") => mode, _ => "ask" };
-        match app.services.boards.create(&root, "lead", mode) {
-            Ok(created) => first = created,
+        let (root, created) = match create(app, id) {
+            Ok(opened) => opened,
             Err(error) => { app.notify(format!("Can't attach the jam board: {error}")); return; }
-        }
+        };
+        first = created;
         if let Some((graph, args)) = invocation(&prompt.text) {
             let _ = app.tools().jam.start.send(Invocation { root: root.clone(), graph, args });
         } else {

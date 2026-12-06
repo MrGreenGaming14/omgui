@@ -4,7 +4,7 @@ use std::path::Path;
 
 fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
     Node {
-        id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None,
+        id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None, description: None,
         kind: NodeKind::Agent(AgentNode {
             agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None,
         }),
@@ -185,7 +185,7 @@ fn pause_holds_queue_resume_refills_and_cancel_stops_asked_agents() {
 
 fn instance(id: &str) -> Node {
     Node {
-        id: id.into(), outcomes: strings(&["approved"]), for_each: None, after: vec![], channel: Some(format!("#{id}-main")),
+        id: id.into(), outcomes: strings(&["approved"]), for_each: None, after: vec![], channel: Some(format!("#{id}-main")), description: None,
         kind: NodeKind::Graph { graph: "slice".into(), args: BTreeMap::from([("area".into(), id.into())]) },
     }
 }
