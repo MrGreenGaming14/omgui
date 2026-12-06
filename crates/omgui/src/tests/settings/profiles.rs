@@ -47,7 +47,8 @@ fn profile_delete_confirmation_fits_narrow_dock() {
     use iced_test::selector::{Candidate, Selector as _};
 
     let mut test = TestApp::test("fake");
-    let slug = test.app.profiles().store.create("Other", &Profile { name: "Other".into(), ..Profile::default() }).unwrap();
+    let name = "Client presentation work copy";
+    let slug = test.app.profiles().store.create(name, &Profile { name: name.into(), ..Profile::default() }).unwrap();
     profiles::refresh_rows(&mut test.app);
     test.send(own(Msg::AskDelete(slug)));
 
@@ -63,6 +64,7 @@ fn profile_delete_confirmation_fits_narrow_dock() {
     for bounds in [cancel, delete] {
         assert!(bounds.x >= 0.0 && bounds.x + bounds.width <= size.width, "{bounds:?}");
     }
+    assert!(delete.width >= ask_delete.width, "the confirm button is squeezed: {delete:?} vs {ask_delete:?}");
     assert!(cancel.y >= ask_delete.y + ask_delete.height, "confirmation overlaps the profile actions");
 }
 
