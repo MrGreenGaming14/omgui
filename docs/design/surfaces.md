@@ -25,6 +25,12 @@ flowchart LR
 - Pixel mode streams frames. Used for live content like the browser and VMs
 - Document mode sends the file once and the viewing app renders it locally. Used for PDF and Office files, so scroll and zoom never touch the network
 
+When a pixel tab falls behind, the viewer skips intermediate hover positions and shows the newest complete JPEG rather than replaying a backlog. Drag paths, wheel events, clicks and key presses stay in order. Partial updates and video frames are not skipped by this optimization.
+
+Browser tabs send consecutive wheel events without waiting for a round trip between each one. All wheel deltas are sent; the next click or key waits for the preceding wheel events to finish. Other surface types keep serial input delivery.
+
+For high-rate wheel input on Linux, select **Headed on a virtual display** before opening the browser. The private Xvfb display advertises 240 Hz so Chrome can hit-test and dispatch wheel events more often; capture still runs at 60 Hz. Animated pages can render more often in Chrome. This does not change the host monitor or the headless JPEG capture mode.
+
 ## Latency budget
 
 The hard limit is 50 ms from a click or key press to the updated pixels on screen, on the same machine and on LAN. These are targets to confirm with a benchmark.
