@@ -53,7 +53,7 @@ Rust code is.
 | Binary wire | prost from `.proto`; postcard for the sandbox stub. Hand framing only for RFB, yamux and the stub frame header. |
 | Registries | `static ROWS: &[Row]` + `find(id)`. `omgui_util::registry` is deleted. |
 | Harnesses | `omgui_harness`: one table of harness rows (meta, caps, launch, account). One engine type runs every session: it owns the child process, one transport (JSON lines, JSON-RPC 2.0, HTTP+SSE) and the turn state, and writes DOM patches. A per-harness *dialect* is plain functions/closures in a struct (encode command, decode frame → DOM ops, caps), plus its mapper and native import/export. No per-harness adapter/session trait impls; no factory trait. |
-| Tools | One `ToolSpec { name, description, input_schema, read_only, destructive, run }` value type in `omgui_contracts::tools`, `run` a boxed async fn. Every provider returns `Vec<ToolSpec>`. No `Tool` trait with associated types, no `ToolSet` trait objects. |
+| Tools | One `ToolSpec { name, description, input_schema, read_only, destructive, run }` value type in `omgui_contracts_base::tools`, `run` a boxed async fn. Every provider returns `Vec<ToolSpec>`. No `Tool` trait with associated types, no `ToolSet` trait objects. |
 | DI | Constructor arguments taking concrete objects. Boxed closures only where behaviour varies per row (dialects, commands, gates). |
 | GUI composition | A small core (`omgui-ui-core`) below one crate per feature group, under a thin `omgui` root. Each feature owns its `State` (kept in `App`'s state map, reached through its `StateAccess` trait) with `update`/`view`. `Message` carries feature messages as `Message::Feature` (`FeatureMsg`); a lower crate reaches code above it only through a `Hooks` row of `fn` pointers the root fills in. No `AreaDyn`, `AreaMsg`, `Typed`, `Intent` mirrors, `Component` trait or `PanelPane` trait. |
 | Commands / keys | One `static COMMANDS: &[Command]` table (id, title, section, keys, slash) read by palette, slash popup and shortcuts. |
@@ -63,7 +63,7 @@ Rust code is.
 ## 4. Target crates and dependency order
 
 ```text
-omgui-util → omgui-core → omgui-contracts → omgui-bus → omgui-settings → omgui-session
+omgui-util → omgui-core → omgui-contracts-{base, account} → omgui-contracts-harness → omgui-bus → omgui-settings → omgui-session
 omgui-settings → omgui-models → omgui-harness → omgui-mcp → (omgui-remote, omgui-surfaces)
 omgui-trust → omgui-net (daemon supervisor) → omgui-p2p ; omgui-projects ; omgui-updater ; omgui-sandbox (+ omgui-sandbox-stub)
 omgui-ui-kit → omgui-ui-core → omgui-ui-session → { omgui-ui-lifecycle, omgui-ui-chat, omgui-ui-decisions,
@@ -144,7 +144,7 @@ The Go `omgui-netd` companion owns QUIC, the TCP fallback, mDNS discovery, and o
 
 - **omgui-util:** error module (done), locks, fs, exec, time, text, `str_enum!`. Delete `registry`, any helper with one caller (inline it).
 - **omgui-core:** Dom/patch/schema/xml/rewind/base64. One schema declaration.
-- **omgui-contracts:** value types only; traits only where §2.2 allows. `ToolSpec` per §3.
+- **omgui-contracts-{base, account, harness}:** value types only; traits only where §2.2 allows. `ToolSpec` per §3. Split so the high-churn harness traits are not below `omgui-settings`, `omgui-models`, `omgui-jam` or `omgui-ui-kit`.
 - **omgui-bus:** One `Journal` type (create/open/lock, append, durability, torn-tail recovery, truncate, snapshots, fork links). Format byte-compatible.
 - **omgui-settings:** `Config` + `Store` (atomic save, edit, watch), omp YAML/models/workflows editing. Field tables, not hand-written per-field code.
 - **omgui-session:** Library on the journal, plan gate, turn hooks.

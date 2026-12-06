@@ -2,7 +2,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::StateAccess as _;
 use super::*;
 
-use omgui_contracts::harness::SessionState;
+use omgui_contracts_harness::SessionState;
 
 pub const READ: &str = "session_read";
 pub const MAX_WAIT_MS: u64 = 45_000;

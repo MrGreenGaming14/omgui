@@ -1,4 +1,4 @@
-use omgui_contracts::harness::SessionConfig;
+use omgui_contracts_harness::SessionConfig;
 use std::io;
 use std::path::{Path, PathBuf};
 

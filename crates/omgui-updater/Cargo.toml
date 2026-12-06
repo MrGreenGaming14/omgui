@@ -6,7 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-contracts.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-account.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-util = { workspace = true, features = ["tls"] }
 omgui-harness = { workspace = true, features = ["omp"] }
 semver = { version = "1", features = ["serde"] }

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
-use omgui_contracts::tools::{CallCtx, ToolOutput};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Answer, Capabilities};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
 use omgui_jam::{USER, graph};
 use omgui_jam::run::{Control, NodeState, Run, RunStatus};

@@ -1,4 +1,5 @@
-use omgui_contracts::harness::{Adapter, McpServerSpec, McpTransport, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Prompt, SessionConfig};
+use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_core::{ElementKind, MemorySink, attr};
 use omgui_harness::{codex::CodexAdapter, testing::FakeProcess};
 use omgui_util::error::Errc;

@@ -3,7 +3,7 @@ use crate::digest::{Digest, build_prompt, digest_of, digest_state, parse_answer}
 use crate::*;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, Store};
 use omgui_session::library::Library;
-use omgui_contracts::tools::{CallCtx, call};
+use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
 use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
 use omgui_util::error::{Errc, Result};
@@ -31,7 +31,7 @@ fn env() -> Env {
     let calls = Arc::new(AtomicUsize::new(0));
     let summarizers: Summarizers = Arc::new(move |model: Option<&str>| {
         let (calls, fail) = (calls.clone(), model == Some("broken"));
-        let summarize: omgui_contracts::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        let summarize: omgui_contracts_base::Summarize = Arc::new(move |_: String, _: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
             let answer = format!(r#"{{"summary":"digest {n}","decisions":[],"files":[],"open_items":[],"pointers":["T1"]}}"#);
             Box::pin(async move { if fail { omgui_util::error::fail(Errc::Closed, "model unavailable") } else { Ok(answer) } })

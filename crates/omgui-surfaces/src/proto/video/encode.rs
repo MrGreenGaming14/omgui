@@ -2,7 +2,7 @@ use super::{ffmpeg, video_error};
 use crate::pixels::{self, MAX_EDGE};
 use omgui_util::error::Result;
 use bytes::Bytes;
-use omgui_contracts::surface::{Encoding, Frame, Rect};
+use omgui_contracts_base::surface::{Encoding, Frame, Rect};
 use rusty_h264::{Encoder, EncoderConfig, YuvPlanes};
 use std::ops::RangeInclusive;
 

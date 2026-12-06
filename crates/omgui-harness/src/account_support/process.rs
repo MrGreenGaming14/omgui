@@ -1,4 +1,4 @@
-use omgui_contracts::harness::CommandSpec;
+use omgui_contracts_account::CommandSpec;
 use omgui_util::error::{Context, Result};
 use tokio::process::Child;
 

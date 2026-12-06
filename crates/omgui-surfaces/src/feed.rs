@@ -1,4 +1,4 @@
-use omgui_contracts::surface::Frame;
+use omgui_contracts_base::surface::Frame;
 use omgui_util::LockExt;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

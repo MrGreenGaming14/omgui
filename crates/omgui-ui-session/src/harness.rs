@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use omgui_settings::app::ApprovalPreference;
 
 use iced::{Element, Task};
-use omgui_contracts::harness::Availability;
+use omgui_contracts_harness::Availability;
 
 use omgui_ui_core::app::{App, Message};
 use crate::hooks::lifecycle;
@@ -80,7 +80,7 @@ pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &
     let adapter = current(app).unwrap_or_default();
     let modes = app.services.harnesses.traits(adapter).approval_modes;
     let effective = app.sessions().active().and_then(|s| s.harness.as_ref())
-        .filter(|h| h.state() != omgui_contracts::harness::SessionState::Closed)
+        .filter(|h| h.state() != omgui_contracts_harness::SessionState::Closed)
         .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
     let preference = configured_access(app, adapter);
     let effective = effective.or_else(|| {

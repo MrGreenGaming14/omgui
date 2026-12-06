@@ -2,7 +2,7 @@ use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Config, DecisionDefault,
 use crate::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::error::Result;
 use omgui_util::text::is_http_url;
-use omgui_contracts::harness::McpTransport;
+use omgui_contracts_account::McpTransport;
 use omgui_core::answer;
 use std::path::{Component, Path, PathBuf};
 

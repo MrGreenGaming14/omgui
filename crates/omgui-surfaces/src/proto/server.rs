@@ -1,4 +1,4 @@
-use omgui_contracts::surface::{Encoding, Frame, Surface, SurfaceMode};
+use omgui_contracts_base::surface::{Encoding, Frame, Surface, SurfaceMode};
 use std::sync::Arc;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 

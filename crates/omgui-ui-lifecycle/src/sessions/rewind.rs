@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{DeliveryError, Feature, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState};
+use omgui_contracts_harness::{DeliveryError, Feature, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState};
 use omgui_core::{Dom, MemorySink, NodeId, PatchSink};
 use omgui_session::{library::Live, rewind as journal};
 

@@ -4,11 +4,9 @@ use crate::claude::{HARNESS, activity::{Activity, Deadline}, apps, attachments, 
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer};
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus,
-    McpTransport, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint,
-};
-use omgui_contracts::tools::{self, CallCtx, ToolSpec};
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint};
+use omgui_contracts_account::McpTransport;
+use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -1415,8 +1413,8 @@ impl HarnessSession for ClaudeSession {
         self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
     }
 
-    fn reserve_notice(self: Arc<Self>) -> omgui_contracts::harness::NoticeAdmission {
-        use omgui_contracts::harness::NoticeAdmission;
+    fn reserve_notice(self: Arc<Self>) -> omgui_contracts_harness::NoticeAdmission {
+        use omgui_contracts_harness::NoticeAdmission;
         let gate = self.shared.app_gate.clone();
         match gate.clone().try_lock_owned() {
             Ok(permit) => NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move {
@@ -1437,7 +1435,7 @@ impl HarnessSession for ClaudeSession {
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         let RecoveredInput::Prompt(prompt) = input else {
-            return Err(DeliveryError::Rejected(omgui_contracts::harness::unsupported(HARNESS, "shell commands")));
+            return Err(DeliveryError::Rejected(omgui_contracts_harness::unsupported(HARNESS, "shell commands")));
         };
         if let Some(title) = Self::prompt_title(&prompt) {
             let _change = self.changes.lock().await;
@@ -2463,7 +2461,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod startup_tests {
     use super::*;
-    use omgui_contracts::harness::McpServerSpec;
+    use omgui_contracts_account::McpServerSpec;
     use omgui_core::{DomWriter, MemorySink};
 
     #[tokio::test]

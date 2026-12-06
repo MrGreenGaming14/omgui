@@ -1,7 +1,9 @@
 use iced::Size;
 use iced_test::Simulator;
 use omgui_bus::SessionWriter;
-use omgui_contracts::{harness::{AccessLevel, Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig}, tools::{CallCtx, ToolOutput}};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{HttpHost, Manager, ServerSpec, allow_all, to_output};

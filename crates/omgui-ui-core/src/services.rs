@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use omgui_bus::{Authorize, JournalOptions, NodeKey, Store};
-use omgui_contracts::harness::{Adapter, Availability, AvailabilityStatus, Feature, HarnessTraits};
+use omgui_contracts_harness::{Adapter, Availability, AvailabilityStatus, Feature};
+use omgui_contracts_account::HarnessTraits;
 use omgui_harness::account_support::SystemUrlOpener;
 use omgui_harness::omp::{OmpProgram, OneShot};
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService, OmpSettingsValidator};

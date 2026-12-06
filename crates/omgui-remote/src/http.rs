@@ -1,5 +1,5 @@
-use omgui_contracts::harness::McpServerSpec;
-use omgui_contracts::tools::{CallCtx, ToolSpec};
+use omgui_contracts_account::McpServerSpec;
+use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_util::error::Result;
 

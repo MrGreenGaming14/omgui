@@ -134,7 +134,7 @@ pub fn refresh(app: &mut App) -> Task<Message> {
         let (parent, forked_at) = links.get(id).copied().unwrap_or_default();
         let turns = if id == current || children.contains_key(id) {
             let read = match s.get(id).filter(|session| session.is_local()) {
-                Some(open) => open.turns.as_ref().map(|seqs| seqs.iter().filter(|(n, _)| open.dom.contains(*n)).map(|&(n, seq)| (n, seq, omgui_contracts::session::turn_prompt(&open.dom, n).unwrap_or_default())).collect()),
+                Some(open) => open.turns.as_ref().map(|seqs| seqs.iter().filter(|(n, _)| open.dom.contains(*n)).map(|&(n, seq)| (n, seq, omgui_contracts_base::session::turn_prompt(&open.dom, n).unwrap_or_default())).collect()),
                 None => s.stored.get(id).and_then(|row| row.turns.clone()),
             };
             read.unwrap_or_else(|| {

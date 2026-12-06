@@ -1,5 +1,5 @@
 use super::{SubagentLifecycle, SubagentProgress, SubagentStatus, TaskRunResult};
-use omgui_contracts::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
+use omgui_contracts_base::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
 use omgui_core::{Value, schema::{JobStatus, attr}};
 use serde_json::Value as Json;
 

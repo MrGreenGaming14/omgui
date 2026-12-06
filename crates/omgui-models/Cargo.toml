@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 omgui-util.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 omgui-workspace-hack.workspace = true
