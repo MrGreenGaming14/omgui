@@ -980,6 +980,37 @@ async fn startup_errors_name_the_stage_and_hide_omp_output() {
 }
 
 #[tokio::test]
+async fn rejected_startup_shuts_down_with_a_full_event_queue() {
+    let mut script = handshake_v2();
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+        script.push_str(&reply(command, "{}"));
+    }
+    let notification = "> {\"type\":\"future_event\"}\n";
+    script.push_str(&notification.repeat(1024));
+    script.push_str(&failure("get_state", "private-startup-value"));
+    script.push_str(notification);
+    // Keep the fake from reaching stdin EOF while stdout is blocked on the full queue.
+    script.push_str("> ");
+    script.extend(std::iter::repeat_n(' ', 256 * 1024));
+    script.push('\n');
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig {
+        executable: fake.executable().to_owned(),
+        shutdown_grace: Duration::from_millis(180),
+        ..OmpAdapterConfig::new("owner", dir.path().join("state"))
+    });
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let result = tokio::time::timeout(Duration::from_secs(3), adapter.start(config, Arc::new(WatchSink::default())))
+        .await.expect("startup rejection should shut down the child even with a full notification queue");
+    let error = result.err().expect("the fake rejected startup");
+    assert_eq!(error.code, Errc::Rejected);
+    assert!(error.msg.contains("get_state"), "{error}");
+    assert!(!error.msg.contains("private-startup-value"), "{error}");
+}
+
+#[tokio::test]
 async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_requested_target() {
     for actual_id in ["native-1", "wrong-session"] {
         let matches = actual_id == "native-1";
