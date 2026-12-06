@@ -96,12 +96,15 @@ fn jam_shell_config_replacement_and_cancel_wait_for_confirmation() {
     click(&mut test, "soc_bringup ⌄");
     capture(&test, "24-config-picker", 1180.0, 420.0);
     click(&mut test, "doc_sweep");
+    // Picking a config previews it; nothing runs until Run.
+    assert!(surface(&test.app, Size::new(1180.0, 760.0)).find("doc_sweep: not running").is_ok());
+    assert_eq!(record(&test.app, &root).id, live);
+    click(&mut test, "Run");
     capture(&test, "25-config-confirm", 1180.0, 300.0);
     assert_eq!(record(&test.app, &root).id, live);
     click(&mut test, "Keep current");
     assert_eq!(record(&test.app, &root).id, live);
-    click(&mut test, "soc_bringup ⌄");
-    click(&mut test, "doc_sweep");
+    click(&mut test, "Run");
     click(&mut test, "Start");
     let new = record(&test.app, &root);
     assert_ne!(new.id, live);
@@ -211,6 +214,7 @@ outcomes = ['done']
     for (i, (dir, name, _)) in copies.into_iter().enumerate() {
         click(&mut test, &format!("{current} ⌄"));
         click(&mut test, name);
+        click(&mut test, "Run");
         click(&mut test, "Start");
         assert_eq!(record(&test.app, &root).config.as_deref(), Some(name));
         test.until("the copied sibling agent opens its turn", |app| {
@@ -315,4 +319,91 @@ fn jam_shell_escape_only_intercepts_when_the_jam_tile_is_focused() {
     key(&mut test, Key::Named(Named::Escape), Modifiers::empty());
     key(&mut test, Key::Named(Named::Escape), Modifiers::empty());
     assert_eq!(test.harness.seen().interrupts, 1);
+}
+
+#[test]
+fn saved_jams_open_from_the_tile_as_previews_and_run_with_their_layout_and_descriptions() {
+    use iced::advanced::widget::Id;
+
+    let mut test = TestApp::test("omp");
+    let root = test.session("Start a test session");
+    let jams = test.app.services.dirs.jams.join("flow");
+    std::fs::create_dir_all(&jams).unwrap();
+    // Comments and order must survive a description edit.
+    std::fs::write(jams.join("flow.jam"), "description = 'Two checks'\n# first step\n[[node]]\nid = 'first'\nrun = ['true']\noutcomes = ['pass', 'fail']\n\n[[node]]\nid = 'second'\nrun = ['true']\noutcomes = ['pass', 'fail']\n\n[[edge]]\nfrom = 'first'\non = 'pass'\nto = 'second'\n").unwrap();
+    let layout = r#"{"first":[0.0,0.0],"second":[0.0,2.0]}"#;
+    std::fs::write(jams.join("layout.json"), layout).unwrap();
+    test.command("jam.open");
+    test.until("the saved jams are listed", |app| surface(app, Size::new(1180.0, 760.0)).find("Two checks").is_ok());
+    capture(&test, "32-no-jam-saved", 900.0, 420.0);
+    assert!(!test.app.services.boards.exists(&root));
+
+    click(&mut test, "Open");
+    assert!(test.app.services.boards.exists(&root), "Open attaches a jam without jammin");
+    assert!(test.app.services.boards.load(&root).unwrap().runs.is_empty(), "previewing runs nothing");
+    assert!(surface(&test.app, Size::new(1180.0, 760.0)).find("flow: not running").is_ok());
+
+    click(&mut test, "Outline");
+    click(&mut test, "first");
+    capture(&test, "33-preview-node", 1180.0, 760.0);
+    click(&mut test, "Canvas");
+    capture(&test, "34-preview-canvas", 1180.0, 760.0);
+    // Dragging a node of a config that hasn't run saves its position with the config.
+    let messages = {
+        use iced::{Event, Point, mouse};
+        let mut ui = surface(&test.app, Size::new(1180.0, 760.0));
+        let (from, to) = (Point::new(60.0, 215.0), Point::new(400.0, 215.0));
+        ui.point_at(from);
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: from }), Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+        for step in 1..=4 {
+            let at = Point::new(from.x + (to.x - from.x) * step as f32 / 4.0, from.y);
+            ui.point_at(at);
+            ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: at })]);
+        }
+        ui.simulate([Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
+        ui.into_messages()
+    };
+    for message in messages { test.send(message); }
+    let moved: std::collections::BTreeMap<String, (f32, f32)> = serde_json::from_str(&std::fs::read_to_string(jams.join("layout.json")).unwrap()).unwrap();
+    assert!(moved["first"].0 > 1.0 && moved["second"] == (0.0, 2.0), "{moved:?}");
+    let layout = std::fs::read_to_string(jams.join("layout.json")).unwrap();
+    let layout = layout.as_str();
+    click(&mut test, "Outline");
+    let messages = {
+        let mut ui = surface(&test.app, Size::new(1180.0, 760.0));
+        ui.click(Id::from("jam.node.about")).unwrap();
+        ui.typewrite("Fast smoke check before the slow one.");
+        ui.into_messages()
+    };
+    for message in messages { test.send(message); }
+    click(&mut test, "Save description");
+    let text = std::fs::read_to_string(jams.join("flow.jam")).unwrap();
+    assert!(text.contains("# first step") && text.contains(r#"description = "Fast smoke check before the slow one.""#), "{text}");
+    assert!(text.find("id = 'first'").unwrap() < text.find("Fast smoke").unwrap() && text.find("Fast smoke").unwrap() < text.find("id = 'second'").unwrap());
+
+    click(&mut test, "Run");
+    let board = test.app.services.boards.load(&root).unwrap();
+    let entry = board.runs.last().expect("Run starts the previewed config");
+    assert_eq!(Run::from_record(&entry.record).unwrap().config.as_deref(), Some("flow"));
+    assert_eq!(entry.layout.as_deref(), Some(layout), "the preview's layout carries over to the run");
+    let run = Run::from_record(&entry.record).unwrap();
+    assert_eq!(run.loaded.top().nodes[0].description.as_deref(), Some("Fast smoke check before the slow one."));
+    assert!(surface(&test.app, Size::new(1180.0, 760.0)).find("flow: not running").is_err());
+
+    // In a live run, a description is applied to the run's graph and saved to the config.
+    assert_eq!(run.status, RunStatus::Running);
+    click(&mut test, "Outline");
+    click(&mut test, "second");
+    let messages = {
+        let mut ui = surface(&test.app, Size::new(1180.0, 760.0));
+        ui.click(Id::from("jam.node.about")).unwrap();
+        ui.typewrite("Slow suite.");
+        ui.into_messages()
+    };
+    for message in messages { test.send(message); }
+    click(&mut test, "Save description");
+    let live = record(&test.app, &root);
+    assert_eq!(live.id, run.id);
+    assert_eq!(live.loaded.top().nodes[1].description.as_deref(), Some("Slow suite."));
+    assert!(std::fs::read_to_string(jams.join("flow.jam")).unwrap().contains(r#"description = "Slow suite.""#));
 }

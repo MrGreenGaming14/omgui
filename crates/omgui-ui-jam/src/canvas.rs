@@ -26,7 +26,7 @@ pub(crate) fn view<'a>(run: &'a Run, ui: &'a RunUi, live: HashMap<String, Live>)
         let graph = ui.editor.graph(run.loaded.top());
         scene.scope(run, ui, graph, "", Point::ORIGIN, &metrics, None);
         let selected = ui.editor.selected_id(graph);
-        let canvas = Canvas { scene, ui, metrics, selected, movable: runs::active(&run.status) };
+        let canvas = Canvas { scene, ui, metrics, selected, movable: true };
         let scale = canvas.transform(size).scale;
         let plane = canvas::Canvas::new(canvas).width(Fill).height(Fill);
         let controls = row![

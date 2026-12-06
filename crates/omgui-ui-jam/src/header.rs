@@ -51,6 +51,8 @@ pub(super) enum Msg {
     MarkAllRead, NewTile(Page), Permissions(&'static str),
     Settings, EditSettings(jams::Edit), SaveSettings,
     Import, Imported { root: String, selection: Result<Option<PathBuf>, String> },
+    /// Start a saved config: ask for its args (and to replace a live run) in this tile's header.
+    RunConfig(String),
 }
 
 fn send(tile: Tile, msg: Msg) -> Message { Message::from(super::Msg::Header(tile, msg)) }
@@ -98,6 +100,33 @@ fn imported(app: &mut App, tile: Tile, root: &str, selection: Result<Option<Path
     }
 }
 
+/// Ask for `start`'s args (and to replace a live run); with nothing to ask, start right away.
+fn start_prompt(app: &mut App, root: String, tile: Tile, start: Start) -> Task<Message> {
+    let i = tile.index();
+    refresh(app, root);
+    let Some(ui) = current_mut(app) else { return Task::none(); };
+    let replace = ui.live_run().map(|run| run.id.clone());
+    let same = matches!(&start, Start::Config(name) if ui.live_run().and_then(|run| run.config.as_ref()) == Some(name));
+    let state = &mut ui.headers[i];
+    state.menu = None;
+    state.error = None;
+    state.prompt = None;
+    if same { return Task::none(); }
+    let args = if let Start::Config(name) = &start {
+        let Some(config) = state.configs.iter().find(|item| &item.name == name) else { return Task::none(); };
+        let parsed = std::fs::read_to_string(&config.path).map_err(|error| format!("{}: {error}", config.path.display()))
+            .and_then(|source| graph::parse(&config.path, &source).map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")));
+        match parsed {
+            Ok(graph) => graph.args.into_iter().map(|(name, req)| (name, (String::new(), req == graph::ArgReq::Required))).collect(),
+            Err(error) => { state.error = Some(error); return Task::none(); }
+        }
+    } else { BTreeMap::new() };
+    let run_now = args.is_empty() && replace.is_none();
+    state.prompt = Some(Prompt::Start { start, replace, args });
+    if run_now { return update(app, tile, Msg::Start); }
+    Task::none()
+}
+
 pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
     if let Msg::Imported { root, selection } = msg {
         imported(app, tile, &root, selection);
@@ -119,29 +148,22 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
                 move |selection| send(tile, Msg::Imported { root: root.clone(), selection }));
         }
         Msg::Imported { .. } => unreachable!(),
-        Msg::Pick(start) => {
-            refresh(app, root.clone());
-            let ui = current_mut(app).unwrap();
-            let replace = ui.live_run().map(|run| run.id.clone());
-            let same = matches!(&start, Start::Config(name) if ui.live_run().and_then(|run| run.config.as_ref()) == Some(name));
-            let state = &mut ui.headers[i];
-            state.menu = None;
-            state.error = None;
-            state.prompt = None;
-            if same { return Task::none(); }
-            let args = if let Start::Config(name) = &start {
-                let Some(config) = state.configs.iter().find(|item| &item.name == name) else { return Task::none(); };
-                let parsed = std::fs::read_to_string(&config.path).map_err(|error| format!("{}: {error}", config.path.display()))
-                    .and_then(|source| graph::parse(&config.path, &source).map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")));
-                match parsed {
-                    Ok(graph) => graph.args.into_iter().map(|(name, req)| (name, (String::new(), req == graph::ArgReq::Required))).collect(),
-                    Err(error) => { state.error = Some(error); return Task::none(); }
+        Msg::Pick(Start::Config(name)) => {
+            if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; ui.headers[i].prompt = None; }
+            let opened = super::preview::open(app, &root, &name);
+            if let Some(ui) = current_mut(app) {
+                match opened {
+                    Ok(()) => { ui.pages[i] = Page::Graph; ui.headers[i].error = None; }
+                    Err(error) => ui.headers[i].error = Some(error),
                 }
-            } else { BTreeMap::new() };
-            let run_now = args.is_empty() && replace.is_none();
-            state.prompt = Some(Prompt::Start { start, replace, args });
-            if run_now { return update(app, tile, Msg::Start); }
+            }
         }
+        Msg::RunConfig(name) => {
+            set_menu(app, &root, tile, Some(Menu::Configs));
+            if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; }
+            return start_prompt(app, root, tile, Start::Config(name));
+        }
+        Msg::Pick(start) => return start_prompt(app, root, tile, start),
         Msg::Arg(name, value) => if let Some(Prompt::Start { args, .. }) = current_mut(app).and_then(|ui| ui.headers[i].prompt.as_mut()) {
             if let Some((arg, _)) = args.get_mut(&name) { *arg = value; }
         },
@@ -176,6 +198,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let ui = current_mut(app).unwrap();
             match result {
                 Ok(task) => {
+                    ui.preview = None;
                     ui.headers[i].prompt = None;
                     ui.headers[i].error = None;
                     ui.pages[i] = Page::Graph;
@@ -241,6 +264,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
         Msg::Dismiss => if let Some(ui) = current_mut(app) { ui.headers[i].prompt = None; ui.headers[i].error = None; },
         Msg::History(id) => if let Some(ui) = current_mut(app) {
             ui.history = id;
+            ui.preview = None;
             ui.pages[i] = Page::Graph;
             ui.headers[i].menu = None;
             ui.headers[i].prompt = None;
@@ -306,7 +330,8 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
     let state = &ui.headers[tile.index()];
     let page = ui.pages[tile.index()];
     let run = if page == Page::Board { ui.primary_run() } else { ui.selected_run() };
-    let name = run.map_or("Saved jam configs", |run| run.config.as_deref().unwrap_or(run.loaded.top().name.as_str()));
+    let previewing = ui.preview.as_ref().filter(|_| page == Page::Graph).map(|preview| preview.name.as_str());
+    let name = previewing.unwrap_or_else(|| run.map_or("Saved jam configs", |run| run.config.as_deref().unwrap_or(run.loaded.top().name.as_str())));
     let popup_limit = (available - sp(S::M) * 2.0).max(0.0);
     let configs = (state.menu == Some(Menu::Configs)).then(|| {
         let mut items = column![container(w::label("Saved jam configs", T::Caption, Tone::Faint)).padding([sp(S::Xs), sp(S::S)])];

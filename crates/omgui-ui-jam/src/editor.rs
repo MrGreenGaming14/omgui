@@ -457,7 +457,7 @@ fn new_node(graph: &Graph, kind: Kind) -> Node {
         Kind::Program => (NodeKind::Program(ProgramNode { argv: None, shell: Some(String::new()), exit: BTreeMap::new(), timeout_ms: None }),
             vec!["pass".into(), "fail".into()]),
     };
-    Node { id, kind, outcomes, for_each: None, after: Vec::new(), channel: None }
+    Node { id, kind, outcomes, for_each: None, after: Vec::new(), channel: None, description: None }
 }
 
 fn rename(graph: &mut Graph, index: usize, id: &str) {
