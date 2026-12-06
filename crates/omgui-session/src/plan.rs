@@ -1,5 +1,5 @@
 use super::no_session;
-use omgui_contracts::harness::{Answer, HarnessSession};
+use omgui_contracts_harness::{Answer, HarnessSession};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, MessageKind, Node, NodeId, PatchSink, Role, SessionMode, TodoState, Value, answer, attr};
 use omgui_util::error::{Errc, Result, fail};
 

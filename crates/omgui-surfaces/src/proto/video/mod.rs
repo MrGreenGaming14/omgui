@@ -9,7 +9,7 @@ use bytes::Bytes;
 use decode::FrameDecoder;
 use encode::{Codec, EncoderInfo, LiveEncoder, ProbeResult, SoftwareH264, VideoEncoder, software_info};
 use ffmpeg::FfmpegConfig;
-use omgui_contracts::surface::{Document, Encoding, Frame, InputEvent, StreamInfo, Surface, SurfaceInfo};
+use omgui_contracts_base::surface::{Document, Encoding, Frame, InputEvent, StreamInfo, Surface, SurfaceInfo};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};

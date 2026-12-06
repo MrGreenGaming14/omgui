@@ -1,5 +1,5 @@
 use base64::Engine as _;
-use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_harness::kit::rpc::RpcError;
 use omgui_harness::omp::rpc::{AssistantEvent, CancellationResult, Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions, SubagentStatus, UiRequest, UiResponse};
 use omgui_harness::testing::{FakeProcess, handshake_v2};

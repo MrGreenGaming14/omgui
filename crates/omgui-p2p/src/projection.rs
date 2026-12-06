@@ -1,5 +1,5 @@
 use crate::protocol;
-use omgui_contracts::session::{is_opencode_record, shared_text};
+use omgui_contracts_base::session::{is_opencode_record, shared_text};
 use omgui_bus::{Journal, Store};
 use omgui_core::{Attrs, Dom, Draft, ElementKind, NodeId, Op, Patch, Value, attr, schema::{TEXT, is_shared_field}};
 use omgui_trust::Action;
@@ -271,7 +271,7 @@ pub(crate) fn fork(store: &Store, patches: &[Patch], new_id: &str, local_node: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_contracts::harness::{DraftAttachments, Prompt};
+    use omgui_contracts_harness::{DraftAttachments, Prompt};
     use omgui_core::{Value, schema::is_host_only_field};
 
     fn accepted(projection: &mut Projection, patch: &Patch, access: Access<'_>) -> Option<Patch> {
@@ -392,7 +392,7 @@ mod tests {
             assert!(!format!("{patch:?}").contains("private-"));
             view.apply(&patch).unwrap();
         }
-        assert_eq!(view.get(file.node).unwrap().text, omgui_contracts::session::FILE_PART_PLACEHOLDER);
+        assert_eq!(view.get(file.node).unwrap().text, omgui_contracts_base::session::FILE_PART_PLACEHOLDER);
         view.apply(&accepted(&mut projection, &update, &|_, _, _| true).unwrap()).unwrap();
         assert!(accepted(&mut projection, &lineage, &|_, _, _| true).is_none());
         let mut replica = Dom::new();
@@ -447,7 +447,7 @@ mod tests {
     }
     #[test]
     fn legacy_omp_subagent_session_paths_stay_private_while_delegated_links_survive() {
-        use omgui_contracts::agent_run::{Activity, RunDetails, RunTool};
+        use omgui_contracts_base::agent_run::{Activity, RunDetails, RunTool};
         let mut source = Dom::new();
         let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
         let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap().node;

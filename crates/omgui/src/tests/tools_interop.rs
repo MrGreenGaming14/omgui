@@ -9,18 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::AccessLevel;
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobStatus, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use serde_json::{Value as Json, json};
-use omgui_contracts::harness::{Prompt, SessionConfig};
-use omgui_contracts::tools::CallCtx;
+use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_contracts_base::tools::CallCtx;
 use omgui_util::LockExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_tools::tools::interop::*;
-use omgui_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, LaunchReviewFile, McpTransport};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, LaunchReviewFile};
+use omgui_contracts_account::McpTransport;
 use omgui_harness::testing::ScriptedAdapter;
 
 fn call(writer: &SessionWriter, args: &Json) -> NodeId {
@@ -200,7 +201,7 @@ async fn wait_returns_the_terminal_answer_or_upgrades_on_timeout() {
 
 #[test]
 fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_owners() {
-    use omgui_contracts::harness::{Feature, SessionState};
+    use omgui_contracts_harness::{Feature, SessionState};
     use crate::app::tests::TestBinding;
 
     for native in [true, false] {

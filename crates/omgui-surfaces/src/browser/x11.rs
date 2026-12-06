@@ -1,7 +1,7 @@
 use crate::feed::{FrameFeed, InputLog};
 use crate::pixels::changed_rows;
 use bytes::Bytes;
-use omgui_contracts::surface::{Encoding, Frame, Rect};
+use omgui_contracts_base::surface::{Encoding, Frame, Rect};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time::now_us;

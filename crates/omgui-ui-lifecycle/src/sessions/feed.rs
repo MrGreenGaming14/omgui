@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use iced::Subscription;
 use omgui_bus::{Event, Policy, SessionWriter};
-use omgui_contracts::harness::SessionEvent;
+use omgui_contracts_harness::SessionEvent;
 use omgui_ui_session::sessions::{Feed, Msg};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::watch::{Source, watch};

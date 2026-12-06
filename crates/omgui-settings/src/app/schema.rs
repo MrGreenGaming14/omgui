@@ -1,5 +1,5 @@
 use super::UnknownKey;
-use omgui_contracts::harness::McpTransport;
+use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

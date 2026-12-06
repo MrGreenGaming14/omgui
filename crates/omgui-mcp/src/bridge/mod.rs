@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use futures::FutureExt;
-use omgui_contracts::harness::{McpServerSpec, McpTransport};
-use omgui_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_harness::omp::rpc::{Command, Event, Events, Incoming, PromptAck, RpcClient, SessionState, SpawnOptions};
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde_json::{Map, Value, json};

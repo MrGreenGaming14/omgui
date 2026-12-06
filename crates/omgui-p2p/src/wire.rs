@@ -174,7 +174,7 @@ impl Seed {
 /// Filter older owners' frames before the replica and fork recorder see them.
 /// Preserve their sequence numbers even when an update only clears private state.
 pub fn replica_patch(dom: &omgui_core::Dom, encoded: omgui_bus::proto::Patch) -> Result<omgui_core::Patch> {
-    use omgui_contracts::session::{is_opencode_record, shared_text};
+    use omgui_contracts_base::session::{is_opencode_record, shared_text};
     use omgui_core::{Op, Patch, schema::{TEXT, is_host_only_field}};
     let mut patch = Patch::try_from(encoded).map_err(|e| protocol(e.to_string()))?;
     let node = dom.get(patch.node);

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Feature, Prompt, SessionConfig};
+use omgui_contracts_harness::{Feature, Prompt, SessionConfig};
 use omgui_core::NodeId;
 use omgui_session::hooks::{self, Advisor, TurnHooks};
 

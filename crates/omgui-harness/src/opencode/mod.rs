@@ -6,10 +6,8 @@ pub use native::OpenCodeNative;
 
 use crate::kit::NativeCodec;
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport,
-    ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported,
-};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_account::McpTransport;
 use omgui_core::{DecisionKind, Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};

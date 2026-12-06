@@ -1,7 +1,7 @@
 use iced::alignment::Vertical;
 use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text_editor, text_input};
 use iced::{Element, Fill};
-use omgui_contracts::harness::Answer;
+use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionKind as K, DecisionStatus, NodeId, answer};
 
 use omgui_ui_session::decision::form::{FieldType, FieldValue, Form};

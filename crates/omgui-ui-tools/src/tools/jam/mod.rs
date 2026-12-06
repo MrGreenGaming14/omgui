@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, Prompt};
-use omgui_contracts::tools::{ToolOutput, ToolSpec};
+use omgui_contracts_harness::{Answer, Prompt};
+use omgui_contracts_base::tools::{ToolOutput, ToolSpec};
 use omgui_core::{Dom, ElementKind, Node, NodeId, TurnStatus, answer, attr};
 use omgui_jam::board::{AutoState, Board};
 use omgui_ui_core::app::{App, Message};

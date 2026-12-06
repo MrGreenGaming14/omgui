@@ -5,7 +5,7 @@ use crate::claude::apps::{self, Candidate};
 use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
 use super::permission::{self, LaunchPermission};
 use crate::kit::{EndEvent, TurnLedger, insert_root};
-use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId,
     PatchSink, Role, SessionMode, TodoState, TurnStatus, Value as V, answer, attr,

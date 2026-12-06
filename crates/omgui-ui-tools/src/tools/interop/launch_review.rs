@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Adapter, Answer, LaunchReviewFile, Prompt, SessionConfig, same_launch_review};
+use omgui_contracts_harness::{Adapter, Answer, LaunchReviewFile, Prompt, SessionConfig, same_launch_review};
 use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, JobStatus, NodeId, PatchSink, Value, answer, attr};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::StateAccess as _;

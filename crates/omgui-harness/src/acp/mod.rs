@@ -6,7 +6,8 @@ use crate::kit::jsonrpc::METHOD_NOT_FOUND;
 use crate::kit::rpc::{STARTUP_TIMEOUT, startup_error};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
 use host::Host;
-use omgui_contracts::harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, McpTransport, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts_harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts_account::McpTransport;
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 pub(crate) use mapper::AcpMapper;
@@ -423,7 +424,7 @@ fn prompt_blocks(prompt: &Prompt) -> Vec<Json> {
 #[cfg(test)]
 mod mcp_tests {
     use super::*;
-    use omgui_contracts::harness::McpServerSpec;
+    use omgui_contracts_account::McpServerSpec;
 
     #[test]
     fn loa_transport_negotiates_http_or_stdio() {

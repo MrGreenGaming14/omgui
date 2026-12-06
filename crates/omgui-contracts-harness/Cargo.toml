@@ -1,6 +1,6 @@
 [package]
-name = "omgui-contracts"
-description = "Shared shapes: harness adapters and accounts, surfaces, tools, summaries"
+name = "omgui-contracts-harness"
+description = "Shared shapes: harness adapters, sessions, prompts and capabilities"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,10 +8,10 @@ publish.workspace = true
 [dependencies]
 omgui-core.workspace = true
 omgui-util.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-account.workspace = true
 async-trait.workspace = true
-bytes.workspace = true
 futures.workspace = true
-schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{AccessLevel, LaunchReviewFile, Prompt, SessionConfig, UsageParent, check_delegation_limits, same_launch_review};
-use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits};
+use omgui_contracts_harness::{LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::schema::native_attr;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
@@ -765,7 +766,7 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
 /// `approved` are the launch-review files the user approved (empty when there were none). The child's
 /// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
 /// slip in startup files the user didn't see.
-fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
+fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts_harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
     let worktree = matches!(isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());

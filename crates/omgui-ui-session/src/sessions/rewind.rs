@@ -3,7 +3,7 @@ use crate::sessions::StateAccess as _;
 use iced::widget::{column, container, row};
 use iced::{Element, Fill};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::VerifiedRewindCheckpoint;
+use omgui_contracts_harness::VerifiedRewindCheckpoint;
 use omgui_core::NodeId;
 use omgui_session::{library::Live, rewind as journal};
 

@@ -4937,7 +4937,9 @@ dependencies = [
  "image",
  "notify-rust",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-jam",
@@ -5003,7 +5005,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "omgui-contracts"
+name = "omgui-contracts-account"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-contracts-base"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -5013,6 +5025,22 @@ dependencies = [
  "omgui-util",
  "omgui-workspace-hack",
  "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "omgui-contracts-harness"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-core",
+ "omgui-util",
+ "omgui-workspace-hack",
  "serde",
  "serde_json",
  "tempfile",
@@ -5039,7 +5067,9 @@ dependencies = [
  "futures",
  "libc",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-models",
@@ -5068,7 +5098,7 @@ name = "omgui-jam"
 version = "0.1.0"
 dependencies = [
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
  "omgui-core",
  "omgui-settings",
  "omgui-util",
@@ -5095,7 +5125,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libtest-mimic",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
  "omgui-harness",
  "omgui-settings",
  "omgui-util",
@@ -5119,7 +5150,7 @@ dependencies = [
 name = "omgui-models"
 version = "0.1.0"
 dependencies = [
- "omgui-contracts",
+ "omgui-contracts-account",
  "omgui-settings",
  "omgui-util",
  "omgui-workspace-hack",
@@ -5152,7 +5183,8 @@ dependencies = [
  "data-encoding",
  "futures",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-net",
@@ -5175,7 +5207,7 @@ name = "omgui-projects"
 version = "0.1.0"
 dependencies = [
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
  "omgui-core",
  "omgui-session",
  "omgui-settings",
@@ -5195,7 +5227,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
  "omgui-core",
  "omgui-mcp",
  "omgui-net",
@@ -5217,7 +5250,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-settings",
  "omgui-util",
@@ -5250,7 +5284,8 @@ dependencies = [
  "async-trait",
  "futures",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-settings",
  "omgui-util",
@@ -5267,7 +5302,7 @@ name = "omgui-settings"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "omgui-contracts",
+ "omgui-contracts-account",
  "omgui-core",
  "omgui-util",
  "omgui-workspace-hack",
@@ -5300,7 +5335,9 @@ dependencies = [
  "hayro",
  "image",
  "jpeg-decoder",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-mcp",
  "omgui-util",
@@ -5366,7 +5403,7 @@ dependencies = [
  "iced_test",
  "image",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-session",
  "omgui-settings",
@@ -5393,7 +5430,8 @@ dependencies = [
  "iced",
  "iced_test",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-harness",
  "omgui-harness",
  "omgui-jam",
  "omgui-mcp",
@@ -5417,7 +5455,7 @@ dependencies = [
  "iced",
  "notify-rust",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-session",
  "omgui-settings",
@@ -5434,7 +5472,7 @@ name = "omgui-ui-jam"
 version = "0.1.0"
 dependencies = [
  "iced",
- "omgui-contracts",
+ "omgui-contracts-base",
  "omgui-core",
  "omgui-jam",
  "omgui-settings",
@@ -5473,7 +5511,8 @@ dependencies = [
  "futures",
  "iced",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-p2p",
@@ -5503,7 +5542,8 @@ dependencies = [
  "iced_test",
  "ignore",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-ui-core",
  "omgui-ui-kit",
@@ -5523,7 +5563,7 @@ dependencies = [
  "iced",
  "iced_test",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-settings",
  "omgui-tile-api",
@@ -5548,7 +5588,8 @@ dependencies = [
  "futures",
  "iced",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-p2p",
  "omgui-sandbox",
  "omgui-settings",
@@ -5567,7 +5608,8 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-jam",
@@ -5595,7 +5637,9 @@ dependencies = [
  "iced",
  "iced_test",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-mcp",
@@ -5627,7 +5671,8 @@ dependencies = [
  "iced_runtime",
  "iced_test",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-mcp",
  "omgui-settings",
@@ -5667,7 +5712,9 @@ dependencies = [
  "futures",
  "iced",
  "omgui-bus",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-jam",
@@ -5716,7 +5763,9 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
- "omgui-contracts",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
  "omgui-util",

@@ -5,7 +5,7 @@ use std::time::Duration;
 use iced::widget::{button, column, container, row, rule, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
+use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SubagentTranscript};
 use omgui_core::{ElementKind, JobKind, JobStatus, Op, attr};
 use omgui_util::error::Errc;
 
@@ -320,7 +320,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 }
 
 pub fn detach(app: &mut App, reference: String) -> Task<Message> {
-    let job = subagent(app, |n| omgui_contracts::agent_run::transcript_ref(n) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
+    let job = subagent(app, |n| omgui_contracts_base::agent_run::transcript_ref(n) == Some(reference.as_str())).map(|n| job_label(n).to_owned());
     match sessions::open_copy(app, &reference, job) {
         Ok((id, loaded)) => Task::batch([loaded, omgui_ui_core::shell::detach_transcript(app, id)]),
         Err(error) => {

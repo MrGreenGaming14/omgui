@@ -18,7 +18,9 @@ testing = []
 [dependencies]
 omgui-util.workspace = true
 omgui-core.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-account.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 async-trait.workspace = true
 futures.workspace = true

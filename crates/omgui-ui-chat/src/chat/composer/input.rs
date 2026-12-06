@@ -2,7 +2,7 @@ use super::Message;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Position, Status};
-use omgui_contracts::harness::Attachment;
+use omgui_contracts_harness::Attachment;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
