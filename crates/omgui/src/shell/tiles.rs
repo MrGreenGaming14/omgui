@@ -22,7 +22,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
-use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, tab_strip, text_button, width_responsive};
+use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, tab_scroll, text_button, tile_tab_strip, width_responsive};
 use crate::shell::{button_bars, sidebar, windows};
 use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
@@ -44,7 +44,7 @@ fn composer_view(app: &App) -> Element<'_, Message> { chat::view_composer(app, a
 /// drawn as a placeholder with a remove button for forward compatibility.
 const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("sidebar", "Sidebar", Some(Icon::PanelRight), sidebar::view),
-    ("chat", "Chat", Some(Icon::Sparkles), super::chat_tile),
+    ("chat", "Chat", Some(Icon::Chat), super::chat_tile),
     ("composer", "Composer", Some(Icon::Brain), composer_view),
     ("diff", "Diff", Some(Icon::GitCompare), |app| panels::diff::view_tab(app, "diff").unwrap()),
     ("files", "Files", Some(Icon::Folder), |app| panels::files::view_tab(app, "files").unwrap()),
@@ -157,6 +157,8 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 fn strip_id(pane: Pane) -> String { format!("omgui-tiles-strip-{pane:?}") }
 
+fn pill_id(pane: Pane, tile: &str) -> String { format!("omgui-tiles-pill-{pane:?}-{tile}") }
+
 pub(crate) fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
     KINDS.iter().map(|&(id, title, icon, _)| (Cow::Borrowed(id), title, icon)).chain(
         button_bars::tile_bars(app).map(|bar| (Cow::Owned(format!("{}{}", button_bars::TILE_PREFIX, bar.id)), bar.id.as_str(), Some(Icon::Play))),
@@ -263,7 +265,7 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid::Title
                 icon,
                 active: index == stack.active,
                 on: msg(Msg::Select(pane, index)),
-                id: None,
+                id: Some(pill_id(pane, id)),
                 trailing: Some(icon_button(Icon::X, "Close tile", can_close.then(|| msg(Msg::Close(pane, index))))),
             }
         });
@@ -296,11 +298,11 @@ fn locked_title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack) -> pane_grid
             icon,
             active: index == stack.active,
             on: msg(Msg::Select(pane, index)),
-            id: None,
+            id: Some(pill_id(pane, id)),
             trailing: None,
         }
     });
-    let strip = mouse_area(tab_scroll(tab_strip(tabs)).id(strip_id(pane)))
+    let strip = mouse_area(tab_scroll(tile_tab_strip(tabs)).id(strip_id(pane)))
         .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
     let controls: Element<'a, Message> = container(strip).width(Fill).padding([sp(Sp::Xs), sp(Sp::S)]).into();
     pane_grid::TitleBar::new(space())

@@ -27,6 +27,10 @@ const MENTION_GUARD: &str = "@\u{200B}";
 
 pub const MEMORY_OFF: &str = "memory:\n  backend: \"off\"\n";
 
+/// omp auto-continues active goals only in `goal.continuationModes`, which defaults to its TUI alone;
+/// sessions run over RPC, so without this `/goal` records an objective that never runs.
+pub const GOAL_CONTINUATION: &str = "goal:\n  continuationModes: [\"interactive\", \"rpc\"]\n";
+
 /// The configured omp executable, overridden while an updater-managed version is active.
 #[derive(Clone, Debug)]
 pub struct OmpProgram {

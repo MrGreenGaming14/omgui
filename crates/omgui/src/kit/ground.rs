@@ -73,20 +73,8 @@ fn decode_limited(path: &Path, max_bytes: u64, max_side: u32) -> Outcome {
 
 // ---------------------------------------------------------------- contrast
 
-type Rgb = [f32; 3];
-
-fn lin(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } }
-
-/// WCAG relative luminance of an sRGB colour.
-pub fn luminance(c: Rgb) -> f32 { 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) }
-
-/// WCAG contrast ratio between two luminances.
-pub fn ratio(a: f32, b: f32) -> f32 { (a.max(b) + 0.05) / (a.min(b) + 0.05) }
-
-fn over(top: [f32; 4], under: Rgb) -> Rgb {
-    let a = top[3];
-    [top[0] * a + under[0] * (1.0 - a), top[1] * a + under[1] * (1.0 - a), top[2] * a + under[2] * (1.0 - a)]
-}
+use omgui_ui_kit::theme::contrast::{Rgb, over};
+pub use omgui_ui_kit::theme::contrast::{luminance, ratio};
 
 fn rgba(c: Color) -> [f32; 4] { [c.r, c.g, c.b, c.a] }
 

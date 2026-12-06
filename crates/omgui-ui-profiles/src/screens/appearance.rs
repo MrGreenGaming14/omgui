@@ -1,3 +1,6 @@
+mod gallery;
+mod inspector;
+
 use std::collections::BTreeMap;
 
 use iced::widget::{Column, Row, Space, column, container, row, slider};
@@ -14,6 +17,8 @@ use omgui_ui_core::shell;
 
 #[derive(Default)]
 pub struct State {
+    gallery: gallery::State,
+    inspector: inspector::State,
     advanced_open: bool,
     colors_open: bool,
     advanced_drafts: BTreeMap<String, String>,
@@ -247,6 +252,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let s = &app.appearance();
     scroll(column![
         section(None, "Theme", theme_row(app)),
+        gallery::view(app),
+        inspector::view(app),
         section(None, "Background", check(tokens().window.plain, "Plain background", |on| own(Msg::PlainBackground(on)))),
         section(None, "Reduce motion", motion_row()),
         font_section(app, "UI font", "font.ui"),

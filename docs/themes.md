@@ -399,10 +399,11 @@ For the main field of an input, editor or pick list, you can omit `field`: `styl
 | `hover` | The pointer is over it. |
 | `pressed` | Being pressed or dragged. Falls back to `hover` when not set. |
 | `selected` | The selected row or tab; a checked checkbox. |
+| `selected_hover` | A selected row or tab under the pointer. Use this for a hover fill that should replace the selected fill. |
 | `disabled` | Can't be used right now. |
-| `focused` | A text input has keyboard focus; a pick list is open. |
+| `focused` | A text input or focusable control has keyboard focus; a pick list is open. |
 
-A state a component never enters is ignored. Buttons use `base`, `hover`, `pressed`, `disabled` and, for `row` and `tab`, `selected`. Containers and meters use `base`.
+Selection and interaction can coexist. For example, a hovered selected row keeps its selected fill but can gain a border from `hover`. If both states set the same field, `selected` wins; `selected_hover` can override both. Disabled controls don't show hover or press feedback. Containers and meters use `base`.
 
 ### Fields
 
@@ -422,6 +423,35 @@ A state a component never enters is ignored. Buttons use `base`, `hover`, `press
 | `padding_y` | number ≥ 0 | Top and bottom inner padding in pixels, multiplied by `scale.space`. |
 
 Colour fields take any form from [Value syntax](#value-syntax); recipe backgrounds are solid colours. Shadows apply to buttons and containers. Padding comes from the base state and is used by shared button, container, input, editor and pick-list widgets. Fields the widget cannot draw are ignored.
+
+### Shape the control, not the window
+
+Use `button.new_session` to style **New session** independently of ordinary sidebar rows. Use `tile.tab` for the tile header without changing tabs in forms and pickers. A `cut` removes a triangle from a corner of the control's fill. It is measured from the control's own bounds, so no background image or fixed screen coordinates are needed.
+
+```toml
+[style.button.new_session.base]
+bg = "accent"
+fg = "on.accent"
+cut.bottom_right = 12
+padding_x = 16
+padding_y = 8
+
+[style.tile.tab.selected]
+bg = "selected"
+fg = "accent"
+cut.bottom_right = 6
+
+[style.sidebar.list.base]
+rail.color = "accent"
+rail.width = 1
+rail.gap = 8
+```
+
+`sidebar.list` owns the scrollable list viewport. Its rail gets a gutter between Search and the footer and does not scroll over row labels. Set `rail.color` to enable it; `rail.width` (default 1) controls the stroke and `rail.gap` (default 0) adds clearance. A width of 0 hides it.
+
+`cut.top_left`, `cut.top_right`, `cut.bottom_left`, and `cut.bottom_right` are logical pixels. They apply only to the New session button and tile tabs. With a cut, unspecified corners are square. Without cuts, the normal radius applies. The rectangular click target does not shrink.
+
+Use `icons/chat.svg` in a custom icon set to change the Chat glyph without changing the model picker's sparkle. Without that file, Chat keeps the sparkle fallback.
 
 ### Components and parts
 
@@ -486,6 +516,8 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 The **Appearance** tile shows the active theme's values and lets you override them for the current profile.
 
 - **Theme** switches the active theme.
+- **Appearance gallery** previews controls with sample content, without editing sessions or changing the profile. Try a narrow pane or larger sample text before saving a theme.
+- **Theme inspector** shows the resolved fields of a component recipe and where they came from. Use it to distinguish a theme value from one overridden by the profile.
 - **UI font**, **Mono font**, **Text size**, **Spacing** and **Line height** show the value in effect. **From theme** identifies a value supplied by the active theme rather than a profile override.
 - In a font picker, **Default** selects the app's fallback font, and **Reset** removes the override. **Rescan** refreshes bundled fonts; restart the app to pick up new system-installed fonts.
 - **Advanced** edits text sizes and spacing one role at a time.
@@ -775,6 +807,10 @@ Motion: `motion.shimmer.cycle`, `motion.shimmer.band`, `motion.spinner.turns`, `
 
 Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.scrollbar.rail`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
 
-Recipe states: `base`, `hover`, `pressed`, `selected`, `disabled`, `focused`.
+Component-specific recipes: `style.button.new_session`, `style.tile.tab`, `style.sidebar.list`.
+
+Recipe states: `base`, `hover`, `pressed`, `selected`, `selected_hover`, `disabled`, `focused`.
 
 Recipe fields: `bg`, `fg`, `border`, `border_width`, `border.width`, `radius`, `shadow`, `shadow_x`, `shadow_y`, `shadow_blur`, `padding`, `padding_x`, `padding_y`.
+
+New session and tile tab geometry: `cut.top_left`, `cut.top_right`, `cut.bottom_left`, `cut.bottom_right`. List viewport decoration: `rail.color`, `rail.width`, `rail.gap`.

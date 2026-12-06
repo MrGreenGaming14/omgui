@@ -1,20 +1,24 @@
 mod form;
+mod geometry;
+mod measured_button;
 mod popover;
 mod spinner;
 mod virtual_list;
 
 pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
+pub use geometry::sidebar_list;
+pub use measured_button::new_session;
 pub use popover::popover;
 pub use spinner::{Spinner, spinner};
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::icons::tinted;
 use crate::style::{self, ButtonKind, MeterPart, Surface, Tone};
-use crate::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, TextRole, for_theme, sp, text_size as size, tokens};
+use crate::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, StyleState, TextRole, builtin_tokens, for_theme, sp, text_size as size, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
-use iced::widget::{Space, button, column, container, mouse_area, row, rule, stack, text, tooltip};
+use iced::widget::{Space, button, column, container, row, rule, stack, text, tooltip};
 use iced::{Alignment, Element, Event, Fill, FillPortion, Length, Padding, Rectangle, Size, Theme, Vector, border, mouse};
 use crate::icons::Icon;
 
@@ -33,23 +37,55 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> tex
     plain(s, r).style(style::text(tone))
 }
 
+fn button_foreground_overridden(kind: ButtonKind) -> bool {
+    let t = tokens();
+    let base = builtin_tokens(t.variant);
+    let key = kind.key();
+    if !matches!(kind, ButtonKind::NewSession | ButtonKind::TileTab { .. })
+        && t.styles.get(&key) == base.styles.get(&key)
+    {
+        return false;
+    }
+    StyleState::ALL.iter().any(|&state| t.spec_of(key, state).fg != base.spec_of(key, state).fg)
+}
+
+/// Retain an intentional default tone unless the recipe supplies its own foreground.
+pub fn button_label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, fallback: Tone, kind: ButtonKind) -> text::Text<'a> {
+    if button_foreground_overridden(kind) { plain(s, r) } else { label(s, r, fallback) }
+}
+
+/// A decorative button icon inherits explicit recipe foreground just like the label.
+pub fn button_icon<'a, M: 'a>(icon: Icon, role: TextRole, fallback: Tone, kind: ButtonKind) -> Element<'a, M> {
+    if button_foreground_overridden(kind) { crate::icons::inherited(icon, role) } else { tinted(icon, role, fallback).into() }
+}
+
+fn surface_foreground_overridden(surface: Surface) -> bool {
+    let t = tokens();
+    let key = crate::theme::StyleKey { component: "container", part: surface.as_str() };
+    t.spec_of(key, StyleState::Base).fg != builtin_tokens(t.variant).spec_of(key, StyleState::Base).fg
+}
+
 pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> container::Container<'a, M> {
     container(content).padding(style::surface_padding(Surface::Card, sp(SpaceRole::M))).style(style::container(Surface::Card))
 }
 
 pub fn badge<'a, M: 'a>(s: impl text::IntoFragment<'a>, tone: Tone) -> Element<'a, M> {
-    container(label(s, TextRole::Caption, tone).wrapping(text::Wrapping::None)).padding(style::surface_padding(Surface::Badge, Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs)))).style(style::container(Surface::Badge)).into()
+    let inherits = matches!(tone, Tone::Normal | Tone::Muted | Tone::Faint)
+        && surface_foreground_overridden(Surface::Badge);
+    let text = if inherits { plain(s, TextRole::Caption) } else { label(s, TextRole::Caption, tone) };
+    container(text.wrapping(text::Wrapping::None)).padding(style::surface_padding(Surface::Badge, Padding::ZERO.left(sp(SpaceRole::Xs)).right(sp(SpaceRole::Xs)))).style(style::container(Surface::Badge)).into()
 }
 
 pub fn text_button<'a, M: Clone + 'a>(s: impl text::IntoFragment<'a>, kind: ButtonKind, on: Option<M>) -> Element<'a, M> { action(s, kind, on).into() }
 
 pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, hint: &'a str, on: Option<M>) -> Element<'a, M> {
-    let b = button(tinted(icon, TextRole::Body, Tone::Muted)).padding(style::button_padding(ButtonKind::Ghost, sp(SpaceRole::Xs))).style(style::button(ButtonKind::Ghost)).on_press_maybe(on);
+    let kind = ButtonKind::Ghost;
+    let b = button(button_icon(icon, TextRole::Body, Tone::Muted, kind)).padding(style::button_padding(kind, sp(SpaceRole::Xs))).style(style::button(kind)).on_press_maybe(on);
     tip(b, hint, tooltip::Position::Bottom)
 }
 
 pub fn tip<'a, M: 'a>(content: impl Into<Element<'a, M>>, tip: impl text::IntoFragment<'a>, position: tooltip::Position) -> Element<'a, M> {
-    let bubble = container(label(tip, TextRole::Caption, Tone::Normal)).padding(style::surface_padding(Surface::Tooltip, [sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::container(Surface::Tooltip));
+    let bubble = container(plain(tip, TextRole::Caption)).padding(style::surface_padding(Surface::Tooltip, [sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::container(Surface::Tooltip));
     tooltip(content, bubble, position).into()
 }
 
@@ -62,12 +98,12 @@ pub fn tip_if_cut<'a, M: 'a>(el: Element<'a, M>, shown: &str, full: &str) -> Ele
 
 pub fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, s: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
     let mut r = row![].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-    if let Some(i) = icon { r = r.push(tinted(i, TextRole::Body, Tone::Muted)) }
-    row_button(r.push(label(s, TextRole::Body, Tone::Normal)), selected, on)
+    if let Some(i) = icon { r = r.push(button_icon(i, TextRole::Body, Tone::Muted, ButtonKind::Row { selected })) }
+    row_button(r.push(plain(s, TextRole::Body)), selected, on)
 }
 
 pub fn two_line_row<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, detail: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
-    row_button(column![label(title, TextRole::Body, Tone::Normal), label(detail, TextRole::Caption, Tone::Faint)], selected, on)
+    row_button(column![plain(title, TextRole::Body), button_label(detail, TextRole::Caption, Tone::Faint, ButtonKind::Row { selected })], selected, on)
 }
 
 pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, selected: bool, on: M) -> Element<'a, M> {
@@ -75,7 +111,7 @@ pub fn row_button<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, selecte
 }
 
 pub fn mono_block<'a, M: 'a>(s: impl text::IntoFragment<'a>) -> Element<'a, M> {
-    container(label(s, TextRole::Mono, Tone::Normal)).width(Fill).padding(style::surface_padding(Surface::Well, sp(SpaceRole::S))).style(style::container(Surface::Well)).into()
+    container(plain(s, TextRole::Mono)).width(Fill).padding(style::surface_padding(Surface::Well, sp(SpaceRole::S))).style(style::container(Surface::Well)).into()
 }
 
 pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
@@ -93,9 +129,10 @@ pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: im
 }
 
 pub fn collapsible<'a, M: Clone + 'a>(title: impl text::IntoFragment<'a>, open: bool, toggle: M, body: impl FnOnce() -> Element<'a, M>) -> Element<'a, M> {
-    let chevron = tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted);
-    let head = button(row![chevron, label(title, TextRole::Label, Tone::Muted)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
-    let head = head.padding(style::button_padding(ButtonKind::Flat, Padding::ZERO)).style(style::button(ButtonKind::Flat)).on_press(toggle);
+    let kind = ButtonKind::Flat;
+    let chevron = button_icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, TextRole::Caption, Tone::Muted, kind);
+    let head = button(row![chevron, button_label(title, TextRole::Label, Tone::Muted, kind)].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center));
+    let head = head.padding(style::button_padding(kind, Padding::ZERO)).style(style::button(kind)).on_press(toggle);
     if open { column![head, body()].spacing(sp(SpaceRole::Xs)).into() } else { head.into() }
 }
 
@@ -108,24 +145,29 @@ pub struct Tab<'a, M> {
     pub trailing: Option<Element<'a, M>>,
 }
 
-fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tracked: bool) -> Element<'a, M> {
+fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tile: bool, track: Option<measured_button::Track<M>>) -> Element<'a, M> {
+    let kind = if tile { ButtonKind::TileTab { active: t.active } } else { ButtonKind::Tab { active: t.active } };
     let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
-    if let Some(i) = t.icon { r = r.push(tinted(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted })) }
+    if let Some(i) = t.icon { r = r.push(button_icon(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted }, kind)) }
     let r = r.push(plain(t.label, TextRole::Label));
-    let kind = ButtonKind::Tab { active: t.active };
-    let pill = button(r).padding(style::button_padding(kind, [sp(SpaceRole::Xs), sp(SpaceRole::S)]));
-    let pill = if tracked {
-        let paint = style::button(kind);
-        pill.style(move |theme, _| paint(theme, iced::widget::button::Status::Active))
+    let padding = [sp(SpaceRole::Xs), sp(SpaceRole::S)];
+    let pill: Element<'a, M> = if tile {
+        Element::new(measured_button::MeasuredButton::new(r.into(), kind, padding.into(), Some(t.on))
+            .id(t.id.map(Into::into)).track(track))
     } else {
-        pill.style(style::button(kind)).on_press(t.on)
+        let pill = button(r).padding(style::button_padding(kind, padding)).style(style::button(kind)).on_press(t.on);
+        match t.id { Some(id) => container(pill).id(id), None => container(pill) }.into()
     };
-    let pill = match t.id { Some(id) => container(pill).id(id), None => container(pill) };
     row![pill].push(t.trailing).align_y(Alignment::Center).into()
 }
 
 pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) -> Element<'a, M> {
-    row(tabs.into_iter().map(|t| tab_pill(t, false))).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
+    row(tabs.into_iter().map(|t| tab_pill(t, false, None))).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
+}
+
+/// Tile selector without drag tracking, used by locked panes.
+pub fn tile_tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) -> Element<'a, M> {
+    row(tabs.into_iter().map(|t| tab_pill(t, true, None))).spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center).into()
 }
 
 /// Uses the ordinary tab presentation, but delegates selection to the drag tracker.
@@ -138,7 +180,7 @@ pub fn tab_strip_tracked<'a, M: Clone + 'a>(
     trailing: bool,
 ) -> Element<'a, M> {
     let pills = tabs.into_iter().enumerate().map(|(i, t)| {
-        let pill = mouse_area(tab_pill(t, true)).on_press(press(i)).on_enter(enter(i)).on_exit(leave(i)).interaction(mouse::Interaction::Pointer);
+        let pill = tab_pill(t, true, Some(measured_button::Track { press: press(i), enter: enter(i), leave: leave(i) }));
         if hovered == Some(i) {
             let align = if trailing { Alignment::End } else { Alignment::Start };
             let marker = container(

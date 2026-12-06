@@ -6,11 +6,11 @@ use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts::session::SessionSummary;
 
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::icons::{Icon, painted, tinted};
+use omgui_ui_kit::icons::{Icon, painted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, has_terms, measure_text_width};
+use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{action, field, label, meter, spinner, tip, width_responsive};
+use omgui_ui_kit::widgets::{action, button_icon, button_label, field, label, meter, new_session, plain, sidebar_list, spinner, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -160,10 +160,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let s = &app.shell.sidebar;
     let nodes = settings::peers::nodes(app);
     let projects = settings::projects::names(app);
-    let new = width_responsive(|budget| new_session_row(app, budget));
+    let shortcut = app.shell.keymap.chord_for(&CommandId::from_static("session.new")).map(|c| c.label(app.shell.keymap.platform()));
+    let new = new_session(shortcut, Some(Message::Run("session.new".into())));
     let icon = text_input::Icon { font: tokens().font(T::Body), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
-    let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input).padding(row_pad());
-    let top = column![machine_switcher(app, &nodes), row_button(new, false, Message::Run("session.new".into())), search, s.rename.as_ref().map(rename_view)].spacing(sp(Sp::Xs));
+    let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input).padding(style::input_padding(row_pad()));
+    let top = column![machine_switcher(app, &nodes), new, search, s.rename.as_ref().map(rename_view)].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
@@ -176,11 +177,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if visible.is_empty() { lists = lists.push(hint(if projects.is_empty() { "No projects yet" } else { "No match" })) }
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
-        let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
+        let kind = ButtonKind::Row { selected: on };
+        let pin = s.pinned_projects.contains(project).then(|| button_icon(Icon::Pin, T::Caption, Tone::Muted, kind));
         let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each));
         let done = || s.done.iter().any(|id| app.sessions().summary(id).is_some_and(|each| each.project.as_deref() == Some(project)));
         let status = if running { Some(running_indicator()) } else if done() { Some(done_indicator()) } else { None };
-        let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), status, pin]), on, open_project(project));
+        let body = row_button(line(row![button_icon(Icon::Folder, T::Body, Tone::Muted, kind), plain(project.clone(), T::Body).width(Fill), status, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
         if on {
@@ -199,34 +201,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     lists = lists.extend(listed(app, &s.recent_order).take(limit).map(row));
     let hidden = s.recent_order.len().saturating_sub(limit);
     if hidden > 0 {
-        lists = lists.push(row_button(label(format!("Show {} more", hidden.min(RECENTS_PAGE)), T::Label, Tone::Muted), false, own(Msg::ShowMoreRecents)));
+        lists = lists.push(row_button(button_label(format!("Show {} more", hidden.min(RECENTS_PAGE)), T::Label, Tone::Muted, ButtonKind::Row { selected: false }), false, own(Msg::ShowMoreRecents)));
     }
     let hidden_bar = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let list = scrollable(lists.spacing(sp(Sp::Xs) / 2.0)).direction(hidden_bar).height(Fill);
-    container(column![top, list, footer(app)].spacing(sp(Sp::Xs)).padding(sp(Sp::S))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
-}
-
-fn new_session_row(app: &App, budget: f32) -> Element<'_, Message> {
-    const TITLE: &str = "New session";
-    let font = tokens().font(T::Body);
-    let title_width = measure_text_width(TITLE, ts(T::Body), font);
-    let gap = sp(Sp::S);
-    let icon_size = sp(Sp::Xl);
-    let plus = (title_width + icon_size + gap <= budget).then(|| {
-        container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(icon_size).style(style::fill(C::Accent, tokens().radius(RadiusRole::Pill)))
-    });
-    let title_budget = if plus.is_some() { budget - icon_size - gap } else { budget };
-    let keys = app.shell.keymap.chord_for(&CommandId::from_static("session.new"))
-        .map(|c| c.label(app.shell.keymap.platform()))
-        .filter(|hint| title_width + gap + measure_text_width(hint, ts(T::Caption), tokens().font(T::Caption)) <= title_budget)
-        .map(|hint| label(hint, T::Caption, Tone::Faint).wrapping(text::Wrapping::None));
-    let title = if title_width <= title_budget {
-        label(TITLE, T::Body, Tone::Normal).width(Fill).wrapping(text::Wrapping::None).into()
-    } else {
-        let shown = ellipsize_text(TITLE, title_budget, ts(T::Body), font, EllipsisMode::End);
-        super::tip_if_cut(label(shown.clone(), T::Body, Tone::Normal).width(Fill).wrapping(text::Wrapping::None).into(), &shown, TITLE)
-    };
-    line(row![plus, title, keys]).into()
+    container(column![top, sidebar_list(list), footer(app)].spacing(sp(Sp::Xs)).padding(style::surface_padding(Surface::Side, sp(Sp::S)))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
 }
 
 fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && omgui_ui_session::sessions::busy(app, Some(&omgui_bus::SessionId::from(s.id.as_str()))) }
@@ -245,7 +224,7 @@ fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &
     }
     let more = sessions.count();
     if more > 0 {
-        lists = lists.push(indent(row_button(label(format!("All {} sessions", shown + more), T::Label, Tone::Muted), false, open_project(project))));
+        lists = lists.push(indent(row_button(button_label(format!("All {} sessions", shown + more), T::Label, Tone::Muted, ButtonKind::Row { selected: false }), false, open_project(project))));
     }
     lists
 }
@@ -265,8 +244,9 @@ fn machine_switcher<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Messa
     let s = &app.shell.sidebar;
     let (name, sub, online) = describe(app, nodes, &s.filter);
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Body) };
-    let chevron = tinted(if s.machines_open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Body, Tone::Muted);
-    let names = column![label(name, T::Body, Tone::Normal).font(bold), label(sub, T::Caption, Tone::Muted)].width(Fill);
+    let kind = ButtonKind::Row { selected: s.machines_open };
+    let chevron = button_icon(if s.machines_open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Body, Tone::Muted, kind);
+    let names = column![plain(name, T::Body).font(bold), button_label(sub, T::Caption, Tone::Muted, kind)].width(Fill);
     row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines))
 }
 
@@ -278,13 +258,14 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
         let (count, waiting) = app.sessions().rows()
             .filter(|each| filter.matches(&each.node) && (s.show_delegated || !app.sessions().is_attached_delegation(&each.id)))
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
-        let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { label(format!("{count} sessions"), T::Caption, Tone::Faint) };
-        let names = column![label(name, T::Body, Tone::Normal), label(sub, T::Caption, Tone::Faint)].width(Fill);
         let selected = filter == s.filter;
+        let kind = ButtonKind::Row { selected };
+        let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { button_label(format!("{count} sessions"), T::Caption, Tone::Faint, kind) };
+        let names = column![plain(name, T::Body), button_label(sub, T::Caption, Tone::Faint, kind)].width(Fill);
         row_button(line(row![status_dot(online), names, tally]), selected, own(Msg::PickMachine(filter)))
     });
-    let peers = button(label("Manage peers", T::Label, Tone::Normal)).on_press(own(Msg::OpenPeers)).style(style::button(ButtonKind::Ghost)).padding(row_pad());
-    container(Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0)).style(style::container(Surface::Popup)).padding(sp(Sp::Xs)).into()
+    let peers = button(button_label("Manage peers", T::Label, Tone::Normal, ButtonKind::Ghost)).on_press(own(Msg::OpenPeers)).style(style::button(ButtonKind::Ghost)).padding(style::button_padding(ButtonKind::Ghost, row_pad()));
+    container(Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0)).style(style::container(Surface::Popup)).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs))).into()
 }
 
 fn footer(app: &App) -> Element<'_, Message> {
@@ -292,7 +273,7 @@ fn footer(app: &App) -> Element<'_, Message> {
     let updates = (updates > 0).then(|| footer_item(Icon::ArrowUp, "Updates", Some(label(updates.to_string(), T::Caption, Tone::Warn).into()), Message::Run("updater.open".into())));
     let meter = omgui_ui_usage::usage::meter(app).map(|u| {
         let f = u.fraction.clamp(0.0, 1.0);
-        line(row![container(meter(f)).width(sp(Sp::Xl) * 2.0), label(format!("{} {:.0}%", u.label, f * 100.0), T::Caption, Tone::Faint)]).into()
+        line(row![container(meter(f)).width(sp(Sp::Xl) * 2.0), button_label(format!("{} {:.0}%", u.label, f * 100.0), T::Caption, Tone::Faint, ButtonKind::Row { selected: false })]).into()
     });
     let items = column![
         updates,
@@ -307,8 +288,8 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     let sidebar = &app.shell.sidebar;
     let shown = app.sessions().is_active(&s.id) || (omgui_ui_core::shell::screen_is(app, "peers") && app.sessions().get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
-    let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
-    let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));
+    let title = container(plain(s.title.as_str(), T::Body).wrapping(text::Wrapping::None)).width(Fill).clip(true);
+    let node = (sidebar.filter == NodeFilter::All).then(|| button_label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint, ButtonKind::Row { selected }));
     let rename = (!omgui_ui_session::sessions::remote::is_remote(&s.id)).then(|| rename_action("Rename chat", RenameTarget::Session(s.id.clone())));
     let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone())))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
     let status: Option<Element<'a, Message>> = if s.waiting {
@@ -326,8 +307,8 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     }
     let choice = |name: String, project: Option<String>| {
         let current = s.project == project;
-        let check = current.then(|| tinted(Icon::Check, T::Caption, Tone::Muted));
-        row_button(line(row![label(name, T::Label, Tone::Normal).width(Fill), check]), current, own(Msg::MoveTo { id: s.id.clone(), project }))
+        let check = current.then(|| button_icon(Icon::Check, T::Caption, Tone::Muted, ButtonKind::Row { selected: current }));
+        row_button(line(row![plain(name, T::Label).width(Fill), check]), current, own(Msg::MoveTo { id: s.id.clone(), project }))
     };
     let choices = std::iter::once(choice("No project".to_owned(), None)).chain(projects.iter().map(|p| choice(p.clone(), Some(p.clone()))));
     let menu = container(Column::with_children(choices).spacing(sp(Sp::Xs) / 4.0)).padding(Padding::ZERO.left(sp(Sp::M)).bottom(sp(Sp::Xs)));
@@ -344,26 +325,30 @@ fn rename_view(draft: &Rename) -> Element<'_, Message> {
     let input = field("Name", &draft.name, |name| own(Msg::RenameInput(name))).id(RENAME_ID).on_submit_maybe(save.clone());
     let actions = row![Space::new().width(Fill), action("Cancel", ButtonKind::Ghost, (!draft.saving).then(|| own(Msg::CancelRename))),
         action(if draft.saving { "Renaming…" } else { "Rename" }, ButtonKind::Primary, save)].spacing(sp(Sp::Xs));
-    container(column![label(heading, T::Body, Tone::Normal), input, actions].spacing(sp(Sp::Xs)))
-        .padding(sp(Sp::S)).style(style::container(Surface::Card)).into()
+    container(column![plain(heading, T::Body), input, actions].spacing(sp(Sp::Xs)))
+        .padding(style::surface_padding(Surface::Card, sp(Sp::S))).style(style::container(Surface::Card)).into()
 }
 
 fn row_pad() -> Padding { Padding::from([sp(Sp::Xs) * 1.75, sp(Sp::S) * 1.25]) }
 fn line<'a>(r: iced::widget::Row<'a, Message>) -> iced::widget::Row<'a, Message> { r.spacing(sp(Sp::S)).align_y(Alignment::Center) }
 fn row_button<'a>(content: impl Into<Element<'a, Message>>, selected: bool, on: Message) -> Element<'a, Message> {
-    button(content).on_press(on).style(style::button(ButtonKind::Row { selected })).padding(row_pad()).width(Fill).into()
+    let kind = ButtonKind::Row { selected };
+    button(content).on_press(on).style(style::button(kind)).padding(style::button_padding(kind, row_pad())).width(Fill).into()
 }
 fn status_dot<'a>(online: bool) -> Element<'a, Message> {
     container(space()).width(sp(Sp::S)).height(sp(Sp::S)).style(style::fill(if online { C::Ok } else { C::Text3 }, tokens().radius(RadiusRole::Dot))).into()
 }
-fn row_action<'a>(glyph: Icon, on: Message) -> Element<'a, Message> { button(tinted(glyph, T::Label, Tone::Muted)).on_press(on).style(style::button(ButtonKind::Ghost)).padding(sp(Sp::Xs)).into() }
+fn row_action<'a>(glyph: Icon, on: Message) -> Element<'a, Message> {
+    let kind = ButtonKind::Ghost;
+    button(button_icon(glyph, T::Label, Tone::Muted, kind)).on_press(on).style(style::button(kind)).padding(style::button_padding(kind, sp(Sp::Xs))).into()
+}
 fn row_actions<'a>(actions: impl IntoIterator<Item = Element<'a, Message>>, selected: bool) -> Element<'a, Message> {
     let half = sp(Sp::Xs) / 2.0;
     let actions = container(row(actions).spacing(half)).padding(Padding::ZERO.left(half).right(half)).style(style::fill(if selected { C::Selected } else { C::Hover }, 0.0));
     container(actions).align_right(Fill).center_y(Fill).padding(pad_x(Sp::Xs)).into()
 }
 fn footer_item<'a>(glyph: Icon, text: &'a str, trailing: Option<Element<'a, Message>>, on: Message) -> Element<'a, Message> {
-    row_button(line(row![tinted(glyph, T::Body, Tone::Muted), label(text, T::Body, Tone::Normal).width(Fill), trailing]), false, on)
+    row_button(line(row![button_icon(glyph, T::Body, Tone::Muted, ButtonKind::Row { selected: false }), plain(text, T::Body).width(Fill), trailing]), false, on)
 }
 fn header_row(text: &str) -> Element<'_, Message> { container(label(text, T::Caption, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left]).top(sp(Sp::M))).into() }
 fn hint(text: &str) -> Element<'_, Message> { container(label(text, T::Label, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left])).into() }
