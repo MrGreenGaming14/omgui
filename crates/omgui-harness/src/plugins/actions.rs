@@ -5,12 +5,13 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(feature = "omp")]
+#[cfg(any(feature = "omp", feature = "claude"))]
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 const TRUSTED: &str = "Plugins are trusted code: they can run commands, read files and use the network with your permissions.";
 const RELOAD_ACTIVE: &str = "Run /reload-plugins in open omp sessions. Restart omp if the plugin adds hooks, tools or extensions.";
 const RELOAD_RESTART: &str = "Running omp sessions keep the plugin until they restart.";
+const RELOAD_CLAUDE: &str = "Restart Claude Code sessions to load the change.";
 
 pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
     let Some(plugin) = plugin else {
@@ -26,10 +27,16 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
         Installed::No => (false, None),
     };
     let id = &plugin.id;
-    if harness == "omp" && plugin.catalog.is_some() {
+    if plugin.catalog.is_some() && !id.ends_with("@builtin") && matches!(harness, "omp" | "claude") {
         return if installed {
-            let toggle = if enabled == Some(false) { ActionKind::Enable } else { ActionKind::Disable };
-            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(toggle)]
+            let mut actions = vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove)];
+            match (harness, enabled) {
+                ("claude", Some(true)) => actions.push(Capability::Native(ActionKind::Disable)),
+                ("claude", Some(false)) => actions.push(Capability::Native(ActionKind::Enable)),
+                ("claude", None) => {}
+                _ => actions.push(Capability::Native(if enabled == Some(false) { ActionKind::Enable } else { ActionKind::Disable })),
+            }
+            actions
         } else {
             vec![Capability::Native(ActionKind::Install)]
         };
@@ -115,6 +122,30 @@ fn observed(entry: Option<&serde_json::Value>) -> &'static str {
     }
 }
 
+/// The Claude Code command word for a lifecycle action.
+fn claude_verb(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Install => "install",
+        ActionKind::Update => "update",
+        ActionKind::Remove => "uninstall",
+        ActionKind::Enable => "enable",
+        ActionKind::Disable => "disable",
+        ActionKind::AddMarketplace => "marketplace add",
+    }
+}
+
+/// The settings file Claude Code writes `enabledPlugins` into for a scope.
+fn claude_settings(scope: &str, cwd: &Path) -> String {
+    match scope {
+        "project" => format!(
+            "Writes enabledPlugins to {}, which is usually committed and shared with your team.",
+            cwd.join(".claude").join("settings.json").display()
+        ),
+        "local" => format!("Writes enabledPlugins to {} (not committed).", cwd.join(".claude").join("settings.local.json").display()),
+        _ => "Writes enabledPlugins to Claude Code's user settings.json.".into(),
+    }
+}
+
 pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, String> {
     let (harness, kind) = (action.harness.clone(), action.kind);
     match (harness.as_str(), kind) {
@@ -178,6 +209,62 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 effects,
                 warnings,
                 reload: Some(reload.into()),
+            })
+        }
+        ("claude", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
+            let id = plugin_id(&action.target)?;
+            if id.ends_with("@builtin") {
+                return Err(format!("{id} is a builtin Claude Code plugin; there is no marketplace copy to act on."));
+            }
+            let scope = match action.scope.as_deref() {
+                Some(scope @ ("user" | "project" | "local")) => scope.to_owned(),
+                _ => return Err("Choose user, project or local scope.".into()),
+            };
+            let mut effects = Vec::new();
+            match kind {
+                ActionKind::Install => {
+                    let at = match scope.as_str() {
+                        "project" => format!("project scope (this workspace: {}).", cwd.display()),
+                        "local" => format!("local scope (this workspace only: {}).", cwd.display()),
+                        _ => "user scope (every project).".to_owned(),
+                    };
+                    effects.push(format!("Installs {id} for Claude Code at {at}"));
+                    effects.push(claude_settings(&scope, cwd));
+                }
+                ActionKind::Update => effects.push(format!("Reinstalls {id} at {scope} scope from its catalog.")),
+                ActionKind::Remove => effects.push(format!("Removes {id} from Claude Code at {scope} scope.")),
+                ActionKind::Enable => {
+                    effects.push(format!("Turns {id} on at {scope} scope without removing it."));
+                    effects.push(claude_settings(&scope, cwd));
+                }
+                ActionKind::Disable => {
+                    effects.push(format!("Turns {id} off at {scope} scope without removing it."));
+                    effects.push(claude_settings(&scope, cwd));
+                }
+                ActionKind::AddMarketplace => unreachable!(),
+            }
+            effects.push("omp and other harnesses are not changed.".into());
+            effects.push(format!("A copy of {id} at another scope is not changed."));
+            let mut warnings = Vec::new();
+            if matches!(kind, ActionKind::Install | ActionKind::Update) {
+                warnings.push(TRUSTED.into());
+                if scope == "project" {
+                    warnings.push("Project scope controls where the plugin loads, not what it can do.".into());
+                }
+            }
+            let mut args: Vec<String> = vec!["plugin".into(), claude_verb(kind).into(), id, "-s".into(), scope];
+            if kind == ActionKind::Remove {
+                args.push("-y".into());
+            }
+            args.push("--json".into());
+            Ok(Preview {
+                action,
+                program: omgui_util::exec::resolve(program),
+                args,
+                cwd: cwd.to_owned(),
+                effects,
+                warnings,
+                reload: Some(RELOAD_CLAUDE.into()),
             })
         }
         _ => Err(format!(
@@ -298,13 +385,19 @@ fn repo_reference(source: &str) -> bool {
 pub async fn run(preview: Preview) -> Outcome {
     #[cfg(feature = "omp")]
     {
-        run_with(preview, None).await
+        if preview.action().harness == "omp" {
+            return run_with(preview, None).await;
+        }
     }
-    #[cfg(not(feature = "omp"))]
+    #[cfg(feature = "claude")]
     {
-        let action = preview.action().clone();
-        Outcome { action, ok: false, summary: "Native plugin actions are unavailable in this build.".into(), code: None, stdout: String::new(), stderr: String::new(), reload: None }
+        if preview.action().harness == "claude" {
+            let config = omgui_util::fs::home().map(|home| crate::kit::native::tool_home("CLAUDE_CONFIG_DIR", &home, ".claude"));
+            return run_claude(preview, config.as_deref()).await;
+        }
     }
+    let action = preview.action().clone();
+    Outcome { action, ok: false, summary: "Native plugin actions are unavailable in this build.".into(), code: None, stdout: String::new(), stderr: String::new(), reload: None }
 }
 
 #[cfg(feature = "omp")]
@@ -316,7 +409,7 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
     }
 }
 
-#[cfg(feature = "omp")]
+#[cfg(any(feature = "omp", feature = "claude"))]
 fn outcome_of(preview: &Preview) -> Outcome {
     Outcome {
         action: preview.action().clone(),
@@ -567,6 +660,292 @@ fn other_scopes<'a>(list: &'a serde_json::Value, id: &str, scope: &str) -> Vec<&
 #[cfg(feature = "omp")]
 fn enabled(entry: &serde_json::Value) -> Option<bool> {
     entry.get("enabled").and_then(serde_json::Value::as_bool)
+}
+
+/// Runs one Claude Code lifecycle command and accepts it only when the JSON result, settings and `claude plugin list --json` agree.
+#[cfg(feature = "claude")]
+async fn run_claude(preview: Preview, config: Option<&Path>) -> Outcome {
+    let mut outcome = outcome_of(&preview);
+    let action = preview.action().clone();
+    let Some(scope) = action.scope.as_deref().filter(|scope| matches!(*scope, "user" | "project" | "local")) else {
+        outcome.summary = "Choose user, project or local scope.".into();
+        return outcome;
+    };
+    let (id, kind) = (action.target.as_str(), action.kind);
+    let before = match claude_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let before_target = match claude_entry(&before, id, scope, preview.cwd()) {
+        Ok(entry) => entry,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let before_enabled = super::claude::scope_enabled(scope, preview.cwd(), config, id);
+    let precondition = match kind {
+        ActionKind::Install if before_target.is_some() => Some(format!("{id} is already installed at {scope} scope.")),
+        ActionKind::Update | ActionKind::Remove if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
+        ActionKind::Enable if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
+        ActionKind::Disable if before_target.is_none() => Some(format!("{id} is not installed at {scope} scope.")),
+        ActionKind::Enable => match before_enabled {
+            Some(false) => None,
+            Some(true) => Some(format!("{id} is already enabled at {scope} scope.")),
+            None => Some(format!("Claude Code does not report whether {id} is enabled at {scope} scope.")),
+        },
+        ActionKind::Disable => match before_enabled {
+            Some(false) => Some(format!("{id} is already disabled at {scope} scope.")),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(message) = precondition {
+        outcome.summary = message;
+        return outcome;
+    }
+    let before_other_settings = claude_other_settings(scope, preview.cwd(), config, id);
+    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
+    let truncated = executed.truncated();
+    outcome.code = executed.code;
+    outcome.stdout = executed.stdout;
+    outcome.stderr = executed.stderr;
+    if let Some(error) = executed.error {
+        outcome.summary = format!("Could not run Claude Code: {error}");
+        return outcome;
+    }
+    if executed.timed_out {
+        outcome.summary = "Claude Code did not finish within 120 s; its process tree was stopped.".into();
+        return outcome;
+    }
+    if executed.stdout_truncated {
+        outcome.summary = "Claude Code's output exceeded 1 MiB and was truncated; its result cannot be trusted.".into();
+        return outcome;
+    }
+    let result = match last_result(&outcome.stdout) {
+        Ok(result) => result,
+        Err(message) => {
+            outcome.summary = message;
+            return outcome;
+        }
+    };
+    if let Some(result) = &result {
+        if result.get("outcome").and_then(serde_json::Value::as_str) != Some("ok") {
+            let message = result.get("message").and_then(serde_json::Value::as_str).unwrap_or("no message");
+            let code = result.get("failureCode").and_then(serde_json::Value::as_str).map_or_else(String::new, |code| format!(" ({code})"));
+            outcome.summary = format!("Claude Code could not {} {id}: {message}{code}", claude_verb(kind));
+            return outcome;
+        }
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        outcome.summary = format!("Claude Code could not {} {id} (exit {code}).{}", claude_verb(kind), first_line(&outcome.stderr));
+        return outcome;
+    }
+    let Some(result) = result else {
+        outcome.summary = "Claude Code reported no result.".into();
+        return outcome;
+    };
+    let after = match claude_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("Claude Code reported success but {message}");
+            return outcome;
+        }
+    };
+    if claude_other_scopes(&before, id, scope, preview.cwd()) != claude_other_scopes(&after, id, scope, preview.cwd())
+        || before_other_settings != claude_other_settings(scope, preview.cwd(), config, id)
+    {
+        outcome.summary = format!("Claude Code reported success but {id} at another scope changed unexpectedly.");
+        return outcome;
+    }
+    let target = match claude_entry(&after, id, scope, preview.cwd()) {
+        Ok(entry) => entry,
+        Err(message) => {
+            outcome.summary = format!("Claude Code reported success but {message}");
+            return outcome;
+        }
+    };
+    let after_enabled = super::claude::scope_enabled(scope, preview.cwd(), config, id);
+    let changed = match (before_target, target) {
+        (Some(before), Some(after)) => before.get("version") != after.get("version") || before.get("lastUpdated") != after.get("lastUpdated"),
+        _ => false,
+    };
+    let up_to_date = kind == ActionKind::Update
+        && before_target.is_some()
+        && target.is_some()
+        && result.get("updateOutcome").and_then(serde_json::Value::as_str) == Some("up_to_date");
+    let verified = match kind {
+        ActionKind::Install => before_target.is_none() && target.is_some(),
+        ActionKind::Remove => before_target.is_some() && target.is_none(),
+        ActionKind::Enable => before_target.is_some() && target.is_some() && after_enabled == Some(true),
+        ActionKind::Disable => before_target.is_some() && target.is_some() && after_enabled == Some(false),
+        ActionKind::Update => target.is_some() && (changed || up_to_date),
+        ActionKind::AddMarketplace => false,
+    };
+    let note = claude_note(truncated);
+    if !verified {
+        let state = match kind {
+            ActionKind::Remove => "installed",
+            ActionKind::Enable => "disabled",
+            ActionKind::Disable => "enabled",
+            ActionKind::Update if target.is_some() => "unchanged",
+            ActionKind::Update => "not installed",
+            _ => "not installed",
+        };
+        outcome.summary = format!("Claude Code reported success but {id} is still {state} at {scope} scope.{note}");
+        return outcome;
+    }
+    outcome.ok = true;
+    let version = target.and_then(|entry| entry.get("version")).and_then(serde_json::Value::as_str);
+    if up_to_date {
+        let version = version.or_else(|| result.get("newVersion").and_then(serde_json::Value::as_str));
+        outcome.summary = match version {
+            Some(version) => format!("Already at the latest version ({version}).{note}"),
+            None => format!("Already at the latest version.{note}"),
+        };
+        return outcome;
+    }
+    outcome.summary = match kind {
+        ActionKind::Install | ActionKind::Update => {
+            let done = if kind == ActionKind::Install { "Installed" } else { "Updated" };
+            match version {
+                Some(version) => format!("{done} {id} for Claude Code at {scope} scope ({version}).{note}"),
+                None => format!("{done} {id} for Claude Code at {scope} scope.{note}"),
+            }
+        }
+        ActionKind::Remove => format!("Removed {id} from Claude Code at {scope} scope.{note}"),
+        ActionKind::Enable => format!("Enabled {id} at {scope} scope.{note}"),
+        ActionKind::Disable => format!("Disabled {id} at {scope} scope.{note}"),
+        ActionKind::AddMarketplace => unreachable!(),
+    };
+    outcome
+}
+
+#[cfg(feature = "claude")]
+fn claude_note(truncated: bool) -> &'static str {
+    if truncated { " Claude Code's output exceeded 1 MiB and was truncated." } else { "" }
+}
+
+/// Claude Code's plugin list run with the action's program, cwd and environment.
+#[cfg(feature = "claude")]
+async fn claude_list(preview: &Preview) -> Result<serde_json::Value, String> {
+    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
+    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
+    if let Some(error) = executed.error {
+        return Err(format!("could not run Claude Code: {error}"));
+    }
+    if executed.timed_out {
+        return Err("`claude plugin list --json` did not finish within 30 s.".into());
+    }
+    if executed.stdout_truncated {
+        return Err("`claude plugin list --json` printed more than 1 MiB of output.".into());
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        return Err(format!("`claude plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
+    }
+    let list: serde_json::Value = serde_json::from_str(executed.stdout.trim())
+        .map_err(|err| format!("`claude plugin list --json` printed unreadable JSON: {err}"))?;
+    let Some(rows) = list.as_array() else {
+        return Err("Unrecognized Claude Code plugin list output.".into());
+    };
+    if !rows.iter().all(claude_list_row) {
+        return Err("Unrecognized Claude Code plugin list output.".into());
+    }
+    Ok(list)
+}
+
+/// A list row OMGUI can trust: builtins aside, a known scope, a boolean enabled flag and a project path where required.
+#[cfg(feature = "claude")]
+fn claude_list_row(entry: &serde_json::Value) -> bool {
+    let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else { return false };
+    if id.ends_with("@builtin") {
+        return true;
+    }
+    let scope = entry.get("scope").and_then(serde_json::Value::as_str);
+    if !matches!(scope, Some("user" | "project" | "local" | "managed")) {
+        return false;
+    }
+    if !entry.get("enabled").is_some_and(serde_json::Value::is_boolean) {
+        return false;
+    }
+    if matches!(scope, Some("project" | "local")) && entry.get("projectPath").and_then(serde_json::Value::as_str).is_none() {
+        return false;
+    }
+    true
+}
+
+/// The last line Claude Code printed that starts a JSON result; a malformed one is a failure, not an absence.
+#[cfg(feature = "claude")]
+fn last_result(stdout: &str) -> Result<Option<serde_json::Value>, String> {
+    let Some(line) = stdout.lines().rev().map(str::trim).find(|line| line.starts_with('{')) else {
+        return Ok(None);
+    };
+    serde_json::from_str(line).map(Some).map_err(|err| format!("Claude Code's result line is unreadable JSON: {err}"))
+}
+
+/// Whether an entry is the `id` at `scope` for the (already canonical) workspace.
+#[cfg(feature = "claude")]
+fn claude_is_match(entry: &serde_json::Value, id: &str, scope: &str, cwd: &Path) -> bool {
+    entry.get("id").and_then(serde_json::Value::as_str) == Some(id)
+        && entry.get("scope").and_then(serde_json::Value::as_str) == Some(scope)
+        && (!matches!(scope, "project" | "local") || claude_project(entry, cwd))
+}
+
+#[cfg(feature = "claude")]
+fn claude_project(entry: &serde_json::Value, cwd: &Path) -> bool {
+    let Some(project) = entry.get("projectPath").and_then(serde_json::Value::as_str) else { return false };
+    let project = Path::new(project);
+    omgui_util::fs::canonicalize(project).unwrap_or_else(|_| project.to_owned()) == cwd
+}
+
+/// The installed entry for `id` at exactly `scope`; more than one is ambiguous, not a lookup.
+#[cfg(feature = "claude")]
+fn claude_entry<'a>(list: &'a serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Result<Option<&'a serde_json::Value>, String> {
+    let cwd = omgui_util::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let mut matches = list.as_array().into_iter().flatten().filter(|entry| claude_is_match(entry, id, scope, &cwd));
+    let Some(first) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err(format!("`claude plugin list --json` lists {id} more than once at {scope} scope."));
+    }
+    Ok(Some(first))
+}
+
+/// The install-owned fields of a list row; `enabled`/`projectEnabled` merge scopes and are not per-copy state.
+#[cfg(feature = "claude")]
+fn install_owned(entry: &serde_json::Value) -> String {
+    const FIELDS: [&str; 7] = ["id", "scope", "version", "installPath", "installedAt", "lastUpdated", "projectPath"];
+    let mut fields: Vec<String> = FIELDS
+        .iter()
+        .map(|key| format!("{key}={}", entry.get(*key).map_or_else(|| "null".into(), |value| value.to_string())))
+        .collect();
+    fields.sort();
+    fields.join("\u{1f}")
+}
+
+/// Every entry for `id` outside the verified scope, compared before and after as an order-independent multiset.
+#[cfg(feature = "claude")]
+fn claude_other_scopes(list: &serde_json::Value, id: &str, scope: &str, cwd: &Path) -> Vec<String> {
+    let cwd = omgui_util::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    let mut rows: Vec<String> = list.as_array().into_iter().flatten().filter(|entry| {
+        entry.get("id").and_then(serde_json::Value::as_str) == Some(id) && !claude_is_match(entry, id, scope, &cwd)
+    }).map(install_owned).collect();
+    rows.sort();
+    rows
+}
+
+/// The other scopes' `enabledPlugins[id]` values, compared before and after the action.
+#[cfg(feature = "claude")]
+fn claude_other_settings(scope: &str, cwd: &Path, config: Option<&Path>, id: &str) -> Vec<(&'static str, Option<bool>)> {
+    ["user", "project", "local"]
+        .into_iter()
+        .filter(|other| *other != scope)
+        .map(|other| (other, super::claude::scope_enabled(other, cwd, config, id)))
+        .collect()
 }
 
 fn first_line(stderr: &str) -> String {
@@ -869,6 +1248,79 @@ mod tests {
         }
     }
 
+    fn claude_scoped(kind: ActionKind, target: &str, scope: Option<&str>, cwd: &Path) -> Result<Preview, String> {
+        preview(Action { harness: "claude".into(), kind, target: target.into(), scope: scope.map(str::to_owned) }, Path::new("/opt/claude"), cwd)
+    }
+
+    #[test]
+    fn claude_catalog_plugins_get_native_lifecycle_actions() {
+        let row = |installed: Installed| Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), installed, ..Plugin::default() };
+        assert_eq!(capabilities("claude", Some(&row(Installed::No))), vec![Capability::Native(ActionKind::Install)]);
+        assert_eq!(
+            capabilities("claude", Some(&row(Installed::Yes { enabled: Some(true) }))),
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(ActionKind::Disable)]
+        );
+        assert_eq!(
+            capabilities("claude", Some(&row(Installed::Yes { enabled: Some(false) }))),
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove), Capability::Native(ActionKind::Enable)]
+        );
+        assert_eq!(
+            capabilities("claude", Some(&row(Installed::Yes { enabled: None }))),
+            vec![Capability::Native(ActionKind::Update), Capability::Native(ActionKind::Remove)]
+        );
+        let builtin = Plugin { id: "tool@builtin".into(), name: "tool".into(), catalog: Some("builtin".into()), installed: Installed::Yes { enabled: Some(true) }, ..Plugin::default() };
+        assert!(capabilities("claude", Some(&builtin)).iter().all(|capability| !matches!(capability, Capability::Native(_))));
+    }
+
+    #[test]
+    fn claude_preview_builds_the_exact_scoped_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = Path::new("/opt/claude");
+        for (kind, verb) in [
+            (ActionKind::Install, "install"),
+            (ActionKind::Update, "update"),
+            (ActionKind::Remove, "uninstall"),
+            (ActionKind::Enable, "enable"),
+            (ActionKind::Disable, "disable"),
+        ] {
+            let planned = claude_scoped(kind, "code-review@team", Some("project"), dir.path()).unwrap();
+            let mut expected = vec!["plugin", verb, "code-review@team", "-s", "project"];
+            if kind == ActionKind::Remove {
+                expected.push("-y");
+            }
+            expected.push("--json");
+            assert_eq!(planned.args(), expected.iter().map(|word| word.to_string()).collect::<Vec<_>>().as_slice());
+            assert!(!planned.command().contains("--accept-command"));
+            assert!(!planned.command().contains("--yes"));
+            assert_eq!(planned.reload(), Some(RELOAD_CLAUDE));
+            assert_eq!(planned.program(), omgui_util::exec::resolve(program));
+        }
+        let install = claude_scoped(ActionKind::Install, "code-review@team", Some("project"), dir.path()).unwrap();
+        let settings = dir.path().join(".claude").join("settings.json");
+        assert!(install.effects().contains(&format!("Writes enabledPlugins to {}, which is usually committed and shared with your team.", settings.display())));
+        assert!(install.effects().iter().any(|line| line.contains("Claude Code at project scope")));
+        assert!(install.effects().iter().any(|line| line == "omp and other harnesses are not changed."));
+        assert!(install.effects().iter().any(|line| line.contains("another scope is not changed")));
+        assert!(install.warnings().iter().any(|line| line.contains("trusted code")));
+        assert!(install.warnings().iter().any(|line| line.contains("not what it can do")));
+        let user = claude_scoped(ActionKind::Install, "code-review@team", Some("user"), dir.path()).unwrap();
+        assert_eq!(user.warnings().len(), 1);
+        let local = claude_scoped(ActionKind::Disable, "code-review@team", Some("local"), dir.path()).unwrap();
+        assert!(local.effects().iter().any(|line| line.contains("settings.local.json (not committed)")));
+    }
+
+    #[test]
+    fn claude_preview_rejects_bad_ids_and_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in ["", "review", "@team", "review@", "review@team@x", "re view@team", "-review@team", "review@-team", "review/team@x"] {
+            assert!(claude_scoped(ActionKind::Install, target, Some("project"), dir.path()).is_err(), "{target}");
+        }
+        for scope in [None, Some(""), Some("global"), Some("User"), Some("project ")] {
+            assert_eq!(claude_scoped(ActionKind::Install, "review@team", scope, dir.path()).unwrap_err(), "Choose user, project or local scope.");
+        }
+        assert!(claude_scoped(ActionKind::Install, "tool@builtin", Some("project"), dir.path()).unwrap_err().contains("builtin"));
+    }
+
     #[tokio::test]
     async fn output_capture_keeps_reading_after_the_limit() {
         let data = vec![b'x'; OUTPUT_LIMIT as usize + 4096];
@@ -1076,6 +1528,278 @@ printf '%s\tproject\t1.0.1\t2026-01-02T00:00:00Z\t\n' 'code-review@team' >> '{pa
             let outcome = run_with(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
             assert!(!outcome.ok);
             assert!(outcome.summary.contains("more than 1 MiB"), "{}", outcome.summary);
+        }
+    }
+
+    #[cfg(feature = "claude")]
+    mod claude_run {
+        use super::*;
+
+        /// A fake `claude plugin list --json` that prints one entry per state line.
+        const LIST: &str = r#"if [ "$2" = list ]; then
+  printf '['
+  first=1
+  tab=$(printf '\t')
+  if [ -f "@@STATE@@" ]; then
+    while IFS="$tab" read -r id scope version updated enabled project; do
+      [ -z "$id" ] && continue
+      [ $first -eq 1 ] || printf ','
+      first=0
+      printf '{"id":"%s","scope":"%s","version":"%s","lastUpdated":"%s","enabled":%s' "$id" "$scope" "$version" "$updated" "$enabled"
+      [ -n "$project" ] && printf ',"projectPath":"%s"' "$project"
+      printf '}'
+    done < "@@STATE@@"
+  fi
+  printf ']\n'
+  exit 0
+fi
+"#;
+
+        fn state_path(dir: &Path) -> String { dir.join("state").to_string_lossy().replace('\\', "/") }
+
+        fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
+            std::fs::write(dir.join("state"), state).unwrap();
+            let list = LIST.replace("@@STATE@@", &state_path(dir));
+            crate::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        }
+
+        fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
+            preview(Action { harness: "claude".into(), kind, target: "code-review@team".into(), scope: Some(scope.into()) }, program, cwd).unwrap()
+        }
+
+        /// A shell line printing one Claude Code JSON result.
+        fn result(json: &str) -> String { format!("printf '%s\\n' '{json}'") }
+
+        /// A fake claude whose `plugin list --json` prints `list` verbatim.
+        fn scripted(dir: &Path, name: &str, list: &str) -> std::path::PathBuf {
+            crate::account_support::fake_program(dir, name, &format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0"))
+        }
+
+        fn project(dir: &Path) -> String { dir.to_string_lossy().replace('\\', "/") }
+
+        #[tokio::test]
+        async fn install_is_verified_from_the_native_list() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let state = "code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t\n";
+            let body = format!(
+                "printf '%s\\tproject\\t1.0.1\\t2026-01-02T00:00:00Z\\ttrue\\t{b}\\n' 'code-review@team' >> '{path}'\n{result}",
+                path = state_path(dir.path()),
+                result = result(r#"{"command":"install","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#),
+                b = project
+            );
+            let program = fake(dir.path(), "fake-claude-install", state, &body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Installed code-review@team for Claude Code at project scope (1.0.1).");
+            assert_eq!(outcome.reload.as_deref(), Some(RELOAD_CLAUDE));
+        }
+
+        #[tokio::test]
+        async fn a_failed_json_outcome_names_the_message_and_code() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = result(r#"{"command":"install","outcome":"failed","plugin":"code-review@team","scope":"project","message":"Plugin not found","failureCode":"not_found"}"#);
+            let program = fake(dir.path(), "fake-claude-failure", "", &body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "Claude Code could not install code-review@team: Plugin not found (not_found)");
+        }
+
+        #[tokio::test]
+        async fn a_successful_json_outcome_without_the_change_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = result(r#"{"command":"install","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#);
+            let program = fake(dir.path(), "fake-claude-unverified", "", &body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "Claude Code reported success but code-review@team is still not installed at project scope.");
+        }
+
+        #[tokio::test]
+        async fn disable_is_verified_from_the_scope_settings() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let settings = dir.path().join(".claude").join("settings.json");
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            let state = format!("code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t\ncode-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t{project}\n");
+            let body = format!(
+                "printf '%s' '{{\"enabledPlugins\":{{\"code-review@team\":false}}}}' > '{settings}'
+printf '%s\\tuser\\t1.0.0\\t2026-01-01T00:00:00Z\\tfalse\\t\\ncode-review@team\\tproject\\t1.0.0\\t2026-01-01T00:00:00Z\\tfalse\\t{b}\\n' 'code-review@team' > '{path}'
+{result}",
+                settings = settings.to_string_lossy().replace('\\', "/"),
+                path = state_path(dir.path()),
+                result = result(r#"{"command":"disable","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#),
+                b = project
+            );
+            let program = fake(dir.path(), "fake-claude-disable", &state, &body);
+            let outcome = run_claude(plan(ActionKind::Disable, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Disabled code-review@team at project scope.");
+        }
+
+        #[tokio::test]
+        async fn removing_the_project_copy_leaves_the_user_copy_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let state = format!("code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t\ncode-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t{project}\n");
+            let body = format!(
+                "printf '%s\\tuser\\t1.0.0\\t2026-01-01T00:00:00Z\\ttrue\\t\\n' 'code-review@team' > '{path}'
+{result}",
+                path = state_path(dir.path()),
+                result = result(r#"{"command":"uninstall","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#)
+            );
+            let program = fake(dir.path(), "fake-claude-remove", &state, &body);
+            let outcome = run_claude(plan(ActionKind::Remove, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Removed code-review@team from Claude Code at project scope.");
+        }
+
+        #[tokio::test]
+        async fn user_scope_disable_is_verified_from_user_settings() {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            let settings = config.join("settings.json");
+            std::fs::write(&settings, br#"{"enabledPlugins":{"code-review@team":true}}"#).unwrap();
+            let state = "code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t\n";
+            let body = format!(
+                "printf '%s' '{{\"enabledPlugins\":{{\"code-review@team\":false}}}}' > '{settings}'
+printf '%s\\tuser\\t1.0.0\\t2026-01-01T00:00:00Z\\tfalse\\t\\n' 'code-review@team' > '{path}'
+{result}",
+                settings = settings.to_string_lossy().replace('\\', "/"),
+                path = state_path(dir.path()),
+                result = result(r#"{"command":"disable","outcome":"ok","plugin":"code-review@team","scope":"user","message":"ok"}"#)
+            );
+            let program = fake(dir.path(), "fake-claude-user-disable", state, &body);
+            let outcome = run_claude(plan(ActionKind::Disable, "user", &program, dir.path()), Some(&config)).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Disabled code-review@team at user scope.");
+        }
+
+        #[tokio::test]
+        async fn a_change_at_another_scope_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let state = "code-review@team\tuser\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t\n";
+            let body = format!(
+                "printf '%s\\tuser\\t2.0.0\\t2026-01-03T00:00:00Z\\ttrue\\t\\n' 'code-review@team' > '{path}'
+printf '%s\\tproject\\t1.0.1\\t2026-01-02T00:00:00Z\\ttrue\\t{b}\\n' 'code-review@team' >> '{path}'
+{result}",
+                path = state_path(dir.path()),
+                result = result(r#"{"command":"install","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#),
+                b = project
+            );
+            let program = fake(dir.path(), "fake-claude-both", state, &body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("another scope changed unexpectedly"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn an_up_to_date_update_is_a_success() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let state = format!("code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t{project}\n");
+            let body = result(r#"{"command":"update","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok","updateOutcome":"up_to_date","oldVersion":"1.0.0","newVersion":"1.0.0"}"#);
+            let program = fake(dir.path(), "fake-claude-uptodate", &state, &body);
+            let outcome = run_claude(plan(ActionKind::Update, "project", &program, dir.path()), None).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Already at the latest version (1.0.0).");
+        }
+
+        #[tokio::test]
+        async fn lifecycle_preconditions_stop_before_running_claude() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let marker = dir.path().join("spawned");
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let settings = dir.path().join(".claude").join("settings.json");
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            std::fs::write(&settings, br#"{"enabledPlugins":{"code-review@team":false}}"#).unwrap();
+            let state = format!("code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\tfalse\t{project}\n");
+            let program = fake(dir.path(), "fake-claude-noop-disable", &state, &body);
+            let outcome = run_claude(plan(ActionKind::Disable, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is already disabled at project scope.");
+            assert!(!marker.exists());
+
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("spawned");
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let program = fake(dir.path(), "fake-claude-noop-remove", "", &body);
+            let outcome = run_claude(plan(ActionKind::Remove, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is not installed at project scope.");
+            assert!(!marker.exists());
+
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("spawned");
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let program = fake(dir.path(), "fake-claude-noop-enable", "", &body);
+            let outcome = run_claude(plan(ActionKind::Enable, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is not installed at project scope.");
+            assert!(!marker.exists());
+        }
+
+        #[tokio::test]
+        async fn a_malformed_list_is_not_read_as_an_empty_one() {
+            for list in [
+                r#"[{"id":"code-review@team","scope":"project"}]"#,
+                r#"[{"id":"code-review@team","scope":"elsewhere","enabled":true}]"#,
+                r#"[{"id":"code-review@team","scope":"project","enabled":true}]"#,
+                r#"[{"id":"code-review@team","scope":"user","enabled":"yes"}]"#,
+                r#"[{"scope":"user","enabled":true}]"#,
+                r#"[{}]"#,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let program = scripted(dir.path(), "fake-claude-shape", list);
+                let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+                assert!(!outcome.ok, "{list}");
+                assert!(outcome.summary.contains("Unrecognized Claude Code plugin list output"), "{list}: {}", outcome.summary);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_update_without_a_change_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let project = project(dir.path());
+            let state = format!("code-review@team\tproject\t1.0.0\t2026-01-01T00:00:00Z\ttrue\t{project}\n");
+            let body = result(r#"{"command":"update","outcome":"ok","plugin":"code-review@team","scope":"project","message":"ok"}"#);
+            let program = fake(dir.path(), "fake-claude-nochange", &state, &body);
+            let outcome = run_claude(plan(ActionKind::Update, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "Claude Code reported success but code-review@team is still unchanged at project scope.");
+        }
+
+        #[tokio::test]
+        async fn an_unreadable_result_line_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "printf '%s\\n' '{not json'";
+            let program = fake(dir.path(), "fake-claude-bad-json", "", body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("result line is unreadable JSON"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn only_the_last_result_line_is_parsed() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "printf '%s\\n' '{\"outcome\":\"ok\",\"updateOutcome\":\"up_to_date\"}'\nprintf '%s\\n' '{still not json'";
+            let program = fake(dir.path(), "fake-claude-last-line", "", body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("result line is unreadable JSON"), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn a_truncated_action_output_is_rejected() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\nexit 0";
+            let program = fake(dir.path(), "fake-claude-huge", "", body);
+            let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.contains("truncated"), "{}", outcome.summary);
         }
     }
 }

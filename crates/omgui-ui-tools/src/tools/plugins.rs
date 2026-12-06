@@ -16,6 +16,8 @@ pub const PAGE: usize = 50;
 /// Catalog groups that hold plugins without a catalog name.
 const OTHER: &str = "Other";
 const OMP: &str = "omp";
+/// The harness whose project scope writes a committed `.claude/settings.json`.
+pub const CLAUDE: &str = "claude";
 /// omp's available listing notice when no marketplace is registered.
 pub const NO_MARKETPLACES: &str = "No omp plugin marketplaces are configured.";
 
