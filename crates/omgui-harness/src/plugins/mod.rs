@@ -454,9 +454,48 @@ fn parse_source(value: &serde_json::Value) -> Option<Source> {
 #[cfg(feature = "codex")]
 async fn codex_installed(program: &Path, cwd: &Path) -> Listing {
     let unsupported = "This Codex version does not support JSON plugin discovery.";
-    codex_output(program, cwd, &["plugin", "list", "--json"], std::time::Duration::from_secs(10), "Codex plugin discovery timed out.", unsupported).await
-        .and_then(|(stdout, _)| parse_codex(&stdout, false))
-        .unwrap_or_else(Listing::noticed)
+    let mut listing = match codex_output(program, cwd, &["plugin", "list", "--json"], std::time::Duration::from_secs(10), "Codex plugin discovery timed out.", unsupported).await
+        .and_then(|(stdout, _)| parse_codex(&stdout, false)) {
+        Ok(listing) => listing,
+        Err(message) => return Listing::noticed(message),
+    };
+    let Some(home) = omgui_util::fs::home() else { return listing };
+    let codex = crate::codex::home(&home);
+    tokio::task::spawn_blocking(move || {
+        codex_bundles(&mut listing.rows, &codex);
+        listing
+    })
+    .await
+    .unwrap_or_else(|err| Listing::noticed(err.to_string()))
+}
+
+/// Codex keeps each installed bundle at `<CODEX_HOME>/plugins/cache/<marketplace>/<name>/<version>`, the path
+/// `codex plugin add --json` reports; remote plugins list no path of their own. Fill what the list omits from the
+/// bundle's `.codex-plugin/plugin.json`.
+#[cfg(feature = "codex")]
+fn codex_bundles(rows: &mut [Plugin], codex: &Path) {
+    let part = |part: &str| !part.is_empty() && Path::new(part).components().count() == 1
+        && matches!(Path::new(part).components().next(), Some(std::path::Component::Normal(_)));
+    for row in rows.iter_mut().filter(|row| matches!(row.installed, Installed::Yes { .. })) {
+        if row.local.is_none() && let (Some(catalog), Some(version)) = (row.catalog.as_deref(), row.version.as_deref())
+            && [catalog, row.name.as_str(), version].into_iter().all(part) {
+            let relative: PathBuf = ["plugins", "cache", catalog, row.name.as_str(), version].iter().collect();
+            row.local = omgui_util::fs::confine(codex, &relative).ok().filter(|path| path.is_dir());
+        }
+        let Some(manifest) = row.local.as_deref()
+            .and_then(|root| omgui_util::fs::confine(root, Path::new(".codex-plugin/plugin.json")).ok())
+            .and_then(|path| read_json::<serde_json::Value>(&path).ok().flatten()) else { continue };
+        let text = |value: Option<&serde_json::Value>| value.and_then(serde_json::Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        let interface = manifest.get("interface");
+        row.description = row.description.take()
+            .or_else(|| text(manifest.get("description")))
+            .or_else(|| text(interface.and_then(|interface| interface.get("shortDescription"))));
+        row.publisher = row.publisher.take()
+            .or_else(|| text(manifest.get("author").and_then(|author| author.get("name"))))
+            .or_else(|| text(interface.and_then(|interface| interface.get("developerName"))));
+        row.homepage = row.homepage.take().or_else(|| text(manifest.get("homepage")));
+        row.category = row.category.take().or_else(|| text(interface.and_then(|interface| interface.get("category"))));
+    }
 }
 
 #[cfg(feature = "codex")]
@@ -684,5 +723,25 @@ esac
         assert_eq!(codex_json(b"only noise\n").unwrap_err(), "no JSON document");
         assert!(parse_codex(b"{\"installed\":[]}\njunk", false).is_err());
         assert!(parse_codex(b"{\"installed\":[]}\n{\"installed\":[]}", false).is_err());
+    }
+
+    #[test]
+    fn installed_codex_bundles_are_found_in_its_cache_and_fill_the_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("plugins/cache/remote/github/0.1.13");
+        std::fs::create_dir_all(bundle.join(".codex-plugin")).unwrap();
+        std::fs::write(bundle.join(".codex-plugin/plugin.json"), r#"{"name":"github","description":"Inspect repositories.","author":{"name":"OpenAI"},"homepage":"https://github.com/","interface":{"category":"Developer Tools"}}"#).unwrap();
+        let mut listing = parse_codex(br#"{"installed":[
+            {"pluginId":"github@remote","name":"github","marketplaceName":"remote","version":"0.1.13","installed":true,"source":{"source":"remote"}},
+            {"pluginId":"gone@remote","name":"gone","marketplaceName":"remote","version":"1.0","installed":true},
+            {"pluginId":"x@remote","name":"..","marketplaceName":"remote","version":"0.1.13","installed":true}
+        ],"available":[]}"#, false).unwrap();
+        codex_bundles(&mut listing.rows, dir.path());
+        let github = &listing.rows[0];
+        assert_eq!(github.local.as_deref(), Some(omgui_util::fs::canonicalize(&bundle).unwrap().as_path()));
+        assert_eq!((github.description.as_deref(), github.publisher.as_deref()), (Some("Inspect repositories."), Some("OpenAI")));
+        assert_eq!((github.homepage.as_deref(), github.category.as_deref()), (Some("https://github.com/"), Some("Developer Tools")));
+        assert_eq!(listing.rows[1].local, None, "a bundle missing from the cache stays unknown");
+        assert_eq!(listing.rows[2].local, None, "a path-like name never leaves the cache");
     }
 }
