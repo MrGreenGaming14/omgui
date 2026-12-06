@@ -138,25 +138,34 @@ jobs:
           cargo build -p omgui-sandbox-stub --profile ci --locked
           mkdir -p "$RUNNER_TEMP/stub"
           cp "target/ci/omgui-sandbox-stub$EXE" "$RUNNER_TEMP/stub/"
-      # Uploaded by `netd (<os>)` above, long done by now; no `needs:`, so the
-      # Rust jobs never wait for Go race and lint.
-      - name: Fetch the test-tagged omgui-netd
+      # The Rust lane can reach this point before the Go runner is admitted,
+      # or be rerun without the already-successful netd job.
+      - id: netd
+        name: Find this run's test-tagged omgui-netd
         env:
           GH_TOKEN: ${{ github.token }}
           NETD: netd-${{ matrix.os }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/actions"
-          id=''
-          for _ in $(seq 60); do
-            id=$(gh api "$api/runs/$GITHUB_RUN_ID/artifacts?name=$NETD" --jq '[.artifacts[] | select(.expired | not) | .id][0] // empty') || id=''
-            [ -n "$id" ] && break
-            sleep 5
-          done
-          [ -n "$id" ] || { echo "::error::$NETD was not uploaded within 5 minutes"; exit 1; }
-          gh api "$api/artifacts/$id/zip" > "$RUNNER_TEMP/netd.zip"
-          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
-          "$py" -m zipfile -e "$RUNNER_TEMP/netd.zip" "$RUNNER_TEMP/netd"
+          id=$(gh api "$api/runs/$GITHUB_RUN_ID/artifacts?name=$NETD" --jq '[.artifacts[] | select(.expired | not) | .id][0] // empty')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - if: steps.netd.outputs.id != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.netd.outputs.id }}
+          path: ${{ runner.temp }}/netd
+          merge-multiple: true
+      - if: steps.netd.outputs.id == ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - name: Build test helper when its artifact is unavailable
+        if: steps.netd.outputs.id == ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/netd"
+          go build -C netd -tags omgui_netd_test -o "$RUNNER_TEMP/netd/omgui-netd$EXE" ./cmd/omgui-netd
           test -f "$RUNNER_TEMP/netd/omgui-netd$EXE"
       - name: Point workspace tests at omgui-netd and the sandbox stub
         run: |
