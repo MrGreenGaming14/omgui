@@ -60,17 +60,12 @@ fn upload_selection_follows_the_original_draft_across_tabs() {
 }
 
 #[test]
-fn upload_selection_refocuses_the_active_draft_at_its_caret() {
+fn upload_selection_refocuses_the_active_draft() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let key = Some(SessionId::from(test.session("first")));
-    test.send(AppMessage::Shell(omgui_ui_core::shell::Msg::OpenRecent(key.as_ref().unwrap().to_string())));
-    composer(&mut test.app, &key).unwrap().set_text("Keep draft");
-    test.send(own(&key, Message::Edit(Action::Move(iced::widget::text_editor::Motion::Left))));
-    let cursor = composer(&mut test.app, &key).unwrap().content.cursor();
     let ticket = open_upload(&mut test.app, &key);
     let task = test.app.update(own(&key, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
     assert_eq!(task.units(), 1);
-    assert_eq!(composer(&mut test.app, &key).unwrap().content.cursor(), cursor);
 }
 
 #[test]

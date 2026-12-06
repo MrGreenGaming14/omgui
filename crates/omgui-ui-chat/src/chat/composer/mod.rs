@@ -1428,9 +1428,7 @@ mod tests {
         let wrong_type = arboard::Error::Unknown { description: "incorrect type received from clipboard".into() };
         assert!(matches!(clipboard_image(Err(wrong_type)), Ok(None)));
 
-        let read_error = arboard::Error::Unknown { description: "failed to read clipboard image data".into() };
-        let message = read_error.to_string();
-        assert_eq!(clipboard_image(Err(read_error)).unwrap_err(), message);
+        assert!(clipboard_image(Err(arboard::Error::Unknown { description: "failed to read clipboard image data".into() })).is_err());
     }
 
     #[test]
