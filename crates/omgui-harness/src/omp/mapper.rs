@@ -135,7 +135,13 @@ impl Mapper {
         due
     }
 
-    pub fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
+    pub(super) fn settle(&mut self, w: &DomWriter) -> Result<()> {
+        self.queued.clear();
+        let turn = self.finish(w, TurnStatus::Cancelled);
+        turn.and(self.cancel_subagents(w))
+    }
+
+    fn cancel_subagents(&mut self, w: &DomWriter) -> Result<()> {
         for job in self.subagents.values_mut().flat_map(|v| v.iter_mut()).filter(|job| job.status == JobStatus::Running) {
             job.status = JobStatus::Cancelled;
             set_job_attr(w, job, attr::STATUS, Some(JobStatus::Cancelled.into()))?;
@@ -993,8 +999,8 @@ impl Mapper {
         let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
         still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
         if status == TurnStatus::Cancelled {
-            still(&open.calls).into_iter().try_for_each(|id| w.set(id, attr::STATUS, CallStatus::Cancelled))?;
-            still(&open.jobs).into_iter().try_for_each(|id| w.set(id, attr::STATUS, JobStatus::Cancelled))?;
+            still(&open.calls).into_iter().try_for_each(|id| w.close(id, CallStatus::Cancelled))?;
+            still(&open.jobs).into_iter().try_for_each(|id| w.close(id, JobStatus::Cancelled))?;
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
         self.retrying = None;

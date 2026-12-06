@@ -26,7 +26,7 @@ fn lead(test: &mut TestApp, approval: Option<&str>, board: &str) -> String {
 fn apply(test: &mut TestApp, root: &str, source: &str) {
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, root, None, source, false).unwrap()
+        hooks::jam_graph_apply(&mut test.app, root, None, source, false, None).unwrap()
     };
     test.run(task);
 }
@@ -198,6 +198,88 @@ fn writable_worktree_launch_preserves_the_lead_checkout() {
 }
 
 #[test]
+fn agent_node_rejects_blank_rendered_cwd_before_starting_worker() {
+    const WHITESPACE: &str = "   ";
+    for (kind, checkout) in [("optional", None), ("required", Some("")), ("required", Some(WHITESPACE))] {
+        let mut test = TestApp::test("omp");
+        let repo = test.dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--template="], None).unwrap();
+        #[cfg(unix)]
+        if checkout == Some(WHITESPACE) {
+            std::fs::create_dir(repo.join(WHITESPACE)).unwrap();
+        }
+        test.app.shell.workspace.cwd = repo;
+        let root = lead(&mut test, Some("yolo"), "tools");
+        let source = format!(
+            "args = {{ checkout = '{kind}' }}\n[[node]]\nid = 'worker'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{{{{args.checkout}}}}'\n"
+        );
+        let args = checkout.into_iter().map(|dir| ("checkout".into(), dir.into())).collect();
+        let task = {
+            let _entered = test.runtime.enter();
+            hooks::jam_start_source(&mut test.app, &root, &source, None, args, false, false).unwrap()
+        };
+        test.run(task);
+        test.until("worker fails or starts", |app| {
+            let run = record(app, &root);
+            let node = &run.nodes[0];
+            node.state == NodeState::Failed || node.session.as_deref()
+                .is_some_and(|id| app.sessions().get(id).is_some_and(|session| session.live_harness().is_some()))
+        });
+        assert!(test.harness.seen().configs.iter().all(|config| config.session_id == root), "worker started for {checkout:?}");
+        assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Failed, "{checkout:?}");
+    }
+}
+
+#[test]
+fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
+    let mut test = TestApp::test("omp");
+    let (repo, other) = (test.dir.path().join("repo"), test.dir.path().join("other"));
+    for dir in [&repo, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "--template="], None).unwrap();
+    }
+    std::fs::write(repo.join("example"), "committed").unwrap();
+    git(&repo, &["add", "--", "example"], None).unwrap();
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=", "commit", "--no-gpg-sign", "-m", "initial"], None).unwrap();
+    let checkout = repo.join(".claude/worktrees/issue-7");
+    git(&repo, &["worktree", "add", "-q", "-b", "issue-7", "--"], Some(&checkout)).unwrap();
+    std::fs::create_dir(repo.join(".claude/worktrees/issue-8")).unwrap();
+    test.app.shell.workspace.cwd = repo.clone();
+    let root = lead(&mut test, Some("yolo"), "tools");
+    let node = |id: &str, cwd: &str| format!("[[node]]\nid = '{id}'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{cwd}'\n\n");
+    let rejected = [("stray", "../other"), ("stale", ".claude/worktrees/issue-8"), ("metadata", ".git")];
+    let source = [("worker", ".claude/worktrees/issue-7"), ("local", ".")].into_iter()
+        .chain(rejected).map(|(id, cwd)| node(id, cwd)).collect::<String>();
+    apply(&mut test, &root, &source);
+    let worker = child(&mut test, &root, "worker");
+    let local = child(&mut test, &root, "local");
+    let seen = test.harness.seen();
+    let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
+    assert_eq!(config.cwd, omgui_util::fs::canonicalize(&checkout).unwrap());
+    assert_eq!(config.delegation_source_cwd.as_deref(), Some(repo.as_path()));
+    let config = seen.configs.iter().find(|config| config.session_id == local).unwrap();
+    assert_eq!(config.cwd, omgui_util::fs::canonicalize(&repo).unwrap());
+    assert_eq!(test.app.sessions().get(&root).unwrap().cwd().unwrap(), repo);
+    test.until("rejected nodes fail or reach a live harness", |app| {
+        let run = record(app, &root);
+        rejected.iter().all(|(id, _)| {
+            let node = run.nodes.iter().find(|node| node.path == *id).unwrap();
+            node.state == NodeState::Failed || node.session.as_deref()
+                .is_some_and(|id| app.sessions().get(id).is_some_and(|session| session.live_harness().is_some()))
+        })
+    });
+    let run = record(&test.app, &root);
+    for (id, cwd) in rejected {
+        let node = run.nodes.iter().find(|node| node.path == id).unwrap();
+        assert_eq!(node.state, NodeState::Failed, "{id} started in {cwd}");
+    }
+    assert!(test.harness.seen().configs.iter().all(|config| {
+        [&root, &worker, &local].contains(&&config.session_id)
+    }), "a rejected node reached the harness adapter");
+}
+
+#[test]
 fn non_omp_lead_does_not_supply_native_read_provenance() {
     let mut test = TestApp::test("claude");
     let root = test.session("Lead the project");
@@ -211,4 +293,21 @@ fn non_omp_lead_does_not_supply_native_read_provenance() {
     let seen = omp.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
     assert!(config.delegation_source_cwd.is_none());
+}
+
+#[test]
+fn folder_jam_agents_come_from_its_agents_folder() {
+    let mut test = TestApp::test("omp");
+    let root = lead(&mut test, Some("yolo"), "tools");
+    let folder = test.app.sessions().get(&root).unwrap().cwd().unwrap().join(".omp/jams/fix");
+    std::fs::create_dir_all(folder.join("agents")).unwrap();
+    std::fs::write(folder.join("fix.jam"), "[[node]]\nid = 'worker'\nagent = 'fixer'\nprompt = 'Fix the build.'\noutcomes = ['ok']\n").unwrap();
+    std::fs::write(folder.join("agents/fixer.md"), "---\nname: fixer\n---\nBundled fixer instructions.\n").unwrap();
+    let task = {
+        let _entered = test.runtime.enter();
+        omgui_ui_session::hooks::jam_start_config(&mut test.app, &root, "fix", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    child(&mut test, &root, "worker");
+    assert!(test.harness.seen().prompts.iter().any(|prompt| prompt.contains("Bundled fixer instructions.") && prompt.contains("Fix the build.")));
 }

@@ -1,9 +1,11 @@
 mod form;
 mod popover;
+mod spinner;
 mod virtual_list;
 
 pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
 pub use popover::popover;
+pub use spinner::{Spinner, spinner};
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::icons::tinted;
@@ -49,6 +51,13 @@ pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, hint: &'a str, on: Option<M>) 
 pub fn tip<'a, M: 'a>(content: impl Into<Element<'a, M>>, tip: impl text::IntoFragment<'a>, position: tooltip::Position) -> Element<'a, M> {
     let bubble = container(label(tip, TextRole::Caption, Tone::Normal)).padding(style::surface_padding(Surface::Tooltip, [sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::container(Surface::Tooltip));
     tooltip(content, bubble, position).into()
+}
+
+pub fn tip_if_cut<'a, M: 'a>(el: Element<'a, M>, shown: &str, full: &str) -> Element<'a, M> {
+    if shown == full {
+        return el;
+    }
+    tip(el, full.to_owned(), tooltip::Position::Bottom)
 }
 
 pub fn menu_row<'a, M: Clone + 'a>(icon: Option<Icon>, s: impl text::IntoFragment<'a>, selected: bool, on: M) -> Element<'a, M> {
@@ -162,18 +171,21 @@ fn drop_marker() -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn side_nav<'a, T: Copy + PartialEq, M: Clone + 'a>(title: Option<&'a str>, items: &[(T, &'static str, Option<&'static str>)], selected: T, on: impl Fn(T) -> M, body: Element<'a, M>) -> Element<'a, M> {
-    let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
-    let mut group = None;
-    for &(item, name, heading) in items {
-        if heading.is_some() && heading != group {
-            group = heading;
-            nav = nav.push(container(label(heading.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
+pub fn side_nav<'a, T: Copy + PartialEq + 'a, M: Clone + 'a, const N: usize>(title: Option<&'a str>, items: [(T, &'static str, Option<&'static str>); N], selected: T, on: impl Fn(T) -> M + 'a, body: impl Fn() -> Element<'a, M> + 'a) -> Element<'a, M> {
+    width_responsive(move |available| {
+        let mut nav = column![].push(title.map(|t| container(label(t, TextRole::Heading, Tone::Normal)).padding(sp(SpaceRole::S)))).spacing(sp(SpaceRole::Xs));
+        let mut group = None;
+        for (item, name, heading) in items {
+            if heading.is_some() && heading != group {
+                group = heading;
+                nav = nav.push(container(label(heading.unwrap_or_default(), TextRole::Caption, Tone::Faint)).padding(sp(SpaceRole::S)));
+            }
+            nav = nav.push(menu_row(None, name, item == selected, on(item)));
         }
-        nav = nav.push(menu_row(None, name, item == selected, on(item)));
-    }
-    let nav = container(nav).width(tokens().layout(LayoutRole::NavWidth) * 0.75).height(Fill).padding(sp(SpaceRole::S));
-    row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
+        let nav_width = (tokens().layout(LayoutRole::NavWidth) * 0.75).min(available / 3.0);
+        let nav = container(nav).width(nav_width).height(Fill).padding(sp(SpaceRole::S));
+        row![nav.style(style::container(Surface::Side)), rule::vertical(1).style(style::rule), container(body()).width(Fill).height(Fill).padding(sp(SpaceRole::L))].into()
+    })
 }
 
 

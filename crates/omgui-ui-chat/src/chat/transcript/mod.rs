@@ -64,6 +64,15 @@ struct Item {
 }
 
 #[derive(Default)]
+struct AssistantView {
+    // Estimates need this even before the row has been rendered and parsed.
+    newlines: usize,
+    streamed: OnceCell<Streamed>,
+}
+
+fn newline_count(text: &str) -> usize { text.bytes().filter(|&b| b == b'\n').count() }
+
+#[derive(Default)]
 struct ActivityView {
     summary: OnceCell<rows::ActivitySummary>,
     page: usize,
@@ -92,7 +101,7 @@ pub struct State {
     owner: HashMap<NodeId, NodeId>,
     spans: HashMap<NodeId, Span>,
     measured: HashMap<NodeId, f32>,
-    streamed: HashMap<NodeId, OnceCell<Streamed>>,
+    assistants: HashMap<NodeId, AssistantView>,
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
@@ -120,7 +129,7 @@ impl Default for State {
             owner: HashMap::new(),
             spans: HashMap::new(),
             measured: HashMap::new(),
-            streamed: HashMap::new(),
+            assistants: HashMap::new(),
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
@@ -206,7 +215,7 @@ impl State {
         self.owner.clear();
         self.spans.clear();
         self.measured.clear();
-        self.streamed.clear();
+        self.assistants.clear();
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
@@ -226,8 +235,11 @@ impl State {
             Op::Insert { .. } => self.inserted(dom, patch.node),
             Op::Set { name, .. } => self.set(dom, patch.node, name),
             Op::Append { text } => {
-                if let (Some(streamed), Some(node)) = (self.streamed.get_mut(&patch.node).and_then(OnceCell::get_mut), dom.get(patch.node)) {
-                    streamed.append(&node.text, text);
+                if let Some(assistant) = self.assistants.get_mut(&patch.node) {
+                    assistant.newlines += newline_count(text);
+                    if let Some(streamed) = assistant.streamed.get_mut() {
+                        streamed.append(&dom.get(patch.node).unwrap().text, text);
+                    }
                 }
                 self.reestimate(dom, patch.node);
             }
@@ -277,9 +289,9 @@ impl State {
 
     fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool, root: Option<&'a std::path::Path>) -> Option<RowCtx<'a>> {
         let node = dom.get(item.key)?;
-        let cell = self.streamed.get(&item.key);
-        let streamed = if parse { cell.map(|c| c.get_or_init(|| Streamed::new(&node.text))) } else { cell.and_then(OnceCell::get) };
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
+        let assistant = self.assistants.get(&item.key);
+        let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
+        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
@@ -500,7 +512,7 @@ impl State {
             self.reestimate(dom, item.key);
         }
         for index in start..self.items.len() {
-            self.prepare_row(index);
+            self.prepare_row(dom, index);
             let height = self.projected_height(dom, &self.items[index]);
             self.heights.get_mut().push(height);
             self.pos.insert(self.items[index].key, index);
@@ -549,7 +561,7 @@ impl State {
                 self.activities.remove(&old.key);
                 self.pos.remove(&old.key);
                 self.measured.remove(&old.key);
-                self.streamed.remove(&old.key);
+                self.assistants.remove(&old.key);
                 self.expanded.remove(&old.key);
             }
         }
@@ -574,7 +586,7 @@ impl State {
         }
         let (start, added) = (range.start, fresh.len());
         self.items.splice(range.clone(), fresh);
-        (start..start + added).for_each(|index| self.prepare_row(index));
+        (start..start + added).for_each(|index| self.prepare_row(dom, index));
         let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.projected_height(dom, r)).collect();
         self.heights.get_mut().splice(range, heights);
         for (index, row) in self.items.iter().enumerate().skip(start) {
@@ -586,15 +598,15 @@ impl State {
         };
     }
 
-    fn prepare_row(&mut self, index: usize) {
+    fn prepare_row(&mut self, dom: &Dom, index: usize) {
         let row = &self.items[index];
         if row.kind == ItemKind::Activity {
             self.activities.entry(row.key).or_default().summary.take();
         }
         if row.kind == ItemKind::Assistant {
-            self.streamed.entry(row.key).or_default();
+            self.assistants.entry(row.key).or_default().newlines = newline_count(&dom.get(row.key).unwrap().text);
         } else {
-            self.streamed.remove(&row.key);
+            self.assistants.remove(&row.key);
         }
     }
 
@@ -628,8 +640,9 @@ impl State {
                 self.restructure(dom, top);
             }
         } else if name == TEXT {
-            if let Some(cell) = self.streamed.get_mut(&id) {
-                cell.take();
+            if let Some(assistant) = self.assistants.get_mut(&id) {
+                assistant.newlines = newline_count(&node.text);
+                assistant.streamed.take();
             }
             self.reestimate(dom, id);
         }
@@ -870,6 +883,67 @@ mod tests {
         assert!(state.heights.get_mut().get(assistant_index).unwrap() > before[assistant_index], "assistant estimate grows under a narrower line length");
         state.set_line_length(None, Some(&dom));
         assert_eq!((0..state.heights.get_mut().len()).map(|i| state.heights.get_mut().get(i).unwrap()).collect::<Vec<_>>(), before, "theme default restores original estimates");
+    }
+
+    fn apply_draft(dom: &mut Dom, state: &mut State, draft: omgui_core::Draft) {
+        let patch = dom.commit(draft, 0).unwrap();
+        state.apply(&patch, dom);
+    }
+
+    #[test]
+    fn assistant_estimate_tracks_appends_and_replacements_without_rendering() {
+        use omgui_core::Draft;
+        let mut dom = transcript_dom("", "", None);
+        let mut state = State::default();
+        state.load(&dom);
+        let key = state.items.iter().find(|item| item.kind == ItemKind::Assistant).unwrap().key;
+        let height = |state: &State| state.heights.borrow().get(state.pos[&key]).unwrap();
+        assert_eq!(height(&state), LINE + PADDING);
+
+        let unicode = "🦀".repeat(24); // 96 bytes, enough for an extra estimated line.
+        for (chunk, lines) in [("first\r", 1), ("\n", 2), (unicode.as_str(), 3), ("\n\né\u{2028}", 5), ("", 5)] {
+            apply_draft(&mut dom, &mut state, Draft::append(key, chunk));
+            assert_eq!(height(&state), LINE * lines as f32 + PADDING, "after appending {chunk:?}");
+        }
+
+        let same_length = "x".repeat(dom.get(key).unwrap().text.len());
+        apply_draft(&mut dom, &mut state, Draft::set_text(key, same_length));
+        assert_eq!(height(&state), 2.0 * LINE + PADDING, "same-byte-length replacement removes newlines");
+        apply_draft(&mut dom, &mut state, Draft::append(key, "\n"));
+        assert_eq!(height(&state), 3.0 * LINE + PADDING);
+        apply_draft(&mut dom, &mut state, Draft::clear(key, TEXT));
+        assert_eq!(height(&state), LINE + PADDING);
+        apply_draft(&mut dom, &mut state, Draft::append(key, "\n"));
+        assert_eq!(height(&state), 2.0 * LINE + PADDING);
+    }
+
+    #[test]
+    fn assistant_estimate_stays_current_across_width_changes_and_rebuilds() {
+        use omgui_core::Draft;
+        let mut dom = transcript_dom("", &"é\n".repeat(20), None);
+        let mut state = State::default();
+        state.load(&dom);
+        let key = state.items.iter().find(|item| item.kind == ItemKind::Assistant).unwrap().key;
+        let height = |state: &State| state.heights.borrow().get(state.pos[&key]).unwrap();
+        assert_eq!(height(&state), 21.0 * LINE + PADDING);
+
+        let _ = state.measure(key, 100.0);
+        apply_draft(&mut dom, &mut state, Draft::set_text(key, "🦀\n".repeat(11)));
+        apply_draft(&mut dom, &mut state, Draft::append(key, "\n"));
+        assert_eq!(height(&state), 100.0);
+        state.set_line_length(Some(40), Some(&dom));
+        assert_eq!(height(&state), 14.0 * LINE + PADDING, "width change estimates the current text");
+
+        apply_draft(&mut dom, &mut state, Draft::set(key, attr::ROLE, Role::System.as_str()));
+        apply_draft(&mut dom, &mut state, Draft::append(key, "\n\n"));
+        apply_draft(&mut dom, &mut state, Draft::set(key, attr::ROLE, Role::Assistant.as_str()));
+        assert_eq!(height(&state), 16.0 * LINE + PADDING, "returning assistant row reads current text");
+
+        dom.commit(Draft::set_text(key, "reloaded\n"), 0).unwrap();
+        state.load(&dom);
+        assert_eq!(height(&state), 2.0 * LINE + PADDING);
+        apply_draft(&mut dom, &mut state, Draft::append(key, "\n"));
+        assert_eq!(height(&state), 3.0 * LINE + PADDING);
     }
 
     #[test]

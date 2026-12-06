@@ -5077,6 +5077,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit",
+ "zip 9.7.2",
 ]
 
 [[package]]
@@ -5432,6 +5434,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "omgui-contracts",
+ "omgui-core",
  "omgui-jam",
  "omgui-settings",
  "omgui-ui-core",

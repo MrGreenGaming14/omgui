@@ -1,10 +1,12 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use iced::widget::{Space, column, container, row, rule, scrollable};
 use iced::{Alignment, Border, Element, Fill, FillPortion, Padding, Vector};
 use omgui_jam::board::{Board, RunEntry};
-use omgui_jam::graph::{Graph, LoadError, Node, NodeKind, layout};
-use omgui_jam::run::{NodeRun, NodeState, Run, RunStatus};
+use omgui_jam::graph::{Graph, LoadError, Node, NodeKind, changed_literal_programs, layout};
+use omgui_jam::run::{NodeRun, NodeState, ResolvedInvocation, Run, RunStatus};
 use omgui_ui_core::app::App;
 use omgui_ui_kit::style::{self, ButtonKind as B, Surface, Tone};
 use omgui_ui_kit::text::format_clock;
@@ -21,6 +23,7 @@ pub(crate) const MAX_SCALE: f32 = 3.0;
 #[derive(Default)]
 pub(crate) struct RunUi {
     pub editor: Editor,
+    pub program_review: Vec<(String, String)>,
     pub pan: Vector,
     pub scale: Option<f32>,
     pub positions: Positions,
@@ -39,6 +42,9 @@ pub(crate) struct RunUi {
     pub automatic: Positions,
     saved_automatic: Positions,
     pub children: HashMap<String, Positions>,
+    /// The selected top-level node's description being edited: (node id, text).
+    pub about: Option<(String, iced::widget::text_editor::Content)>,
+    pub about_error: Option<String>,
 }
 
 pub(crate) struct Progress {
@@ -49,27 +55,34 @@ pub(crate) struct Progress {
 }
 
 impl RunUi {
+    /// The view of a config that hasn't run: its saved positions over the automatic layout, definitions shown.
+    pub fn preview(run: &Run, positions: Positions) -> Self {
+        Self { positions, saved_automatic: layout(run.loaded.top()), definition: true, ..Self::default() }
+    }
+
     pub fn refresh(&mut self, entry: &RunEntry, old: Option<&RunEntry>, run: &Run, previous: Option<&Run>) {
         if old.is_none_or(|old| old.layout != entry.layout) {
             self.positions = entry.layout.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
         }
-        if previous.is_some_and(|old| old.loaded.top() != run.loaded.top()) { self.editor.graph_changed(); }
+        let top_changed = previous.is_none_or(|old| old.loaded.top() != run.loaded.top());
+        if previous.is_some() && top_changed { self.editor.graph_changed(); }
+        if top_changed { self.saved_automatic = layout(run.loaded.top()); }
+        if previous.is_none_or(|old| old.nodes != run.nodes) {
+            self.progress.clear();
+            for (row, node) in run.nodes.iter().enumerate() {
+                let key = qualify(&node.instance, &node.node);
+                let progress = self.progress.entry(key).or_insert(Progress { visit: node.visit, row, workers: 0, done: 0 });
+                if node.visit > progress.visit { *progress = Progress { visit: node.visit, row, workers: 0, done: 0 }; }
+                if node.visit != progress.visit { continue; }
+                progress.workers += usize::from(node.item.is_some());
+                progress.done += usize::from(matches!(node.state, NodeState::Done | NodeState::Failed | NodeState::Cancelled));
+                if priority(node.state) >= priority(run.nodes[progress.row].state) { progress.row = row; }
+            }
+        }
+        let graphs_changed = top_changed || previous.is_some_and(|old| old.loaded != run.loaded);
+        if graphs_changed { self.children.clear(); }
         if !active(&run.status) && self.editor.editing() { self.discard(run); }
-        if previous.is_none_or(|old| old.loaded.top() != run.loaded.top()) {
-            self.saved_automatic = layout(run.loaded.top());
-            self.arrange(run);
-        }
-        if previous.is_some_and(|old| old.nodes == run.nodes) { return; }
-        self.progress.clear();
-        for (row, node) in run.nodes.iter().enumerate() {
-            let key = qualify(&node.instance, &node.node);
-            let progress = self.progress.entry(key).or_insert(Progress { visit: node.visit, row, workers: 0, done: 0 });
-            if node.visit > progress.visit { *progress = Progress { visit: node.visit, row, workers: 0, done: 0 }; }
-            if node.visit != progress.visit { continue; }
-            progress.workers += usize::from(node.item.is_some());
-            progress.done += usize::from(matches!(node.state, NodeState::Done | NodeState::Failed | NodeState::Cancelled));
-            if priority(node.state) >= priority(run.nodes[progress.row].state) { progress.row = row; }
-        }
+        else if graphs_changed { self.arrange(run); }
     }
 
     pub fn arrange(&mut self, run: &Run) {
@@ -77,7 +90,8 @@ impl RunUi {
         else { self.automatic.clear(); }
         self.children.retain(|path, _| self.expanded.contains(path));
         for path in &self.expanded {
-            if let Some(graph) = instance_graph(run, path) {
+            let scope = self.progress(run, path).0.map_or(path.as_str(), |row| row.path.as_str());
+            if let Some(graph) = run.scope_graph(scope) {
                 self.children.entry(path.clone()).or_insert_with(|| layout(graph));
             }
         }
@@ -105,6 +119,9 @@ impl RunUi {
             self.path = Some(path);
         }
         self.definition = false;
+        self.about_error = None;
+        self.about = run.loaded.top().nodes.iter().find(|node| Some(&node.id) == self.path.as_ref())
+            .map(|node| (node.id.clone(), iced::widget::text_editor::Content::with_text(node.description.as_deref().unwrap_or_default())));
         self.full_output = false;
         self.full_environment = false;
     }
@@ -115,9 +132,25 @@ impl RunUi {
         self.editor.edit(run.loaded.top(), Edit::Close);
     }
 
+    pub fn review_programs(&mut self, saved: &Graph, cwd: Option<&Path>) {
+        self.program_review.clear();
+        let Some(cwd) = cwd else { return };
+        let graph = self.editor.graph(saved);
+        for program in changed_literal_programs(Some(saved), graph) {
+            let (argv, shell) = (program.argv.as_deref(), program.shell.as_deref());
+            if argv.is_none_or(<[String]>::is_empty) && shell.is_none_or(str::is_empty) { continue; }
+            let invocation = ResolvedInvocation::resolve(argv, shell, cwd, &[], graph.folder());
+            let key = invocation.approval_key();
+            if self.program_review.iter().any(|(previous, _)| previous == key) { continue; }
+            let line = format!("Applying approves {} in {}.", invocation.display_command(), invocation.cwd().display());
+            self.program_review.push((key.to_owned(), line));
+        }
+    }
+
     pub fn discard(&mut self, run: &Run) {
         self.path = None;
         self.editor.edit(run.loaded.top(), Edit::Discard);
+        self.program_review.clear();
         self.draft_positions.clear();
         self.apply_error = None;
         self.errors.clear();
@@ -198,18 +231,8 @@ pub(crate) fn qualify(scope: &str, id: &str) -> String {
 
 fn base_id(path: &str) -> &str { path.split(['[', '@']).next().unwrap_or(path) }
 
-pub(crate) fn instance_graph<'a>(run: &'a Run, path: &str) -> Option<&'a Graph> {
-    let mut graph = run.loaded.top();
-    for instance in path.split('/') {
-        let node = graph.nodes.iter().find(|node| node.id == base_id(instance))?;
-        let NodeKind::Graph { graph: name, .. } = &node.kind else { return None };
-        graph = run.loaded.graphs.get(name)?;
-    }
-    Some(graph)
-}
-
 pub(crate) fn definition<'a>(run: &'a Run, top: &'a Graph, path: &str) -> Option<(&'a Graph, &'a Node)> {
-    let (graph, name) = if let Some((scope, name)) = path.rsplit_once('/') { (instance_graph(run, scope)?, name) } else { (top, path) };
+    let (graph, name) = if let Some((scope, name)) = path.rsplit_once('/') { (run.scope_graph(scope)?, name) } else { (top, path) };
     Some((graph, graph.nodes.iter().find(|node| node.id == base_id(name))?))
 }
 
@@ -222,8 +245,63 @@ pub(crate) fn node_state(run: &Run, data: Option<&NodeRun>) -> NodeState {
         else { NodeState::Waiting }, |row| row.state)
 }
 
-pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, progress: Option<&Progress>) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
+/// What a running node is doing now, keyed by node path in [`live`].
+#[derive(Clone)]
+pub(crate) struct Live {
+    pub text: String,
+    /// `(step, steps)` from a program's status line.
+    pub progress: Option<(u32, u32)>,
+}
+
+impl Live {
+    pub(crate) fn label(&self) -> String {
+        match self.progress {
+            Some((step, steps)) if self.text.is_empty() => format!("{step}/{steps}"),
+            Some((step, steps)) => format!("{step}/{steps}  {}", self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
+/// Running nodes' live status: a program's latest status line; an agent's board status, else its latest action.
+pub(crate) fn live(app: &App, board: &Board, run: &Run) -> HashMap<String, Live> {
+    run.nodes.iter().filter(|node| node.state == NodeState::Running).filter_map(|node| {
+        let live = if let Some(status) = omgui_ui_session::hooks::jam_program_status(app, &board.root, &run.id, &node.path) {
+            Live { text: status.text.clone(), progress: status.progress }
+        } else {
+            let session = node.session.as_deref()?;
+            let status = board.member(session).and_then(|member| member.status.clone()).filter(|text| !text.is_empty());
+            Live { text: status.or_else(|| activity(app, session))?, progress: None }
+        };
+        Some((node.path.clone(), live))
+    }).collect()
+}
+
+/// The latest tool call or assistant text line in a session's last turn.
+fn activity(app: &App, session: &str) -> Option<String> {
+    use omgui_core::{ElementKind, attr};
+    app.sessions().get(session)?.with_journal(|dom| {
+        let turn = dom.children_of_kind(dom.root()?.id, ElementKind::Turn).last()?;
+        dom.children(turn.id).filter_map(|node| match node.kind {
+            ElementKind::Call => Some(format!("▸ {}", node.str_attr(attr::TITLE).or_else(|| node.str_attr(attr::TOOL))?)),
+            ElementKind::Message if node.str_attr(attr::ROLE) == Some("assistant") && node.str_attr(attr::KIND).is_none_or(|kind| kind == "text") =>
+                node.text.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned),
+            _ => None,
+        }).last()
+    })
+}
+
+/// Live status belongs to an exact running row, not to its fan-out aggregate.
+pub(crate) fn live_entry<'a>(data: Option<&NodeRun>, progress: Option<&Progress>, live: &'a HashMap<String, Live>) -> Option<&'a Live> {
+    if progress.is_some_and(|p| p.workers != 0) { return None; }
+    data.filter(|data| data.state == NodeState::Running).and_then(|data| live.get(&data.path))
+}
+
+pub(crate) fn live_caption<'a>(live: Option<&Live>, fallback: impl FnOnce() -> Cow<'a, str>) -> Cow<'a, str> {
+    live.map_or_else(fallback, |live| Cow::Owned(live.label()))
+}
+
+pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, progress: Option<&Progress>) -> Cow<'a, str> {
     if let Some(p) = progress.filter(|p| p.workers != 0) { return Cow::Owned(format!("{}/{} done", p.done, p.workers)); }
     if let Some(data) = data {
         if data.state == NodeState::Held { return Cow::Borrowed("approval needed"); }
@@ -256,28 +334,30 @@ pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, 
     }
 }
 
-pub(crate) fn model_label<'a>(run: &'a Run, node: &'a Node, data: Option<&'a NodeRun>) -> Option<&'a str> {
+pub(crate) fn model_label<'a>(run: &'a Run, graph: &Graph, node: &'a Node, data: Option<&'a NodeRun>) -> Option<&'a str> {
     let NodeKind::Agent(agent) = &node.kind else { return None };
-    Some(run.effective_model(agent, data).map_or("default", |(model, _)| model))
+    Some(run.effective_model(graph, agent, data).map_or("default", |(model, _)| model))
 }
 
-pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32) -> Element<'a, Msg> {
+/// `preview`: the name of a saved config shown before it runs (no editing; a Run button instead).
+pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32, preview: Option<&'a str>) -> Element<'a, Msg> {
     let narrow = width < NARROW;
     let mode = ui.mode.unwrap_or(if narrow { Mode::Outline } else { Mode::Canvas });
     let saved = run.loaded.top();
     let graph = ui.editor.graph(saved);
-    let editing = ui.editor.editing() && active(&run.status);
+    let editing = preview.is_none() && ui.editor.editing() && active(&run.status);
     let cwd = app.sessions().get(&board.root).and_then(|session| session.cwd_attr());
     let selected = ui.path.as_deref().and_then(|path| definition(run, graph, path).map(|(graph, node)| (path, graph, node)));
     let form = if editing { ui.editor.pane(app, graph, saved) } else { None };
-    let detail = form.or_else(|| selected.map(|(graph_path, graph, node)| detail::node(board, run, ui, cwd, graph_path, graph, node)));
+    let live = if preview.is_some() { HashMap::new() } else { live(app, board, run) };
+    let detail = form.or_else(|| selected.map(|selected| detail::node(board, run, ui, cwd, selected, &live)));
     let selected_held = ui.path.as_deref().and_then(|path| ui.progress(run, path).0).map(|node| node.path.as_str());
     let held = run.nodes.iter().filter(|node| active(&run.status) && node.state == NodeState::Held && Some(node.path.as_str()) != selected_held);
     let surface = match mode {
-        Mode::Canvas => canvas::view(run, ui),
-        Mode::Outline => scrollable(outline(run, graph, ui)).style(style::scrollbar).height(Fill).into(),
+        Mode::Outline => scrollable(outline(run, graph, ui, &live)).style(style::scrollbar).height(Fill).into(),
+        Mode::Canvas => canvas::view(run, ui, live),
     };
-    let tools = tools(run, ui, mode, editing);
+    let tools = tools(run, ui, mode, editing, preview.is_none());
     let body: Element<'_, Msg> = if narrow {
         if let Some(detail) = detail {
             let back = editor::button(if mode == Mode::Outline { "‹ Outline" } else { "‹ Canvas" }, B::Ghost, Some(Edit::Close));
@@ -292,16 +372,26 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
         if !editing {
             for node in held { side = side.push(detail::review(run, node, false)); }
         }
-        side = if let Some(detail) = detail { side.push(detail) } else { side.push(detail::overview(run, ui)) };
+        side = match (detail, preview) {
+            (Some(detail), _) => side.push(detail),
+            (None, Some(_)) => side.push(w::label("Select a node to see its definition and describe what it is for. Drag nodes to arrange the graph; the layout is saved with the config and used when it runs.", T::Caption, Tone::Muted)),
+            (None, None) => side.push(detail::overview(run, ui)),
+        };
         let pane = column![tools, rule::horizontal(1).style(style::rule), w::scroll(side)].height(Fill);
         row![container(surface).width(FillPortion(17)), rule::vertical(1).style(style::rule), container(pane).width(FillPortion(8))].height(Fill).into()
     };
     let layout_error = ui.layout_error.as_deref().map(|error| banner(w::label(error, T::Caption, Tone::Danger), C::Danger));
-    container(column![run_banner(run), editing.then(|| draft_banner(board, run, ui, cwd)), layout_error, body].width(Fill).height(Fill))
+    let top = match preview {
+        Some(name) => Some(banner(row![w::label(format!("{name}: not running"), T::Label, Tone::Normal), Space::new().width(Fill),
+            w::text_button("Close", B::Ghost, Some(Msg::ClosePreview)), w::text_button("Run", B::Accent, Some(Msg::RunPreview(name.to_owned())))]
+            .spacing(sp(S::S)).align_y(Alignment::Center), C::Raised)),
+        None => run_banner(run),
+    };
+    container(column![top, editing.then(|| draft_banner(board, run, ui)), layout_error, body].width(Fill).height(Fill))
         .style(style::container(Surface::Ground)).into()
 }
 
-fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool) -> Element<'a, Msg> {
+fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool, editable: bool) -> Element<'a, Msg> {
     let combo = row![
         w::text_button("Canvas", B::Tab { active: mode == Mode::Canvas }, Some(Msg::Mode(Mode::Canvas))),
         w::text_button("Outline", B::Tab { active: mode == Mode::Outline }, Some(Msg::Mode(Mode::Outline))),
@@ -312,7 +402,7 @@ fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool) -> Element<
             editor::button("+ Program", B::Ghost, Some(Edit::Add(Kind::Program))),
             editor::button("Connect", B::Ghost, has_node.then_some(Edit::Connect)),
             editor::button("Delete", B::Ghost, (has_node || ui.editor.edge().is_some()).then_some(Edit::Delete))].wrap().into()
-    } else if active(&run.status) { editor::button("Edit graph", B::Secondary, Some(Edit::Begin)) } else { Space::new().into() };
+    } else if editable && active(&run.status) { editor::button("Edit graph", B::Secondary, Some(Edit::Begin)) } else { Space::new().into() };
     let buttons: Element<'_, Msg> = if editing { column![actions, combo].spacing(sp(S::Xs)).into() }
         else { row![actions, Space::new().width(Fill), combo].align_y(Alignment::Center).into() };
     container(buttons).width(Fill).padding([sp(S::S), sp(S::M)]).into()
@@ -344,7 +434,7 @@ fn run_banner(run: &Run) -> Option<Element<'_, Msg>> {
     Some(banner(row![w::label(text, T::Caption, Tone::Normal).width(Fill), show.map(show_button)].align_y(Alignment::Center), role))
 }
 
-fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>) -> Element<'a, Msg> {
+fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
     let saved = run.loaded.top();
     let graph = ui.editor.graph(saved);
     let mut problems = Vec::new();
@@ -374,14 +464,7 @@ fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&
         .spacing(sp(S::S)).align_y(Alignment::Center);
     let errors = (count != 0).then(|| banner(column![w::label(format!("{count} {} block Apply", if count == 1 { "problem" } else { "problems" }), T::Label, Tone::Normal), column(problems)], C::Danger));
     let mut banners = column![banner(toolbar, C::Accent), errors];
-    let mut commands = HashSet::new();
-    for program in omgui_jam::graph::changed_literal_programs(Some(saved), graph) {
-        let (argv, shell) = (program.argv.as_deref(), program.shell.as_deref());
-        if !commands.insert((argv, shell)) || cwd.is_some_and(|cwd| board.approved.contains(&omgui_jam::run::approval_key_for(argv, shell, cwd, &[]))) {
-            continue;
-        }
-        let command = editor::command(argv, shell);
-        let line = match cwd { Some(cwd) => format!("Applying approves {command} in {cwd}."), None => format!("Applying approves {command}.") };
+    for (_, line) in ui.program_review.iter().filter(|(key, _)| !board.approved.contains(key)) {
         banners = banners.push(banner(w::label(line, T::Caption, Tone::Warn), C::Warn));
     }
     if let Some(from) = &ui.editor.connect {
@@ -422,13 +505,13 @@ pub(crate) fn time(at: i64) -> String {
 }
 pub(crate) fn user(by: &str) -> &str { if by == omgui_jam::USER { "you" } else { by } }
 
-fn outline<'a>(run: &'a Run, graph: &'a Graph, ui: &'a RunUi) -> Element<'a, Msg> {
+fn outline<'a>(run: &'a Run, graph: &'a Graph, ui: &'a RunUi, live: &HashMap<String, Live>) -> Element<'a, Msg> {
     let mut list = Vec::new();
-    outline_scope(&mut list, run, ui, graph, "", 0);
+    outline_scope(&mut list, run, ui, graph, "", 0, live);
     column(list).width(Fill).into()
 }
 
-fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a RunUi, graph: &'a Graph, scope: &str, depth: usize) {
+fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a RunUi, graph: &'a Graph, scope: &str, depth: usize, live: &HashMap<String, Live>) {
     let mut seen = HashSet::new();
     let rows = run.nodes.iter().filter(|row| row.instance == scope);
     let order = rows.clone().map(|row| row.node.as_str()).chain(graph.nodes.iter().map(|node| node.id.as_str()));
@@ -441,20 +524,22 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             else if matches!(&node.kind, NodeKind::Graph { .. }) { format!("▸ {id}") }
             else { id.to_owned() };
         push_outline(list, depth, name, &path, node_state(run, data),
-            caption(run, node, data, progress).into_owned(), model_label(run, node, data), ui);
+            live_caption(live_entry(data, progress, live), || caption(run, node, data, progress)).into_owned(), model_label(run, graph, node, data), ui);
         if node.for_each.is_some() {
             for worker in rows.clone().filter(|row| row.node == id && row.item.is_some()) {
-                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state,
-                    worker.item.clone().unwrap_or_default(), model_label(run, node, Some(worker)), ui);
+                let caption = live_entry(Some(worker), None, live).map_or_else(|| worker.item.clone().unwrap_or_default(), Live::label);
+                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state, caption, model_label(run, graph, node, Some(worker)), ui);
             }
         }
-        if let NodeKind::Graph { graph: name, .. } = &node.kind {
+        if matches!(node.kind, NodeKind::Graph { .. }) {
             let expanded = ui.expanded.contains(&path);
             let toggle = w::text_button(if expanded { "Collapse instance" } else { "Expand instance" }, B::Ghost, Some(Msg::ToggleInstance(path.clone())));
             list.push(container(toggle).padding(Padding::ZERO.left(sp(S::M) * (depth + 1) as f32)).into());
             if expanded {
                 let scope = data.map_or(path.as_str(), |row| row.path.as_str());
-                outline_scope(list, run, ui, run.loaded.graph(name), scope, depth + 1);
+                if let Some(child) = run.scope_graph(scope) {
+                    outline_scope(list, run, ui, child, scope, depth + 1, live);
+                }
             }
         }
     }

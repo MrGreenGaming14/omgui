@@ -1,11 +1,12 @@
 use super::*;
 use crate::graph::{AgentNode, Edge, Interface, Node};
+use std::path::Path;
 
 fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
     Node {
-        id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None,
+        id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None, description: None,
         kind: NodeKind::Agent(AgentNode {
-            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None,
+            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None,
         }),
     }
 }
@@ -24,9 +25,9 @@ fn edge(from: &str, on: &str, to: &str) -> Edge {
 }
 
 fn run(top: Graph, children: Vec<Graph>, limit: u32) -> Run {
-    let root = top.name.clone();
-    let graphs = std::iter::once(top).chain(children).map(|graph| (graph.name.clone(), graph)).collect();
-    Run::new("run", Loaded { root, graphs, args: BTreeMap::new() }, limit)
+    let root = top.name.as_str().into();
+    let graphs = std::iter::once(top).chain(children).map(|graph| (graph.name.as_str().into(), graph)).collect();
+    Run::new("run", Loaded { root, graphs, targets: BTreeMap::new(), args: BTreeMap::new() }, limit)
 }
 
 fn paths(actions: &[Action]) -> Vec<&str> {
@@ -88,6 +89,22 @@ fn fan_out_joins_all_workers_and_takes_worst_outcome_in_item_order() {
     assert_eq!(paths(&actions), ["review"]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "first\nsecond | a\nb"));
     assert_eq!(finish(&mut run, "review", "reviewed", "", &[]), finished("reviewed"));
+}
+
+#[test]
+fn fan_out_workers_start_in_their_items_checkout() {
+    let mut imp = agent("impl", "fix {{item}}", &["ok"]);
+    imp.for_each = Some("plan.items".into());
+    let NodeKind::Agent(agent_node) = &mut imp.kind else { unreachable!() };
+    agent_node.cwd = Some(".claude/worktrees/issue-{{item}}".into());
+    let mut run = run(graph("top", vec![agent("plan", "", &["ready"]), imp], vec![edge("plan", "ready", "impl")]), vec![], 4);
+    assert!(matches!(&run.start()[..], [Action::Start(start)] if start.cwd.is_none()));
+    let actions = finish(&mut run, "plan", "ready", "", &["12", "34"]);
+    let cwds: Vec<_> = actions.iter().map(|action| match action {
+        Action::Start(start) => start.cwd.as_deref(),
+        other => panic!("unexpected action: {other:?}"),
+    }).collect();
+    assert_eq!(cwds, [Some(".claude/worktrees/issue-12"), Some(".claude/worktrees/issue-34")]);
 }
 
 #[test]
@@ -168,7 +185,7 @@ fn pause_holds_queue_resume_refills_and_cancel_stops_asked_agents() {
 
 fn instance(id: &str) -> Node {
     Node {
-        id: id.into(), outcomes: strings(&["approved"]), for_each: None, after: vec![], channel: Some(format!("#{id}-main")),
+        id: id.into(), outcomes: strings(&["approved"]), for_each: None, after: vec![], channel: Some(format!("#{id}-main")), description: None,
         kind: NodeKind::Graph { graph: "slice".into(), args: BTreeMap::from([("area".into(), id.into())]) },
     }
 }
@@ -185,7 +202,8 @@ fn instances_share_no_state_scope_channels_and_transport_interface_outputs() {
     collect.after = strings(&["dma"]);
     collect.for_each = Some("uart.items".into());
     let top = graph("top", vec![instance("uart"), instance("dma"), collect], vec![edge("uart", "approved", "collect")]);
-    let mut run = run(top, vec![child], 3);
+    let run = run(top, vec![child], 3);
+    let mut run = Run::from_record(&run.to_record()).unwrap();
     assert_eq!(paths(&run.start()), ["uart/plan", "dma/plan"]);
     assert_eq!(run.channel_origin("uart/plan", "#uart-main"), Some("uart"));
     let actions = finish(&mut run, "uart/plan", "ready", "", &["rx", "tx"]);
@@ -200,6 +218,71 @@ fn instances_share_no_state_scope_channels_and_transport_interface_outputs() {
     let actions = finish(&mut run, "dma/impl[0]", "approved", "", &["dma.rtl"]);
     assert_eq!(paths(&actions), ["collect[0]", "collect[1]"]);
     assert!(matches!(&actions[..], [Action::Start(a), Action::Start(b)] if a.prompt == "first\nsecond / dma.rtl / rtl" && b.prompt == "first\nsecond / dma.rtl / test"));
+}
+
+#[test]
+fn sibling_instances_keep_each_bundle_target_after_record_round_trip_and_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = crate::graph::Roots { global: dir.path().to_owned(), ..Default::default() };
+    for bundle in ["a", "b"] {
+        let folder = dir.path().join(bundle);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(format!("{bundle}.jam")), r#"
+[interface]
+outcomes = ["ok"]
+
+[[node]]
+id = "step"
+graph = "step"
+"#).unwrap();
+        std::fs::write(folder.join("step.jam"), format!(r#"
+[interface]
+outcomes = ["ok"]
+
+[[node]]
+id = "first"
+prompt = "{bundle}: first"
+outcomes = ["next"]
+
+[[node]]
+id = "last"
+prompt = "{bundle}: last"
+outcomes = ["ok"]
+
+[[edge]]
+from = "first"
+on = "next"
+to = "last"
+"#)).unwrap();
+    }
+    let load = |order: [&str; 2]| {
+        let source = order.map(|bundle| format!("[[node]]\nid = '{bundle}'\ngraph = '{bundle}'\n")).concat();
+        crate::graph::load_source(&source, &roots, BTreeMap::new()).unwrap()
+    };
+    for order in [["a", "b"], ["b", "a"]] {
+        let record = Run::new("run", load(order), 2).to_record();
+        let mut run = Run::from_record(&record).unwrap();
+        let actions = run.start();
+        for (action, bundle) in actions.iter().zip(order) {
+            assert!(matches!(action, Action::Start(start)
+                if start.path == format!("{bundle}/step/first") && start.prompt == format!("{bundle}: first")));
+        }
+        assert_eq!(actions.len(), order.len());
+
+        let mut recovered = Run::from_record(&run.to_record()).unwrap();
+        assert_eq!(recovered.restarted(), actions);
+        assert!(recovered.reconfigure(load([order[1], order[0]])).unwrap().is_empty());
+        for bundle in order {
+            let actions = finish(&mut recovered, &format!("{bundle}/step/first"), "next", "", &[]);
+            assert!(matches!(actions.as_slice(), [Action::Start(start)]
+                if start.path == format!("{bundle}/step/last") && start.prompt == format!("{bundle}: last")));
+            let completion = finish(&mut recovered, &format!("{bundle}/step/last"), "ok", bundle, &[]);
+            if bundle == order[0] { assert!(completion.is_empty()); }
+            else { assert_eq!(completion, finished("ok")); }
+            let result = recovered.nodes.iter().find(|row| row.path == bundle).unwrap();
+            assert_eq!(result.summary.as_deref(), Some(bundle));
+        }
+    }
 }
 
 #[test]
@@ -221,6 +304,41 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     assert_eq!(recovered.ended("b"), [Action::Ask { path: "b".into(), session: "new-b".into() }]);
     assert_eq!(paths(&recovered.ended("b")), ["d"]);
     assert_eq!(recovered.nodes[1].state, NodeState::Failed);
+}
+
+#[test]
+fn standalone_role_stays_unbundled_but_legacy_records_use_the_current_scope() {
+    let mut worker = agent("review", "Review this.", &["ok"]);
+    let NodeKind::Agent(role) = &mut worker.kind else { panic!("expected an agent node") };
+    role.agent = Some("reviewer".into());
+    let mut top = graph("top", vec![worker], vec![]);
+    top.path = "top.toml".into();
+    let mut run = run(top, vec![], 1);
+    run.start();
+
+    let folder = PathBuf::from("bundle");
+    let loaded = revised(&run, |graph| graph.path = folder.join("bundle.jam"));
+    assert!(run.reconfigure(loaded).unwrap().is_empty());
+    run.agent_models.insert("reviewer".into(), "test/project".into());
+    run.folder_agent_settings.insert(folder.clone(), BTreeMap::from([
+        ("reviewer".into(), AgentSettings { model: Some("test/bundle".into()), effort: Some("high".into()) }),
+    ]));
+    let record = run.to_record();
+    let mut legacy: serde_json::Value = serde_json::from_str(&record).unwrap();
+    legacy["agents"]["0"].as_object_mut().unwrap().remove("role_origin");
+
+    for (text, expected_folder, model, effort) in [
+        (record, None, "test/project", None),
+        (legacy.to_string(), Some(folder.as_path()), "test/bundle", Some("high")),
+    ] {
+        let mut restored = Run::from_record(&text).unwrap();
+        let actions = restored.restarted();
+        let [Action::Start(start)] = actions.as_slice() else { panic!("expected a restarted agent") };
+        let folder = restored.agent_role_folder(&start.path);
+        assert_eq!(folder, expected_folder);
+        let settings = restored.start_settings(folder, start);
+        assert_eq!(settings, (Some(model.into()), effort.map(str::to_owned)));
+    }
 }
 
 #[test]
@@ -420,7 +538,7 @@ to = "recover"
 fn held_program_survives_restart_and_keeps_exact_command_on_release() {
     let mut run = program_run(CHECK, &[], 1);
     let initial = only_exec(&run.start()).clone();
-    run.hold("check", "/project");
+    run.hold("check", &initial.resolve(Path::new("/project")));
     assert_eq!(run.nodes[0].state, NodeState::Held);
     let mut recovered = Run::from_record(&run.to_record()).unwrap();
     assert!(recovered.restarted().is_empty());
@@ -493,8 +611,8 @@ fn reconfigure_stops_removed_instance_and_refills_under_new_limit() {
 #[test]
 fn removing_a_held_program_cancels_approval_without_reexecuting_it() {
     let mut run = program_run(CHECK, &[], 1);
-    run.start();
-    run.hold("check", "/project");
+    let actions = run.start();
+    run.hold("check", &only_exec(&actions).resolve(Path::new("/project")));
     let loaded = revised(&run, |g| {
         g.nodes.remove(0);
         g.edges.clear();
@@ -549,11 +667,15 @@ fn activity_tracks_holds_edits_and_controls_with_the_injected_clock() {
     let mut run = program_run(CHECK, &[], 1);
     run.set_clock(10);
     let loaded = run.loaded.clone();
-    assert_eq!(only_exec(&run.reconfigure_by(loaded, "lead").unwrap()).path, "check");
+    let actions = run.reconfigure_by(loaded, "lead").unwrap();
+    let exec = only_exec(&actions);
+    assert_eq!(exec.path, "check");
     assert_eq!(run.nodes[0].added_by.as_deref(), Some("lead"));
     run.set_clock(11);
-    run.hold("check", "/working directory");
-    assert_eq!(run.nodes[0].pending.as_ref().unwrap().cwd, "/working directory");
+    let cwd = std::env::current_dir().unwrap().join("working directory");
+    let invocation = exec.resolve(&cwd);
+    run.hold("check", &invocation);
+    assert_eq!(run.nodes[0].pending.as_ref().unwrap().cwd, cwd.to_string_lossy());
     run.set_clock(20);
     run.control(Control::Pause, "reviewer");
     assert_eq!(run.paused, Some((20, "reviewer".into())));
@@ -562,7 +684,7 @@ fn activity_tracks_holds_edits_and_controls_with_the_injected_clock() {
     assert!(run.release("check").is_empty());
     run.set_clock(22);
     assert_eq!(only_exec(&run.control(Control::Resume, "user")).path, "check");
-    run.program_dispatched("check", "/working directory");
+    run.program_dispatched("check", &invocation);
     assert!(run.nodes[0].pending.is_none());
     assert_eq!(run.nodes[0].approval_at, Some(21));
     assert_eq!(run.nodes[0].visits[0].started, 22);
@@ -570,7 +692,7 @@ fn activity_tracks_holds_edits_and_controls_with_the_injected_clock() {
     run.control(Control::Cancel, "user");
     assert_eq!(run.paused, None);
     assert_eq!(run.cancelled_by.as_deref(), Some("user"));
-    assert_eq!(run.nodes[0].invocation.as_ref().unwrap().cwd, "/working directory");
+    assert_eq!(run.nodes[0].invocation.as_ref().unwrap().cwd, cwd.to_string_lossy());
     assert_eq!(run.ended, Some(30));
     let history: Vec<_> = run.activity.iter().map(|event| (event.at, event.path.as_deref(), event.text.as_str())).collect();
     assert_eq!(history, [
@@ -614,9 +736,9 @@ from = "check"
 on = "denied"
 to = "recover"
 "#, &[], 2);
-    run.start();
+    let actions = run.start();
     run.set_clock(10);
-    run.hold("check", "/work");
+    run.hold("check", &only_exec(&actions).resolve(Path::new("/work")));
     run.set_clock(11);
     assert_eq!(paths(&run.denied("check")), ["recover", "join"]);
     let check = &run.nodes[0];
@@ -630,10 +752,11 @@ to = "recover"
 }
 
 #[test]
-fn approval_key_distinguishes_invocations_with_the_same_display_text() {
+fn approval_key_tracks_argument_boundaries_and_distinguishes_environment_from_jam_outputs() {
     let mut run = program_run(CHECK, &[], 1);
     let mut exec = only_exec(&run.start()).clone();
     exec.argv = Some(strings(&["check", "two words"]));
+    let approval_key = |exec: &Exec, cwd: &str| exec.resolve(Path::new(cwd)).approval_key().to_owned();
     let key = approval_key(&exec, "/project");
     assert_ne!(key, approval_key(&exec, "/other"));
     let mut with_env = exec.clone();
@@ -684,4 +807,24 @@ fn unhandled_program_failure_records_reason_and_end_time() {
     assert_eq!(run.exited("check", None, "timed out"), [Action::Finished(RunStatus::Failed)]);
     assert_eq!(run.failure.as_deref(), Some("check: timed out"));
     assert_eq!(run.ended, Some(11));
+}
+
+#[test]
+fn status_lines_parse_without_capturing_the_final_report() {
+    let status = |text: &str, progress| Some(Status { text: text.into(), progress });
+    for (line, expected) in [
+        (r#"{"status":"tests","step":2,"steps":5}"#, status("tests", Some((2, 5)))),
+        (r#"  {"status":" build\tlinux ","step":9,"steps":5}  "#, status("build linux", Some((5, 5)))),
+        (r#"{"status":"","step":1,"steps":3}"#, status("", Some((1, 3)))),
+        (r#"{"status":"waiting","step":1,"steps":0}"#, status("waiting", None)),
+        (r#"{"status":"waiting","step":-1,"steps":3}"#, status("waiting", None)),
+        (r#"{"status":"done","outcome":"pass"}"#, None),
+        (r#"{"step":1,"steps":3}"#, None),
+        (r#"{"status":7}"#, None),
+        ("status: tests", None),
+        (r#"{"status":"cut"#, None),
+    ] {
+        assert_eq!(Status::parse(line), expected, "{line}");
+    }
+    assert_eq!(Status::parse(&format!(r#"{{"status":"{}"}}"#, "x".repeat(500))).unwrap().text.len(), 200);
 }

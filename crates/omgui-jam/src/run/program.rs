@@ -1,6 +1,9 @@
 use super::{Action, NodeState, Run, RunStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Exec {
@@ -14,32 +17,186 @@ pub struct Exec {
     pub channel: Option<String>,
 }
 
+impl Exec {
+    pub fn resolve(&self, cwd: &Path) -> ResolvedInvocation {
+        let jam_dir = self.env.iter().rev().find(|(key, _)| key == JAM_DIR).map(|(_, dir)| Path::new(dir));
+        ResolvedInvocation::resolve(self.argv.as_deref(), self.shell.as_deref(), cwd, &self.env, jam_dir)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingExec {
     pub command: String,
-    pub argv: Option<Vec<String>>,
-    pub shell: Option<String>,
     pub cwd: String,
     pub env: Vec<(String, String)>,
     pub timeout_ms: u64,
     pub exit: BTreeMap<String, String>,
+    #[serde(default)]
+    approval_key: Option<String>,
 }
 
-pub fn approval_key(exec: &Exec, cwd: &str) -> String {
-    approval_key_for(exec.argv.as_deref(), exec.shell.as_deref(), cwd, &exec.env)
+impl PendingExec {
+    pub fn reviewed_key(&self) -> Option<&str> { self.approval_key.as_deref() }
 }
 
-pub fn approval_key_for(argv: Option<&[String]>, shell: Option<&str>, cwd: &str, env: &[(String, String)]) -> String {
-    struct Env<'a>(&'a [(String, String)]);
-    impl Serialize for Env<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            // Keep the order of supplied variables (later duplicates take precedence).
-            serializer.collect_seq(self.0.iter().filter(|(key, _)| !key.starts_with("JAM_")))
-        }
+/// The concrete argv and directory used for both approval and launch.
+pub struct ResolvedInvocation {
+    executable: PathBuf,
+    found: bool,
+    args: Vec<OsString>,
+    raw_arg: Option<String>,
+    cwd: PathBuf,
+    approval_key: String,
+}
+
+impl ResolvedInvocation {
+    pub fn resolve(argv: Option<&[String]>, shell: Option<&str>, cwd: &Path, env: &[(String, String)], jam_dir: Option<&Path>) -> Self {
+        let cwd = absolute(cwd);
+        let jam_dir = jam_dir.map(absolute);
+        let mut bundled_script = None;
+        let (name, args, raw_arg) = if let Some(argv) = argv {
+            let (name, args) = argv.split_first().expect("program argv is nonempty");
+            let name = Path::new(name);
+            let script = jam_dir.as_deref().filter(|_| name.is_relative()).map(|dir| dir.join(name)).filter(|script| script.is_file());
+            let (name, args) = if let Some(script) = script {
+                if let [program, flags @ ..] = interpreter(&script) {
+                    let args = flags.iter().map(OsString::from).chain([script.as_os_str().to_owned()])
+                        .chain(args.iter().map(OsString::from)).collect();
+                    bundled_script = script.canonicalize().ok();
+                    (PathBuf::from(program), args)
+                } else {
+                    (script, args.iter().map(OsString::from).collect())
+                }
+            } else {
+                (name.to_owned(), args.iter().map(OsString::from).collect())
+            };
+            (name, args, None)
+        } else {
+            let script = shell.expect("program specifies argv or shell");
+            #[cfg(windows)]
+            let command = ("cmd", vec!["/D".into(), "/S".into(), "/C".into()], Some(format!("\"{script}\"")));
+            #[cfg(not(windows))]
+            let command = ("sh", vec!["-c".into(), script.into()], None);
+            (PathBuf::from(command.0), command.1, command.2)
+        };
+        let executable = resolve_executable(&name, &cwd, env);
+        let found = executable.is_some();
+        let executable = executable.unwrap_or(name);
+        // Keep the launch spelling (e.g. a symlink's basename can affect argv[0]), but
+        // make retargeting a symlink invalidate the approval too.
+        let target = found.then(|| executable.canonicalize().ok()).flatten();
+        let cwd_target = cwd.canonicalize().ok();
+        let approval_key = serde_json::to_string(&("jam-exec-v2", native_path(&executable), found,
+            target.as_deref().map(native_path), Args(&args), &raw_arg, native_path(&cwd), cwd_target.as_deref().map(native_path),
+            jam_dir.as_deref().map(native_path), bundled_script.as_deref().map(native_path), Env(env)))
+            .expect("approval key contains only JSON-serializable values");
+        Self { executable, found, args, raw_arg, cwd, approval_key }
     }
 
-    serde_json::to_string(&("jam-exec-v1", argv, shell, cwd, Env(env)))
-        .expect("approval key contains only JSON-serializable values")
+    pub fn approval_key(&self) -> &str { &self.approval_key }
+    pub fn cwd(&self) -> &Path { &self.cwd }
+    pub fn executable(&self) -> Option<&Path> { self.found.then_some(self.executable.as_path()) }
+    pub fn args(&self) -> &[OsString] { &self.args }
+    pub fn raw_arg(&self) -> Option<&str> { self.raw_arg.as_deref() }
+
+    pub fn display_command(&self) -> String {
+        let mut command = format!("{:?}", self.executable.as_os_str());
+        for arg in &self.args { let _ = write!(command, " {arg:?}"); }
+        if let Some(raw) = &self.raw_arg { let _ = write!(command, " {raw:?}"); }
+        command
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    if path.is_absolute() { path.to_owned() } else { std::path::absolute(path).unwrap_or_else(|_| path.to_owned()) }
+}
+
+fn resolve_executable(program: &Path, cwd: &Path, env: &[(String, String)]) -> Option<PathBuf> {
+    use omgui_util::exec::{is_path_var, which_in};
+
+    if program.as_os_str().is_empty() { return None; }
+    let pathext = std::env::var_os("PATHEXT");
+    let find = |path: &Path| which_in(path, None, pathext.as_deref());
+    if program.is_absolute() || program.components().count() > 1 {
+        let path = cwd.join(program);
+        return Some(find(&path).unwrap_or(path));
+    }
+    let path = env.iter().rev().find(|(key, _)| is_path_var(key)).map(|(_, value)| OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"));
+    #[cfg(unix)]
+    let path = path.or_else(|| Some(OsString::from("/bin:/usr/bin")));
+    let found = path.as_ref().and_then(|path| std::env::split_paths(path).find_map(|dir| find(&cwd.join(dir).join(program))));
+    #[cfg(windows)]
+    let found = found.or_else(|| find(&PathBuf::from(std::env::var_os("SystemRoot")?).join("System32").join(program)));
+    found
+}
+
+/// Executable folder scripts run directly; known non-executable scripts use their interpreter.
+fn interpreter(script: &Path) -> &'static [&'static str] {
+    #[cfg(unix)]
+    if omgui_util::exec::is_executable(script) { return &[]; }
+    let extension = script.extension().and_then(OsStr::to_str);
+    match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("py") if cfg!(windows) => &["python"],
+        Some("py") => &["python3"],
+        Some("sh") => &["sh"],
+        Some("ps1") => &["pwsh", "-NoProfile", "-File"],
+        Some("js" | "mjs") => &["node"],
+        _ => &[],
+    }
+}
+
+struct Env<'a>(&'a [(String, String)]);
+impl Serialize for Env<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Keep the order of supplied variables (later duplicates take precedence).
+        serializer.collect_seq(self.0.iter().filter(|(key, _)| !key.starts_with("JAM_")))
+    }
+}
+
+fn native_path(path: &Path) -> Native<'_> { Native(path.as_os_str()) }
+
+struct Native<'a>(&'a OsStr);
+impl Serialize for Native<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(text) = self.0.to_str() { serializer.serialize_str(text) }
+        else { serializer.serialize_bytes(self.0.as_encoded_bytes()) }
+    }
+}
+
+struct Args<'a>(&'a [OsString]);
+impl Serialize for Args<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|arg| Native(arg)))
+    }
+}
+
+/// The environment variable holding a folder jam's directory; programs' relative files resolve there first.
+pub const JAM_DIR: &str = "JAM_DIR";
+
+/// A running program's progress, reported by a stdout line such as `{"status": "test", "step": 2, "steps": 5}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    /// `(step, steps)` with `step <= steps` and `steps > 0`.
+    pub progress: Option<(u32, u32)>,
+}
+
+const STATUS_CHARS: usize = 200;
+
+impl Status {
+    /// `None` unless `line` is a JSON object with a string `status` and no `outcome` (the final report).
+    pub fn parse(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if !line.starts_with('{') { return None; }
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if value.get("outcome").is_some() { return None; }
+        let text = value.get("status")?.as_str()?;
+        let count = |key| value.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        let progress = count("step").zip(count("steps")).filter(|&(_, steps)| steps > 0).map(|(step, steps)| (step.min(steps), steps));
+        let text = text.trim().chars().map(|ch| if ch.is_control() { ' ' } else { ch }).take(STATUS_CHARS).collect();
+        Some(Self { text, progress })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,13 +208,10 @@ pub(super) struct LiveProgram {
 }
 
 impl LiveProgram {
-    fn invocation(&self, cwd: &str) -> PendingExec {
-        let exec = &self.exec;
-        let command = exec.argv.as_ref().map_or_else(|| exec.shell.clone().unwrap_or_default(), |argv| {
-            argv.iter().map(|arg| format!("{arg:?}")).collect::<Vec<_>>().join(" ")
-        });
-        PendingExec { command, argv: exec.argv.clone(), shell: exec.shell.clone(), cwd: cwd.into(),
-            env: exec.env.clone(), timeout_ms: exec.timeout_ms, exit: self.exit.clone() }
+    fn invocation(&self, resolved: &ResolvedInvocation) -> PendingExec {
+        PendingExec { command: resolved.display_command(), cwd: resolved.cwd().to_string_lossy().into_owned(),
+            env: self.exec.env.clone(), timeout_ms: self.exec.timeout_ms, exit: self.exit.clone(),
+            approval_key: Some(resolved.approval_key().to_owned()) }
     }
 }
 
@@ -114,11 +268,14 @@ impl Run {
         self.pump()
     }
 
-    pub fn hold(&mut self, path: &str, cwd: &str) {
+    pub fn hold(&mut self, path: &str, invocation: &ResolvedInvocation) {
         let Some(row) = self.program_row(path) else { return };
-        if self.nodes[row].state == NodeState::Held && self.nodes[row].pending.is_some() { return }
-        self.nodes[row].pending = Some(self.programs[&row].invocation(cwd));
-        self.nodes[row].state = NodeState::Held;
+        let node = &mut self.nodes[row];
+        if node.state == NodeState::Held && node.pending.as_ref().and_then(PendingExec::reviewed_key) == Some(invocation.approval_key()) { return }
+        node.pending = Some(self.programs[&row].invocation(invocation));
+        node.approval = None;
+        node.approval_at = None;
+        node.state = NodeState::Held;
         self.log(Some(row), format!("{path} held for approval"));
     }
 
@@ -135,12 +292,16 @@ impl Run {
         self.log(Some(row), format!("{path} approved by {by}"));
     }
 
-    pub fn program_dispatched(&mut self, path: &str, cwd: &str) {
+    pub fn program_dispatched(&mut self, path: &str, invocation: &ResolvedInvocation) {
         let Some(row) = self.program_row(path) else { return };
         let node = &mut self.nodes[row];
-        node.invocation = node.pending.take().filter(|exec| exec.cwd == cwd)
-            .or_else(|| node.invocation.take().filter(|exec| exec.cwd == cwd))
-            .or_else(|| Some(self.programs[&row].invocation(cwd)));
+        let previous = node.pending.take().or(node.invocation.take());
+        if previous.as_ref().is_some_and(|pending| pending.reviewed_key() != Some(invocation.approval_key())) {
+            node.approval = None;
+            node.approval_at = None;
+        }
+        node.invocation = Some(previous.filter(|pending| pending.reviewed_key() == Some(invocation.approval_key()))
+            .unwrap_or_else(|| self.programs[&row].invocation(invocation)));
     }
 
     pub fn release(&mut self, path: &str) -> Vec<Action> {
@@ -166,6 +327,7 @@ impl Run {
         let mut env = vec![
             ("JAM_RUN".into(), self.id.clone()), ("JAM_NODE".into(), path.into()), ("JAM_ITEM".into(), item.unwrap_or_default().into()),
         ];
+        env.extend(self.graph(scope).folder().map(|dir| (JAM_DIR.into(), dir.to_string_lossy().into_owned())));
         env.extend(context.args.iter().map(|(name, value)| (format!("JAM_ARG_{}", upper_snake(name)), value.clone())));
         for (node, progress) in self.graph(scope).nodes.iter().zip(&context.progress) {
             let Some(group) = progress.latest.map(|id| &self.groups[id]).filter(|g| g.remaining == 0) else { continue };

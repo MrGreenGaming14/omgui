@@ -12,8 +12,9 @@ struct Jams {
 impl Jams {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project/.omp/jams");
-        let global = dir.path().join("global/jams");
+        let base = omgui_util::fs::canonicalize(dir.path()).unwrap();
+        let project = base.join("project/.omp/jams");
+        let global = base.join("global/jams");
         for path in [&project, &global] { std::fs::create_dir_all(path).unwrap(); }
         Self { dir, roots: Roots { project: Some(project), global, ..Roots::default() } }
     }
@@ -123,6 +124,24 @@ fn unsupported_isolation() {
 }
 
 #[test]
+fn agent_cwd_round_trips_and_checks_its_template() {
+    let file = Path::new("example.toml");
+    let graph = parse(file, &format!("args = {{ issue = 'required' }}\n{NODE}cwd = '.claude/worktrees/{{{{args.issue}}}}'\n")).unwrap();
+    let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+    assert_eq!(agent.cwd.as_deref(), Some(".claude/worktrees/{{args.issue}}"));
+    assert_eq!(parse(file, &to_toml(&graph)).unwrap(), graph);
+    parse_error(&format!("{NODE}cwd = 'wt/{{{{args.ghost}}}}'\n"), 5, "unknown argument \"ghost\"");
+}
+
+#[test]
+fn cwd_rejected_where_it_cannot_apply() {
+    parse_error(&format!("{NODE}cwd = ' '\n"), 5, "cwd must not be empty");
+    parse_error(&format!("{NODE}isolation = 'worktree'\ncwd = 'wt'\n"), 6, "cwd cannot be used with isolation");
+    parse_error("[[node]]\nid = 'a'\nrun = 'true'\ncwd = 'wt'\n", 4, "cwd cannot be used with run");
+    parse_error(&format!("{INSTANCE}cwd = 'wt'\n"), 4, "cwd cannot be used with graph");
+}
+
+#[test]
 fn agent_model_selectors_and_effort_round_trip() {
     let mut jams = Jams::new();
     jams.roots.roles = Some(vec!["slow".into()]);
@@ -228,6 +247,20 @@ fn transitive_inclusion() {
     jams.put("root", INSTANCE);
     let file = jams.put("child", "[interface]\noutcomes = ['ok']\n[[node]]\nid = 'again'\ngraph = 'root'\n");
     location(jams.load("root").unwrap_err(), &file, 5, "recursive inclusion");
+}
+
+#[test]
+fn same_reference_name_as_root_in_a_different_file_is_not_recursive() {
+    let jams = Jams::new();
+    jams.put("step", "[[node]]\nid = 'entry'\ngraph = 'bundle'\n");
+    let folder = jams.roots.global.join("bundle");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("bundle.jam"), "[interface]\noutcomes = ['ok']\n[[node]]\nid = 'local'\ngraph = 'step'\n").unwrap();
+    std::fs::write(folder.join("step.jam"), "[interface]\noutcomes = ['ok']\n").unwrap();
+    let loaded = jams.load("step").unwrap();
+    let entry = loaded.instance_key(&loaded.root, &loaded.top().nodes[0]).unwrap();
+    let local = loaded.instance_key(entry, &loaded.graph(entry).nodes[0]).unwrap();
+    assert_eq!(loaded.graph(local).path, folder.join("step.jam"));
 }
 
 #[test]
@@ -345,7 +378,7 @@ to = "uart"
     let loaded = jams.load("soc").unwrap();
     assert_eq!(loaded.top().name, "soc");
     assert_eq!(loaded.top().path, soc);
-    let child = loaded.graph("rtl-slice");
+    let child = loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[1]).unwrap());
     assert_eq!(child.path, project_child);
     assert_ne!(child.path, global_child);
     assert_eq!(child.concurrency, Some(4));
@@ -358,7 +391,7 @@ to = "uart"
         assert_eq!(parse(&graph.path, &to_toml(graph)).unwrap(), *graph);
     }
     let inline = load_source(&source, &jams.roots, BTreeMap::new()).unwrap();
-    assert_eq!(inline.graph("rtl-slice"), child);
+    assert_eq!(inline.graph(inline.instance_key(&inline.root, &inline.top().nodes[1]).unwrap()), child);
     assert_eq!(inline.top().nodes, loaded.top().nodes);
 }
 
@@ -534,4 +567,50 @@ run = "check literal"
     let argv = ["check".to_owned(), "two words".to_owned()];
     assert_eq!(selected, [(Some(argv.as_slice()), None), (None, Some("check literal"))]);
     assert_eq!(changed_literal_programs(None, &new).count(), 3);
+}
+
+#[test]
+fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
+    let jams = Jams::new();
+    let folder = jams.roots.global.join("ci");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ci.jam"), format!("description = 'folder'\n{INSTANCE}args = {{ x = '1' }}\n")).unwrap();
+    std::fs::write(folder.join("child.jam"), format!("{CHILD}{NODE}")).unwrap();
+    // Same names outside the folder lose: the `.toml` to the folder, the global child to the sibling.
+    jams.put("ci", &format!("description = 'flat'\n{NODE}"));
+    jams.put("child", "[interface]\noutcomes = ['other']\n");
+    let loaded = jams.load("ci").unwrap();
+    assert_eq!(loaded.top().path, folder.join("ci.jam"));
+    assert_eq!(loaded.top().folder(), Some(folder.as_path()));
+    assert_eq!(loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[0]).unwrap()).path, folder.join("child.jam"));
+    let listed = list_configs(&jams.roots);
+    let ci: Vec<_> = listed.iter().filter(|config| config.name == "ci").collect();
+    assert_eq!(ci.len(), 1);
+    assert_eq!((ci[0].path.as_path(), ci[0].description.as_str()), (folder.join("ci.jam").as_path(), "folder"));
+    // A sibling `.jam` is not a top-level config, and a `.toml` jam has no folder.
+    assert!(!listed.iter().any(|config| config.path == folder.join("child.jam")));
+    assert_eq!(jams.load("child").unwrap().top().folder(), None);
+}
+
+#[test]
+fn node_descriptions_round_trip_and_edit_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ci.toml");
+    let source = "# keep this comment\n[[node]]\nid = 'a'\nprompt = 'run'  # and this one\noutcomes = ['ok']\n\n[[node]]\nid = 'b'\ndescription = 'old'\nrun = 'true'\noutcomes = ['ok']\n";
+    std::fs::write(&file, source).unwrap();
+    let graph = parse(&file, source).unwrap();
+    assert_eq!((graph.nodes[0].description.as_deref(), graph.nodes[1].description.as_deref()), (None, Some("old")));
+    assert_eq!(parse(&file, &to_toml(&graph)).unwrap(), graph);
+
+    set_description(&file, "a", "Plans the fix.\nRead-only.").unwrap();
+    set_description(&file, "b", "  ").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("# keep this comment") && text.contains("# and this one"), "{text}");
+    let graph = parse(&file, &text).unwrap();
+    assert_eq!(graph.nodes[0].description.as_deref(), Some("Plans the fix.\nRead-only."));
+    assert_eq!(graph.nodes[1].description, None);
+    assert!(set_description(&file, "ghost", "x").unwrap_err().contains("no node \"ghost\""));
+
+    assert_eq!(layout_path(&file), dir.path().join("ci.layout.json"));
+    assert_eq!(layout_path(&dir.path().join("ci/ci.jam")), dir.path().join("ci/layout.json"));
 }

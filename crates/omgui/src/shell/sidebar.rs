@@ -6,11 +6,11 @@ use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts::session::SessionSummary;
 
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::icons::{Icon, painted, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::text::has_terms;
+use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, has_terms, measure_text_width};
 use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{action, field, label, meter, tip};
+use omgui_ui_kit::widgets::{action, field, label, meter, spinner, tip, width_responsive};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -137,7 +137,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
             return Task::none();
         }
-        Msg::Delete(id) => return omgui_ui_session::sessions::delete(app, &id),
+        Msg::Delete(id) => {
+            s.done.remove(&id);
+            return omgui_ui_session::sessions::delete(app, &id);
+        }
         Msg::OpenProject(project) => return settings::projects::open(app, project),
         Msg::NewProject => return settings::projects::new(app),
         Msg::NewChatIn(project) => return settings::projects::new_chat_in(app, project),
@@ -157,12 +160,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let s = &app.shell.sidebar;
     let nodes = settings::peers::nodes(app);
     let projects = settings::projects::names(app);
-    let plus = container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(sp(Sp::Xl)).style(style::fill(C::Accent, tokens().radius(RadiusRole::Pill)));
-    let keys = app.shell.keymap.chord_for(&CommandId::from_static("session.new")).map(|c| label(c.label(app.shell.keymap.platform()), T::Caption, Tone::Faint));
-    let new = row![plus, label("New session", T::Body, Tone::Normal).width(Fill), keys];
+    let new = width_responsive(|budget| new_session_row(app, budget));
     let icon = text_input::Icon { font: tokens().font(T::Body), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
     let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input).padding(row_pad());
-    let top = column![machine_switcher(app, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search, s.rename.as_ref().map(rename_view)].spacing(sp(Sp::Xs));
+    let top = column![machine_switcher(app, &nodes), row_button(new, false, Message::Run("session.new".into())), search, s.rename.as_ref().map(rename_view)].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
@@ -176,8 +177,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
-        let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
+        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each));
+        let done = || s.done.iter().any(|id| app.sessions().summary(id).is_some_and(|each| each.project.as_deref() == Some(project)));
+        let status = if running { Some(running_indicator()) } else if done() { Some(done_indicator()) } else { None };
+        let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), status, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
         if on {
@@ -201,6 +204,29 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let hidden_bar = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let list = scrollable(lists.spacing(sp(Sp::Xs) / 2.0)).direction(hidden_bar).height(Fill);
     container(column![top, list, footer(app)].spacing(sp(Sp::Xs)).padding(sp(Sp::S))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
+}
+
+fn new_session_row(app: &App, budget: f32) -> Element<'_, Message> {
+    const TITLE: &str = "New session";
+    let font = tokens().font(T::Body);
+    let title_width = measure_text_width(TITLE, ts(T::Body), font);
+    let gap = sp(Sp::S);
+    let icon_size = sp(Sp::Xl);
+    let plus = (title_width + icon_size + gap <= budget).then(|| {
+        container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(icon_size).style(style::fill(C::Accent, tokens().radius(RadiusRole::Pill)))
+    });
+    let title_budget = if plus.is_some() { budget - icon_size - gap } else { budget };
+    let keys = app.shell.keymap.chord_for(&CommandId::from_static("session.new"))
+        .map(|c| c.label(app.shell.keymap.platform()))
+        .filter(|hint| title_width + gap + measure_text_width(hint, ts(T::Caption), tokens().font(T::Caption)) <= title_budget)
+        .map(|hint| label(hint, T::Caption, Tone::Faint).wrapping(text::Wrapping::None));
+    let title = if title_width <= title_budget {
+        label(TITLE, T::Body, Tone::Normal).width(Fill).wrapping(text::Wrapping::None).into()
+    } else {
+        let shown = ellipsize_text(TITLE, title_budget, ts(T::Body), font, EllipsisMode::End);
+        super::tip_if_cut(label(shown.clone(), T::Body, Tone::Normal).width(Fill).wrapping(text::Wrapping::None).into(), &shown, TITLE)
+    };
+    line(row![plus, title, keys]).into()
 }
 
 fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && omgui_ui_session::sessions::busy(app, Some(&omgui_bus::SessionId::from(s.id.as_str()))) }
@@ -289,6 +315,8 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
         Some(label("Needs you", T::Caption, Tone::Warn).into())
     } else if row_running(app, s) {
         Some(running_indicator())
+    } else if sidebar.done.contains(&s.id) {
+        Some(done_indicator())
     } else {
         None
     };
@@ -339,6 +367,5 @@ fn footer_item<'a>(glyph: Icon, text: &'a str, trailing: Option<Element<'a, Mess
 }
 fn header_row(text: &str) -> Element<'_, Message> { container(label(text, T::Caption, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left]).top(sp(Sp::M))).into() }
 fn hint(text: &str) -> Element<'_, Message> { container(label(text, T::Label, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left])).into() }
-fn running_indicator<'a>() -> Element<'a, Message> {
-    tip(tinted(Icon::LoaderCircle, T::Caption, Tone::Accent), "Running", tooltip::Position::Bottom)
-}
+fn running_indicator<'a>() -> Element<'a, Message> { tip(spinner(T::Caption), "Running", tooltip::Position::Bottom) }
+fn done_indicator<'a>() -> Element<'a, Message> { tip(painted(Icon::CircleCheck, T::Caption, C::Done), "Done", tooltip::Position::Bottom) }

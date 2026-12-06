@@ -6,9 +6,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task, Vector};
 use omgui_jam::{board::RunEntry, graph::{LoadError, to_toml}, run::Run};
 use omgui_ui_core::{app::{App, Message}, shell};
-use omgui_ui_session::hooks;
+use omgui_ui_session::{hooks, sessions::StateAccess as _};
 
-use super::{active_root, current, current_mut, editor::{Edit, Editor, Field}, refresh, runs::{self, RunUi}};
+use super::{active_root, current, current_mut, editor::{Edit, Editor, Field, ProgramField}, refresh, runs::{self, RunUi}};
 
 #[derive(Default)]
 pub(crate) struct State { pub runs: HashMap<String, RunUi> }
@@ -30,7 +30,10 @@ pub(crate) enum Zoom { Fit, Actual, Scale(f32), At(f32, Vector) }
 pub(crate) enum Msg {
     Edit(Edit), Select(String), Escape, Mode(Mode), Definition(bool), ToggleInstance(String),
     Place(String, (f32, f32)), Pan(Vector), Zoom(Zoom), Focus(i8), Follow(bool), InspectFocus,
-    Output, Environment, Copy(String), Session(String), Posts(String), Channel(String), Approve(String, String, bool),
+    Output, Environment, Copy(String), Session(String), Posts(String), Channel(String), Approve(String, String, bool, Option<String>),
+    /// Edit / save the selected node's description.
+    About(iced::widget::text_editor::Action), SaveAbout,
+    RunPreview(String), ClosePreview,
 }
 
 pub(crate) fn app_message(msg: Msg) -> Message { Message::from(super::Msg::Graph(msg)) }
@@ -38,15 +41,20 @@ pub(crate) fn message(edit: Edit) -> Msg { Msg::Edit(edit) }
 
 pub(crate) fn view(app: &App, width: f32) -> Element<'_, Message> {
     let Some(jam) = current(app) else { return super::empty::no_graph() };
+    if let Some(preview) = &jam.preview {
+        return runs::view(app, jam.snapshot.as_deref().unwrap(), &preview.run, &preview.ui, width, Some(&preview.name)).map(app_message);
+    }
     let Some(run) = jam.selected_run() else { return super::empty::no_graph() };
-    runs::view(app, jam.snapshot.as_deref().unwrap(), run, &jam.graph.runs[&run.id], width).map(app_message)
+    runs::view(app, jam.snapshot.as_deref().unwrap(), run, &jam.graph.runs[&run.id], width, None).map(app_message)
 }
 
 pub(crate) fn key(app: &App, key: &Key, mods: Modifiers) -> Option<Msg> {
     let jam = current(app)?;
-    let run = jam.selected_run()?;
-    let ui = &jam.graph.runs[&run.id];
-    let editing = ui.editor.editing() && runs::active(&run.status);
+    let (run, ui) = match &jam.preview {
+        Some(preview) => (&preview.run, &preview.ui),
+        None => { let run = jam.selected_run()?; (run, &jam.graph.runs[&run.id]) }
+    };
+    let editing = jam.preview.is_none() && ui.editor.editing() && runs::active(&run.status);
     let canvas = ui.mode != Some(Mode::Outline);
     match key.as_ref() {
         Key::Character("s" | "S") if mods.control() && editing => Some(message(Edit::Apply)),
@@ -69,11 +77,23 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Session(id) => return shell::open_session(app, id),
         Msg::Posts(author) => return super::update(app, super::Msg::ShowPosts { author }),
         Msg::Channel(channel) => return super::update(app, super::Msg::ShowChannel(channel)),
-        Msg::Approve(run, path, approve) => return hooks::jam_approve(app, &root, &run, &path, approve),
+        Msg::Approve(run, path, approve, reviewed) => return hooks::jam_approve(app, &root, &run, &path, approve, reviewed.as_deref()),
         Msg::Edit(Edit::Apply) => return apply(app, root),
+        Msg::RunPreview(name) => {
+            let tile = super::keys::focused_tile(app).unwrap_or(super::Tile::Jam);
+            return super::update(app, super::Msg::Header(tile, super::header::Msg::RunConfig(name)));
+        }
+        Msg::SaveAbout => return save_about(app, root),
         _ => {}
     }
+    if current(app).is_some_and(|jam| jam.preview.is_some()) {
+        update_preview(app, msg);
+        return Task::none();
+    }
     let model_roles = matches!(msg, Msg::Edit(Edit::Begin)).then(|| hooks::delegation_model_roles(app, &root));
+    let refresh_review = matches!(msg, Msg::Edit(Edit::Add(_) | Edit::Delete | Edit::Node(Field::Id, _)
+        | Edit::CommandKind(_) | Edit::Program(ProgramField::Argv | ProgramField::Shell, _)));
+    let cwd = if refresh_review { app.sessions().get(&root).and_then(|session| session.cwd()) } else { None };
     let boards = app.services.boards.clone();
     let Some(jam) = current_mut(app) else { return Task::none() };
     let Some(id) = jam.selected_run().map(|run| run.id.clone()) else { return Task::none() };
@@ -109,6 +129,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 ui.arrange(run);
             }
+            if refresh_review { ui.review_programs(saved, cwd.as_deref()); }
             if !selection { ui.errors.clear(); ui.apply_error = None; }
         }
         Msg::Mode(mode) => ui.mode = Some(mode),
@@ -117,8 +138,10 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if !ui.expanded.remove(&path) { ui.expanded.insert(path); }
             ui.arrange(run);
         }
-        Msg::Place(node, position) if active => {
+        Msg::About(action) => if let Some((_, content)) = &mut ui.about { content.perform(action); ui.about_error = None; },
+        Msg::Place(node, position) => {
             if !saved.nodes.iter().any(|n| n.id == node) {
+                if !active { return Task::none(); }
                 ui.draft_positions.insert(node, position);
             } else {
                 let previous = ui.positions.insert(node.clone(), position);
@@ -158,7 +181,8 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
         current_mut(app).unwrap().graph.runs.get_mut(&id).unwrap().errors = errors;
         return Task::none();
     }
-    match hooks::jam_graph_apply(app, &root, Some(&id), &source, false) {
+    let reviewed: Vec<_> = ui.program_review.iter().map(|(key, _)| key.clone()).collect();
+    match hooks::jam_graph_apply(app, &root, Some(&id), &source, false, Some(&reviewed)) {
         Ok(task) => {
             let boards = app.services.boards.clone();
             let jam = current_mut(app).unwrap();
@@ -171,6 +195,7 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
                 ui.layout_error = save_layout(&boards, &root, &id, &ui.positions).err();
             }
             ui.editor = Editor::default();
+            ui.program_review.clear();
             ui.apply_error = None;
             ui.errors.clear();
             refresh(app, root);
@@ -181,6 +206,71 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
             Task::none()
         }
     }
+}
+
+fn update_preview(app: &mut App, msg: Msg) {
+    let Some(preview) = current_mut(app).and_then(|jam| jam.preview.as_mut()) else { return };
+    let (run, ui) = (&preview.run, &mut preview.ui);
+    let saved = run.loaded.top();
+    match msg {
+        Msg::Select(path) | Msg::Edit(Edit::Select(path)) => { ui.select(run, path); ui.definition = true; }
+        Msg::Edit(Edit::Close) | Msg::Escape => ui.close(run),
+        Msg::ClosePreview => current_mut(app).unwrap().preview = None,
+        Msg::Mode(mode) => ui.mode = Some(mode),
+        Msg::Definition(value) => ui.definition = value,
+        Msg::ToggleInstance(path) => {
+            if !ui.expanded.remove(&path) { ui.expanded.insert(path); }
+            ui.arrange(run);
+        }
+        Msg::Place(node, position) => {
+            if !saved.nodes.iter().any(|n| n.id == node) { return; }
+            ui.positions.insert(node, position);
+            let path = omgui_jam::graph::layout_path(&preview.file);
+            ui.layout_error = super::preview::save_positions(&path, &ui.positions).err();
+        }
+        Msg::Pan(pan) => ui.pan = pan,
+        Msg::Zoom(zoom) => ui.zoom(zoom),
+        Msg::Focus(direction) => ui.cycle(saved, direction),
+        Msg::Follow(forward) => ui.follow(saved, forward),
+        Msg::InspectFocus => if let Some(focus) = ui.focus.clone() { ui.select(run, focus); ui.definition = true; },
+        Msg::About(action) => if let Some((_, content)) = &mut ui.about { content.perform(action); ui.about_error = None; },
+        _ => {}
+    }
+}
+
+/// Save the selected node's description: to the config it came from, and into a live run's graph.
+fn save_about(app: &mut App, root: String) -> Task<Message> {
+    let Some(jam) = current_mut(app) else { return Task::none() };
+    if let Some(preview) = &mut jam.preview {
+        let Some((node, content)) = &preview.ui.about else { return Task::none() };
+        let (node, text) = (node.clone(), content.text());
+        preview.ui.about_error = preview.describe(&node, &text).err();
+        return Task::none();
+    }
+    let Some(run) = jam.selected_run() else { return Task::none() };
+    let id = run.id.clone();
+    let Some((node, content)) = &jam.graph.runs[&id].about else { return Task::none() };
+    let (node, text) = (node.clone(), content.text());
+    let mut graph = run.loaded.top().clone();
+    let Some(target) = graph.nodes.iter_mut().find(|n| n.id == node) else { return Task::none() };
+    target.description = Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+    let file = graph.path.is_file().then(|| graph.path.clone());
+    let saved = file.as_deref().map(|file| omgui_jam::graph::set_description(file, &node, &text));
+    let (task, error) = if runs::active(&run.status) {
+        match hooks::jam_graph_apply(app, &root, Some(&id), &to_toml(&graph), false, Some(&[])) {
+            Ok(task) => (task, saved.and_then(Result::err)),
+            Err(error) => (Task::none(), Some(error)),
+        }
+    } else {
+        let error = match saved {
+            Some(result) => result.err(),
+            None => Some("This run has finished and its graph wasn't loaded from a saved config, so there is nowhere to save the description.".into()),
+        };
+        (Task::none(), error)
+    };
+    refresh(app, root);
+    if let Some(ui) = current_mut(app).and_then(|jam| jam.graph.runs.get_mut(&id)) { ui.about_error = error; }
+    task
 }
 
 fn save_layout(boards: &omgui_jam::board::Boards, root: &str, id: &str, positions: &super::canvas::Positions) -> Result<(), String> {

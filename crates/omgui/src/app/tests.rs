@@ -669,6 +669,40 @@ fn composer_attachment_picker_routes_rendered_clicks() {
         if matches!(action.feature::<chat::Msg>(), Some(chat::Msg::Composer(key, composer::Message::UploadFile)) if key == &test.app.sessions().active))));
 }
 
+#[test]
+fn composer_action_row_keeps_send_and_stop_reachable() {
+    fn check(test: &TestApp, size: Size, stop: bool) {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+        let action = iced::widget::Id::new("composer.action");
+        let bounds = ui.find(action.clone()).unwrap().bounds();
+        let controls = ui.find(iced::widget::Id::new("composer.controls")).unwrap().bounds();
+        assert!(bounds.width > 0.0 && bounds.is_within(&iced::Rectangle::with_size(size)) && bounds.is_within(&controls),
+            "composer action at {bounds:?} must fit the {size:?} viewport and composer toolbar at {controls:?}");
+        ui.click(action).unwrap();
+        assert!(ui.into_messages().any(|message| matches!((message.feature::<chat::Msg>(), stop),
+            (Some(chat::Msg::Composer(_, composer::Message::Send)), false)
+            | (Some(chat::Msg::Composer(_, composer::Message::Interrupt)), true))));
+    }
+
+    let mut test = TestApp::model_test();
+    test.session("hi");
+    test.type_text("review");
+    check(&test, Size::new(640.0, 480.0), false);
+    test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+    test.prompt("ask");
+    test.until("the turn waits for approval", |app| app.sessions().active().is_some_and(sessions::Session::turn_busy));
+    check(&test, Size::new(480.0, 360.0), true);
+
+    let mut welcome = TestApp::test("omp");
+    welcome.send(Message::from(omgui_ui_settings::settings::models::Msg::PendingRole {
+        session: None, harness: "omp".into(), role: "default".into(),
+        model: "bedrock/us.anthropic.claude-3-7-sonnet-20250219-v1:0".into(), effort: None,
+    }));
+    welcome.type_text("review");
+    welcome.send(Message::from(omgui_ui_profiles::screens::appearance::Msg::Scale("scale.text".to_owned(), 1.2)));
+    check(&welcome, Size::new(1440.0, 900.0), false);
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");
@@ -1161,6 +1195,20 @@ fn screens_route_to_tiles_or_detached_windows() {
 }
 
 #[test]
+fn agent_definitions_form_fits_default_dock() {
+    let mut test = TestApp::test("omp");
+    test.command("tab.screen.agents");
+    let size = Size::new(1600.0, 1000.0);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+    let new_agent = ui.find("New agent").unwrap().bounds(); // lint:allow
+    let description = ui.find("Description").unwrap().bounds(); // lint:allow
+    assert!(description.x + description.width <= size.width, "the field label is inside the dock: {description:?}");
+    let form_space = size.width - description.x;
+    let list_space = description.x - new_agent.x;
+    assert!(form_space > list_space, "the form needs the larger share of the dock: {form_space} vs {list_space}");
+}
+
+#[test]
 fn detached_unknown_tile_removal_dismisses_without_reattach() {
     fn detach(test: &mut TestApp, layout: &Layout) {
         test.app.shell.tiles = omgui_ui_core::shell::tiles::Tiles::from_layout(layout);
@@ -1287,6 +1335,112 @@ fn appearance_settings_and_user_themes_apply_live_and_persist() {
     assert_eq!(reopened.notice(), "");
     assert_eq!(reopened.app.shell.appearance.theme.as_str(), "moon");
     assert_eq!(reopened.app.shell.theme.palette().primary, iced::color!(0x00ff00));
+}
+
+#[test]
+fn closing_an_active_omp_session_settles_before_releasing_its_journal() {
+    use omgui_bus::Policy;
+    use omgui_core::{Dom, ElementKind, attr};
+    use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
+    use omgui_harness::testing::{FakeProcess, handshake_v2};
+
+    for (interrupt, delete, replace, retire) in [
+        (false, false, false, false), (true, false, false, false), (false, true, false, false),
+        (false, true, true, false), (false, false, false, true),
+    ] {
+        let mut test = TestApp::test("fake");
+        let successor = omgui_bus::SessionId::from(test.session("the newer chat"));
+        let mut script = handshake_v2();
+        let reply = |script: &mut String, command: &str, data: &str| {
+            script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
+        };
+        for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] { reply(&mut script, command, "{}"); }
+        reply(&mut script, "get_state", r#"{"sessionId":"native-close","isStreaming":false}"#);
+        reply(&mut script, "live_stop", "null");
+        reply(&mut script, "prompt", r#"{"agentInvoked":true}"#);
+        script.push_str(concat!(
+            "> {\"type\":\"agent_start\"}\n",
+            "> {\"type\":\"subagent_lifecycle\",\"payload\":{\"id\":\"worker\",\"agent\":\"builder\",\"status\":\"started\"}}\n",
+        ));
+        if retire {
+            script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+        }
+        reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
+        if interrupt {
+            reply(&mut script, "abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#);
+            reply(&mut script, "get_state", r#"{"sessionId":"native-close","isStreaming":true}"#);
+        }
+        let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
+        let adapter = Arc::new(OmpAdapter::new(OmpAdapterConfig {
+            executable: fake.executable().to_owned(),
+            ..OmpAdapterConfig::new(test.app.services.node.key.as_str(), test.dir.path().join("state"))
+        }));
+        let id = omgui_bus::SessionId::from(sessions::new_session_id());
+        let library = Arc::clone(&test.app.services.library);
+        let live = library.create(id.as_str()).unwrap();
+        let writer = live.writer.clone();
+        let start: sessions::SpawnStart = Arc::new(move |mut config| {
+            config.executable = None;
+            config.host_tools.clear();
+            config.named = true;
+            let (adapter, writer) = (adapter.clone(), writer.clone());
+            Box::pin(async move {
+                let running = adapter.start(config, writer.clone()).await.map_err(|error| error.msg)?;
+                let (_, mut feed) = writer.subscribe(Policy::every_patch(32));
+                running.send(Prompt { text: "keep working".into(), ..Default::default() }).await.map_err(|error| error.msg)?;
+                // Publish the fixture's starting snapshot before activation requests its model picker.
+                while !writer.with_dom(|dom| {
+                    sessions::turns(dom).any(|turn| turn.is_open_turn() != retire)
+                        && dom.iter().any(|node| node.kind == ElementKind::Job && node.str_attr(attr::STATUS) == Some("running"))
+                }) {
+                    feed.recv().await.ok_or_else(|| "journal closed before the OMP fixture was ready".to_owned())?;
+                }
+                Ok(Arc::from(running))
+            })
+        });
+        let spawn = {
+            let _entered = test.runtime.enter();
+            sessions::spawn(&mut test.app, sessions::Spawn { id: id.clone(), harness: "omp".into(), start, prompt: None, delegated: None })
+        };
+        test.run_from("the OMP fixture launch and model picker".to_owned(), spawn);
+        assert_eq!(test.active(), Some(id.as_str()), "{}", test.notice());
+
+        let retirement = if retire {
+            assert!(!test.app.sessions().active().unwrap().busy());
+            let (_, task) = sessions::restart_for_access(&mut test.app, "omp");
+            assert!(test.app.sessions().active().unwrap().harness.is_none());
+            task
+        } else { Task::none() };
+        let close = if replace { sessions::replace(&mut test.app, id.as_str(), Some(successor.clone()), delete) }
+            else if delete { sessions::delete(&mut test.app, id.as_str()) }
+            else if interrupt { sessions::interrupt_and_close(&mut test.app, id.as_str()) }
+            else { sessions::close(&mut test.app, id.as_str(), false) };
+        assert_eq!(library.open(id.as_str()).err().unwrap().code, Errc::Busy);
+        let show = sessions::activate(&mut test.app, Some(successor.clone()));
+        test.run(show);
+        // Leave the access-change task unpolled: the close itself must await retirement.
+        test.run(close);
+        assert_eq!(test.app.sessions().active.as_ref(), Some(&successor));
+        assert!(test.app.sessions().active().unwrap().live_harness().is_some());
+        if interrupt {
+            assert!(fake.received().iter().any(|frame| frame["type"] == "abort_and_restore_queue"));
+        }
+        let terminal = |dom: &Dom| {
+            let turn = sessions::turns(dom).next().unwrap();
+            assert_eq!(turn.str_attr(attr::STATUS), Some(if retire { "done" } else { "cancelled" }));
+            assert!(turn.int_attr(attr::ENDED).is_some());
+            let job = dom.iter().find(|node| node.kind == ElementKind::Job).unwrap();
+            assert_eq!(job.str_attr(attr::STATUS), Some("cancelled"));
+            assert!(job.int_attr(attr::ENDED).is_some());
+        };
+        if delete {
+            live.writer.with_dom(terminal);
+            assert_eq!(library.store().read(id.as_str()).unwrap_err().code, Errc::NotFound);
+        } else {
+            terminal(&library.store().read(id.as_str()).unwrap());
+        }
+        test.run(retirement);
+    }
 }
 
 fn staged_omp_draft(prompt_reply: &str) -> (TestApp, omgui_bus::SessionId, omgui_harness::testing::FakeProcess) {
@@ -2185,21 +2339,23 @@ fn failed_harness_switch_and_center_retry_preserve_draft_files() {
         test.run(task);
     }
     let draft = test.composer();
-    // Use an unopened store so the fixture never moves an active journal or lock.
-    let services = &mut test.app.services;
-    let blocked = test.dir.path().join("blocked-store");
-    let store = services.library.store().with_root(&blocked).unwrap();
-    std::fs::remove_dir(&blocked).unwrap();
-    std::fs::write(&blocked, "block session creation").unwrap();
-    let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
-    let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
-    test.send(Message::from(Pick("second".into())));
+    // Block journal creation without swapping out the library that owns the old writer.
+    // Deletion uses the same gate, so run the deferred teardown after unblocking it.
+    let gate = test.app.services.library.store().root().join(".fork-publication.lock");
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::create_dir(&gate).unwrap();
+    let switch = {
+        let _entered = test.runtime.enter();
+        test.app.update(Message::from(Pick("second".into())))
+    };
     assert!(test.app.sessions().active.is_none());
+    assert!(test.notice().contains("Can't create session"), "{}", test.notice());
     assert_eq!(test.composer(), draft);
     test.prompt("");
     assert_eq!(test.composer().trim(), draft.trim());
     assert!(test.notice().contains("Can't create session"), "{}", test.notice());
-    test.app.services.library = library;
+    std::fs::remove_dir(&gate).unwrap();
+    test.run(switch);
 
     test.command("session.new");
     let unrelated = test.app.sessions().active.clone().unwrap();

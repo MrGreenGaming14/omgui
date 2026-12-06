@@ -6,12 +6,15 @@ mod decisions;
 mod editor;
 mod harness;
 mod jam_access;
+mod jam_again;
 mod jam_board;
 mod jam_programs;
 mod jam_runner;
 mod jam_ui;
 mod jam_ui_board;
 mod jam_ui_graph;
+#[cfg(unix)]
+mod jam_ui_import_picker;
 mod jam_ui_settings;
 mod profiles;
 mod script;

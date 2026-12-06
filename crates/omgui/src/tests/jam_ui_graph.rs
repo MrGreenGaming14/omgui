@@ -1,9 +1,9 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 use iced::{Element, Event, Fill, Point, Size, advanced::{input_method, widget::Id}, keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}}, mouse, widget::{column, container}};
 use iced_test::Simulator;
 use omgui_contracts::harness::{AccessLevel, Capabilities};
-use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, ResolvedInvocation, Run, RunStatus}};
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::{style::{self, Surface}, theme::{SpaceRole as S, sp}};
@@ -14,6 +14,12 @@ use crate::app::tests::TestApp;
 const WIDE: Size = Size::new(1180.0, 720.0);
 const NARROW: Size = Size::new(360.0, 760.0);
 const CLOCK: i64 = 1_800_000_000_000;
+
+// Keep the review cwd short and absolute without depending on the test runner's cwd.
+#[cfg(windows)]
+const REVIEW_CWD: &str = r"C:\home\you\soc";
+#[cfg(not(windows))]
+const REVIEW_CWD: &str = "/home/you/soc";
 
 fn tile(app: &App, size: Size) -> Simulator<'_, Message> {
     let tile = crate::shell::tiles::view_kind(app, "jam");
@@ -105,8 +111,15 @@ fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str
     run.ended(path);
 }
 
+fn fixture_invocation(run: &Run, id: &str) -> ResolvedInvocation {
+    let graph = run.loaded.top();
+    let NodeKind::Program(program) = &graph.nodes.iter().find(|node| node.id == id).unwrap().kind else { panic!("{id} is not a program") };
+    ResolvedInvocation::resolve(program.argv.as_deref(), program.shell.as_deref(), Path::new(REVIEW_CWD), &[], graph.folder())
+}
+
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
-    hooks::jam_save_config(&test.app, root, "uart_core", CHILD, true).unwrap();
+    let child = graph::parse(Path::new("uart_core.toml"), CHILD).unwrap();
+    hooks::jam_save_config(&test.app, root, "uart_core", &child, true).unwrap();
     let loaded = graph::load_source(SOC, &Roots { global: test.app.services.dirs.jams.clone(), ..Roots::default() }, Default::default()).unwrap();
     let mut initial = loaded.clone();
     let top = initial.graphs.get_mut(&initial.root).unwrap();
@@ -133,12 +146,12 @@ pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     finish(&mut run, "integrate", "done", "", &[]);
     run.set_clock(CLOCK + 60_000);
     run.reconfigure_by(loaded, "lead").unwrap();
-    run.hold("lint", "/home/you/soc");
+    run.hold("lint", &fixture_invocation(&run, "lint"));
     let output = "running 9 tests\ntest tx::send ... ok\ntest tx::flush ... ok\ntest rx::poll ... ok\ntest regs::reset ... ok\ntest regs::write ... ok\ntest rx::parity_even ... ok\ntest rx::parity_odd ... ok\ntest rx::stop_bit ... FAILED\ntest rx::framing ... FAILED\n2 tests failed";
     for visit in ["", "@2"] {
         let check = format!("check{visit}");
         run.program_approved(&check, "user");
-        run.program_dispatched(&check, "/home/you/soc");
+        run.program_dispatched(&check, &fixture_invocation(&run, "check"));
         run.set_clock(CLOCK + 60_000);
         run.exited(&check, Some(1), output);
         if visit.is_empty() { finish(&mut run, "fix", "done", "Fixed parity; stop-bit tests still fail.", &[]); }
@@ -175,7 +188,7 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     let mut narrow = tile(&test.app, NARROW);
     assert!(narrow.find("Run this command?").is_ok());
     assert!(narrow.find("Review").is_err());
-    assert!(narrow.find("/home/you/soc").is_ok());
+    assert!(narrow.find(REVIEW_CWD).is_ok());
     drop(narrow);
     click(&mut test, NARROW, "‹ Outline");
     capture(&test, WIDE, "10-graph-wide");
@@ -186,7 +199,10 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     assert!(tile(&test.app, WIDE).find("Exit → outcome").is_ok());
     click(&mut test, WIDE, "Review");
     capture(&test, WIDE, "13-graph-held-approval");
-    assert!(tile(&test.app, WIDE).find("Approve and run").is_ok());
+    let mut wide = tile(&test.app, WIDE);
+    assert!(wide.find("Approve and run").is_ok());
+    assert!(wide.find(REVIEW_CWD).is_ok());
+    drop(wide);
     let clock = omgui_ui_kit::text::format_clock(CLOCK + 60_000).unwrap();
     let (minute, _) = clock.split_whitespace().next_back().unwrap().rsplit_once(':').unwrap();
     assert!(tile(&test.app, WIDE).find(format!("@lead in a live edit at {minute}").as_str()).is_ok());
@@ -219,8 +235,9 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     assert!(tile(&test.app, WIDE).find("1 problem block Apply").is_ok());
     let cwd = test.app.sessions().get(&root).unwrap().cwd_attr().unwrap();
     let mut draft = tile(&test.app, WIDE);
-    assert!(draft.find(format!("Applying approves make perf in {cwd}.").as_str()).is_ok());
-    assert!(draft.find(format!("Applying approves make lint RTL=uart STRICT=1 in {cwd}.").as_str()).is_err());
+    let resolved = |script| ResolvedInvocation::resolve(None, Some(script), Path::new(cwd), &[], None).display_command();
+    assert!(draft.find(format!("Applying approves {} in {cwd}.", resolved("make perf")).as_str()).is_ok());
+    assert!(draft.find(format!("Applying approves {} in {cwd}.", resolved("make lint RTL=uart STRICT=1")).as_str()).is_err());
     drop(draft);
     click(&mut test, WIDE, "pass");
     select_in_canvas(&mut test, "perf");
@@ -232,7 +249,7 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     click(&mut test, WIDE, "Keep running");
     let mut paused = run.clone();
     paused.release("lint");
-    paused.program_dispatched("lint", "/home/you/soc");
+    paused.program_dispatched("lint", &fixture_invocation(&paused, "lint"));
     paused.exited("lint", Some(0), "No warnings");
     paused.control(Control::Pause, "user");
     save(&mut test, &root, &paused);
@@ -255,6 +272,84 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     cancelled.control(Control::Cancel, "user");
     save(&mut test, &root, &cancelled);
     capture(&test, Size::new(1180.0, 640.0), "23-run-cancelled");
+}
+
+#[test]
+fn running_agent_nodes_show_their_board_status_until_they_finish() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run integration checks");
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
+    let mut run = demo_run(&mut test, &root);
+    test.app.services.boards.status(&root, "demo-fix", Some("Rerunning stop-bit tests"), None).unwrap();
+    test.command("jam.runs");
+    click(&mut test, WIDE, "Outline");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    capture(&test, WIDE, "29-graph-live-status-outline");
+    click(&mut test, WIDE, "fix");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    click(&mut test, WIDE, "Canvas");
+    capture(&test, WIDE, "30-graph-live-status-canvas");
+    finish(&mut run, "fix@2", "done", "Stop-bit tests pass.", &[]);
+    save(&mut test, &root, &run);
+    let mut ui = tile(&test.app, WIDE);
+    assert!(ui.find("Rerunning stop-bit tests").is_err());
+    assert!(ui.find("done  Stop-bit tests pass.").is_ok());
+}
+
+#[test]
+fn fanout_outline_and_details_keep_worker_status_on_exact_rows() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Review fan-out workers");
+    let boards = test.app.services.boards.clone();
+    boards.create(&root, "lead", "ask").unwrap();
+    let loaded = graph::load_source(r#"
+[[node]]
+id = "plan"
+prompt = "List work"
+outcomes = ["ready"]
+[[node]]
+id = "worker"
+prompt = "Implement {{item}}"
+for_each = "plan.items"
+outcomes = ["done"]
+"#, &Roots::default(), Default::default()).unwrap();
+    let mut run = Run::new("fanout-status", loaded, 4);
+    run.start();
+    finish(&mut run, "plan", "ready", "", &["registers", "receiver", "transmitter"]);
+    finish(&mut run, "worker[0]", "done", "", &[]);
+    let workers = [("worker[1]", "Reading receiver traces"), ("worker[2]", "Checking transmitter timing")];
+    for (path, status) in workers {
+        run.started(path, path, None, None);
+        boards.join(&root, path, path).unwrap();
+        boards.set_member_node(&root, path, &run.id, path).unwrap();
+        boards.status(&root, path, Some(status), None).unwrap();
+    }
+    save(&mut test, &root, &run);
+
+    // The narrow tile shows either Outline or details, never both. Clicking
+    // the caption also checks that it belongs to the row that opens the detail.
+    click(&mut test, NARROW, "1/3 done");
+    {
+        let mut ui = tile(&test.app, NARROW);
+        assert!(ui.find("‹ Outline").is_ok());
+        assert!(ui.find("worker[×3]").is_ok());
+        assert!(ui.find("1/3 done").is_ok(), "aggregate detail caption");
+        for (_, status) in workers { assert!(ui.find(status).is_err(), "worker status leaked into aggregate detail: {status}"); }
+    }
+    click(&mut test, NARROW, "‹ Outline");
+    for (path, status) in workers {
+        click(&mut test, NARROW, status);
+        {
+            let mut ui = tile(&test.app, NARROW);
+            assert!(ui.find("‹ Outline").is_ok());
+            assert!(ui.find(path).is_ok());
+            assert!(ui.find(status).is_ok(), "worker detail caption: {path}");
+            for (_, other) in workers {
+                if other != status { assert!(ui.find(other).is_err(), "wrong worker status in detail: {path}"); }
+            }
+        }
+        click(&mut test, NARROW, "‹ Outline");
+    }
 }
 
 #[test]
@@ -334,7 +429,7 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(test.dir.path().join("no-omp")));
     test.app.services.boards.create(&root, "lead", "ask").unwrap();
     let source = "[[node]]\nid = 'first'\nprompt = 'Begin'\noutcomes = ['ok']\n";
-    let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false).unwrap();
+    let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false, None).unwrap();
     test.run(task);
     test.until("first agent started", |app| app.services.boards.load(&root).unwrap().live_run()
         .and_then(|entry| Run::from_record(&entry.record).ok())

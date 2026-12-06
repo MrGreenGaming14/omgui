@@ -7,7 +7,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use omgui_ui_kit::widgets::{plain, tip};
+use omgui_ui_kit::widgets::{plain, spinner, tip};
 
 pub(super) const TILE_PREFIX: &str = "bar.";
 
@@ -37,14 +37,15 @@ fn buttons<'a>(app: &'a App, bar: &'a Bar, position: tooltip::Position) -> impl 
 }
 
 fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> Element<'a, Message> {
-    let (disabled, status_icon, tone) = match app.profiles().programs.get(&def.id) {
-        Some(Err(error)) => (Some(error.as_str()), Some(Icon::TriangleAlert), Tone::Warn),
-        None => (Some("No compiled program for this button"), Some(Icon::TriangleAlert), Tone::Warn),
-        Some(Ok(_)) if omgui_ui_profiles::script::is_shell_running(app, &def.id) => (Some("Running"), Some(Icon::LoaderCircle), Tone::Accent),
-        Some(Ok(_)) => (None, None, Tone::Muted),
+    let warn = || Element::from(tinted(Icon::TriangleAlert, T::Body, Tone::Warn));
+    let (disabled, status) = match app.profiles().programs.get(&def.id) {
+        Some(Err(error)) => (Some(error.as_str()), Some(warn())),
+        None => (Some("No compiled program for this button"), Some(warn())),
+        Some(Ok(_)) if omgui_ui_profiles::script::is_shell_running(app, &def.id) => (Some("Running"), Some(spinner(T::Body).into())),
+        Some(Ok(_)) => (None, None),
     };
-    let icon = status_icon.or_else(|| def.icon.as_deref().and_then(Icon::parse)).or(def.icon_only.then_some(Icon::Play));
-    let content = row![icon.map(|icon| tinted(icon, T::Body, tone)), (!def.icon_only).then(|| plain(def.label.as_str(), T::Label).wrapping(text::Wrapping::None))]
+    let glyph = status.or_else(|| def.icon.as_deref().and_then(Icon::parse).or(def.icon_only.then_some(Icon::Play)).map(|icon| tinted(icon, T::Body, Tone::Muted).into()));
+    let content = row![glyph, (!def.icon_only).then(|| plain(def.label.as_str(), T::Label).wrapping(text::Wrapping::None))]
         .spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let action = button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Ghost))
         .on_press_maybe(disabled.is_none().then(|| Message::Run(format!("button.{}", def.id))));

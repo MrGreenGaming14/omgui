@@ -149,6 +149,7 @@ In TOML, use a [[node]] table per step with a unique id and a list of outcomes. 
 Agent nodes default to read-only. Set access to \"ask\" for prompted tools, \"edits\" to allow edits but ask before shell commands, or \"full\" to allow all native tools. \
 Ask first allows at most ask, Auto agents allows at most edits, and Full access allows at most full. Requests above either the jam's mode or the lead's access are denied. \
 Set isolation = \"worktree\" for a separate Git checkout; this does not sandbox commands. \
+To start an agent node in an existing checkout of the lead's repository instead, set cwd to its path (absolute or relative to the lead's folder; templates allowed, e.g. \".claude/worktrees/{{args.issue}}\"). \
 Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
 Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
 Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \
@@ -157,7 +158,9 @@ A program node runs a deterministic check instead of an agent. Set run to an arg
 Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared outcomes. By default, zero maps to the first outcome; nonzero to the second, or failed if there is no second. \
 Set timeout_ms to override the run's default program timeout. A timeout reports failed. \
 Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
+In a graph loaded from a jam folder (<name>/<name>.jam), JAM_DIR is that folder and run = [\"script.py\", ...] runs a file from it (.py, .sh, .ps1 and .js through their interpreter unless executable). \
 A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
+While it runs, a program can print status lines such as {\"status\": \"tests\", \"step\": 2, \"steps\": 5} (no outcome key); the graph shows the latest one and a progress bar on its node. \
 Unless the board is on Full access, new program commands wait for the user's approval before they run.";
 
 pub fn first_prompt(app: &App, parent: &str) -> Option<String> {
@@ -195,19 +198,31 @@ fn invocation(text: &str) -> Option<(String, BTreeMap<String, String>)> {
     omgui_jam::graph::parse_invocation(&format!("jammin{}", &text[prefix.len()..]))
 }
 
+/// Attach a jam board to the session's root, as `jammin` does; `(root, newly created)`.
+fn create(app: &mut App, session: &str) -> Result<(String, bool), String> {
+    let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
+    let config = app.read_config("jam defaults").unwrap_or_default();
+    let mode = match config.jam.permissions.as_str() { mode @ ("tools" | "full") => mode, _ => "ask" };
+    let created = app.services.boards.create(&root, "lead", mode).map_err(|error| error.to_string())?;
+    Ok((root, created))
+}
+
+/// Open a jam on the session from the Jam tile, without a prompt; returns its root.
+pub fn open(app: &mut App, session: &str) -> Result<String, String> {
+    let (root, _) = create(app, session)?;
+    Ok(root)
+}
+
 pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     let mut first = false;
     let mut design_graph = false;
     let id = session.as_str();
     let root = if (prompt.by.is_empty() || prompt.by == "user") && keyword(&prompt.text) {
-        let Ok(mut lineage) = interop::ancestors(app, id) else { return };
-        let Some(root) = lineage.pop() else { return };
-        let config = app.read_config("jam defaults").unwrap_or_default();
-        let mode = match config.jam.permissions.as_str() { mode @ ("tools" | "full") => mode, _ => "ask" };
-        match app.services.boards.create(&root, "lead", mode) {
-            Ok(created) => first = created,
+        let (root, created) = match create(app, id) {
+            Ok(opened) => opened,
             Err(error) => { app.notify(format!("Can't attach the jam board: {error}")); return; }
-        }
+        };
+        first = created;
         if let Some((graph, args)) = invocation(&prompt.text) {
             let _ = app.tools().jam.start.send(Invocation { root: root.clone(), graph, args });
         } else {

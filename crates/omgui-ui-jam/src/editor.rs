@@ -447,7 +447,7 @@ pub(crate) fn command<'a>(argv: Option<&[String]>, shell: Option<&'a str>) -> Co
 }
 
 fn default_agent() -> AgentNode {
-    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, effort: None, access: None, isolation: None }
+    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None }
 }
 
 fn new_node(graph: &Graph, kind: Kind) -> Node {
@@ -457,7 +457,7 @@ fn new_node(graph: &Graph, kind: Kind) -> Node {
         Kind::Program => (NodeKind::Program(ProgramNode { argv: None, shell: Some(String::new()), exit: BTreeMap::new(), timeout_ms: None }),
             vec!["pass".into(), "fail".into()]),
     };
-    Node { id, kind, outcomes, for_each: None, after: Vec::new(), channel: None }
+    Node { id, kind, outcomes, for_each: None, after: Vec::new(), channel: None, description: None }
 }
 
 fn rename(graph: &mut Graph, index: usize, id: &str) {

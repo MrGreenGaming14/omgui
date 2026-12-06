@@ -44,8 +44,8 @@ pub fn sync_config(app: &mut App) {
     chat::set_prompt_predictions(app, config.prompt_predictions, config.prediction_alternatives);
 }
 
-pub fn boot() -> (App, Task<Message>) {
-    let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
+pub fn boot(dirs: omgui_ui_core::services::Dirs, warnings: Vec<String>) -> (App, Task<Message>) {
+    let (services, warnings) = Services::load(dirs, warnings).unwrap_or_else(|error| panic!("{error}"));
     let (mut app, task) = build(services);
     if !warnings.is_empty() {
         let mut notices = warnings;
@@ -93,12 +93,17 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
         jam_root: tools::jam::root_of,
         jam_control: tools::jam::runner::user_control,
-        jam_graph_apply: |app, root, run, toml, paused| tools::jam::runner::apply_graph(app, root, run, toml, paused).map(|(_, task)| task),
+        jam_graph_apply: |app, root, run, toml, paused, reviewed| tools::jam::runner::apply_graph(app, root, run, toml, paused, reviewed).map(|(_, task)| task),
         jam_graph_validate: tools::jam::runner::validate_graph,
+        jam_program_status: tools::jam::exec::status,
         jam_start_config: tools::jam::runner::start_config,
         jam_start_source: tools::jam::runner::start_source,
         jam_configs: tools::jam::runner::configs,
+        jam_list: tools::jam::runner::list_for,
+        jam_open: tools::jam::open,
+        jam_preview: tools::jam::runner::preview,
         jam_save_config: tools::jam::runner::save_config,
+        jam_import: tools::jam::runner::import_config,
         jam_approve: tools::jam::exec::approve,
         jam_permissions: tools::jam::set_permissions,
         jam_chip: omgui_ui_jam::chip,

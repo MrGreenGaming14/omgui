@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
 use omgui_contracts::tools::{CallCtx, ToolOutput};
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
-use omgui_jam::USER;
+use omgui_jam::{USER, graph};
 use omgui_jam::run::{Control, NodeState, Run, RunStatus};
 use omgui_settings::app::JamOverrides;
 use omgui_ui_core::app::App;
@@ -195,7 +195,7 @@ fn invalid_graphs_report_the_source_line_without_starting_a_child() {
         test.until("the load diagnostic is displayed", |app| app.shell.notice.as_ref().is_some_and(|text| text.contains(error)));
         let notice = test.app.shell.notice.as_deref().unwrap();
         let (source, _) = notice.split_once(&format!(":{line}:")).expect(notice);
-        assert_eq!(std::path::Path::new(source), file);
+        assert_eq!(std::fs::canonicalize(source).unwrap(), file.canonicalize().unwrap());
         assert!(test.app.services.boards.load(&root).unwrap().runs.is_empty());
         assert_eq!(test.harness.seen().configs.len(), 1, "only the root session was started");
     }
@@ -494,7 +494,8 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
         max_live: Some(1), ..Default::default()
     }).unwrap();
     for (root, directory, label) in [(&alpha, "alpha-jams", "alpha"), (&beta, "project-jams", "project")] {
-        hooks::jam_save_config(&test.app, root, "build", &source(label), false).unwrap();
+        let graph = graph::parse(Path::new("build.toml"), &source(label)).unwrap();
+        hooks::jam_save_config(&test.app, root, "build", &graph, false).unwrap();
         let cwd = test.app.sessions().get(root).unwrap().cwd().unwrap();
         let listed = hooks::jam_configs(&test.app, root).unwrap();
         assert_eq!(listed.iter().find(|info| info.name == "build").unwrap().path, cwd.join(directory).join("build.toml"));
@@ -559,3 +560,6 @@ fn a_graph_can_finish_and_update_its_jobs_after_the_lead_closes() {
         assert_eq!(job.str_attr(attr::STATUS), Some("done"));
     }
 }
+
+#[path = "jam_agent_scope.rs"]
+mod jam_agent_scope;

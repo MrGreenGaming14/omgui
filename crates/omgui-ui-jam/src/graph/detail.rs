@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use iced::widget::{Column, Space, column, container, row, rule};
 use iced::{Alignment, Element, Fill};
@@ -11,7 +11,7 @@ use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as S, TextRole as T, sp};
 use omgui_ui_kit::widgets as w;
 
 use super::Msg;
-use crate::{editor::{self, Edit}, runs::{self, RunUi, alert_card, banner, caption, outcome_tone, state, state_label, time}};
+use crate::{editor::{self, Edit}, runs::{self, Live, RunUi, alert_card, banner, caption, live_caption, outcome_tone, state, state_label, time}};
 
 pub(crate) fn review<'a>(run: &'a Run, node: &'a NodeRun, narrow: bool) -> Element<'a, Msg> {
     let review = w::text_button("Review", B::Secondary, Some(Msg::Select(node.path.clone())));
@@ -53,7 +53,10 @@ pub(crate) fn overview<'a>(run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
     panel.push(entries).into()
 }
 
-pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>, path: &'a str, graph: &'a Graph, node: &'a Node) -> Element<'a, Msg> {
+pub(crate) fn node<'a>(
+    board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>, (path, graph, node): (&'a str, &'a Graph, &'a Node),
+    live: &HashMap<String, Live>,
+) -> Element<'a, Msg> {
     let (data, progress) = ui.progress(run, path);
     let state_ = runs::node_state(run, data);
     let kind = match &node.kind {
@@ -64,7 +67,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
     let visit = data.zip(runs::limit(graph, &node.id)).map(|(d, limit)| format!("visit {}/{limit}", d.visit));
     let title = row![w::label(name, T::Mono, Tone::Normal), w::label(kind, T::Caption, Tone::Muted), Space::new().width(Fill),
         editor::button("×", B::Ghost, Some(Edit::Close))].spacing(sp(S::S)).align_y(Alignment::Center);
-    let sub = caption(run, node, data, progress);
+    let sub = live_caption(runs::live_entry(data, progress, live), || caption(run, node, data, progress));
     let meta = row![state_label(state_, if state_ == NodeState::Held { "approval needed" } else { state(state_) }),
         (state_ != NodeState::Held && !sub.is_empty()).then(|| w::label(sub, T::Caption, Tone::Muted)),
         visit.map(|visit| w::label(visit, T::Caption, Tone::Muted))].spacing(sp(S::S)).wrap();
@@ -89,7 +92,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
         let expanded = ui.expanded.contains(path);
         panel = panel.push(row![w::text_button(if expanded { "Collapse instance" } else { "Expand instance" }, B::Secondary,
             Some(Msg::ToggleInstance(path.to_owned()))), channel_link].spacing(sp(S::S)).wrap());
-        return panel.push(divider()).push(field("Graph", mono(name)))
+        return panel.push(about(ui, path, node)).push(divider()).push(field("Graph", mono(name)))
             .push(field("Args", mono(args.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" "))))
             .push(field("Outcomes", mono(node.outcomes.join(", "))))
             .push(field("Progress", w::label(format!("{done} of {total} child nodes done"), T::Caption, Tone::Normal)))
@@ -103,7 +106,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
             w::text_button(format!("Posts by @{}", m.label), B::Secondary, Some(Msg::Posts(m.id.clone())))
         }), channel_link].spacing(sp(S::S)).wrap());
     }
-    panel = panel.push(divider()).push(row![
+    panel = panel.push(about(ui, path, node)).push(divider()).push(row![
         w::text_button("Status", B::Tab { active: !ui.definition }, Some(Msg::Definition(false))),
         w::text_button("Definition", B::Tab { active: ui.definition }, Some(Msg::Definition(true))),
     ]).push(divider());
@@ -119,7 +122,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
             return panel.push(block("Prompt", &agent.prompt)).into();
         }
         NodeKind::Agent(agent) => {
-            let model = match run.effective_model(agent, data) {
+            let model = match run.effective_model(graph, agent, data) {
                 Some((model, Source::Node)) => format!("{model} (set on node)"),
                 Some((model, Source::Agent)) => format!("{model} (from agent {})", agent.agent.as_deref().unwrap_or_default()),
                 Some((model, Source::Jam)) => format!("{model} (from jam settings)"),
@@ -127,7 +130,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
                 None => "omp default".to_owned(),
             };
             panel = panel.push(field("Model", mono(model)));
-            if let Some((effort, _)) = run.effective_effort(agent, data) {
+            if let Some((effort, _)) = run.effective_effort(graph, agent, data) {
                 panel = panel.push(field("Thinking", mono(effort)));
             }
             panel = panel.push(field("Requested access", mono(editor::requested_access(agent.access.as_deref()))));
@@ -186,8 +189,9 @@ fn approval<'a>(run: &'a Run, ui: &'a RunUi, data: &'a NodeRun, node: &'a Node, 
     let env = pending.map(|exec| exec.env.as_slice()).or_else(|| legacy.map(|exec| exec.env.as_slice()));
     let time_limit = pending.map(|exec| exec.timeout_ms).or_else(|| legacy.map(|exec| exec.timeout_ms)).unwrap_or_else(|| run.program_timeout_ms(program));
     let mapping = pending.map(|exec| &exec.exit).unwrap_or(&program.exit);
-    let approve = Msg::Approve(run.id.clone(), data.path.clone(), true);
-    let deny = Msg::Approve(run.id.clone(), data.path.clone(), false);
+    let reviewed = pending.and_then(|exec| exec.reviewed_key()).map(str::to_owned);
+    let approve = Msg::Approve(run.id.clone(), data.path.clone(), true, reviewed);
+    let deny = Msg::Approve(run.id.clone(), data.path.clone(), false, None);
     let actions = row![w::text_button("Approve and run", B::Accent, Some(approve)),
         w::text_button("Deny", B::Secondary, Some(deny)), Space::new().width(Fill),
         w::text_button("Copy", B::Ghost, Some(Msg::Copy(command.to_string())))].align_y(Alignment::Center).spacing(sp(S::S));
@@ -277,4 +281,25 @@ fn code<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Msg
 }
 fn block<'a>(label: &'static str, value: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Msg> {
     column![w::label(label, T::Caption, Tone::Muted), code(value)].spacing(sp(S::Xs)).into()
+}
+
+/// What the node is for: editable for a top-level node of a config preview or run, read-only otherwise.
+fn about<'a>(ui: &'a RunUi, path: &str, node: &'a Node) -> Element<'a, Msg> {
+    let heading = w::label("About this node", T::Caption, Tone::Faint);
+    let Some((_, content)) = ui.about.as_ref().filter(|(id, _)| id == path && !ui.editor.editing()) else {
+        return match node.description.as_deref() {
+            Some(text) => column![heading, w::label(text, T::Body, Tone::Normal)].spacing(sp(S::Xs)).into(),
+            None => Space::new().into(),
+        };
+    };
+    let text = content.text();
+    let changed = text.trim() != node.description.as_deref().unwrap_or_default();
+    let save = w::text_button("Save description", B::Secondary, changed.then_some(Msg::SaveAbout));
+    let error = ui.about_error.as_deref().map(|error| w::label(error, T::Caption, Tone::Danger));
+    let t = omgui_ui_kit::theme::tokens();
+    let editor = iced::widget::text_editor(content).id("jam.node.about").placeholder("Describe what this node is for…").on_action(Msg::About)
+        .size(omgui_ui_kit::theme::text_size(T::Body)).font(t.font(T::Body)).padding(style::editor_padding(sp(S::S)))
+        .min_height(t.text(T::Body) * 3.0).max_height(t.text(T::Body) * 12.0).style(style::editor);
+    column![heading, editor, row![save, error].spacing(sp(S::S)).align_y(Alignment::Center).wrap()]
+        .spacing(sp(S::Xs)).into()
 }
