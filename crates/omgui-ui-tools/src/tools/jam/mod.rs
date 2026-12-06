@@ -149,6 +149,7 @@ In TOML, use a [[node]] table per step with a unique id and a list of outcomes. 
 Agent nodes default to read-only. Set access to \"ask\" for prompted tools, \"edits\" to allow edits but ask before shell commands, or \"full\" to allow all native tools. \
 Ask first allows at most ask, Auto agents allows at most edits, and Full access allows at most full. Requests above either the jam's mode or the lead's access are denied. \
 Set isolation = \"worktree\" for a separate Git checkout; this does not sandbox commands. \
+To start an agent node in an existing checkout of the lead's repository instead, set cwd to its path (absolute or relative to the lead's folder; templates allowed, e.g. \".claude/worktrees/{{args.issue}}\"). \
 Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
 Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
 Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \
@@ -159,6 +160,7 @@ Set timeout_ms to override the run's default program timeout. A timeout reports 
 Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
 In a graph loaded from a jam folder (<name>/<name>.jam), JAM_DIR is that folder and run = [\"script.py\", ...] runs a file from it (.py, .sh, .ps1 and .js through their interpreter unless executable). \
 A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
+While it runs, a program can print status lines such as {\"status\": \"tests\", \"step\": 2, \"steps\": 5} (no outcome key); the graph shows the latest one and a progress bar on its node. \
 Unless the board is on Full access, new program commands wait for the user's approval before they run.";
 
 pub fn first_prompt(app: &App, parent: &str) -> Option<String> {

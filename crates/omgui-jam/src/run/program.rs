@@ -174,6 +174,31 @@ impl Serialize for Args<'_> {
 /// The environment variable holding a folder jam's directory; programs' relative files resolve there first.
 pub const JAM_DIR: &str = "JAM_DIR";
 
+/// A running program's progress, reported by a stdout line such as `{"status": "test", "step": 2, "steps": 5}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    /// `(step, steps)` with `step <= steps` and `steps > 0`.
+    pub progress: Option<(u32, u32)>,
+}
+
+const STATUS_CHARS: usize = 200;
+
+impl Status {
+    /// `None` unless `line` is a JSON object with a string `status` and no `outcome` (the final report).
+    pub fn parse(line: &str) -> Option<Self> {
+        let line = line.trim();
+        if !line.starts_with('{') { return None; }
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if value.get("outcome").is_some() { return None; }
+        let text = value.get("status")?.as_str()?;
+        let count = |key| value.get(key).and_then(serde_json::Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        let progress = count("step").zip(count("steps")).filter(|&(_, steps)| steps > 0).map(|(step, steps)| (step.min(steps), steps));
+        let text = text.trim().chars().map(|ch| if ch.is_control() { ' ' } else { ch }).take(STATUS_CHARS).collect();
+        Some(Self { text, progress })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct LiveProgram {
     pub group: usize,

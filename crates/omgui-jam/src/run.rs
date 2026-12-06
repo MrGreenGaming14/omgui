@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 mod program;
-pub use program::{Exec, JAM_DIR, PendingExec, ResolvedInvocation};
+pub use program::{Exec, JAM_DIR, PendingExec, ResolvedInvocation, Status};
 mod reconfigure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +82,9 @@ pub struct Start {
     pub effort: Option<String>,
     pub access: String,
     pub isolation: String,
+    /// Rendered agent-node `cwd`; `None` starts in the lead's directory (or its isolated checkout).
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub main: String,
     pub channel: Option<String>,
 }
@@ -602,7 +605,8 @@ impl Run {
                     harness: agent.harness.clone().unwrap_or_else(|| "omp".into()), model: agent.model.clone(),
                     effort: agent.effort.clone(),
                     access: agent.access.clone().unwrap_or_else(|| "read-only".into()),
-                    isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), main: context.main.clone(), channel,
+                    isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), cwd: agent.cwd.as_deref().map(expand),
+                    main: context.main.clone(), channel,
                 };
                 self.begin_node(node);
                 self.groups[job.group].rows.push(row);

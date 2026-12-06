@@ -95,6 +95,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         jam_control: tools::jam::runner::user_control,
         jam_graph_apply: |app, root, run, toml, paused, reviewed| tools::jam::runner::apply_graph(app, root, run, toml, paused, reviewed).map(|(_, task)| task),
         jam_graph_validate: tools::jam::runner::validate_graph,
+        jam_program_status: tools::jam::exec::status,
         jam_start_config: tools::jam::runner::start_config,
         jam_start_source: tools::jam::runner::start_source,
         jam_configs: tools::jam::runner::configs,

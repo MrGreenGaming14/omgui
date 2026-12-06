@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use iced::widget::{Column, Space, column, container, row, rule};
 use iced::{Alignment, Element, Fill};
@@ -11,7 +11,7 @@ use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as S, TextRole as T, sp};
 use omgui_ui_kit::widgets as w;
 
 use super::Msg;
-use crate::{editor::{self, Edit}, runs::{self, RunUi, alert_card, banner, caption, outcome_tone, state, state_label, time}};
+use crate::{editor::{self, Edit}, runs::{self, Live, RunUi, alert_card, banner, caption, live_caption, outcome_tone, state, state_label, time}};
 
 pub(crate) fn review<'a>(run: &'a Run, node: &'a NodeRun, narrow: bool) -> Element<'a, Msg> {
     let review = w::text_button("Review", B::Secondary, Some(Msg::Select(node.path.clone())));
@@ -53,7 +53,10 @@ pub(crate) fn overview<'a>(run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
     panel.push(entries).into()
 }
 
-pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>, path: &'a str, graph: &'a Graph, node: &'a Node) -> Element<'a, Msg> {
+pub(crate) fn node<'a>(
+    board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>, (path, graph, node): (&'a str, &'a Graph, &'a Node),
+    live: &HashMap<String, Live>,
+) -> Element<'a, Msg> {
     let (data, progress) = ui.progress(run, path);
     let state_ = runs::node_state(run, data);
     let kind = match &node.kind {
@@ -64,7 +67,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
     let visit = data.zip(runs::limit(graph, &node.id)).map(|(d, limit)| format!("visit {}/{limit}", d.visit));
     let title = row![w::label(name, T::Mono, Tone::Normal), w::label(kind, T::Caption, Tone::Muted), Space::new().width(Fill),
         editor::button("×", B::Ghost, Some(Edit::Close))].spacing(sp(S::S)).align_y(Alignment::Center);
-    let sub = caption(run, node, data, progress);
+    let sub = live_caption(runs::live_entry(data, progress, live), || caption(run, node, data, progress));
     let meta = row![state_label(state_, if state_ == NodeState::Held { "approval needed" } else { state(state_) }),
         (state_ != NodeState::Held && !sub.is_empty()).then(|| w::label(sub, T::Caption, Tone::Muted)),
         visit.map(|visit| w::label(visit, T::Caption, Tone::Muted))].spacing(sp(S::S)).wrap();

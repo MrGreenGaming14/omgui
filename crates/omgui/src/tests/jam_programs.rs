@@ -495,3 +495,35 @@ fn imported_zip_jams_are_listed_and_start() {
     test.run(task);
     assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("hello from the folder"));
 }
+
+#[test]
+fn status_lines_reach_the_running_node_and_clear_when_it_exits() {
+    use iced::futures::StreamExt as _;
+    use omgui_jam::run::Status;
+    use crate::app::Lifecycle as _;
+
+    let (mut test, root) = jam();
+    let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let script = r#"'''printf '%s\n' '{"status":"build","step":1,"steps":3}' '{"status":"tests","step":2,"steps":3}'; while [ ! -f go ]; do sleep 0.02; done; echo '{"outcome":"pass"}' '''"#;
+    let task = apply(&mut test, &root, &single(script));
+    let run = record(&test.app, &root).id;
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let mut step = |test: &mut TestApp| -> bool {
+        let action = test.runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await })
+            .expect("the program task stalled");
+        let Some(action) = action else { return false };
+        if let iced_runtime::Action::Output(message) = action {
+            let task = { let _entered = test.runtime.enter(); test.app.update(message) };
+            test.run(task);
+        }
+        true
+    };
+    let status = |app: &App| hooks::jam_program_status(app, &root, &run, "gate").cloned();
+    while status(&test.app).is_none() { assert!(step(&mut test), "the program ended before reporting status"); }
+    // Lines printed together coalesce into the latest one.
+    assert_eq!(status(&test.app), Some(Status { text: "tests".into(), progress: Some((2, 3)) }));
+    std::fs::write(cwd.join("go"), "").unwrap();
+    while step(&mut test) {}
+    assert_eq!(status(&test.app), None);
+    assert_eq!(record(&test.app, &root).nodes[0].outcome.as_deref(), Some("pass"));
+}
