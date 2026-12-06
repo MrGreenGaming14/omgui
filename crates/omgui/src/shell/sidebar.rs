@@ -6,11 +6,11 @@ use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts::session::SessionSummary;
 
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::icons::{Icon, tinted};
+use omgui_ui_kit::icons::{Icon, painted, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, has_terms, measure_text_width};
 use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{action, field, label, meter, tip, width_responsive};
+use omgui_ui_kit::widgets::{action, field, label, meter, spinner, tip, width_responsive};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -137,7 +137,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
             return Task::none();
         }
-        Msg::Delete(id) => return omgui_ui_session::sessions::delete(app, &id),
+        Msg::Delete(id) => {
+            s.done.remove(&id);
+            return omgui_ui_session::sessions::delete(app, &id);
+        }
         Msg::OpenProject(project) => return settings::projects::open(app, project),
         Msg::NewProject => return settings::projects::new(app),
         Msg::NewChatIn(project) => return settings::projects::new_chat_in(app, project),
@@ -174,8 +177,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for project in visible {
         let on = highlighted.as_deref() == Some(project.as_str());
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
-        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
-        let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
+        let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each));
+        let done = || s.done.iter().any(|id| app.sessions().summary(id).is_some_and(|each| each.project.as_deref() == Some(project)));
+        let status = if running { Some(running_indicator()) } else if done() { Some(done_indicator()) } else { None };
+        let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), status, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
         if on {
@@ -310,6 +315,8 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
         Some(label("Needs you", T::Caption, Tone::Warn).into())
     } else if row_running(app, s) {
         Some(running_indicator())
+    } else if sidebar.done.contains(&s.id) {
+        Some(done_indicator())
     } else {
         None
     };
@@ -360,6 +367,5 @@ fn footer_item<'a>(glyph: Icon, text: &'a str, trailing: Option<Element<'a, Mess
 }
 fn header_row(text: &str) -> Element<'_, Message> { container(label(text, T::Caption, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left]).top(sp(Sp::M))).into() }
 fn hint(text: &str) -> Element<'_, Message> { container(label(text, T::Label, Tone::Faint)).padding(Padding::from([sp(Sp::Xs), row_pad().left])).into() }
-fn running_indicator<'a>() -> Element<'a, Message> {
-    tip(tinted(Icon::LoaderCircle, T::Caption, Tone::Accent), "Running", tooltip::Position::Bottom)
-}
+fn running_indicator<'a>() -> Element<'a, Message> { tip(spinner(T::Caption), "Running", tooltip::Position::Bottom) }
+fn done_indicator<'a>() -> Element<'a, Message> { tip(painted(Icon::CircleCheck, T::Caption, C::Done), "Done", tooltip::Position::Bottom) }

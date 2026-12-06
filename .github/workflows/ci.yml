@@ -37,6 +37,8 @@ concurrency:
 # package builds the release profile at that version, and publish (nightly.yml)
 # releases those archives once every job of the run has passed.
 # Only main saves caches (#657, #661).
+# setup fails a pull request whose branch is behind its base, so no other job
+# runs until the branch is up to date.
 jobs:
   setup:
     runs-on: ubuntu-24.04
@@ -45,6 +47,20 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       draft: ${{ steps.release.outputs.draft }}
     steps:
+      - name: Require the branch to be up to date with its base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          behind="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD_SHA" --jq .behind_by)"
+          if [ "$behind" -gt 0 ]; then
+            echo "::error::Branch is $behind commit(s) behind $BASE; merge or rebase onto $BASE to run CI"
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
       - id: release
@@ -93,6 +109,7 @@ jobs:
           echo "Release: ${channel:-none} ${version}"
 
   hakari:
+    needs: setup
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

@@ -78,6 +78,9 @@ pub struct AgentNode {
     pub access: Option<String>,
     /// "shared" (default) or "worktree".
     pub isolation: Option<String>,
+    /// Existing checkout of the lead's repository to start in; a template, relative to the lead's directory.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -593,7 +596,7 @@ fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: 
 }
 
 fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
-    for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation"] {
+    for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation", "cwd"] {
         if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} cannot be used with run"))); }
     }
     let (argv, shell) = if let Some(shell) = command.get_ref().as_str() {
@@ -636,6 +639,11 @@ fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mu
             errors.push(table.error(key, format!("unsupported {key} {value:?}; use {}", allowed.join(" or "))));
         }
     }
+    let cwd = table.read::<String>("cwd")?;
+    if cwd.as_deref().is_some_and(|cwd| cwd.trim().is_empty()) { errors.push(table.error("cwd", "cwd must not be empty")); }
+    if cwd.is_some() && isolation.as_deref() == Some("worktree") {
+        errors.push(table.error("cwd", "cwd cannot be used with isolation = \"worktree\""));
+    }
     Ok(match (table.read("prompt")?, table.read("graph")?) {
         (Some(prompt), None) => {
             let model = table.read::<String>("model")?;
@@ -654,9 +662,12 @@ fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mu
             if let Some(effort) = effort.as_deref().filter(|effort| *effort == "inherit" || !THINKING_LEVELS.contains(effort)) {
                 errors.push(table.error("effort", format!("unknown effort {effort:?}")));
             }
-            NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, model, effort, access, isolation })
+            NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, model, effort, access, isolation, cwd })
         }
-        (None, Some(graph)) => NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() },
+        (None, Some(graph)) => {
+            if cwd.is_some() { errors.push(table.error("cwd", "cwd cannot be used with graph; set it on the child graph's agent nodes")); }
+            NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() }
+        }
         _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)")),
     })
 }
@@ -691,7 +702,10 @@ fn validate(graph: &Graph, nodes: &[Table<'_, '_>], edges: &[Table<'_, '_>], err
             errors.push(table.error("for_each", "for_each must reference <node>.items").at_node(&node.id));
         }
         match &node.kind {
-            NodeKind::Agent(agent) => check_template(&agent.prompt, table.offset("prompt"), table.source, graph, node, &ids, errors),
+            NodeKind::Agent(agent) => {
+                check_template(&agent.prompt, table.offset("prompt"), table.source, graph, node, &ids, errors);
+                if let Some(cwd) = &agent.cwd { check_template(cwd, table.offset("cwd"), table.source, graph, node, &ids, errors); }
+            }
             NodeKind::Program(ProgramNode { argv: Some(argv), .. }) => {
                 let entries = table.body["run"].get_ref().as_array().unwrap();
                 for (arg, entry) in argv.iter().zip(entries) {

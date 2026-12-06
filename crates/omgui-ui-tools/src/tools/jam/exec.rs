@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use iced::Task;
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
-use omgui_jam::run::{Action, Exec, NodeState, Run, approval_key};
+use omgui_jam::run::{Action, Exec, NodeState, Run, Status, approval_key};
 use omgui_jam::USER;
 use omgui_ui_core::app::{App, FeatureMsg, Message};
 use process_wrap::tokio::CommandWrap;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::tools::StateAccess as _;
 use super::runner::{self, Key};
@@ -25,6 +25,14 @@ struct Running {
     generation: u64,
     cancel: oneshot::Sender<()>,
     author: Author,
+    status: Option<Status>,
+}
+
+/// The latest status line of a running program, if it printed one.
+pub fn status<'a>(app: &'a App, root: &str, run: &str, path: &str) -> Option<&'a Status> {
+    app.tools().jam.exec.running.iter()
+        .find(|(((r, id), p), _)| r == root && id == run && p == path)
+        .and_then(|(_, running)| running.status.as_ref())
 }
 
 struct Author { main: String }
@@ -54,6 +62,34 @@ impl FeatureMsg for ResultMsg {
             run.exited_with_stderr(&address.1, self.result.code, &self.result.stdout, &self.result.stderr)
         })
     }
+}
+
+#[derive(Clone, Debug)]
+struct StatusMsg {
+    key: Key,
+    path: String,
+    generation: u64,
+    status: Status,
+}
+
+impl FeatureMsg for StatusMsg {
+    fn update(self, app: &mut App) -> Task<Message> {
+        let running = app.tools_mut().jam.exec.running.get_mut(&(self.key, self.path));
+        if let Some(entry) = running.filter(|entry| entry.generation == self.generation) { entry.status = Some(self.status); }
+        Task::none()
+    }
+}
+
+/// At most one status update per interval reaches the app; later lines replace earlier ones.
+const STATUS_INTERVAL: Duration = Duration::from_millis(250);
+
+fn status_updates(receiver: watch::Receiver<Option<Status>>) -> impl futures::Stream<Item = Status> {
+    futures::stream::unfold(receiver, |mut receiver| async move {
+        receiver.changed().await.ok()?;
+        tokio::time::sleep(STATUS_INTERVAL).await;
+        let status = receiver.borrow_and_update().clone()?;
+        Some((status, receiver))
+    })
 }
 
 pub fn approve(app: &mut App, root: &str, id: &str, path: &str, yes: bool) -> Task<Message> {
@@ -118,20 +154,26 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
     let path = exec.path.clone();
     let (cancel, stopped) = oneshot::channel();
     let author = Author { main: exec.main.clone() };
-    programs.running.insert((key.clone(), path.clone()), Running { generation, cancel, author });
-    Task::future(async move {
+    programs.running.insert((key.clone(), path.clone()), Running { generation, cancel, author, status: None });
+    let (status, statuses) = watch::channel(None);
+    let (status_key, status_path) = (key.clone(), path.clone());
+    let updates = Task::run(status_updates(statuses), move |status| {
+        Message::from(StatusMsg { key: status_key.clone(), path: status_path.clone(), generation, status })
+    });
+    let program = Task::future(async move {
         let result = tokio::select! {
             biased;
             _ = stopped => return None,
             result = async {
                 match cwd {
-                    Ok(cwd) => process(&cwd, &exec).await,
+                    Ok(cwd) => process(&cwd, &exec, &status).await,
                     Err(err) => ProcessResult::failed(err),
                 }
             } => result,
         };
         Some(Message::from(ResultMsg { key, path, generation, result }))
-    }).and_then(Task::done)
+    }).and_then(Task::done);
+    Task::batch([program, updates])
 }
 
 pub(super) fn kill(app: &mut App, key: &Key, path: String) {
@@ -176,7 +218,7 @@ impl Drop for Job {
     }
 }
 
-async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
+async fn process(cwd: &Path, exec: &Exec, status: &watch::Sender<Option<Status>>) -> ProcessResult {
     let mut command = if let Some(argv) = &exec.argv {
         let (program, args) = argv.split_first().expect("loaded program argv is nonempty");
         let program = Path::new(program);
@@ -210,8 +252,9 @@ async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
     let stdout = child.0.stdout().take().expect("piped stdout");
     let stderr = child.0.stderr().take().expect("piped stderr");
     let (mut out, mut err) = (Tail::default(), Tail::default());
+    let mut lines = StatusLines { line: Vec::new(), overflow: false, sender: status };
     let result = tokio::time::timeout(Duration::from_millis(exec.timeout_ms), async {
-        tokio::try_join!(child.0.wait(), out.drain(stdout), err.drain(stderr))
+        tokio::try_join!(child.0.wait(), out.drain(stdout, Some(&mut lines)), err.drain(stderr, None))
     }).await;
     let stdout = out.into_text();
     let mut stderr = err.into_text();
@@ -238,12 +281,13 @@ struct Tail {
 }
 
 impl Tail {
-    async fn drain(&mut self, mut pipe: impl AsyncRead + Unpin) -> std::io::Result<()> {
+    async fn drain(&mut self, mut pipe: impl AsyncRead + Unpin, mut lines: Option<&mut StatusLines<'_>>) -> std::io::Result<()> {
         let mut buf = [0; 4096];
         loop {
             let n = pipe.read(&mut buf).await?;
             if n == 0 { return Ok(()); }
             let bytes = &buf[..n];
+            if let Some(lines) = lines.as_deref_mut() { lines.feed(bytes); }
             // Keep the last nonempty stdout line even when followed by arbitrary whitespace.
             if let Some(end) = bytes.iter().rposition(|b| !b.is_ascii_whitespace()) {
                 let (first, second) = self.blanks.as_slices();
@@ -273,4 +317,33 @@ fn append_tail(tail: &mut VecDeque<u8>, bytes: &[u8], cropped: &mut bool) {
         tail.drain(..dropped);
     }
     tail.extend(bytes);
+}
+
+const STATUS_LINE_MAX: usize = 4096;
+
+/// Splits stdout into lines and publishes each status line; longer lines are skipped.
+struct StatusLines<'a> {
+    line: Vec<u8>,
+    overflow: bool,
+    sender: &'a watch::Sender<Option<Status>>,
+}
+
+impl StatusLines<'_> {
+    fn feed(&mut self, bytes: &[u8]) {
+        for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
+            if !self.overflow {
+                if self.line.len() + chunk.len() > STATUS_LINE_MAX {
+                    self.overflow = true;
+                    self.line.clear();
+                } else { self.line.extend_from_slice(chunk); }
+            }
+            if chunk.ends_with(b"\n") {
+                if !self.overflow && let Some(status) = std::str::from_utf8(&self.line).ok().and_then(Status::parse) {
+                    self.sender.send_replace(Some(status));
+                }
+                self.line.clear();
+                self.overflow = false;
+            }
+        }
+    }
 }

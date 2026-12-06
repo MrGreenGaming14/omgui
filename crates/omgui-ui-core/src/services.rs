@@ -56,6 +56,24 @@ impl Dirs {
 
     /// The app-owned private folder a delegated child's harness keeps its state in (`SessionConfig::private_dir`).
     pub fn delegated_harness(&self, session: &str) -> PathBuf { self.data.join("delegated-harness").join(session) }
+
+    /// Resolve a legacy data directory before anything creates the new one.
+    pub fn locate() -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let base = omgui_util::fs::data_dir("omgui").and_then(|dir| dir.parent().map(Path::to_path_buf)).unwrap_or_else(std::env::temp_dir);
+        let data = base.join("omgui");
+        let data = match omgui_util::fs::migrate_data_dir(&base, "loa", "omgui") {
+            Ok(_) => data,
+            // Another launcher can finish the rename between our check and rename.
+            Err(_) if data.is_dir() => data,
+            Err(error) => {
+                let old = base.join("loa");
+                warnings.push(format!("Can't move {} to {} ({error}); still using the old folder", old.display(), data.display()));
+                old
+            }
+        };
+        (Self::new(data), warnings)
+    }
 }
 
 pub struct Harness {
@@ -198,17 +216,7 @@ pub struct Parts {
 }
 
 impl Services {
-    pub fn load() -> Result<(Self, Vec<String>), String> {
-        let mut warnings = Vec::new();
-        let base = omgui_util::fs::data_dir("omgui").and_then(|dir| dir.parent().map(Path::to_path_buf)).unwrap_or_else(std::env::temp_dir);
-        let name = match omgui_util::fs::migrate_data_dir(&base, "loa", "omgui") {
-            Ok(_) => "omgui",
-            Err(error) => {
-                warnings.push(format!("Can't move {} to {} ({error}); still using the old folder", base.join("loa").display(), base.join("omgui").display()));
-                "loa"
-            }
-        };
-        let dirs = Dirs::new(base.join(name));
+    pub fn load(dirs: Dirs, mut warnings: Vec<String>) -> Result<(Self, Vec<String>), String> {
         let (identity, source) = match load_app_identity(&dirs.data) {
             Ok(loaded) => loaded,
             Err(error) => {

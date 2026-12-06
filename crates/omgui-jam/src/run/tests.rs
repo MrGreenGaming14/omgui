@@ -5,7 +5,7 @@ fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
     Node {
         id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None,
         kind: NodeKind::Agent(AgentNode {
-            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None,
+            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None,
         }),
     }
 }
@@ -88,6 +88,22 @@ fn fan_out_joins_all_workers_and_takes_worst_outcome_in_item_order() {
     assert_eq!(paths(&actions), ["review"]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "first\nsecond | a\nb"));
     assert_eq!(finish(&mut run, "review", "reviewed", "", &[]), finished("reviewed"));
+}
+
+#[test]
+fn fan_out_workers_start_in_their_items_checkout() {
+    let mut imp = agent("impl", "fix {{item}}", &["ok"]);
+    imp.for_each = Some("plan.items".into());
+    let NodeKind::Agent(agent_node) = &mut imp.kind else { unreachable!() };
+    agent_node.cwd = Some(".claude/worktrees/issue-{{item}}".into());
+    let mut run = run(graph("top", vec![agent("plan", "", &["ready"]), imp], vec![edge("plan", "ready", "impl")]), vec![], 4);
+    assert!(matches!(&run.start()[..], [Action::Start(start)] if start.cwd.is_none()));
+    let actions = finish(&mut run, "plan", "ready", "", &["12", "34"]);
+    let cwds: Vec<_> = actions.iter().map(|action| match action {
+        Action::Start(start) => start.cwd.as_deref(),
+        other => panic!("unexpected action: {other:?}"),
+    }).collect();
+    assert_eq!(cwds, [Some(".claude/worktrees/issue-12"), Some(".claude/worktrees/issue-34")]);
 }
 
 #[test]
@@ -684,4 +700,24 @@ fn unhandled_program_failure_records_reason_and_end_time() {
     assert_eq!(run.exited("check", None, "timed out"), [Action::Finished(RunStatus::Failed)]);
     assert_eq!(run.failure.as_deref(), Some("check: timed out"));
     assert_eq!(run.ended, Some(11));
+}
+
+#[test]
+fn status_lines_parse_without_capturing_the_final_report() {
+    let status = |text: &str, progress| Some(Status { text: text.into(), progress });
+    for (line, expected) in [
+        (r#"{"status":"tests","step":2,"steps":5}"#, status("tests", Some((2, 5)))),
+        (r#"  {"status":" build\tlinux ","step":9,"steps":5}  "#, status("build linux", Some((5, 5)))),
+        (r#"{"status":"","step":1,"steps":3}"#, status("", Some((1, 3)))),
+        (r#"{"status":"waiting","step":1,"steps":0}"#, status("waiting", None)),
+        (r#"{"status":"waiting","step":-1,"steps":3}"#, status("waiting", None)),
+        (r#"{"status":"done","outcome":"pass"}"#, None),
+        (r#"{"step":1,"steps":3}"#, None),
+        (r#"{"status":7}"#, None),
+        ("status: tests", None),
+        (r#"{"status":"cut"#, None),
+    ] {
+        assert_eq!(Status::parse(line), expected, "{line}");
+    }
+    assert_eq!(Status::parse(&format!(r#"{{"status":"{}"}}"#, "x".repeat(500))).unwrap().text.len(), 200);
 }

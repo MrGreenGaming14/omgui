@@ -31,6 +31,8 @@ pub(super) struct Pending {
     pub harness: String,
     pub adapter: Arc<dyn Adapter>,
     pub isolation: Isolation,
+    /// The checkout `start_child` moves the child into, relative to the parent's folder (see `repository_checkout`).
+    pub dir: Option<String>,
     pub call: NodeId,
     pub title: String,
     pub config: SessionConfig,
@@ -132,7 +134,7 @@ fn resolve(app: &mut App, pending: Pending) -> Task<Message> {
     let live = app.tools().interop.live.get(&pending.id).is_some_and(|child| child.parent == pending.parent);
     if !live { return Task::none(); }
     if app.sessions().starting.is_some() { return finish(app, &pending.id, JobStatus::Error, "session_starting".into()); }
-    let start = start_child(app, &pending.isolation, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
+    let start = start_child(app, &pending.isolation, pending.dir, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
     sessions::spawn(app, sessions::Spawn {
         id: SessionId::from(pending.id.as_str()), harness: pending.harness, start,
         prompt: Some(pending.prompt), delegated: Some((pending.config, pending.parent)),

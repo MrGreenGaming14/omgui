@@ -90,7 +90,10 @@ fn react(app: &mut App, change: &Change) -> Task<Message> {
         tasks.extend(omgui_ui_session::hooks::changed_decisions(app, change));
         return Task::batch(tasks);
     }
-    if let Change::Activated(Some(_)) = change { app.shell.screen = None }
+    if let Change::Activated(Some(id)) = change {
+        app.shell.screen = None;
+        app.shell.sidebar.done.remove(id.as_str());
+    }
     let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change)];
     tasks.extend(omgui_ui_session::hooks::changed_chat(app, change));
     tasks.extend(omgui_ui_session::hooks::changed_panels(app, change));

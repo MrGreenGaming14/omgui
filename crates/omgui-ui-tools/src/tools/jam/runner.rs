@@ -661,7 +661,7 @@ fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> 
         title: Some(start.label.clone()), role: start.agent.clone(), effort, mode: Default::default(),
         answer_by: Default::default(), timeout_ms: None, request_id: None };
     let root = &key.0;
-    let (session, task) = interop::start_run_node(app, root, &args, policy, |app, session| {
+    let (session, task) = interop::start_run_node(app, root, &args, start.cwd.as_deref(), policy, |app, session| {
         if let Err(error) = enroll(app, key, session, start) {
             app.notify(error);
             return Err("board_membership_unavailable");
@@ -753,7 +753,7 @@ mod tests {
         let start = Start {
             path: "chip/review".into(), label: "chip/review".into(), agent: Some("reviewer".into()),
             prompt: "Inspect this change.".into(), harness: "omp".into(), model: None, effort: None, access: "read-only".into(),
-            isolation: "shared".into(), main: "#chip".into(), channel: None,
+            isolation: "shared".into(), cwd: None, main: "#chip".into(), channel: None,
         };
         let outcomes = ["approve".into(), "changes".into()];
         let prompt = opening(&start, Some(&definition), &outcomes);

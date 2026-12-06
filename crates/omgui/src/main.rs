@@ -1,10 +1,17 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod instance;
+
+use std::path::Path;
 use std::process::ExitCode;
 
 use iced::Font;
 use omgui::app;
 use omgui_ui_core::app::App;
+use omgui_ui_core::services::Dirs;
+#[cfg(target_os = "linux")]
+use instance::{primary, report_launch, Launch};
 #[cfg(windows)]
 use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
@@ -27,12 +34,13 @@ fn main() -> ExitCode {
     if let Some(code) = hand_off() {
         return code;
     }
-    #[cfg(windows)]
-    let instance = match primary() {
+    let (dirs, warnings) = Dirs::locate();
+    #[cfg(any(windows, target_os = "linux"))]
+    let instance = match primary(&dirs.data) {
         Ok(Launch::Primary(instance)) => instance,
         Ok(Launch::Handled) => return ExitCode::SUCCESS,
         Ok(Launch::Unresponsive) => {
-            report_launch("OMGUI is already running but didn't respond. Try again, or end it in Task Manager.");
+            report_launch("OMGUI is already running but didn't respond. Try again, or quit the existing instance.");
             return ExitCode::FAILURE;
         }
         Err(error) => {
@@ -40,15 +48,21 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    log_to_file();
-    let result = iced::daemon(app::boot, app::update, app::view_window)
+    log_to_file(&dirs.data);
+    let daemon = iced::daemon(move || app::boot(dirs.clone(), warnings.clone()), app::update, app::view_window)
         .title(app::title)
         .theme(|app: &App, _| app::theme(app))
-        .subscription(app::subscription)
-        .default_font(Font::with_name("Noto Sans"))
-        .run();
+        .default_font(Font::with_name("Noto Sans"));
+    #[cfg(target_os = "linux")]
+    let daemon = {
+        let listener = instance.listener.clone();
+        daemon.subscription(move |app: &App| iced::Subscription::batch([app::subscription(app), instance::subscription(&listener)]))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let daemon = daemon.subscription(app::subscription);
+    let result = daemon.run();
     // The single-instance lock must be free before a restart starts the next process.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     drop(instance);
     omgui::shell::quit::relaunch_if_requested();
     match result {
@@ -85,8 +99,8 @@ fn hand_off() -> Option<ExitCode> {
     None
 }
 
-fn log_to_file() {
-    let Some(dir) = omgui_util::fs::data_dir("omgui").map(|dir| dir.join("logs")) else { return };
+fn log_to_file(data: &Path) {
+    let dir = data.join("logs");
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }

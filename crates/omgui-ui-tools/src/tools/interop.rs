@@ -418,7 +418,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
-    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, _, role| {
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, None, policy, caller_access, |app, _, role| {
         let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
         append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
         Ok(prompt)
@@ -431,7 +431,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
 }
 
 pub(super) fn start_run_node(
-    app: &mut App, root: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings,
+    app: &mut App, root: &str, args: &Delegate, cwd: Option<&str>, policy: &omgui_settings::app::InteropSettings,
     prompt: impl FnOnce(&mut App, &str) -> Result<String, &'static str>,
 ) -> Result<(String, Task<Message>), &'static str> {
     if args.harness != "omp" { return Err("target_access_unsupported"); }
@@ -447,7 +447,7 @@ pub(super) fn start_run_node(
         Some(_) => return Err("unknown_board_permissions"),
     };
     let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, board_cap, |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, true, args, cwd, policy, board_cap, |app, id, _| prompt(app, id))?;
     Ok((id, task))
 }
 
@@ -505,7 +505,7 @@ impl ParentJournal {
 }
 
 fn start_job(
-    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate,
+    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate, dir: Option<&str>,
     policy: &omgui_settings::app::InteropSettings, access_cap: AccessLevel,
     make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
 ) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
@@ -544,7 +544,9 @@ fn start_job(
     };
     let text = make_prompt(app, &id, role)?;
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
-    let review = adapter.launch_review(&cwd).map_err(|_| "launch_review_failed")?;
+    // Review the folder the child will actually start in: `dir` moves it to another checkout of the repository.
+    let review_cwd = dir.and_then(|dir| repository_checkout(&cwd, dir).ok()).unwrap_or_else(|| cwd.clone());
+    let review = adapter.launch_review(&review_cwd).map_err(|_| "launch_review_failed")?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
@@ -557,14 +559,14 @@ fn start_job(
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
     app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
     let Some(decision) = decision else {
-        let start = start_child(app, &args.isolation, parent_id, call.unwrap_or(job), title, adapter, Vec::new());
+        let start = start_child(app, &args.isolation, dir.map(str::to_owned), parent_id, call.unwrap_or(job), title, adapter, Vec::new());
         let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
         return Ok(((id, updates, delivery), task));
     };
     let pending = launch_review::Pending {
         parent: parent_id.to_owned(), id: id.clone(), decision, harness: args.harness.clone(), adapter,
-        isolation: args.isolation.clone(), call: call.unwrap_or(job), title: title.to_owned(),
-        config, prompt, cwd, files: review, answer: None,
+        isolation: args.isolation.clone(), dir: dir.map(str::to_owned), call: call.unwrap_or(job), title: title.to_owned(),
+        config, prompt, cwd: review_cwd, files: review, answer: None,
     };
     app.tools_mut().interop.launches.insert(id.clone(), pending);
     Ok(((id, updates, delivery), Task::none()))
@@ -758,12 +760,12 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
 /// `approved` are the launch-review files the user approved (empty when there were none). The child's
 /// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
 /// slip in startup files the user didn't see.
-fn start_child(app: &App, isolation: &Isolation, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
+fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts::harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
     let worktree = matches!(isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
     Arc::new(move |mut config| {
-        let (library, worktree, parent, title, adapter, approved) = (library.clone(), worktree.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
+        let (library, worktree, dir, parent, title, adapter, approved) = (library.clone(), worktree.clone(), dir.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
         Box::pin(async move {
             let checkout = if let Some(worktree) = worktree {
                 let (cwd, child) = (config.cwd.clone(), config.session_id.clone());
@@ -771,7 +773,14 @@ fn start_child(app: &App, isolation: &Isolation, parent: &str, call: NodeId, tit
                     .map_err(|error| error.to_string())??;
                 config.cwd = checkout.cwd.clone();
                 Some(checkout)
-            } else { None };
+            } else {
+                if let Some(dir) = dir {
+                    let source = config.cwd.clone();
+                    config.cwd = tokio::task::spawn_blocking(move || repository_checkout(&source, &dir)).await
+                        .map_err(|error| error.to_string())??;
+                }
+                None
+            };
             let found = adapter.launch_review(&config.cwd).map_err(|_| "launch_review_failed")?;
             if !same_launch_review(&found, &approved) {
                 return Err("launch_review_changed".into());
@@ -797,6 +806,22 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
         writer.commit(Draft::set(root, name, value)).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// `dir`, resolved against `source`, when it is the root of an existing checkout of `source`'s Git repository.
+pub fn repository_checkout(source: &Path, dir: &str) -> Result<PathBuf, String> {
+    if dir.trim().is_empty() { return Err("cwd must not be empty".into()); }
+    let path = omgui_util::fs::canonicalize(source.join(dir)).map_err(|error| format!("cwd {dir}: {error}"))?;
+    if !path.is_dir() { return Err(format!("cwd {dir} is not a directory")); }
+    let git_path = |cwd: &Path, args: &[&str]| git(cwd, args, None)
+        .and_then(|dir| omgui_util::fs::canonicalize(dir.trim_end_matches(['\r', '\n'])).map_err(|error| error.to_string()));
+    if !git_path(&path, &["rev-parse", "--show-toplevel"]).is_ok_and(|root| root == path) {
+        return Err(format!("cwd {dir} is not a Git checkout"));
+    }
+    let common = |cwd: &Path| git_path(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let checkout = common(&path).map_err(|_| format!("cwd {dir} is not a Git checkout"))?;
+    if checkout != common(source)? { return Err(format!("cwd {dir} is not a checkout of the lead's repository")); }
+    Ok(path)
 }
 
 #[doc(hidden)]
