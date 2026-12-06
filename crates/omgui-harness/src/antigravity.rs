@@ -17,7 +17,7 @@ pub(crate) const AUTH_REQUIRED: &str = "-32000";
 /// agy uses the ACP defaults, including no enforceable delegation access level (#216).
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
-    launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp"), config, start),
+    launch: |command, config, start| (acp::DIALECT.launch)(command.arg("acp").env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), config, start),
     probe: Probe::Handshake,
     ..acp::DIALECT
 };

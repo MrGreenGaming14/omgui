@@ -36,12 +36,12 @@ Harness agnostic from day one. Every adapter targets the same contract, and ever
 | Codex | codex | yes | spawn, initialize, initialized, thread start/resume/fork | `thread/resume` | — |
 | OpenCode | opencode | no | server connect | server session | connects to a server it doesn't own, so the app cleans up no process |
 | ACP | — | yes | initialize, session/new, session/load, config | `session/load` when the agent offers it | not in the updater catalog |
-| Antigravity | — | yes | initialize, session/new, session/load, config | `session/load` | not in the updater catalog; `agy` updates by hand |
+| Antigravity | agy | yes | initialize, session/new, session/load, config | `session/load` | — |
 | omp2 | — | yes | setup, get_state | DOM replay | unreleased; not in the updater catalog |
 
 A `yes` covers the harness and every descendant it starts in the same process group/job; on Unix a descendant that detaches with `setsid` leaves that group and escapes cleanup.
 
-The updater catalog lists omp, Claude Code, Codex and OpenCode only (`omgui-updater/src/service.rs`); every other harness is installed and updated by the user.
+The updater catalog lists omp, Claude Code, Codex, OpenCode and Antigravity only (`omgui-updater/src/service.rs`); every other harness is installed and updated by the user.
 
 Adapters planned from the start are omp, omp2 (on release), Claude Code, Codex, OpenCode and generic ACP.
 

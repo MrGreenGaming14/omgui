@@ -2,11 +2,11 @@
 
 For operating instructions, see [Updates](../updates.md) and the [Release runbook](../release-runbook.md).
 
-The updater checks GitHub or npm feeds for the app, omp, Claude Code, Codex and OpenCode. An offer is not necessarily installable: it needs a suitable artifact and checksum, and the Updates screen does not offer an install action for undetected harnesses. Omp has compatibility probes, other harnesses are configured for changelog review only, and app activation has a separate provenance requirement.
+The updater checks GitHub for the app and omp, npm for Claude Code, Codex and OpenCode, and Google's platform-specific manifest for Antigravity (`agy`). An offer is not necessarily installable: it needs a suitable artifact and checksum, and the Updates screen does not offer an install action for undetected harnesses. Omp has compatibility probes, other harnesses are configured for changelog review only, and app activation has a separate provenance requirement.
 
 ```mermaid
 flowchart LR
-  F["Release feeds<br/>GitHub, npm"] --> S["Stage new version<br/>side by side"]
+  F["Release feeds<br/>GitHub, npm, Antigravity manifest"] --> S["Stage new version<br/>side by side"]
   S --> G{"Harness compatibility checks<br/>App provenance before activation"}
   G -->|"eligible"| SW["Swap when idle<br/>Keep previous managed version, if any"]
   G -->|"compatibility hold"| H["Hold and show report"]
