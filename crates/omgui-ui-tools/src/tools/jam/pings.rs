@@ -102,23 +102,26 @@ pub fn append_notice(app: &mut App, member: &str, text: &mut String) {
     if !app.sessions().get(member).is_some_and(|session| session.is_delegated()) { return; }
     let Some(root) = root_of(app, member) else { return };
     if super::board::join(app, &root, member).is_err() { return; }
-    if let Ok(board) = app.services.boards.load(&root) { append_unread(text, &board, member); }
+    if let Ok(board) = app.services.boards.load(&root)
+        && let Ok(effective) = runner::effective_settings(app, &root, &board)
+    {
+        append_unread(text, &board, member, effective.jam.digest_items);
+    }
 }
 
-pub(super) fn append_unread(text: &mut String, board: &Board, member: &str) {
-    digest(text, &board.unread(member));
+pub(super) fn append_unread(text: &mut String, board: &Board, member: &str, max_items: usize) {
+    digest(text, &board.unread(member), max_items);
 }
 
-fn digest(text: &mut String, unread: &[Unread]) {
-    const MAX: usize = 10;
+fn digest(text: &mut String, unread: &[Unread], max_items: usize) {
     let _ = write!(text, "\n\nJam board: {} unread", unread.len());
-    for item in unread.iter().take(MAX) {
+    for item in unread.iter().take(max_items) {
         let _ = write!(text, "\n- {} {}", item.channel, item.post);
         if let Some(reply) = &item.reply { let _ = write!(text, "/{reply}"); }
         let _ = write!(text, " @{}: {}", item.author, item.title);
         if item.mentions_me { text.push_str(" [mentions you]"); }
     }
-    if unread.len() > MAX { let _ = write!(text, "\n+{} more", unread.len() - MAX); }
+    if unread.len() > max_items { let _ = write!(text, "\n+{} more", unread.len() - max_items); }
 }
 
 #[cfg(test)]
@@ -128,15 +131,20 @@ mod tests {
     #[test]
     fn formats_unread_threads_and_caps_the_digest() {
         let mut text = "Notice".to_owned();
-        digest(&mut text, &[]);
+        digest(&mut text, &[], 10);
         assert_eq!(text, "Notice\n\nJam board: 0 unread");
 
         let unread: Vec<_> = (0..12).map(|i| Unread { post: format!("p{i}"), reply: (i == 1).then(|| "r14".into()),
             channel: "#main".into(), title: format!("Title {i}"), author: "lead".into(), mentions_me: i == 1, created: i }).collect();
         let mut text = String::new();
-        digest(&mut text, &unread);
+        digest(&mut text, &unread, 10);
         assert!(text.starts_with("\n\nJam board: 12 unread\n- #main p0 @lead: Title 0\n- #main p1/r14 @lead: Title 1 [mentions you]"));
         assert!(text.ends_with("\n- #main p9 @lead: Title 9\n+2 more"));
         assert!(!text.contains("Title 10"));
+
+        let mut text = String::new();
+        digest(&mut text, &unread, 2);
+        assert!(text.ends_with("\n- #main p1/r14 @lead: Title 1 [mentions you]\n+10 more"));
+        assert!(!text.contains("Title 2"));
     }
 }

@@ -199,6 +199,9 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
+    /// The original caller's working directory for delegated policy, not the worker's checkout.
+    /// Only filled from local OMP lineage; this path does not itself grant tool access.
+    pub delegation_source_cwd: Option<PathBuf>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,

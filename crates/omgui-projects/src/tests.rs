@@ -345,6 +345,7 @@ async fn rename_preserves_project_files_and_live_and_closed_sessions() {
         digest_model: Some("digest-model".into()),
         folder: Some(folder.clone()),
         notes_in_context: true,
+        jam: omgui_settings::app::JamOverrides { model: Some("@smol".into()), ..Default::default() },
     };
     svc.create(from, &settings).unwrap();
     let note = "- original note\r\n";

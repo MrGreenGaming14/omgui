@@ -3,7 +3,8 @@ use std::{path::PathBuf, sync::Arc};
 use iced::{Element, Event, Fill, Point, Size, advanced::{input_method, widget::Id}, keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}}, mouse, widget::{column, container}};
 use iced_test::Simulator;
 use omgui_contracts::harness::{AccessLevel, Capabilities};
-use omgui_jam::{graph::{self, Roots}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::{style::{self, Surface}, theme::{SpaceRole as S, sp}};
 use omgui_ui_session::{hooks, sessions::StateAccess as _};
@@ -51,12 +52,43 @@ fn key(test: &mut TestApp, key: Key, modifiers: Modifiers) {
     }));
 }
 
-fn capture(test: &TestApp, size: Size, name: &str) {
+fn capture_ui(ui: &mut Simulator<'_, Message>, name: &str) {
     if let Some(dir) = std::env::var_os("OMGUI_JAM_GRAPH_PNG") {
         let path = PathBuf::from(dir).join(format!("{name}.png"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        assert!(tile(&test.app, size).snapshot(&iced::Theme::Dark).unwrap().matches_image(path).unwrap(), "{name}");
+        assert!(ui.snapshot(&iced::Theme::Dark).unwrap().matches_image(path).unwrap(), "{name}");
     }
+}
+
+fn capture(test: &TestApp, size: Size, name: &str) {
+    capture_ui(&mut tile(&test.app, size), name);
+}
+
+fn pick(test: &mut TestApp, id: &'static str, options: &[impl AsRef<str>], choice: &str, screenshot: &str) {
+    let index = options.iter().position(|option| option.as_ref() == choice)
+        .unwrap_or_else(|| panic!("{id}: no option {choice}"));
+    let messages = {
+        let mut ui = tile(&test.app, WIDE);
+        let control = ui.click(Id::from(id)).unwrap().visible_bounds().unwrap();
+        // Iced's menu draws its labels directly, so the simulator can't query
+        // a row by text. It opens on the roomier side and scrolls when clipped.
+        let below = WIDE.height - (control.y + control.height);
+        let content_height = control.height * options.len() as f32;
+        let menu_height = content_height.min(below.max(control.y));
+        let menu_y = if below > control.y { control.y + control.height } else { control.y - menu_height };
+        let row = control.height * (index as f32 + 0.5);
+        let offset = (row - menu_height / 2.0).clamp(0.0, content_height - menu_height);
+        if offset > 0.0 {
+            ui.point_at(Point::new(control.center_x(), menu_y + menu_height / 2.0));
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -offset } })]);
+        }
+        capture_ui(&mut ui, screenshot);
+        let position = Point::new(control.center_x(), menu_y + row - offset);
+        ui.point_at(position);
+        ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position })].into_iter().chain(iced_test::simulator::click()));
+        ui.into_messages()
+    };
+    for message in messages { test.send(message); }
 }
 
 fn save(test: &mut TestApp, root: &str, run: &Run) {
@@ -75,7 +107,7 @@ fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str
 
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     hooks::jam_save_config(&test.app, root, "uart_core", CHILD, true).unwrap();
-    let loaded = graph::load_source(SOC, &Roots { project: None, global: test.app.services.dirs.jams.clone(), agents: vec![] }, Default::default()).unwrap();
+    let loaded = graph::load_source(SOC, &Roots { global: test.app.services.dirs.jams.clone(), ..Roots::default() }, Default::default()).unwrap();
     let mut initial = loaded.clone();
     let top = initial.graphs.get_mut(&initial.root).unwrap();
     top.nodes.retain(|node| node.id != "lint");
@@ -87,15 +119,15 @@ pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     run.set_initial_author("lead");
     run.start();
     finish(&mut run, "plan", "ready", "", &[]);
-    run.started("docs", "demo-docs");
+    run.started("docs", "demo-docs", None, None);
     run.ended("docs");
     finish(&mut run, "uart/spec", "ready", "", &["regs", "rx"]);
     finish(&mut run, "uart/impl[0]", "done", "Registers ready", &[]);
-    run.started("uart/impl[1]", "demo-uart-rx");
+    run.started("uart/impl[1]", "demo-uart-rx", None, None);
     finish(&mut run, "split", "ready", "", &["regs", "tx", "rx", "fifo"]);
     for i in 0..4 {
         let id = format!("impl[{i}]");
-        run.started(&id, &format!("demo-{id}"));
+        run.started(&id, &format!("demo-{id}"), None, None);
         finish(&mut run, &id, "done", "", &[]);
     }
     finish(&mut run, "integrate", "done", "", &[]);
@@ -111,7 +143,7 @@ pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
         run.exited(&check, Some(1), output);
         if visit.is_empty() { finish(&mut run, "fix", "done", "Fixed parity; stop-bit tests still fail.", &[]); }
     }
-    run.started("fix@2", "demo-fix");
+    run.started("fix@2", "demo-fix", None, None);
     let boards = test.app.services.boards.clone();
     for (id, label, node) in [("demo-docs", "docs", "docs"), ("demo-fix", "fix", "fix@2"), ("demo-impl[0]", "impl", "impl[0]")] {
         boards.join(root, id, label).unwrap();
@@ -226,6 +258,74 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
 }
 
 #[test]
+fn graph_shows_model_selectors_on_canvas_outline_and_status() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Review node models");
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
+    let cases = [
+        ("explicit", "\nmodel = 'demo/sonnet:high'\neffort = 'high'", "demo/sonnet:high", "demo/sonnet:high (set on node)"),
+        ("role", "\nmodel = '@slow'", "@slow", "@slow (set on node)"),
+        ("inherited", "\nagent = 'reviewer'", "demo/review", "demo/review (from agent reviewer)"),
+        ("fallback", "", "default", "omp default"),
+    ];
+    let source = cases.iter().map(|(id, extra, _, _)| {
+        format!("[[node]]\nid = '{id}'\nprompt = 'Review'\noutcomes = ['ok']{extra}\n")
+    }).collect::<String>();
+    let loaded = graph::load_source(&source, &Roots {
+        global: test.app.services.dirs.jams.clone(), agents: vec!["reviewer".into()], ..Roots::default()
+    }, Default::default()).unwrap();
+    let mut run = Run::new("model-test", loaded, 4);
+    run.agent_models.insert("reviewer".into(), "demo/review".into());
+    run.set_clock(CLOCK);
+    save(&mut test, &root, &run);
+    capture(&test, WIDE, "models-canvas");
+
+    // The canvas paints text directly, so changing just one displayed selector
+    // must change the rendered pixels even with no node selected.
+    let baseline = test.dir.path().join("model-baseline.sha256");
+    assert!(tile(&test.app, WIDE).snapshot(&iced::Theme::Dark).unwrap().matches_hash(&baseline).unwrap());
+    for (index, (id, ..)) in cases.iter().enumerate() {
+        let mut changed = run.clone();
+        if *id == "inherited" {
+            changed.agent_models.insert("reviewer".into(), "demo/different".into());
+        } else {
+            let graph = changed.loaded.graphs.get_mut(&changed.loaded.root).unwrap();
+            let NodeKind::Agent(agent) = &mut graph.nodes[index].kind else { unreachable!() };
+            agent.model = Some("demo/different".into());
+        }
+        save(&mut test, &root, &changed);
+        assert!(!tile(&test.app, WIDE).snapshot(&iced::Theme::Dark).unwrap().matches_hash(&baseline).unwrap(), "{id}");
+    }
+    save(&mut test, &root, &run);
+    click(&mut test, WIDE, "Outline");
+    for (id, _, model, detail) in cases {
+        assert!(tile(&test.app, WIDE).find(model).is_ok(), "{id}: {model}");
+        click(&mut test, WIDE, id);
+        assert!(tile(&test.app, WIDE).find(detail).is_ok(), "{id}: {detail}");
+    }
+
+    run.defaults.model = Some("@plan".into());
+    run.defaults.effort = Some("medium".into());
+    save(&mut test, &root, &run);
+    click(&mut test, WIDE, "fallback");
+    {
+        let mut ui = tile(&test.app, WIDE);
+        assert!(ui.find("@plan (from jam settings)").is_ok());
+        assert!(ui.find("medium").is_ok());
+    }
+
+    click(&mut test, WIDE, "explicit");
+    assert!(tile(&test.app, WIDE).find("high").is_ok());
+
+    run.start();
+    run.started("explicit", "demo-session", Some("@smol".into()), Some("low".into()));
+    save(&mut test, &root, &run);
+    let mut ui = tile(&test.app, WIDE);
+    assert!(ui.find("@smol (used at launch)").is_ok());
+    assert!(ui.find("low").is_ok());
+}
+
+#[test]
 fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outcome() {
     let mut test = TestApp::test("omp");
     let root = test.session("Start a test session");
@@ -270,11 +370,30 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     key(&mut test, Key::Character("s".into()), Modifiers::CTRL);
     assert!(read_run(&test, &root).loaded.top().edges.is_empty());
     click(&mut test, WIDE, "ok");
+    click(&mut test, WIDE, "node-1");
+    let mut models = vec!["omp default".to_owned()];
+    models.extend(hooks::delegation_model_roles(&test.app, &root).into_iter().map(|role| format!("@{role}")));
+    models.extend(hooks::delegation_models(&test.app, "omp"));
+    pick(&mut test, "jam.graph.model", &models, "@slow", "models-editor-model");
+    let mut levels = THINKING_LEVELS;
+    levels.rotate_right(1);
+    pick(&mut test, "jam.graph.thinking", &levels, "high", "models-editor-thinking");
+    let [read_only, ask, edits, full] = AccessLevel::ALL.map(AccessLevel::as_str);
+    pick(&mut test, "jam.graph.access", &["Default (read-only)", read_only, ask, edits, full], "edits", "models-editor-access");
+    capture(&test, WIDE, "models-editor-selected");
     click(&mut test, WIDE, "Apply  Ctrl+S");
     let changed = read_run(&test, &root);
     assert_eq!(changed.nodes[0], original.nodes[0]);
     assert_eq!(changed.loaded.top().edges[0].to, "node-1");
     assert_eq!(changed.loaded.top().edges[0].on, "ok");
+    let NodeKind::Agent(agent) = &changed.loaded.top().nodes.iter().find(|node| node.id == "node-1").unwrap().kind else { unreachable!() };
+    assert_eq!(agent.model.as_deref(), Some("@slow"));
+    assert_eq!(agent.effort.as_deref(), Some("high"));
+    assert_eq!(agent.access.as_deref(), Some("edits"));
+    click(&mut test, WIDE, "node-1");
+    let mut ui = tile(&test.app, WIDE);
+    assert!(ui.find("Requested access").is_ok());
+    assert!(ui.find("edits").is_ok());
 }
 
 const CHILD: &str = r#"

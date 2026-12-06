@@ -260,13 +260,16 @@ fn approval_cannot_be_reused_with_different_argument_boundaries() {
 #[test]
 fn timeout_fails_even_when_the_program_printed_success_json() {
     let (mut test, root) = jam();
-    let source = single(r#"'''echo '{"outcome":"pass"}'; exec sleep 30'''"#) + "timeout_ms = 100\n";
-    let task = apply(&mut test, &root, &source);
-    test.run(task);
-    let run = record(&test.app, &root);
-    assert_eq!(run.nodes[0].state, NodeState::Failed);
-    assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
-    assert!(run.nodes[0].summary.as_deref().unwrap().contains("timed out"));
+    test.app.services.config.edit(|config| config.jam.program_timeout_secs = 1).unwrap();
+    for (override_key, timeout_ms) in [("", 1000), ("timeout_ms = 100\n", 100)] {
+        let source = single(r#"'''echo '{"outcome":"pass"}'; exec sleep 30'''"#) + override_key;
+        let task = apply(&mut test, &root, &source);
+        test.run(task);
+        let run = record(&test.app, &root);
+        assert_eq!(run.nodes[0].state, NodeState::Failed);
+        assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
+        assert!(run.nodes[0].summary.as_deref().unwrap().contains(&format!("timed out after {timeout_ms} ms")));
+    }
 }
 
 #[test]

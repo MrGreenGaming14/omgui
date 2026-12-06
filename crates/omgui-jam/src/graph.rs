@@ -1,13 +1,13 @@
 //! Saved agent graphs: the data model (fixed by the contract), TOML loading and load-time checks.
 
+use omgui_contracts::harness::AccessLevel;
+use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
+use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use toml::{Spanned, de::{DeTable, DeValue}};
-
-/// Deepest allowed nesting of graph instances, the top-level graph counting as depth 1.
-pub const MAX_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,7 +72,9 @@ pub struct AgentNode {
     /// Only "omp" is accepted today (delegation targets); `None` = omp.
     pub harness: Option<String>,
     pub model: Option<String>,
-    /// Only "read-only" is accepted today; `None` = read-only.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// "read-only" (default), "ask", "edits", or "full", capped at launch by the board and lead.
     pub access: Option<String>,
     /// "shared" (default) or "worktree".
     pub isolation: Option<String>,
@@ -157,14 +159,40 @@ impl std::fmt::Display for LoadError {
 }
 
 /// Where graphs and agent definitions are looked up.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Roots {
-    /// `<project>/.omp/jams`, searched first.
+    /// The project graph directory, searched first.
     pub project: Option<PathBuf>,
-    /// `<data>/jams`.
+    /// Additional graph directories, searched in order after the project.
+    pub extra: Vec<PathBuf>,
+    /// `<data>/jams`, searched last.
     pub global: PathBuf,
     /// Names of the agent definitions that exist (enabled `.md` files), for the unknown-agent check.
     pub agents: Vec<String>,
+    /// Known omp role names; `None` skips the unknown-role check.
+    pub roles: Option<Vec<String>>,
+    /// Deepest permitted graph instance, with the top-level graph at depth 1.
+    pub max_depth: usize,
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self {
+            project: None,
+            extra: Vec::new(),
+            global: PathBuf::new(),
+            agents: Vec::new(),
+            roles: None,
+            max_depth: JamSettings::DEFAULT_MAX_DEPTH,
+        }
+    }
+}
+
+impl Roots {
+    fn search_dirs(&self) -> impl Iterator<Item = (&PathBuf, bool)> {
+        self.project.iter().map(|dir| (dir, false))
+            .chain(self.extra.iter().chain([&self.global]).map(|dir| (dir, true)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +205,7 @@ pub struct ConfigInfo {
 
 pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
     let mut configs = BTreeMap::new();
-    for (dir, global) in roots.project.iter().map(|dir| (dir, false)).chain([(&roots.global, true)]) {
+    for (dir, global) in roots.search_dirs() {
         let Ok(entries) = std::fs::read_dir(dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -196,11 +224,10 @@ pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
     configs.into_values().collect()
 }
 
-/// Find a graph by file stem, preferring the project over the global directory.
+/// Find a graph by file stem in search order.
 pub fn find(name: &str, roots: &Roots) -> Option<PathBuf> {
     let file = filename(name)?;
-    roots.project.iter().chain(std::iter::once(&roots.global))
-        .map(|dir| dir.join(&file)).find(|path| path.is_file())
+    roots.search_dirs().map(|(dir, _)| dir.join(&file)).find(|path| path.is_file())
 }
 
 fn filename(name: &str) -> Option<String> {
@@ -211,7 +238,7 @@ fn filename(name: &str) -> Option<String> {
 /// Parse a graph and check references that can be resolved within this file.
 pub fn parse(path: &Path, text: &str) -> Result<Graph, Vec<LoadError>> {
     let mut errors = Vec::new();
-    let parsed = parse_file(path, text, &mut errors).map_err(|error| vec![error])?;
+    let parsed = parse_file(path, text, None, &mut errors).map_err(|error| vec![error])?;
     if errors.is_empty() { Ok(parsed.graph) } else { Err(errors) }
 }
 
@@ -229,7 +256,7 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
 /// Load a session's TOML source, resolving child graphs through the normal search path.
 pub fn load_source(text: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
-    let root = parse_file(Path::new("session graph"), text, &mut loader.errors).map_err(|error| vec![error])?;
+    let root = parse_file(Path::new("session graph"), text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![error])?;
     // No valid saved-graph file name can collide with the source's internal key.
     loader.finish("/session graph", root, args)
 }
@@ -503,7 +530,7 @@ struct NodeSite {
     outcomes: Option<usize>,
 }
 
-fn parse_file(path: &Path, text: &str, errors: &mut Vec<LoadError>) -> Result<Parsed, LoadError> {
+fn parse_file(path: &Path, text: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<Parsed, LoadError> {
     let source = Source { path, newlines: text.match_indices('\n').map(|(pos, _)| pos).collect() };
     let doc = DeTable::parse(text).map_err(|err| source.error(err.span().map_or(0, |span| span.start), err.message()))?;
     let top = Table { source: &source, body: doc.get_ref(), offset: doc.span().start };
@@ -525,7 +552,7 @@ fn parse_file(path: &Path, text: &str, errors: &mut Vec<LoadError>) -> Result<Pa
         nodes: node_tables.iter().map(|&table| {
             let id: String = table.require("id")?;
             let before = errors.len();
-            let node = parse_node(table, &id, errors);
+            let node = parse_node(table, &id, roles, errors);
             for error in &mut errors[before..] { error.node = Some(id.clone()); }
             node.map_err(|error| error.at_node(&id))
         }).collect::<Result<_, _>>()?,
@@ -550,7 +577,7 @@ fn parse_file(path: &Path, text: &str, errors: &mut Vec<LoadError>) -> Result<Pa
     })
 }
 
-fn parse_node(table: Table<'_, '_>, id: &str, errors: &mut Vec<LoadError>) -> Result<Node, LoadError> {
+fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<Node, LoadError> {
     let outcomes: Vec<String> = table.read("outcomes")?.unwrap_or_default();
     let kind = match table.body.get("run") {
         Some(command) => parse_program(table, command, &outcomes, errors)?,
@@ -558,7 +585,7 @@ fn parse_node(table: Table<'_, '_>, id: &str, errors: &mut Vec<LoadError>) -> Re
             for key in ["exit", "timeout_ms"] {
                 if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} requires run"))); }
             }
-            parse_non_program(table, errors)?
+            parse_non_program(table, roles, errors)?
         }
     };
     Ok(Node { id: id.into(), kind, outcomes, for_each: table.read("for_each")?,
@@ -596,13 +623,13 @@ fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes:
     Ok(NodeKind::Program(ProgramNode { argv, shell, exit, timeout_ms: table.read("timeout_ms")? }))
 }
 
-fn parse_non_program(table: Table<'_, '_>, errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
+fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
     let harness = table.read::<String>("harness")?;
     let access = table.read::<String>("access")?;
     let isolation = table.read::<String>("isolation")?;
     for (key, value, allowed) in [
         ("harness", harness.as_deref(), &["omp"][..]),
-        ("access", access.as_deref(), &["read-only"][..]),
+        ("access", access.as_deref(), &AccessLevel::ALL.map(AccessLevel::as_str)),
         ("isolation", isolation.as_deref(), &["shared", "worktree"][..]),
     ] {
         if let Some(value) = value.filter(|value| !allowed.contains(value)) {
@@ -610,9 +637,25 @@ fn parse_non_program(table: Table<'_, '_>, errors: &mut Vec<LoadError>) -> Resul
         }
     }
     Ok(match (table.read("prompt")?, table.read("graph")?) {
-        (Some(prompt), None) => NodeKind::Agent(AgentNode {
-            agent: table.read("agent")?, prompt, harness, model: table.read("model")?, access, isolation,
-        }),
+        (Some(prompt), None) => {
+            let model = table.read::<String>("model")?;
+            if let Some(model) = &model {
+                match Selector::parse_launch(model) {
+                    Err(error) => errors.push(table.error("model", format!("invalid model selector {model:?}: {error}"))),
+                    Ok(Selector::Role { role, .. }) => {
+                        if let Some(roles) = roles && !roles.contains(&role) {
+                            errors.push(table.error("model", format!("unknown model role @{role}; available roles: {}", roles.join(", "))));
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            }
+            let effort = table.read::<String>("effort")?;
+            if let Some(effort) = effort.as_deref().filter(|effort| *effort == "inherit" || !THINKING_LEVELS.contains(effort)) {
+                errors.push(table.error("effort", format!("unknown effort {effort:?}")));
+            }
+            NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, model, effort, access, isolation })
+        }
         (None, Some(graph)) => NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() },
         _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)")),
     })
@@ -773,7 +816,7 @@ struct Loader<'a> {
 impl Loader<'_> {
     fn finish(mut self, name: &str, mut root: Parsed, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
         check_required(&root.graph.args, &args, &root.graph.path, root.args, None, &mut self.errors);
-        let mut stack = [""; MAX_DEPTH];
+        let mut stack = [""; JAM_MAX_DEPTH];
         stack[0] = name;
         self.walk(&mut root, stack, 1);
         if !self.errors.is_empty() {
@@ -789,7 +832,7 @@ impl Loader<'_> {
 
     fn read(&mut self, path: &Path) -> Option<Parsed> {
         match std::fs::read_to_string(path) {
-            Ok(text) => match parse_file(path, &text, &mut self.errors) {
+            Ok(text) => match parse_file(path, &text, self.roots.roles.as_deref(), &mut self.errors) {
                 Ok(file) => return Some(file),
                 Err(error) => self.errors.push(error),
             },
@@ -798,7 +841,7 @@ impl Loader<'_> {
         None
     }
 
-    fn walk<'a>(&mut self, file: &'a mut Parsed, mut stack: [&'a str; MAX_DEPTH], depth: usize) {
+    fn walk<'a>(&mut self, file: &'a mut Parsed, mut stack: [&'a str; JAM_MAX_DEPTH], depth: usize) {
         if file.deepest >= depth { return; }
         let first = file.deepest == 0;
         file.deepest = depth;
@@ -821,8 +864,8 @@ impl Loader<'_> {
             };
             let error = if stack[..depth].contains(&child_name.as_str()) {
                 format!("recursive inclusion of graph {child_name:?}")
-            } else if depth >= MAX_DEPTH {
-                format!("graph {child_name:?} exceeds nesting depth {MAX_DEPTH}")
+            } else if depth >= self.roots.max_depth.min(JAM_MAX_DEPTH) {
+                format!("graph {child_name:?} exceeds nesting depth {}", self.roots.max_depth.min(JAM_MAX_DEPTH))
             } else {
                 let mut child = match self.files.remove(child_name) {
                     Some(child) => child,

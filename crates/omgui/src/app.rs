@@ -130,6 +130,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         tool_specs: surfaces::tool_specs,
         sandbox_tool: sandbox::tool_info,
         delegation_models: settings::models::delegation_models,
+        delegation_model_roles: tools::jam::runner::configured_model_roles,
         remote_service: |app| tools::StateAccess::tools(app).remote_service(),
         transition_failed: script::transition_failed,
         in_transition: script::in_transition,

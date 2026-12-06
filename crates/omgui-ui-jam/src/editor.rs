@@ -2,9 +2,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use iced::widget::{column, row, text_editor};
+use iced::widget::{column, container, row, text_editor};
 use iced::{Element, Fill};
+use omgui_contracts::harness::AccessLevel;
 use omgui_jam::graph::{AgentNode, Edge, Graph, Node, NodeKind, ProgramNode};
+use omgui_settings::models::selector::THINKING_LEVELS;
+use omgui_ui_core::app::App;
+use omgui_ui_session::hooks;
 use omgui_ui_kit::style::{self, ButtonKind as B, Tone};
 use omgui_ui_kit::theme::{SpaceRole as S, TextRole as T, sp, text_size, tokens};
 use omgui_ui_kit::widgets as w;
@@ -19,7 +23,7 @@ pub(crate) enum Edit {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Field { Id, Agent, Outcomes, ForEach, After, Channel }
+pub(crate) enum Field { Id, Agent, Model, Effort, Access, Outcomes, ForEach, After, Channel }
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +49,7 @@ pub(crate) struct Editor {
     selection: Option<Selection>,
     programs: HashMap<usize, ProgramForm>,
     advanced: bool,
+    pub model_roles: Vec<String>,
     pub connect: Option<String>,
     pub conflict: bool,
 }
@@ -246,6 +251,9 @@ impl Editor {
                         match field {
                             Field::Id => unreachable!(),
                             Field::Agent => if let NodeKind::Agent(agent) = &mut node.kind { agent.agent = optional(value); },
+                            Field::Model => if let NodeKind::Agent(agent) = &mut node.kind { agent.model = optional(value); },
+                            Field::Effort => if let NodeKind::Agent(agent) = &mut node.kind { agent.effort = optional(value); },
+                            Field::Access => if let NodeKind::Agent(agent) = &mut node.kind { agent.access = optional(value); },
                             Field::Outcomes => { node.outcomes = list(&value); form.outcomes = value; }
                             Field::ForEach => node.for_each = optional(value),
                             Field::After => { node.after = list(&value); form.after = value; return true; }
@@ -292,7 +300,7 @@ impl Editor {
         }
     }
 
-    pub fn pane<'a>(&'a self, graph: &'a Graph, saved: &'a Graph) -> Option<Element<'a, Msg>> {
+    pub fn pane<'a>(&'a self, app: &App, graph: &'a Graph, saved: &'a Graph) -> Option<Element<'a, Msg>> {
         let head = |label| row![w::label(label, T::Label, Tone::Normal).width(Fill), button("×", B::Ghost, Some(Edit::Close))];
         let body = match self.selection.as_ref()? {
             Selection::Node(form) => {
@@ -311,6 +319,10 @@ impl Editor {
                             let prompt = text_editor(&form.prompt).placeholder("Prompt").on_action(move |v| message(Edit::Prompt(v)))
                                 .height(sp(S::Xl) * 3.0).style(style::editor).size(text_size(T::Body)).font(tokens().font(T::Body));
                             fields = fields.push(input("Agent (optional)", agent.agent.as_deref().unwrap_or_default(), Field::Agent))
+                                .push(model_picker(app, &self.model_roles, agent.model.as_deref()))
+                                .push(input("Custom selector", agent.model.as_deref().unwrap_or_default(), Field::Model))
+                                .push(thinking_picker(agent.effort.as_deref()))
+                                .push(access_picker(agent.access.as_deref()))
                                 .push(w::label("Prompt", T::Caption, Tone::Muted)).push(prompt);
                         }
                         NodeKind::Graph { graph, .. } => { fields = fields.push(w::label(format!("Graph: {graph}"), T::Body, Tone::Normal)); }
@@ -372,6 +384,45 @@ fn field_view<'a>(label: &'static str, value: &str, edit: impl Fn(String) -> Msg
     column![w::label(label, T::Caption, Tone::Muted), w::field(label, value, edit).id(format!("jam.graph.{label}"))].spacing(sp(S::Xs)).into()
 }
 
+fn model_picker<'a>(app: &App, roles: &[String], model: Option<&str>) -> Element<'a, Msg> {
+    const DEFAULT: &str = "omp default";
+    let mut options = vec![DEFAULT.to_owned()];
+    options.extend(roles.iter().map(|role| format!("@{role}")));
+    options.extend(hooks::delegation_models(app, "omp"));
+    if let Some(selector) = model.filter(|&selector| !options.iter().any(|option| option == selector)) {
+        options.push(selector.to_owned());
+    }
+    let picker = w::pick(options, Some(model.unwrap_or(DEFAULT).to_owned()), "Model", |choice| {
+        message(Edit::Node(Field::Model, if choice == DEFAULT { String::new() } else { choice }))
+    });
+    column![w::label("Model", T::Caption, Tone::Muted), container(picker).id("jam.graph.model")].spacing(sp(S::Xs)).into()
+}
+
+fn thinking_picker(effort: Option<&str>) -> Element<'_, Msg> {
+    const INHERIT: &str = "inherit";
+    let mut levels = THINKING_LEVELS;
+    levels.rotate_right(1); // Put inherit before the concrete levels.
+    let picker = w::pick(levels, Some(effort.unwrap_or(INHERIT)), "Thinking", |choice| {
+        message(Edit::Node(Field::Effort, if choice == INHERIT { String::new() } else { choice.to_owned() }))
+    });
+    column![w::label("Thinking", T::Caption, Tone::Muted), container(picker).id("jam.graph.thinking")].spacing(sp(S::Xs)).into()
+}
+
+pub(crate) fn requested_access(value: Option<&str>) -> &str {
+    value.unwrap_or(AccessLevel::ReadOnly.as_str())
+}
+
+fn access_picker(access: Option<&str>) -> Element<'_, Msg> {
+    const DEFAULT: &str = "Default (read-only)";
+    let [read_only, ask, edits, full] = AccessLevel::ALL.map(AccessLevel::as_str);
+    let options = [DEFAULT, read_only, ask, edits, full];
+    let selected = access.unwrap_or(DEFAULT);
+    let picker = w::pick(options, Some(selected), "Access", |choice| {
+        message(Edit::Node(Field::Access, if choice == DEFAULT { String::new() } else { choice.to_owned() }))
+    });
+    column![w::label("Access", T::Caption, Tone::Muted), container(picker).id("jam.graph.access")].spacing(sp(S::Xs)).into()
+}
+
 pub fn button<'a>(label: &'a str, kind: B, edit: Option<Edit>) -> Element<'a, Msg> {
     w::text_button(label, kind, edit.map(message)).into()
 }
@@ -396,7 +447,7 @@ pub(crate) fn command<'a>(argv: Option<&[String]>, shell: Option<&'a str>) -> Co
 }
 
 fn default_agent() -> AgentNode {
-    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, access: None, isolation: None }
+    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, effort: None, access: None, isolation: None }
 }
 
 fn new_node(graph: &Graph, kind: Kind) -> Node {

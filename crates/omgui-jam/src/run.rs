@@ -1,6 +1,7 @@
 //! Pure scheduler for saved agent graphs.
 
-use crate::graph::{Graph, Loaded, NodeKind};
+use crate::graph::{AgentNode, Graph, Loaded, NodeKind, ProgramNode};
+use omgui_settings::app::JamSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -47,6 +48,12 @@ pub struct NodeRun {
     pub items: Vec<String>,
     pub session: Option<String>,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    launch_settings_recorded: bool,
+    #[serde(default)]
     pub visits: Vec<Visit>,
     #[serde(default)]
     pub added_by: Option<String>,
@@ -70,6 +77,8 @@ pub struct Start {
     pub prompt: String,
     pub harness: String,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
     pub access: String,
     pub isolation: String,
     pub main: String,
@@ -86,13 +95,37 @@ pub enum Action {
     Finished(RunStatus),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source { Node, Agent, Jam, Launched }
+
+/// Execution defaults captured when a run starts, including for future visits after restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Defaults {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub concurrency: Option<u32>,
+    pub program_timeout_ms: u64,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self { model: None, effort: None, concurrency: None, program_timeout_ms: JamSettings::DEFAULT_PROGRAM_TIMEOUT_SECS * 1000 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
     pub loaded: Loaded,
     pub status: RunStatus,
     pub max_live: u32,
+    #[serde(default)]
+    pub defaults: Defaults,
     pub nodes: Vec<NodeRun>,
+    #[serde(default)]
+    pub agent_models: BTreeMap<String, String>,
+    #[serde(default)]
+    pub agent_efforts: BTreeMap<String, String>,
     #[serde(default)]
     pub config: Option<String>,
     #[serde(default)]
@@ -188,11 +221,37 @@ impl Run {
     pub fn new(id: impl Into<String>, loaded: Loaded, max_live: u32) -> Self {
         Self {
             id: id.into(), loaded, status: RunStatus::Running, max_live, nodes: Vec::new(),
+            defaults: Defaults::default(),
+            agent_models: BTreeMap::new(), agent_efforts: BTreeMap::new(),
             config: None, started: 0, ended: None, paused: None, cancelled_by: None, failure: None,
             activity: VecDeque::new(), clock: 0, initial_author: None, terminal_failure: None,
             scopes: Vec::new(), groups: Vec::new(), queue: VecDeque::new(),
             settled: VecDeque::new(), agents: BTreeMap::new(), programs: BTreeMap::new(), terminal: None,
         }
+    }
+
+    pub fn effective_model<'a>(&'a self, agent: &'a AgentNode, launched: Option<&'a NodeRun>) -> Option<(&'a str, Source)> {
+        effective_setting(agent.model.as_deref(), agent.agent.as_deref(), &self.agent_models, self.defaults.model.as_deref(),
+            launched.map(|row| (row, row.model.as_deref())))
+    }
+
+    pub fn effective_effort<'a>(&'a self, agent: &'a AgentNode, launched: Option<&'a NodeRun>) -> Option<(&'a str, Source)> {
+        effective_setting(agent.effort.as_deref(), agent.agent.as_deref(), &self.agent_efforts, self.defaults.effort.as_deref(),
+            launched.map(|row| (row, row.effort.as_deref())))
+    }
+
+    pub fn start_settings(&self, start: &Start) -> (Option<String>, Option<String>) {
+        let model = effective_setting(start.model.as_deref(), start.agent.as_deref(), &self.agent_models, self.defaults.model.as_deref(), None);
+        let effort = effective_setting(start.effort.as_deref(), start.agent.as_deref(), &self.agent_efforts, self.defaults.effort.as_deref(), None);
+        (model.map(|(value, _)| value.to_owned()), effort.map(|(value, _)| value.to_owned()))
+    }
+
+    pub fn program_timeout_ms(&self, program: &ProgramNode) -> u64 {
+        program.timeout_ms.unwrap_or(self.defaults.program_timeout_ms)
+    }
+
+    pub fn effective_concurrency(&self, graph: &Graph) -> Option<u32> {
+        graph.concurrency.or(self.defaults.concurrency)
     }
 
     pub fn set_clock(&mut self, now_ms: i64) { self.clock = now_ms; }
@@ -212,9 +271,12 @@ impl Run {
         self.pump()
     }
 
-    pub fn started(&mut self, path: &str, session: &str) {
+    pub fn started(&mut self, path: &str, session: &str, model: Option<String>, effort: Option<String>) {
         if let Some(row) = self.agent_row(path) {
             self.nodes[row].session = Some(session.into());
+            self.nodes[row].model = model;
+            self.nodes[row].effort = effort;
+            self.nodes[row].launch_settings_recorded = true;
         }
     }
 
@@ -475,6 +537,7 @@ impl Run {
         let node = NodeRun {
             path: path.clone(), node: model.id.clone(), instance: context.prefix.clone(), item: job.item.clone(),
             visit: group.visit, state: NodeState::Running, outcome: None, summary: None, items: Vec::new(), session: None,
+            model: None, effort: None, launch_settings_recorded: false,
             visits: vec![Visit { n: group.visit, started: self.clock, ended: None, outcome: None, exit: None, output: None }],
             added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
             pending: None, invocation: None, approval: None, approval_at: None,
@@ -484,6 +547,7 @@ impl Run {
                 let start = Start {
                     label: path.clone(), path, agent: agent.agent.clone(), prompt: expand(&agent.prompt),
                     harness: agent.harness.clone().unwrap_or_else(|| "omp".into()), model: agent.model.clone(),
+                    effort: agent.effort.clone(),
                     access: agent.access.clone().unwrap_or_else(|| "read-only".into()),
                     isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), main: context.main.clone(), channel,
                 };
@@ -497,7 +561,7 @@ impl Run {
                 let exec = Exec {
                     label: path.clone(), argv: program.argv.as_ref().map(|argv| argv.iter().map(|arg| expand(arg)).collect()),
                     shell: program.shell.clone(), env: self.program_env(scope, &path, job.item.as_deref()), path,
-                    timeout_ms: program.timeout_ms.unwrap_or(600_000), main: context.main.clone(), channel,
+                    timeout_ms: self.program_timeout_ms(program), main: context.main.clone(), channel,
                 };
                 let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false };
                 self.begin_node(node);
@@ -663,7 +727,7 @@ impl Run {
         let group = &self.groups[job.group];
         if matches!(self.graph(group.scope).nodes[group.node.unwrap()].kind, NodeKind::Graph { .. }) { return true }
         self.scopes[0].live < self.max_live && self.lineage(group.scope).all(|id| {
-            self.graph(id).concurrency.is_none_or(|limit| self.scopes[id].live < limit)
+            self.effective_concurrency(self.graph(id)).is_none_or(|limit| self.scopes[id].live < limit)
         })
     }
 
@@ -719,6 +783,22 @@ impl Run {
             break;
         }
         actions
+    }
+}
+
+fn effective_setting<'a>(
+    node: Option<&'a str>, agent: Option<&str>, definitions: &'a BTreeMap<String, String>,
+    fallback: Option<&'a str>,
+    launched: Option<(&NodeRun, Option<&'a str>)>,
+) -> Option<(&'a str, Source)> {
+    let configured = node.map(|value| (value, Source::Node))
+        .or_else(|| definitions.get(agent?).map(|value| (value.as_str(), Source::Agent)))
+        .or(fallback.map(|value| (value, Source::Jam)));
+    match launched {
+        Some((row, value)) if row.launch_settings_recorded && row.session.is_some() && value != configured.map(|(value, _)| value) => {
+            value.map(|value| (value, Source::Launched))
+        }
+        _ => configured,
     }
 }
 

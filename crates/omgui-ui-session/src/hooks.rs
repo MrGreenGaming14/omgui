@@ -104,7 +104,7 @@ pub struct Hooks {
     pub jam_chip: Chip,
     pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
     pub jam_start_source: fn(&mut App, &str, &str, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
-    pub jam_configs: fn(&App, &str) -> Vec<omgui_jam::graph::ConfigInfo>,
+    pub jam_configs: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
     pub jam_save_config: fn(&App, &str, &str, &str, bool) -> Result<(), String>,
     pub jam_graph_validate: fn(&App, &str, &omgui_jam::run::Run, &str) -> Vec<omgui_jam::graph::LoadError>,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
@@ -146,6 +146,7 @@ pub struct Hooks {
     pub sandbox_tool: fn(&App) -> ToolInfo,
     /// The models a delegated session on `harness` may pick.
     pub delegation_models: fn(&App, &str) -> Vec<String>,
+    pub delegation_model_roles: fn(&App, &str) -> Vec<String>,
     /// The remote service remote shells connect through (owned by the tools feature).
     pub remote_service: fn(&App) -> Arc<RemoteService>,
     pub omp_tool_names: OmpToolNames,
@@ -250,7 +251,7 @@ pub fn jam_start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<
     let start = hooks(app).jam_start_source;
     start(app, root, source, args, paused, replace)
 }
-pub fn jam_configs(app: &App, root: &str) -> Vec<omgui_jam::graph::ConfigInfo> { (hooks(app).jam_configs)(app, root) }
+pub fn jam_configs(app: &App, root: &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String> { (hooks(app).jam_configs)(app, root) }
 pub fn jam_save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, source, global) }
 pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
     (hooks(app).jam_graph_validate)(app, root, run, source)
@@ -294,6 +295,7 @@ pub fn hosts(app: &App) -> Vec<String> { (hooks(app).hosts)(app) }
 pub fn tool_specs(app: &App) -> Vec<ToolSpec> { (hooks(app).tool_specs)(app) }
 pub fn sandbox_tool(app: &App) -> ToolInfo { (hooks(app).sandbox_tool)(app) }
 pub fn delegation_models(app: &App, harness: &str) -> Vec<String> { (hooks(app).delegation_models)(app, harness) }
+pub fn delegation_model_roles(app: &App, root: &str) -> Vec<String> { (hooks(app).delegation_model_roles)(app, root) }
 pub fn remote_service(app: &App) -> Arc<RemoteService> { (hooks(app).remote_service)(app) }
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> { (hooks(app).omp_tool_names)(app) }
 pub fn relist_omp_tools(app: &mut App) -> Task<Message> { let f = hooks(app).relist_omp_tools; f(app) }

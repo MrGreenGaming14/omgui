@@ -16,7 +16,7 @@ use iced::{Element, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, McpServerSpec, McpTransport, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::NodeId;
+use omgui_core::{NodeId, attr};
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_mcp::import::{self, Found, ImportReport, Outcome};
 use omgui_mcp::{Registry, Status};
@@ -706,7 +706,40 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     tools
 }
 
+fn delegation_source_cwd(app: &App, parent: &str) -> Option<PathBuf> {
+    use std::ops::ControlFlow::{Break, Continue};
+
+    let mut current = parent.to_owned();
+    let mut visited = BTreeSet::new();
+    loop {
+        let step = interop::session_tools::with_local_dom(app, &current, |dom| {
+            let root = dom.root()?;
+            // The app cannot reconstruct non-OMP filesystem restrictions from a journal.
+            if root.str_attr(attr::HARNESS) != Some(OMP) { return None; }
+            // Detached workers keep their policy lineage. Ordinary forks are not delegations.
+            if root.attr(attr::DELEGATED_ACCESS).is_some() || root.attr(attr::PARENT_CALL).is_some() {
+                root.int_attr(attr::PARENT_CALL)?;
+                return Some(Continue(root.str_attr(attr::PARENT_SESSION)?.to_owned()));
+            }
+            let cwd = PathBuf::from(root.str_attr(attr::CWD)?);
+            cwd.is_absolute().then_some(Break(cwd))
+        })??;
+        match step {
+            Break(cwd) => return Some(cwd),
+            Continue(parent) => {
+                visited.insert(current);
+                if visited.contains(&parent) { return None; }
+                current = parent;
+            }
+        }
+    }
+}
+
 pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+    config.delegation_source_cwd = parent.as_deref().and_then(|parent| delegation_source_cwd(app, parent));
+    for name in session_settings(app, config).disabled_tools {
+        if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
+    }
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
         app.tools().interop.register(config, target, parent, app.services.config.clone());

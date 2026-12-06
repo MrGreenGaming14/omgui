@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
 use omgui_contracts::tools::{CallCtx, ToolOutput};
-use omgui_core::{ElementKind, NodeId, TurnStatus, attr};
+use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
 use omgui_jam::USER;
 use omgui_jam::run::{Control, NodeState, Run, RunStatus};
+use omgui_settings::app::JamOverrides;
 use omgui_ui_core::app::App;
 use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
 use omgui_ui_tools::tools::StateAccess as _;
@@ -16,11 +17,15 @@ use crate::app::tests::TestApp;
 fn jam() -> (TestApp, String) {
     let mut test = TestApp::test("omp");
     let root = test.session("Lead the project");
+    enable_workers(&mut test);
+    (test, root)
+}
+
+fn enable_workers(test: &mut TestApp) {
     test.harness = test.harness.clone().capabilities(Capabilities::builder().host_tools().build())
         .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
     let executable = test.dir.path().join("no-omp");
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(executable));
-    (test, root)
 }
 
 fn fixture(file: PathBuf, text: &str) -> PathBuf {
@@ -92,7 +97,7 @@ fn result(test: &mut TestApp, root: &str, text: &str) {
 #[test]
 fn invocation_starts_a_read_only_child_with_the_agent_and_board_prompt() {
     let (mut test, root) = jam();
-    project_file(&test, &root, "agents/planner.md", "---\nname: planner\ndescription: Plans verification\nmodel: test/planner\n---\nDraft the verification checklist.");
+    project_file(&test, &root, "agents/planner.md", "---\nname: planner\ndescription: Plans verification\nmodel: [test/planner, test/fallback]\nthinkingLevel: medium\n---\nDraft the verification checklist.");
     project_file(&test, &root, "jams/check.toml", r#"
 args = { block = 'required' }
 [[node]]
@@ -103,6 +108,10 @@ outcomes = ['ready', 'blocked']
 "#);
     test.prompt("jammin");
     test.until("the board is open", |app| app.services.boards.exists(&root));
+    test.app.services.boards.set_settings(&root, &JamOverrides {
+        first_prompt_titles: Some(1), model: Some("test/jam".into()), effort: Some("high".into()), ..Default::default()
+    }).unwrap();
+    test.app.services.boards.post(&root, USER, None, "Earlier check", "Old checklist").unwrap();
     test.app.services.boards.post(&root, USER, None, "Acceptance notes", "Private details not in the opening prompt").unwrap();
     test.prompt("jammin check block=uart");
     let child = wait_node(&mut test, &root, "plan");
@@ -110,12 +119,19 @@ outcomes = ['ready', 'blocked']
     let config = seen.configs.iter().find(|config| config.session_id == child).unwrap();
     assert_eq!(config.delegated_access, Some(AccessLevel::ReadOnly));
     assert_eq!(config.model.as_deref(), Some("test/planner"));
+    assert_eq!(config.effort.as_deref(), Some("medium"));
+    let run = record(&test.app, &root);
+    assert_eq!(run.agent_models["planner"], "test/planner");
+    assert_eq!(run.agent_efforts["planner"], "medium");
+    assert_eq!(run.nodes[0].model.as_deref(), Some("test/planner"));
+    assert_eq!(run.nodes[0].effort.as_deref(), Some("medium"));
     assert!(config.host_tools.iter().any(|tool| tool.name == "jam_done" && tool.read_only));
     let prompt = seen.prompts.iter().find(|prompt| prompt.starts_with("Draft the verification checklist.")).unwrap();
     assert!(prompt.contains("Plan checks for uart."));
     assert!(prompt.contains("jam_done with outcome one of [ready, blocked]"));
     assert!(prompt.contains("Skim with board_titles"));
     assert!(prompt.contains("Acceptance notes"));
+    assert!(!prompt.contains("Earlier check"));
     assert!(!prompt.contains("Private details not in the opening prompt"));
 
     let job = test.app.sessions().get(&root).unwrap().with_journal(|dom| {
@@ -134,13 +150,46 @@ outcomes = ['ready', 'blocked']
 }
 
 #[test]
+fn node_model_role_and_effort_override_agent_defaults() {
+    let (mut test, root) = jam();
+    project_file(&test, &root, "agents/reviewer.md", "---\nname: reviewer\ndescription: Checks work\nmodel: test/fallback\nthinkingLevel: low\n---\nReview the change.");
+    project_file(&test, &root, "config.yml", "modelRoles:\n  local-check: test/fallback\n");
+    project_file(&test, &root, "jams/check.toml", r#"
+[[node]]
+id = 'review'
+agent = 'reviewer'
+prompt = 'Look for regressions.'
+model = '@slow'
+effort = 'high'
+outcomes = ['ready']
+
+[[node]]
+id = 'verify'
+after = ['review']
+prompt = 'Verify the review.'
+model = '@local-check:medium'
+outcomes = ['ready']
+"#);
+    test.prompt("jammin check");
+    let child = wait_node(&mut test, &root, "review");
+    let seen = test.harness.seen();
+    let config = seen.configs.iter().find(|config| config.session_id == child).unwrap();
+    assert_eq!(config.model.as_deref(), Some("@slow"));
+    assert_eq!(config.effort.as_deref(), Some("high"));
+    let run = record(&test.app, &root);
+    assert_eq!(run.nodes[0].model.as_deref(), Some("@slow"));
+    assert_eq!(run.nodes[0].effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn invalid_graphs_report_the_source_line_without_starting_a_child() {
     for (body, line, error) in [
-        ("from = 'a'\non = 'ok'\nto = 'missing'\n", 8, "unknown node \"missing\""),
-        ("from = 'a'\non = 'ok'\nto = 'a'\n", 5, "requires max_visits"),
+        ("[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'missing'\n", 8, "unknown node \"missing\""),
+        ("[[edge]]\nfrom = 'a'\non = 'ok'\nto = 'a'\n", 5, "requires max_visits"),
+        ("model = '@unknown-jam-role'\n", 5, "unknown model role @unknown-jam-role"),
     ] {
         let (mut test, root) = jam();
-        let graph = format!("[[node]]\nid = 'a'\nprompt = 'Start'\noutcomes = ['ok']\n[[edge]]\n{body}");
+        let graph = format!("[[node]]\nid = 'a'\nprompt = 'Start'\noutcomes = ['ok']\n{body}");
         let file = project_file(&test, &root, "jams/invalid.toml", &graph);
         test.prompt("jammin invalid");
         test.until("the load diagnostic is displayed", |app| app.shell.notice.as_ref().is_some_and(|text| text.contains(error)));
@@ -410,6 +459,76 @@ fn restart_continues_an_unfinished_run_without_replaying_finished_nodes() {
     let restarted = after.nodes[1].session.as_deref().unwrap();
     finish(&mut test, restarted, "ok", "Second done after restart", &[]);
     result(&mut test, &root, "Run restart finished: ok");
+}
+
+#[test]
+fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_runs_after_restart() {
+    let mut test = TestApp::test("omp");
+    let alpha = test.session("Alpha CI");
+    let beta = test.session("Beta CI");
+    enable_workers(&mut test);
+    test.app.services.config.edit(|config| {
+        config.jam.project_dir = "app-jams".into();
+        config.jam.graph_dirs = vec!["~/shared-jams".into()];
+        config.jam.model = Some("test/app".into());
+        config.jam.effort = Some("low".into());
+        config.interop.max_live = 4;
+    }).unwrap();
+    let source = |title: &str| format!("name = '{title}'\n[[node]]\nid = 'check'\nprompt = 'Check {title}.'\noutcomes = ['ok']\n");
+    let boards = test.app.services.boards.clone();
+    let projects = test.app.services.dirs.data.join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    omgui_util::fs::write_json_atomic(&projects.join("ci.json"), &json!({ "jam": {
+        "project_dir": "project-jams", "model": "test/project", "effort": "medium", "max_live": 7,
+    } })).unwrap();
+    for root in [&alpha, &beta] {
+        let writer = test.app.sessions().get(root).unwrap().writer.as_ref().unwrap();
+        let node = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit(Draft::set(node, attr::PROJECT, "ci")).unwrap();
+        boards.create(root, "lead", "ask").unwrap();
+    }
+    let extra = fixture(test.app.services.home.join("shared-jams").join("extra.toml"), &source("shared"));
+    boards.set_settings(&alpha, &JamOverrides {
+        project_dir: Some("alpha-jams".into()), model: Some("test/alpha".into()), effort: Some("high".into()),
+        max_live: Some(1), ..Default::default()
+    }).unwrap();
+    for (root, directory, label) in [(&alpha, "alpha-jams", "alpha"), (&beta, "project-jams", "project")] {
+        hooks::jam_save_config(&test.app, root, "build", &source(label), false).unwrap();
+        let cwd = test.app.sessions().get(root).unwrap().cwd().unwrap();
+        let listed = hooks::jam_configs(&test.app, root).unwrap();
+        assert_eq!(listed.iter().find(|info| info.name == "build").unwrap().path, cwd.join(directory).join("build.toml"));
+        assert_eq!(listed.iter().find(|info| info.name == "extra").unwrap().path, extra);
+        let start = {
+            let _entered = test.runtime.enter();
+            hooks::jam_start_config(&mut test.app, root, "build", Default::default(), false).unwrap()
+        };
+        test.run(start);
+    }
+
+    let (old_alpha, old_beta) = (wait_node(&mut test, &alpha, "check"), wait_node(&mut test, &beta, "check"));
+    boards.set_settings(&alpha, &JamOverrides {
+        project_dir: Some("fresh-jams".into()), model: Some("test/fresh".into()), effort: Some("off".into()), ..Default::default()
+    }).unwrap();
+    assert!(!hooks::jam_configs(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
+    assert_eq!(boards.load(&alpha).unwrap().permissions.as_deref(), Some("ask"));
+    let mut test = test.reopen_booted();
+    for (root, old, name, model, effort, limit) in [
+        (&alpha, old_alpha, "alpha", "test/alpha", "high", 1),
+        (&beta, old_beta, "project", "test/project", "medium", 4),
+    ] {
+        test.until("the configured graph restarts with a new worker", |app| {
+            record(app, root).nodes[0].session.as_deref().is_some_and(|id| id != old && decision(app, id, 1).is_some())
+        });
+        let run = record(&test.app, root);
+        assert_eq!(run.loaded.top().name, name);
+        assert_eq!(run.max_live, limit);
+        let restarted = run.nodes[0].session.as_deref().unwrap();
+        let seen = test.harness.seen();
+        let config = seen.configs.iter().find(|config| config.session_id == restarted).unwrap();
+        assert_eq!(config.model.as_deref(), Some(model));
+        assert_eq!(config.effort.as_deref(), Some(effort));
+    }
+    assert!(!hooks::jam_configs(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
 }
 
 #[test]
