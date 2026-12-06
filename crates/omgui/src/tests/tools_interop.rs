@@ -539,6 +539,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let generation = test.app.sessions().get(parent.as_str()).unwrap().feed_generation;
     test.send(Message::from(sessions::Msg::Feed(SessionId::from(parent.as_str()), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
+        test.send(Message::from(agents::Msg::Show(agents::Presence::Idle)));
         let panel = agents::view_tab(&test.app, "agents").unwrap();
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), panel);
         assert!(ui.find("Detach").is_ok());

@@ -46,7 +46,8 @@ const SETTINGS: &str = r#"{"toolPermission":"strict"}"#;
 
 fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> Result<()> {
     (acp::DIALECT.launch)(command, config, start)?;
-    command.arg("acp");
+    // The app's Updates tab stages agy updates, so agy must not update itself under a running session.
+    command.arg("acp").env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     if config.delegated_access.is_none() {
         return Ok(());
     }

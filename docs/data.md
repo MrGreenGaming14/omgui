@@ -52,7 +52,7 @@ The app itself sends no telemetry and no analytics. It does connect to destinati
 - **SSH hosts**: the commands and files you exchange with a remote host are sent there and run under the remote account, so the remote host can see them.
 - **LAN discovery** (default on): the app announces itself on the local subnet with mDNS so other instances can find it. The announcement carries the node name, public key, and TCP port. Nothing is routed through a cloud service, and there is no central server.
 - **Sharing**: only when you issue a grant does another node receive session patches, folder file contents, sandbox access, or surface streams for the granted scope (see [permissions.md](permissions.md)). Everything is end-to-end encrypted between the two nodes (TLS 1.3); Tailscale traffic (if you use that mode) rides your existing tailnet.
-- **Updates**: the updater contacts GitHub or npm feeds to check for versions and download staged payloads. It does not upload anything from your sessions.
+- **Updates**: the updater contacts GitHub, npm and Google's Antigravity update service to check for versions and download staged payloads. It does not upload anything from your sessions.
 - **Audit log**: SSH activity records stay local in `remote-audit.db`.
 
 ## Backup and migration

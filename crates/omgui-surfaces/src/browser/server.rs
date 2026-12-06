@@ -186,7 +186,8 @@ impl BrowserServer {
 
     fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
         let label = Mutex::new(uri.name().to_owned());
-        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), label, capture }
+        let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
+        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), input_slots, label, capture }
     }
 
     async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {
@@ -218,14 +219,20 @@ impl BrowserServer {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
+        let capture = tokio::task::spawn_blocking(move || {
+            let capture = X11Capture::connect(&socket)?;
+            if let Err(error) = capture.set_refresh_rate(240) {
+                tracing::warn!(%error, "keeping Xvfb's default refresh rate");
+            }
+            Ok::<_, Error>(capture)
+        }).await??;
         let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;
-            let capture = tokio::task::spawn_blocking(move || X11Capture::connect(&socket)).await??;
-            Ok::<_, Error>((page, capture))
+            Ok::<_, Error>(page)
         };
-        let (page, capture) = match opened.await {
+        let page = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
                 let _ = instance.shutdown().await;

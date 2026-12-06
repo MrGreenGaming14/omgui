@@ -99,10 +99,36 @@ pub fn start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String
     if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let effective = effective_settings(app, root, &board)?;
     let (roots, agents) = graph_roots(app, &effective)?;
+    let file = graph::find(name, &roots);
     let loaded = graph::load(name, &roots, args).map_err(load_errors)?;
     let mut run = prepare_run(loaded, effective)?;
     run.config = Some(name.into());
-    install_replacement(app, root, previous, run, agents, false)
+    let id = run.id.clone();
+    let task = install_replacement(app, root, previous, run, agents, false)?;
+    // A layout arranged in the config's preview carries over to its runs.
+    if let Some(layout) = file.and_then(|file| std::fs::read_to_string(graph::layout_path(&file)).ok()) {
+        app.report("Can't copy the jam layout", app.services.boards.save_layout(root, &id, &layout).map_err(|e| e.to_string()));
+    }
+    Ok(task)
+}
+
+/// Saved jam configs a session can open, whether or not it is in a jam yet.
+pub fn list_for(app: &App, session: &str) -> Result<Vec<graph::ConfigInfo>, String> {
+    let root = interop::ancestors(app, session).map_err(str::to_owned)?.pop().ok_or("No session.")?;
+    let overrides = app.services.boards.exists(&root).then(|| app.services.boards.load(&root)).transpose().map_err(|e| e.to_string())?
+        .map(|board| board.settings.clone()).unwrap_or_default();
+    Ok(graph::list_configs(&effective(app, &root, &overrides)?.config_roots(app)?))
+}
+
+/// A saved config loaded for display, its required args bound to blanks; nothing runs.
+pub fn preview(app: &App, root: &str, name: &str) -> Result<(Loaded, PathBuf), String> {
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    let effective = effective_settings(app, root, &board)?;
+    let (roots, _) = graph_roots(app, &effective)?;
+    let file = graph::find(name, &roots).ok_or_else(|| format!("No saved jam named {name:?}."))?;
+    let source = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let args = graph::parse(&file, &source).map(|graph| graph.args.into_keys().map(|arg| (arg, String::new())).collect()).unwrap_or_default();
+    Ok((graph::load(name, &roots, args).map_err(load_errors)?, file))
 }
 
 pub fn start_source(app: &mut App, root: &str, source: &str, source_path: Option<&Path>, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
@@ -237,6 +263,10 @@ pub(super) struct Effective {
 }
 
 pub(super) fn effective_settings(app: &App, root: &str, board: &Board) -> Result<Effective, String> {
+    effective(app, root, &board.settings)
+}
+
+fn effective(app: &App, root: &str, overrides: &omgui_settings::app::JamOverrides) -> Result<Effective, String> {
     let config = app.services.config.load().map_err(|e| e.to_string())?;
     let (project, cwd) = interop::session_tools::with_local_dom(app, root, |dom| {
         let Some(root) = dom.root() else { return (None, None) };
@@ -249,7 +279,7 @@ pub(super) fn effective_settings(app: &App, root: &str, board: &Board) -> Result
         let settings = FileSettingsStore::in_data_dir(&app.services.dirs.data).load(&project).map_err(|e| e.to_string())?;
         if !settings.jam.is_empty() { jam = jam.with(&settings.jam); }
     }
-    if !board.settings.is_empty() { jam = jam.with(&board.settings); }
+    if !overrides.is_empty() { jam = jam.with(overrides); }
     Ok(Effective { jam, cwd, interop: config.interop })
 }
 
