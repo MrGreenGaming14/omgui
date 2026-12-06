@@ -163,14 +163,12 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder, owner: Owner) 
 }
 
 #[cfg(target_os = "linux")]
-fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, tempfile::TempDir)> {
+fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, impl AsRef<Path>)> {
     use std::os::unix::net::UnixDatagram;
     use std::time::Duration;
 
-    // The PTY closes inherited fds other than stdio, so use a private socket to
-    // confirm cgroup entry without consuming shell input or rendering status bytes.
-    let directory = tempfile::Builder::new().prefix("omgui-pty-").tempdir()?;
-    let socket_path = directory.path().canonicalize()?.join("entry");
+    let directory = omgui_util::fs::private_temp_dir("omgui-pty-")?;
+    let socket_path = directory.as_ref().canonicalize()?.join("entry");
     let socket = UnixDatagram::bind(&socket_path)?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
 
