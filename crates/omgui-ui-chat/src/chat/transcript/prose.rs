@@ -17,8 +17,7 @@ use std::fmt::Write as _;
 pub struct Streamed {
     content: markdown::Content,
     math: bool,
-    pub fed: usize,
-    pub lines: usize,
+    fed: usize,
 }
 
 impl Streamed {
@@ -32,14 +31,12 @@ impl Streamed {
             content: markdown::Content::parse(&hard_breaks(src)),
             math,
             fed: text.len(),
-            lines: text.bytes().filter(|&b| b == b'\n').count(),
         }
     }
 
     fn push(&mut self, chunk: &str) {
         self.content.push_str(&hard_breaks(chunk));
         self.fed += chunk.len();
-        self.lines += chunk.bytes().filter(|b| *b == b'\n').count();
     }
 
     pub fn append(&mut self, text: &str, chunk: &str) {

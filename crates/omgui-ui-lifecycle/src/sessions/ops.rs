@@ -3,6 +3,7 @@ use omgui_ui_session::harness::StateAccess as _;
 use std::sync::{Arc, Weak};
 
 use iced::Task;
+use iced::futures::FutureExt as _;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, attr};
@@ -489,7 +490,8 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     let retired = if session.harness.is_some() { detach_harness(session) } else { None };
     // A retired harness may still hold the microphone; release it through the guarded path.
     if dictated && let Some(old) = &retired { omgui_ui_session::hooks::dictation_closing(app, old) }
-    let retire = retired.map_or_else(Task::none, |harness| release_closed(omgui_ui_session::hooks::audio_released(app), harness));
+    let retire = retired.map_or_else(Task::none, |harness| remember_retirement(app, &id, harness));
+    let retiring = app.sessions().get(id.as_str()).and_then(|session| session.retiring.clone());
     let dom = sink.with_dom(Dom::clone);
     app.harness_mut().default = Some(harness.clone());
     app.sessions_mut().starting = Some(id.clone());
@@ -498,6 +500,10 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = omgui_ui_session::hooks::installation(app, &harness);
     let resumed = Task::perform(launch_session(updater, config, async move |config| {
+        let dom = if let Some(retiring) = retiring {
+            let _ = retiring.await;
+            if sink.seq() == dom.seq() { dom } else { sink.with_dom(Dom::clone) }
+        } else { dom };
         adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from)
     }), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
@@ -558,6 +564,17 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if app.sessions().get(id).is_some_and(|session| session.rewinding) {
         return refuse(app, None, "Wait for the rewind to finish".to_owned(), None);
     }
+    let journal = if let Some(writer) = app.sessions().get(id)
+        .filter(|session| session.is_local() && (session.harness.is_some() || session.retiring.is_some()))
+        .and_then(|session| session.writer.as_ref())
+    {
+        match app.services.library.defer_close(writer) {
+            Ok(close) => Some(close),
+            Err(error) => return refuse(app, None, format!("Can't close session {id}: {error}"), None),
+        }
+    } else {
+        None
+    };
     let id = SessionId::from(id);
     if app.sessions_mut().starting.take_if(|starting| *starting == id).is_some() {
         omgui_ui_session::hooks::session_cancelled(app);
@@ -566,12 +583,11 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if app.sessions().is_active(id.as_str()) { tasks.push(activate(app, None)); }
     let session = app.sessions_mut().open.remove(id.as_str());
     let local = session.as_ref().is_none_or(Session::is_local);
-    if local {
+    if local && journal.is_none() {
         let closed = if delete { app.services.library.delete(id.as_str()) } else { app.services.library.close(id.as_str()).map(drop) };
-        app.report(&format!("Can't close session {id}"), closed);
-    }
-    if delete {
-        app.sessions_mut().stored.remove(&id);
+        if app.report(&format!("Can't close session {id}"), closed).is_some() && delete {
+            app.sessions_mut().stored.remove(&id);
+        }
     }
     let Some(mut session) = session else {
         omgui_ui_session::hooks::forget_session(app, id.as_str());
@@ -593,15 +609,12 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
         // The dictation capture lives until its harness is torn down.
         omgui_ui_session::hooks::dictation_closing(app, harness);
     }
-    let released = omgui_ui_session::hooks::audio_released(app);
-    tasks.extend(harness.map(|harness| {
-        if !interrupt { return release_closed(released, harness) }
-        let instance = super::harness_instance(&harness);
-        Task::perform(async move {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), harness.interrupt()).await;
-            harness.shutdown().await
-        }, move |result| released(instance, result.err().map(|error| error.msg)))
-    }));
+    if let Some(harness) = harness {
+        tasks.push(release_session(app, harness, journal, delete, interrupt));
+    } else if let (Some(journal), Some(retiring)) = (journal, session.retiring.take()) {
+        let close = Arc::new(journal);
+        tasks.push(Task::perform(retiring, move |_| own(Msg::CloseReady { close: close.clone(), delete, released: None })));
+    }
     shell::sidebar::reorder(app);
     Task::batch(tasks)
 }
@@ -625,6 +638,22 @@ fn release_closed(released: fn(usize, Option<String>) -> Message, harness: Arc<d
     Task::perform(async move { harness.shutdown().await }, move |result| released(instance, result.err().map(|error| error.msg)))
 }
 
+fn release_session(app: &App, harness: Arc<dyn HarnessSession>, journal: Option<omgui_session::library::Closing>, delete: bool, interrupt: bool) -> Task<Message> {
+    let released = omgui_ui_session::hooks::audio_released(app);
+    let instance = super::harness_instance(&harness);
+    let journal = journal.map(Arc::new);
+    Task::perform(async move {
+        if interrupt {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), harness.interrupt()).await;
+        }
+        let shutdown_error = harness.shutdown().await.err().map(|error| error.msg);
+        (journal, shutdown_error)
+    }, move |(journal, shutdown_error)| match journal {
+        Some(close) => own(Msg::CloseReady { close, delete, released: Some((instance, shutdown_error)) }),
+        None => released(instance, shutdown_error),
+    })
+}
+
 pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>) {
     for session in app.sessions_mut().open.values_mut().filter(|s| s.is_local() && !s.is_delegated() && s.harness.as_ref().is_some_and(|h| h.harness() == adapter)) {
         session.restart_for_access = true;
@@ -644,7 +673,15 @@ pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Me
     let dictated = session.dictation.is_some();
     let harness = detach_harness(session)?;
     if dictated { omgui_ui_session::hooks::dictation_closing(app, &harness) }
-    Some(release_closed(omgui_ui_session::hooks::audio_released(app), harness))
+    Some(remember_retirement(app, id, harness))
+}
+
+fn remember_retirement(app: &mut App, id: &SessionId, harness: Arc<dyn HarnessSession>) -> Task<Message> {
+    let released = omgui_ui_session::hooks::audio_released(app);
+    let instance = super::harness_instance(&harness);
+    let retiring = async move { harness.shutdown().await }.boxed().shared();
+    app.sessions_mut().get_mut(id.as_str()).expect("the retiring session is open").retiring = Some(retiring.clone());
+    Task::perform(retiring, move |result| released(instance, result.err().map(|error| error.msg)))
 }
 
 pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSession>> {
@@ -802,6 +839,20 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
+        Msg::CloseReady { close, delete, released } => {
+            let writer = close.writer();
+            let id = writer.session();
+            if app.report(&format!("Can't close session {id}"), close.finish(delete)) == Some(true) {
+                if delete {
+                    app.sessions_mut().stored.remove(id);
+                } else if let Some(stored) = writer.with_dom(|dom| omgui_contracts::session::SessionSummary::from_dom(dom).map(|summary| Stored::of(dom, summary))) {
+                    app.sessions_mut().stored.insert(id.clone(), stored);
+                }
+                shell::sidebar::reorder(app);
+            }
+            let audio = released.map_or_else(Task::none, |(instance, error)| Task::done(omgui_ui_session::hooks::audio_released(app)(instance, error)));
+            Task::batch([audio, omgui_ui_session::hooks::tree_refresh(app)])
+        }
         Msg::Stored { rows, problems, empty } => {
             stored(app, rows, problems, empty);
             omgui_ui_session::hooks::tree_refresh(app)
@@ -863,8 +914,19 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     let hooks = app.sessions_mut().starting_hooks.take();
     if how == How::Delegated && !omgui_ui_session::hooks::starting_delegation(app, id.as_str()) {
         omgui_ui_session::hooks::forget_session(app, id.as_str());
-        let _ = app.services.library.close(id.as_str());
-        return (result.map_or_else(|_| Task::none(), release), Err("parent_not_active".into()));
+        let library = &app.services.library;
+        let release = match result {
+            Ok(harness) => {
+                let journal = library.live(id.as_str()).map(|live| library.defer_close(&live.writer));
+                let journal = journal.and_then(|result| app.report(&format!("Can't close session {id}"), result));
+                release_session(app, harness, journal, false, false)
+            }
+            Err(_) => {
+                let _ = library.close(id.as_str());
+                Task::none()
+            }
+        };
+        return (release, Err("parent_not_active".into()));
     }
     let harness = match result {
         Ok(harness) => harness,
@@ -889,6 +951,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     session.pending_renames = 0;
     session.waiting_to_notify = false;
     session.harness = Some(harness);
+    session.retiring = None;
     session.restart_for_access = stale_access;
     if stale_access { session.sent = false }
     session.mcp_auth = Default::default();

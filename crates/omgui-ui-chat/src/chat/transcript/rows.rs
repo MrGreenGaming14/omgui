@@ -21,6 +21,7 @@ pub struct RowCtx<'a> {
     pub node: &'a Node,
     pub expanded: bool,
     pub streamed: Option<&'a Streamed>,
+    pub(super) assistant_newlines: usize,
     pub look: Look,
     pub rewind: bool,
     /// Whether a custom line length is configured (replaces the fixed user cap).
@@ -96,15 +97,12 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
 }
 
 pub fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
-    let lines = (cx.node.text.len() / cx.chars_per_line + 1) as f32;
+    let lines = cx.node.text.len() / cx.chars_per_line + 1;
     match item.kind {
-        ItemKind::User | ItemKind::System => LINE * lines + PADDING,
-        ItemKind::Assistant => match cx.streamed {
-            Some(s) => LINE * (s.lines + s.fed / cx.chars_per_line + 1) as f32,
-            None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / cx.chars_per_line + 1) as f32,
-        },
-        ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines } else { ROW },
-        ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
+        ItemKind::User | ItemKind::System => LINE * lines as f32 + PADDING,
+        ItemKind::Assistant => LINE * (cx.assistant_newlines + lines) as f32,
+        ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
+        ItemKind::Compaction if cx.expanded => ROW + LINE * lines as f32,
         ItemKind::Todo | ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
         ItemKind::Activity if cx.expanded => {
