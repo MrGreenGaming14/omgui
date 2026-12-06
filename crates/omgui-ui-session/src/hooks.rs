@@ -107,6 +107,8 @@ pub struct Hooks {
     pub jam_configs: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
     pub jam_save_config: fn(&App, &str, &str, &str, bool) -> Result<(), String>,
     pub jam_graph_validate: fn(&App, &str, &omgui_jam::run::Run, &str) -> Vec<omgui_jam::graph::LoadError>,
+    /// A running program node's latest status line: root, run, node path.
+    pub jam_program_status: for<'a> fn(&'a App, &str, &str, &str) -> Option<&'a omgui_jam::run::Status>,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
     /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
@@ -255,6 +257,9 @@ pub fn jam_configs(app: &App, root: &str) -> Result<Vec<omgui_jam::graph::Config
 pub fn jam_save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, source, global) }
 pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
     (hooks(app).jam_graph_validate)(app, root, run, source)
+}
+pub fn jam_program_status<'a>(app: &'a App, root: &str, run: &str, path: &str) -> Option<&'a omgui_jam::run::Status> {
+    (hooks(app).jam_program_status)(app, root, run, path)
 }
 
 pub fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
