@@ -2,6 +2,9 @@ name: warm-candidate
 on:
   pull_request:
     branches: [ci/warm-reference]
+    # Stock runs on opened. Edit only the draft PR body after stock concludes
+    # to run this arm on the same merge checkout without competing for runners.
+    types: [edited]
 permissions:
   contents: read
   actions: read
