@@ -74,7 +74,7 @@ impl ResolvedInvocation {
         } else {
             let script = shell.expect("program specifies argv or shell");
             #[cfg(windows)]
-            let command = ("cmd", ["/D", "/S", "/C"].into_iter().map(OsString::from).collect(), Some(format!("\"{script}\"")));
+            let command = ("cmd", vec!["/D".into(), "/S".into(), "/C".into()], Some(format!("\"{script}\"")));
             #[cfg(not(windows))]
             let command = ("sh", vec!["-c".into(), script.into()], None);
             (PathBuf::from(command.0), command.1, command.2)
