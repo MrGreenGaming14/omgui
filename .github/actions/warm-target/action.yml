@@ -1,0 +1,27 @@
+name: Stock dependency caches
+description: Direct-test experiment using production PR cache readers, without any workspace seed.
+inputs:
+  seed-run:
+    description: Not applicable to this experiment.
+    default: ''
+  seed-sha:
+    description: Not applicable to this experiment.
+    default: ''
+  os:
+    description: Operating system of the calling matrix job.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ci
+        cache-on-failure: true
+        save-if: 'false'
+    - if: vars.SCCACHE_DISABLE != 'true'
+      uses: ./.github/actions/sccache
+      with:
+        write: 'false'
+    - shell: bash
+      run: |
+        echo 'WARM-TARGET: stock PR cache readers only; no workspace seed'
