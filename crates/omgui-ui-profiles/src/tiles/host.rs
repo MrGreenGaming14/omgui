@@ -244,10 +244,10 @@ fn session_value(app: &App) -> Value {
     let status = match active.and_then(|id| sessions.get(id.as_str())) {
         None => "none",
         Some(session) => match session.live_harness().map(|harness| harness.state()) {
-            Some(omgui_contracts::harness::SessionState::Idle) => "idle",
-            Some(omgui_contracts::harness::SessionState::Running) => "running",
-            Some(omgui_contracts::harness::SessionState::Waiting) => "waiting",
-            Some(omgui_contracts::harness::SessionState::Closed) | None => "closed",
+            Some(omgui_contracts_harness::SessionState::Idle) => "idle",
+            Some(omgui_contracts_harness::SessionState::Running) => "running",
+            Some(omgui_contracts_harness::SessionState::Waiting) => "waiting",
+            Some(omgui_contracts_harness::SessionState::Closed) | None => "closed",
         },
     };
     json!({"session": active.map(ToString::to_string), "busy": omgui_ui_session::sessions::busy(app, active), "status": status})

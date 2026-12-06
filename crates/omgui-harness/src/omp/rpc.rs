@@ -1,10 +1,10 @@
 use crate::kit::rpc::{self, Framing, Inbound, Result, RpcError, STARTUP_TIMEOUT, StdioRpc};
-use omgui_contracts::harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
+use omgui_contracts_harness::{AudioEvent, BtwRecord, CacheWarming, InterruptMode, QueueMode};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
-use omgui_contracts::harness::{GoalInfo, GoalOp};
+use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
+use omgui_contracts_harness::{GoalInfo, GoalOp};
 use omgui_util::LockExt;
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
@@ -604,7 +604,7 @@ impl Inbound for OmpInbound {
             return Err(RpcError::Protocol("this host serves no URI schemes".to_owned()));
         }
         let (name, args) = (params["toolName"].as_str().unwrap_or_default(), params.get("arguments").cloned().unwrap_or_else(|| json!({})));
-        let output = omgui_contracts::tools::call(&self.tools, self.ctx.clone(), name, args).await.unwrap_or_else(|e| ToolOutput::error(e.msg));
+        let output = omgui_contracts_base::tools::call(&self.tools, self.ctx.clone(), name, args).await.unwrap_or_else(|e| ToolOutput::error(e.msg));
         let content: Vec<Value> = output.blocks.iter().map(|block| match block {
             OutputBlock::Text(text) => json!({"type": "text", "text": text}),
             OutputBlock::Image { mime, data } => json!({"type": "image", "data": STANDARD.encode(data), "mimeType": mime}),

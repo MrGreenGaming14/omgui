@@ -4,7 +4,7 @@ use std::fmt;
 
 use iced::widget::{column, container, row, text_editor};
 use iced::{Element, Fill};
-use omgui_contracts::harness::AccessLevel;
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_jam::graph::{AgentNode, Edge, Graph, Node, NodeKind, ProgramNode};
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_ui_core::app::App;

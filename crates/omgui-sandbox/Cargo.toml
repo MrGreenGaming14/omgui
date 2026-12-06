@@ -10,7 +10,8 @@ default = ["host"]
 host = [
     "dep:omgui-core",
     "dep:omgui-bus",
-    "dep:omgui-contracts",
+    "dep:omgui-contracts-base",
+    "dep:omgui-contracts-harness",
     "dep:schemars",
     "dep:serde_json",
     "dep:tokio",
@@ -28,7 +29,8 @@ postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true
 omgui-core = { workspace = true, optional = true }
 omgui-bus = { path = "../omgui-bus", optional = true }
-omgui-contracts = { workspace = true, optional = true }
+omgui-contracts-base = { workspace = true, optional = true }
+omgui-contracts-harness = { workspace = true, optional = true }
 omgui-settings = { path = "../omgui-settings", optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

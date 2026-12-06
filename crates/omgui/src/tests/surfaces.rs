@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use omgui_contracts::surface::SurfaceUri;
+use omgui_contracts_base::surface::SurfaceUri;
 use omgui_surfaces::{HubConfig, HubEvent, SurfaceHub, visible_to};
 
 use omgui_ui_core::app::{App, Message};

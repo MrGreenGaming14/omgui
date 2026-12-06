@@ -1,4 +1,4 @@
-use omgui_contracts::harness::SessionConfig;
+use omgui_contracts_harness::SessionConfig;
 use omgui_core::{Dom, SessionMode, attr};
 
 use super::PERMISSION_MODES;

@@ -1,5 +1,5 @@
 use crate::kit::{EndEvent, TurnLedger};
-use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as K, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, Role,
     SCHEMA_VERSION, TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
@@ -751,7 +751,7 @@ impl Mapper {
     fn ext_part(&mut self, w: &DomWriter, id: &str, message: &str, part: &Json, turn: NodeId) -> Result<()> {
         let payload = without(part, EXT_FIELDS).to_string();
         let file = str_at(part, "/type") == Some("file");
-        let text = if file { omgui_contracts::session::FILE_PART_PLACEHOLDER } else { &payload };
+        let text = if file { omgui_contracts_base::session::FILE_PART_PLACEHOLDER } else { &payload };
         if str_at(part, "/type") == Some("step-finish") && self.active() == Some(turn) {
             let tokens = ["input", "output", "reasoning", "cache/read", "cache/write"].map(|key| int_at(part, &format!("/tokens/{key}")).unwrap_or(0));
             self.current.steps.insert(id.to_owned(), (tokens, part.pointer("/cost").and_then(Json::as_f64).unwrap_or(0.0)));

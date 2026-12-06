@@ -128,7 +128,8 @@ fn jam_shell_config_replacement_and_cancel_wait_for_confirmation() {
 fn save_current_as_preserves_bundle_dependencies() {
     use std::{fs, sync::Arc};
 
-    use omgui_contracts::harness::{AccessLevel, Capabilities};
+    use omgui_contracts_base::delegation::AccessLevel;
+    use omgui_contracts_harness::Capabilities;
     use omgui_core::{TurnStatus, attr};
 
     let mut test = TestApp::test("omp");

@@ -11,7 +11,7 @@ use chromiumoxide::Page;
 use chromiumoxide::browser::{Browser, BrowserConfig as CdpConfig};
 use chromiumoxide::cdp::browser_protocol::page::EventScreencastFrame;
 use futures::StreamExt;
-use omgui_contracts::surface::SurfaceUri;
+use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 #[cfg(target_os = "linux")]

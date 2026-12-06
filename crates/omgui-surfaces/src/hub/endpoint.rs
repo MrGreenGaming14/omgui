@@ -1,9 +1,9 @@
 use crate::hub::mcp_surface::SurfaceMeta;
 use crate::hub::{SurfaceHub, tools};
 use base64::Engine;
-use omgui_contracts::harness::McpServerSpec;
-use omgui_contracts::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
-use omgui_contracts::tools::CallCtx;
+use omgui_contracts_account::McpServerSpec;
+use omgui_contracts_base::surface::{SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::tools::CallCtx;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_util::error::{Error, Result};
 use rmcp::RoleServer;

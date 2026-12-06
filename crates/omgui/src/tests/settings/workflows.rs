@@ -1,10 +1,10 @@
 //! Full-app tests of `omgui_ui_settings::settings::workflows`.
 
-use omgui_contracts::harness::SessionConfig;
+use omgui_contracts_harness::SessionConfig;
 use omgui_ui_session::sessions::Target;
 use omgui_ui_settings::settings::workflows::*;
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Capabilities;
+use omgui_contracts_harness::Capabilities;
 
 #[test]
 fn omp_sessions_follow_their_role() {

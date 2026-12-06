@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{column, row};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::HarnessSession;
+use omgui_contracts_harness::HarnessSession;
 use omgui_util::workload::{self, Control, Group, Owner, Protection, Snapshot, Usage};
 
 use omgui_ui_core::app::{App, Message};

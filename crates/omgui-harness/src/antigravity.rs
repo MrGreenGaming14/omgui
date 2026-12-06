@@ -2,9 +2,9 @@ use crate::account_support::cli::CliLogin;
 use crate::acp::{self, AcpMapper};
 use crate::kit::{Dialect, Inbound, Probe, RpcError, Start, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    AccessLevel, Availability, CommandSpec, HarnessAccount, LaunchReviewFile, LoginKind, LoginStrategy, ModelSettings, SessionConfig, SignInMethod, SignInState, unsupported,
-};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Availability, LaunchReviewFile, SessionConfig, unsupported};
+use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};

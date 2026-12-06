@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use omgui_contracts::surface::{
+use omgui_contracts_base::surface::{
     Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, SurfaceInfo, SurfaceMode,
 };
 

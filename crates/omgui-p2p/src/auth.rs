@@ -56,7 +56,7 @@ fn target(draft: &Draft) -> DomNodeId {
 
 // Native records and the fields that classify them are owner-managed.
 fn writes_private_record(draft: &Draft, dom: &Dom) -> bool {
-    use omgui_contracts::session::is_opencode_record;
+    use omgui_contracts_base::session::is_opencode_record;
     use omgui_core::{attr, schema::TEXT};
 
     match draft {

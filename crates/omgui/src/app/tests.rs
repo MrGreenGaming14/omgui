@@ -10,7 +10,7 @@ use iced::widget::text_editor::{Action, Edit};
 use iced::{Size, Task};
 use iced_futures::subscription::{Tracker, into_recipes};
 use iced_runtime::Action as RuntimeAction;
-use omgui_contracts::harness::{Adapter, Answer, HarnessSession, Prompt, SessionEvent, SessionState};
+use omgui_contracts_harness::{Adapter, Answer, HarnessSession, Prompt, SessionEvent, SessionState};
 use omgui_harness::omp::account::OmpLaunch;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_models::service::FilesSource;
@@ -58,14 +58,14 @@ impl TestApp {
     }
 
     pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> Self {
-        let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         Self::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
     }
 
     /// An omp session double that lists two models with different thinking levels and accepts effort switches.
     pub(crate) fn model_test() -> Self {
-        let capabilities = omgui_contracts::harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers().build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let harness = ScriptedAdapter::new("omp").capabilities(capabilities).models(&[("anthropic/sonnet", &["low", "high"]), ("anthropic/opus", &["low"])]).effort();
         Self::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
@@ -95,7 +95,7 @@ impl TestApp {
         let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
         let launch = OmpLaunch { executable: omp_program.clone(), cwd: None, env: Vec::new() };
         let models = omgui_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
-        let summarize: omgui_contracts::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
+        let summarize: omgui_contracts_base::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
         let parts = Parts { harnesses, models, omp_program, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
@@ -307,7 +307,7 @@ fn a_stale_running_snapshot_does_not_hold_the_queue_after_the_final_dom_patch() 
 
 #[test]
 fn stopping_a_workflow_cancels_only_its_coordinator() {
-    use omgui_contracts::harness::{Capabilities, Feature};
+    use omgui_contracts_harness::{Capabilities, Feature};
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
 
     let mut test = TestApp::test("fake");
@@ -467,7 +467,7 @@ fn commands_slash_names_and_windows_route() {
 
 #[test]
 fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
-    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
     test.prompt("ask");
@@ -704,7 +704,7 @@ fn composer_action_row_keeps_send_and_stop_reachable() {
 }
 
 fn predicting_test() -> TestApp {
-    let capabilities = omgui_contracts::harness::Capabilities::builder().features(&[omgui_contracts::harness::Feature::SessionExtras]).build();
+    let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     TestApp::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
@@ -2044,7 +2044,7 @@ fn leaving_a_migrated_plan_preference_survives_resume_and_fork() {
 
 #[test]
 fn claude_app_rename_waits_for_acknowledgement_and_falls_back_for_legacy_cli() {
-    use omgui_contracts::harness::SessionConfig;
+    use omgui_contracts_harness::SessionConfig;
     use omgui_core::{Dom, Draft, PatchSink, attr};
     use omgui_harness::claude::ClaudeAdapter;
 
@@ -2324,7 +2324,7 @@ fn locked_layout_keeps_navigation_but_refuses_mutations() {
 #[test]
 fn failed_harness_switch_and_center_retry_preserve_draft_files() {
     use omgui_ui_session::harness::Msg::Pick;
-    use omgui_contracts::harness::DraftAttachments;
+    use omgui_contracts_harness::DraftAttachments;
 
     let mut test = TestApp::test("first");
     let other = ScriptedAdapter::new("second");
@@ -2409,6 +2409,6 @@ fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
     let dom = &test.app.sessions().active().unwrap().dom;
     let turn = sessions::turns(dom).next().unwrap();
     let message = dom.children(turn.id).find(|m| m.text.contains("still editing")).unwrap();
-    let files = omgui_contracts::harness::DraftAttachments::from_message(message).unwrap();
+    let files = omgui_contracts_harness::DraftAttachments::from_message(message).unwrap();
     assert_eq!(files.images.into_iter().collect::<Vec<_>>(), [(1, submitted), (2, queued)]);
 }

@@ -14,7 +14,7 @@ pub use hub::{
 #[cfg(feature = "remote-video")]
 pub use hub::{RemoteVideo, VideoConfig};
 
-use omgui_contracts::surface::{SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{SurfaceMode, SurfaceUri};
 use omgui_util::error::{Errc, Error};
 
 pub(crate) fn protocol(message: impl Into<String>) -> Error {
