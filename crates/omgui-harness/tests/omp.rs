@@ -6,7 +6,7 @@ use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
 use omgui_harness::omp::history::{delete_project_session, project_history, project_session};
 use omgui_harness::omp::mapper::{Input, Mapper};
 use omgui_harness::omp::rpc::Incoming;
-use omgui_harness::omp::{GOAL_CONTINUATION, MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
+use omgui_harness::omp::{MEMORY_OFF, OmpAdapter, OmpAdapterConfig, OmpNative, OneShot};
 use omgui_harness::testing::{FakeProcess, WatchSink, handshake_v2, round_trip};
 use omgui_settings::models::login::OmpProviderAccount;
 use omgui_settings::models::rpc::{LoginProvider, LogoutAccount, OmpRpc};
@@ -472,6 +472,90 @@ const DELEGATION_HELP: &str = r#"
   --no-extensions    Disable extension discovery
 "#;
 
+#[tokio::test]
+async fn goal_continuation_defaults_to_rpc_without_overriding_explicit_omp_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = json!({"sessionId":"native-1","sessionFile":"native.jsonl","isStreaming":false});
+    let fake = FakeProcess::install(dir.path(), &session_script(&state.to_string(), false)).unwrap();
+    let program = dir.path().join("omp");
+    omgui_util::exec::write_executable(&program, format!(r#"#!/bin/sh
+case "$*" in
+    'config list --scope global --json') exec cat "$PI_CODING_AGENT_DIR/config.json" ;;
+    'config list --scope project --json') exec cat project.json ;;
+    --help) printf '%s\n' '{DELEGATION_HELP}'; exit 0 ;;
+esac
+printf '%s' "$PI_CONFIG_FILES" > overlay-paths
+exec bash "$OMP_GOAL_RPC_FIXTURE" "$@"
+"#)).unwrap();
+    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+    let adapter = OmpAdapter::new(OmpAdapterConfig::new("owner", dir.path().join("state")));
+    let scope = |modes| json!({"goal.continuationModes": {"value": modes}});
+    let user_overlays = ["first.yml", "last.yml"];
+    for (case, global, project, overlays, delegated, expected) in [
+        ("unset", Some(json!({})), json!({}), false, false, json!(["interactive", "rpc"])),
+        ("global empty", Some(scope(json!([]))), json!({}), false, false, json!([])),
+        ("project interactive", Some(json!({})), scope(json!(["interactive"])), false, true, json!(["interactive"])),
+        ("user overlay", Some(json!({})), json!({}), true, false, json!(["interactive"])),
+        ("global probe failed", None, json!({}), false, false, json!(["interactive"])),
+        ("invalid project probe", Some(json!({})), json!([]), false, false, json!(["interactive"])),
+    ] {
+        let cwd = tempfile::tempdir_in(dir.path()).unwrap();
+        let agent = cwd.path().join("agent");
+        std::fs::create_dir(&agent).unwrap();
+        if let Some(global) = &global {
+            std::fs::write(agent.join("config.json"), global.to_string()).unwrap();
+        }
+        std::fs::write(cwd.path().join("project.json"), project.to_string()).unwrap();
+        let files = if overlays {
+            for (file, modes) in user_overlays.into_iter().zip([r#"["rpc"]"#, r#"["interactive"]"#]) {
+                std::fs::write(cwd.path().join(file), format!("goal:\n  continuationModes: {modes}\n")).unwrap();
+            }
+            std::env::join_paths(user_overlays).unwrap().into_string().unwrap()
+        } else {
+            String::new()
+        };
+        let config = SessionConfig {
+            session_id: "app-1".into(), cwd: cwd.path().to_owned(), executable: Some(program.clone()),
+            delegated_access: delegated.then_some(AccessLevel::Full),
+            delegation_source_cwd: delegated.then(|| cwd.path().to_owned()),
+            env: [
+                ("PI_CODING_AGENT_DIR".into(), agent.to_string_lossy().replace('\\', "/")),
+                ("OMP_GOAL_RPC_FIXTURE".into(), child.to_string_lossy().replace('\\', "/")),
+                ("PI_CONFIG_FILES".into(), files),
+            ].into(),
+            ..Default::default()
+        };
+        let sink = Arc::new(WatchSink::default());
+        for resume in [false, true] {
+            let session = if resume {
+                adapter.resume(config.clone(), &sink.inner.dom(), sink.clone()).await
+            } else {
+                adapter.start(config.clone(), sink.clone()).await
+            }.unwrap();
+            session.shutdown().await.unwrap();
+            let args = fake.args();
+            assert_eq!(args.windows(2).any(|pair| pair == ["--resume", "native.jsonl"]), resume);
+
+            // Resolve the launched process's overlays in OMP's precedence order.
+            let files = std::fs::read_to_string(cwd.path().join("overlay-paths")).unwrap();
+            let paths: Vec<_> = std::env::split_paths(&files).filter(|path| !path.as_os_str().is_empty()).collect();
+            if overlays {
+                assert!(paths.ends_with(&user_overlays.map(std::path::PathBuf::from)));
+            }
+            let scoped = |config: &Value| config.get("goal.continuationModes").and_then(|entry| entry.get("value")).cloned();
+            let mut modes = scoped(&project).or_else(|| global.as_ref().and_then(scoped)).unwrap_or(json!(["interactive"]));
+            for path in paths.iter().map(|path| cwd.path().join(path))
+                .chain(args.windows(2).filter(|pair| pair[0] == "--config").map(|pair| cwd.path().join(&pair[1]))) {
+                let contents = std::fs::read_to_string(path).unwrap();
+                if let Some(modes_json) = contents.lines().find_map(|line| line.strip_prefix("  continuationModes: ")) {
+                    modes = serde_json::from_str(modes_json).unwrap();
+                }
+            }
+            assert_eq!(modes, expected, "{case}, resume={resume}");
+        }
+    }
+}
+
 fn delegated_fake(dir: &Path, script: &str) -> (OmpAdapter, FakeProcess) {
     delegated_fake_with_help(dir, script, DELEGATION_HELP)
 }
@@ -532,7 +616,7 @@ async fn delegated_omp_scopes_native_tools_and_approval_to_the_granted_level() {
         assert_eq!(args.iter().any(|arg| arg == "--no-extensions"), level != AccessLevel::Full);
         if level == AccessLevel::Full {
             let overlays: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--config").map(|pair| std::fs::read_to_string(&pair[1]).unwrap()).collect();
-            assert_eq!(overlays, [MEMORY_OFF, GOAL_CONTINUATION], "Full should not overlay native per-tool policy");
+            assert_eq!(overlays, [MEMORY_OFF], "Full should not overlay native per-tool policy");
         }
         assert_eq!(args.windows(2).find(|pair| pair[0] == "--approval-mode").map(|pair| pair[1].as_str()), Some(mode));
         assert!(args.iter().any(|arg| arg == "--thinking=low"));

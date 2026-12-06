@@ -65,7 +65,6 @@ impl OmpAdapterConfig {
         if digests {
             arg("--config", write_state_file(&self.state_dir, "memory-off.yml", MEMORY_OFF)?.into());
         }
-        arg("--config", write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?.into());
         let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let id = if id.is_empty() { "session" } else { id.as_str() };
         if session.delegated_access.is_none() {
@@ -106,6 +105,42 @@ impl OmpAdapterConfig {
             opts.args.push(format!("--thinking={effort}").into());
         }
         Ok(opts)
+    }
+
+    async fn add_goal_default(&self, session: &SessionConfig, options: &mut SpawnOptions) -> Result<()> {
+        for scope in ["global", "project"] {
+            let command = crate::kit::proc::session_command(session, &self.executable);
+            let Some(output) = access_probe(command, &["config", "list", "--scope", scope, "--json"]).await else {
+                return Ok(());
+            };
+            let Ok(settings) = serde_json::from_slice::<serde_json::Map<String, Json>>(&output) else {
+                return Ok(());
+            };
+            if settings.contains_key("goal.continuationModes") {
+                return Ok(());
+            }
+        }
+
+        // OMP loads PI_CONFIG_FILES in order, before --config. The generated
+        // default must precede any user overlays, not replace them.
+        const KEY: &str = "PI_CONFIG_FILES";
+        let path = write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?;
+        let Ok(mut files) = std::env::join_paths([std::path::absolute(path)?]) else { return Ok(()) };
+        let existing = options.env.iter_mut().find(|(key, _)| {
+            key == KEY || cfg!(windows) && key.to_str().is_some_and(|key| key.eq_ignore_ascii_case(KEY))
+        });
+        let inherited = existing.is_none().then(|| std::env::var_os(KEY)).flatten();
+        let user_files = existing.as_ref().map(|(_, value)| value.as_os_str()).or(inherited.as_deref());
+        if let Some(user_files) = user_files.filter(|files| !files.is_empty()) {
+            files.push(if cfg!(windows) { ";" } else { ":" });
+            files.push(user_files);
+        }
+        if let Some((_, value)) = existing {
+            *value = files;
+        } else {
+            options.env.push((KEY.into(), files));
+        }
+        Ok(())
     }
 }
 
@@ -399,6 +434,7 @@ impl OmpAdapter {
                 AccessLevel::Full => None,
             }
         } else { None };
+        self.config.add_goal_default(&config, &mut options).await?;
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
@@ -1348,7 +1384,7 @@ mod tests {
         let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
         let mut opts = config.spawn_options(&session, Some("f.jsonl")).unwrap();
         assert!(!opts.args.iter().any(|a| a == "--append-system-prompt"));
-        assert_eq!(overlays(&opts.args), [GOAL_CONTINUATION]);
+        assert!(overlays(&opts.args).is_empty());
         assert!(opts.args.windows(2).any(|w| w[0] == "--resume" && w[1] == "f.jsonl"));
         assert!(drop_unavailable_tools(&mut opts, "Error: Built-in tools unavailable in this session: find, lsp."));
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
@@ -1409,7 +1445,7 @@ mod tests {
         let policy: Json = serde_json::from_str(&overlay(&session)).unwrap();
         assert_eq!(policy["tools"]["approval"], json!({"board_post": "allow"}));
         let session = SessionConfig { host_tools: vec![tool("delegate", false, false)], ..session };
-        assert_eq!(overlays(&config.spawn_options(&session, None).unwrap().args), [GOAL_CONTINUATION]);
+        assert!(overlays(&config.spawn_options(&session, None).unwrap().args).is_empty());
     }
 
     #[test]
