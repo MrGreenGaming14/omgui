@@ -234,6 +234,7 @@ pub(crate) fn context(app: &App) -> Context {
 }
 
 pub fn context_changed(app: &mut App) {
+    crate::tiles::context_changed(app);
     cancel_pending(app);
     let initiating = app.script().initiating;
     for (&id, run) in &mut app.script_mut().runs {
