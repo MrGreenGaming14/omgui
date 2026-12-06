@@ -307,6 +307,41 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
 }
 
 #[test]
+fn standalone_role_stays_unbundled_but_legacy_records_use_the_current_scope() {
+    let mut worker = agent("review", "Review this.", &["ok"]);
+    let NodeKind::Agent(role) = &mut worker.kind else { panic!("expected an agent node") };
+    role.agent = Some("reviewer".into());
+    let mut top = graph("top", vec![worker], vec![]);
+    top.path = "top.toml".into();
+    let mut run = run(top, vec![], 1);
+    run.start();
+
+    let folder = PathBuf::from("bundle");
+    let loaded = revised(&run, |graph| graph.path = folder.join("bundle.jam"));
+    assert!(run.reconfigure(loaded).unwrap().is_empty());
+    run.agent_models.insert("reviewer".into(), "test/project".into());
+    run.folder_agent_settings.insert(folder.clone(), BTreeMap::from([
+        ("reviewer".into(), AgentSettings { model: Some("test/bundle".into()), effort: Some("high".into()) }),
+    ]));
+    let record = run.to_record();
+    let mut legacy: serde_json::Value = serde_json::from_str(&record).unwrap();
+    legacy["agents"]["0"].as_object_mut().unwrap().remove("role_origin");
+
+    for (text, expected_folder, model, effort) in [
+        (record, None, "test/project", None),
+        (legacy.to_string(), Some(folder.as_path()), "test/bundle", Some("high")),
+    ] {
+        let mut restored = Run::from_record(&text).unwrap();
+        let actions = restored.restarted();
+        let [Action::Start(start)] = actions.as_slice() else { panic!("expected a restarted agent") };
+        let folder = restored.agent_role_folder(&start.path);
+        assert_eq!(folder, expected_folder);
+        let settings = restored.start_settings(folder, start);
+        assert_eq!(settings, (Some(model.into()), effort.map(str::to_owned)));
+    }
+}
+
+#[test]
 fn empty_fanout_releases_join_without_creating_a_worker() {
     let mut imp = agent("impl", "", &["ok"]);
     imp.for_each = Some("plan.items".into());

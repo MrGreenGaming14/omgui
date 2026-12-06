@@ -1,12 +1,106 @@
 //! Jam folders: `<name>/<name>.jam` next to the scripts, agents and child graphs it uses, shared as a zip.
 
-use std::io::{Read as _, Write as _};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::graph::{JAM_EXT, valid_name};
+use crate::graph::{self, Graph, JAM_EXT, valid_name};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Save a run's graph as a new config, copying its assets if it belongs to a jam folder.
+pub fn save_as(graph: &Graph, into: &Path, name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || !valid_name(name) {
+        return Err("Enter a valid jam config name without a path.".into());
+    }
+    let entry = format!("{name}.{JAM_EXT}");
+    let standalone = format!("{name}.toml");
+    let Some(source) = graph.folder() else {
+        let dest = into.join(name);
+        fs::create_dir_all(into).map_err(|e| at(into, e))?;
+        if fs::symlink_metadata(dest.join(entry)).is_ok() {
+            return Err(format!("{}: a jam folder with this name exists", dest.display()));
+        }
+        let standalone = into.join(standalone);
+        let mut file = fs::File::create_new(&standalone).map_err(|e| at(&standalone, e))?;
+        return file.write_all(graph::to_toml(graph).as_bytes()).map_err(|e| at(&standalone, e));
+    };
+
+    let source = omgui_util::fs::canonicalize(source).map_err(|e| at(source, e))?;
+    // Resolve the existing parent before creating anything, so a destination alias cannot lead
+    // back to the source (or redirect cleanup if the alias is later changed).
+    let path = std::path::absolute(into).map_err(|e| at(into, e))?;
+    let mut parent = path.as_path();
+    let into = loop {
+        match omgui_util::fs::canonicalize(parent) {
+            Ok(real) if real.starts_with(&source) => return Err(format!(
+                "{}: cannot save a jam folder inside its source folder", into.display())),
+            Ok(real) => break real.join(path.strip_prefix(parent).expect("destination ancestor")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => parent = parent.parent().ok_or_else(|| at(parent, e))?,
+            Err(e) => return Err(at(parent, e)),
+        }
+    };
+    let standalone = into.join(standalone);
+    let dest = into.join(name);
+    let entry = dest.join(entry);
+    fs::create_dir_all(&into).map_err(|e| at(&into, e))?;
+    match fs::symlink_metadata(&standalone) {
+        Ok(_) => return Err(format!("{}: a jam config with this name exists", standalone.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(at(&standalone, e)),
+    }
+    fs::create_dir(&dest).map_err(|e| at(&dest, e))?;
+    let result = (|| {
+        // Reserve the entry name without making a loadable config. This catches collisions using
+        // the destination filesystem's own name rules, including case-insensitive aliases.
+        fs::create_dir(&entry).map_err(|e| at(&entry, e))?;
+        copy_assets(&source, &dest, graph.path.file_name())?;
+        let mut file = tempfile::NamedTempFile::new_in(&dest).map_err(|e| at(&dest, e))?;
+        file.write_all(graph::to_toml(graph).as_bytes()).map_err(|e| at(&entry, e))?;
+        fs::remove_dir(&entry).map_err(|e| at(&entry, e))?;
+        file.persist_noclobber(&entry).map_err(|e| at(&entry, e.error))?;
+        Ok(())
+    })();
+    match result {
+        Err(error) => match fs::remove_dir_all(&dest) {
+            Ok(()) => Err(error),
+            Err(e) => Err(format!("{error}; could not remove {}: {e}", dest.display())),
+        },
+        ok => ok,
+    }
+}
+
+fn at(path: &Path, error: io::Error) -> String { format!("{}: {error}", path.display()) }
+
+fn copy_assets(source: &Path, dest: &Path, skip: Option<&OsStr>) -> Result<(), String> {
+    for child in fs::read_dir(source).map_err(|e| at(source, e))? {
+        let child = child.map_err(|e| at(source, e))?;
+        let name = child.file_name();
+        if skip == Some(name.as_os_str()) { continue; }
+        let src = child.path();
+        let target = dest.join(name);
+        let kind = child.file_type().map_err(|e| at(&src, e))?;
+        if kind.is_dir() {
+            fs::create_dir(&target).map_err(|e| at(&target, e))?;
+            copy_assets(&src, &target, None)?;
+        } else if kind.is_file() {
+            let mut input = fs::File::open(&src).map_err(|e| at(&src, e))?;
+            let mut output = fs::File::create_new(&target).map_err(|e| at(&target, e))?;
+            io::copy(&mut input, &mut output).map_err(|e| at(&target, e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = input.metadata().map_err(|e| at(&src, e))?.permissions().mode();
+                output.set_permissions(fs::Permissions::from_mode(mode & 0o777)).map_err(|e| at(&target, e))?;
+            }
+        } else {
+            return Err(format!("{}: jam folder assets must be regular files or directories", src.display()));
+        }
+    }
+    Ok(())
+}
 
 /// Unpack a zipped jam into `into/<name>/` and return its name.
 ///

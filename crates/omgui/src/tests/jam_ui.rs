@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::{Element, Fill, Size, keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}}, widget::{column, container}};
 use iced_test::Simulator;
@@ -60,7 +60,8 @@ fn saved_configs(test: &TestApp, root: &str) {
         ("doc_sweep", "Update docs for changed modules", "docs", false),
         ("smoke", "Build and run the smoke tests", "smoke", true),
     ] {
-        hooks::jam_save_config(&test.app, root, name, &config(desc, node), global).unwrap();
+        let graph = graph::parse(Path::new(name), &config(desc, node)).unwrap();
+        hooks::jam_save_config(&test.app, root, name, &graph, global).unwrap();
     }
 }
 
@@ -118,6 +119,120 @@ fn jam_shell_config_replacement_and_cancel_wait_for_confirmation() {
     click(&mut test, "Open board in new tile");
     let (board, _) = test.app.shell.tiles.find("jam.board").expect("the new Board tile");
     assert_ne!(board, pane);
+}
+
+#[test]
+fn save_current_as_preserves_bundle_dependencies() {
+    use std::{fs, sync::Arc};
+
+    use omgui_contracts::harness::{AccessLevel, Capabilities};
+    use omgui_core::{TurnStatus, attr};
+
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run the bundled checks");
+    test.harness = test.harness.clone().capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
+    let executable = test.dir.path().join("no-omp");
+    test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(executable));
+    test.app.services.boards.create(&root, "lead", "full").unwrap();
+    let project = test.app.sessions().get(&root).unwrap().cwd().unwrap().join(".omp/jams");
+    let global = test.app.services.dirs.jams.clone();
+    let original = project.join("original");
+    let entry = original.join("original.jam");
+    fs::create_dir_all(original.join("agents")).unwrap();
+    #[cfg(windows)]
+    let (script_name, script) = ("bundle-check.cmd", "@echo off\r\necho {\"outcome\":\"pass\",\"summary\":\"bundled check: %~1\"}\r\n");
+    #[cfg(not(windows))]
+    let (script_name, script) = ("bundle-check", "#!/bin/sh\nprintf '{\"outcome\":\"pass\",\"summary\":\"bundled check: %s\"}\\n' \"$1\"\n");
+    fs::write(original.join(script_name), script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(original.join(script_name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let disk = format!(r#"
+name = 'Bundle checks'
+[[node]]
+id = 'check'
+run = ['{script_name}', 'disk']
+outcomes = ['pass']
+[[node]]
+id = 'step'
+graph = 'sibling'
+[[edge]]
+from = 'check'
+on = 'pass'
+to = 'step'
+"#);
+    const SIBLING: &str = r#"
+[interface]
+outcomes = ['done']
+[[node]]
+id = 'report'
+agent = 'reporter'
+prompt = 'Report on the copied check.'
+outcomes = ['done']
+"#;
+    const AGENT: &str = "---\nname: reporter\n---\nBundled reporter instructions.\n";
+    fs::write(&entry, &disk).unwrap();
+    fs::write(original.join("sibling.jam"), SIBLING).unwrap();
+    fs::write(original.join("agents/reporter.md"), AGENT).unwrap();
+    let start = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_source(&mut test.app, &root, &disk, Some(&entry), Default::default(), true, false).unwrap()
+    };
+    test.run(start);
+    let id = record(&test.app, &root).id;
+    let edit = {
+        let _entered = test.runtime.enter();
+        hooks::jam_graph_apply(&mut test.app, &root, Some(&id), &disk.replace("'disk'", "'saved'"), true, None).unwrap()
+    };
+    test.run(edit);
+    test.command("jam.runs");
+
+    let copies = [(project.as_path(), "project-copy", false), (global.as_path(), "global-copy", true)];
+    for (dir, name, global) in copies {
+        click(&mut test, "Bundle checks ⌄");
+        click(&mut test, "Save current as…");
+        let messages = {
+            let mut ui = surface(&test.app, Size::new(1180.0, 760.0));
+            ui.click(iced_test::selector::id("jam-save-config-name")).unwrap();
+            ui.typewrite(name);
+            ui.into_messages()
+        };
+        for message in messages { test.send(message); }
+        if global { click(&mut test, "Project"); }
+        click(&mut test, "Save");
+        assert!(dir.join(name).join(format!("{name}.jam")).is_file(), "{name} should be saved as a bundle");
+        assert!(!dir.join(name).join("original.jam").exists());
+    }
+
+    let mut current = "Bundle checks";
+    for (i, (dir, name, _)) in copies.into_iter().enumerate() {
+        click(&mut test, &format!("{current} ⌄"));
+        click(&mut test, name);
+        click(&mut test, "Start");
+        assert_eq!(record(&test.app, &root).config.as_deref(), Some(name));
+        test.until("the copied sibling agent opens its turn", |app| {
+            record(app, &root).nodes.iter().find(|node| node.path == "step/report")
+                .and_then(|node| app.sessions().get(node.session.as_ref()?))
+                .and_then(|session| sessions::turns(&session.dom).next())
+                .is_some_and(|turn| turn.str_attr(attr::STATUS) == Some(TurnStatus::Waiting.as_str()))
+        });
+        let run = record(&test.app, &root);
+        let sibling = omgui_util::fs::canonicalize(dir.join(name).join("sibling.jam")).unwrap();
+        assert!(run.loaded.graphs.contains_key(&sibling));
+        let check = run.nodes.iter().find(|node| node.path == "check").unwrap();
+        assert_eq!(check.summary.as_deref(), Some("bundled check: saved"));
+        assert_eq!(test.harness.seen().prompts.iter().filter(|prompt| {
+            prompt.contains("Bundled reporter instructions.") && prompt.contains("Report on the copied check.")
+        }).count(), i + 1);
+        current = name;
+    }
+    assert_eq!(fs::read_to_string(entry).unwrap(), disk);
+    assert_eq!(fs::read_to_string(original.join("sibling.jam")).unwrap(), SIBLING);
+    assert_eq!(fs::read_to_string(original.join("agents/reporter.md")).unwrap(), AGENT);
+    assert_eq!(fs::read_to_string(original.join(script_name)).unwrap(), script);
 }
 
 #[test]

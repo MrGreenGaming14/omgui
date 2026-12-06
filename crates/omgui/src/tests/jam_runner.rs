@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use omgui_contracts::harness::{AccessLevel, Answer, Capabilities};
 use omgui_contracts::tools::{CallCtx, ToolOutput};
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
-use omgui_jam::USER;
+use omgui_jam::{USER, graph};
 use omgui_jam::run::{Control, NodeState, Run, RunStatus};
 use omgui_settings::app::JamOverrides;
 use omgui_ui_core::app::App;
@@ -494,7 +494,8 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
         max_live: Some(1), ..Default::default()
     }).unwrap();
     for (root, directory, label) in [(&alpha, "alpha-jams", "alpha"), (&beta, "project-jams", "project")] {
-        hooks::jam_save_config(&test.app, root, "build", &source(label), false).unwrap();
+        let graph = graph::parse(Path::new("build.toml"), &source(label)).unwrap();
+        hooks::jam_save_config(&test.app, root, "build", &graph, false).unwrap();
         let cwd = test.app.sessions().get(root).unwrap().cwd().unwrap();
         let listed = hooks::jam_configs(&test.app, root).unwrap();
         assert_eq!(listed.iter().find(|info| info.name == "build").unwrap().path, cwd.join(directory).join("build.toml"));

@@ -118,7 +118,8 @@ fn fixture_invocation(run: &Run, id: &str) -> ResolvedInvocation {
 }
 
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
-    hooks::jam_save_config(&test.app, root, "uart_core", CHILD, true).unwrap();
+    let child = graph::parse(Path::new("uart_core.toml"), CHILD).unwrap();
+    hooks::jam_save_config(&test.app, root, "uart_core", &child, true).unwrap();
     let loaded = graph::load_source(SOC, &Roots { global: test.app.services.dirs.jams.clone(), ..Roots::default() }, Default::default()).unwrap();
     let mut initial = loaded.clone();
     let top = initial.graphs.get_mut(&initial.root).unwrap();

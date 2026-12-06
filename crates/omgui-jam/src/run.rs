@@ -4,7 +4,7 @@ use crate::graph::{AgentNode, Graph, Loaded, NodeKind, ProgramNode};
 use omgui_settings::app::JamSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod program;
 pub use program::{Exec, JAM_DIR, PendingExec, ResolvedInvocation, Status};
@@ -227,6 +227,16 @@ struct Agent {
     group: usize,
     start: Start,
     restart: bool,
+    // The scope can move to a new graph without changing this visit's role lookup.
+    // Older records have no origin and continue to look up roles in their current scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role_origin: Option<RoleOrigin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum RoleOrigin {
+    Standalone,
+    Bundle(PathBuf),
 }
 
 impl Run {
@@ -243,31 +253,31 @@ impl Run {
     }
 
     pub fn effective_model<'a>(&'a self, graph: &Graph, agent: &'a AgentNode, launched: Option<&'a NodeRun>) -> Option<(&'a str, Source)> {
-        let definition = || self.agent_setting(graph, agent.agent.as_deref(), &self.agent_models, |s| s.model.as_deref());
+        let definition = || self.agent_setting(graph.folder(), agent.agent.as_deref(), &self.agent_models, |s| s.model.as_deref());
         effective_setting(agent.model.as_deref(), definition, self.defaults.model.as_deref(),
             launched.map(|row| (row, row.model.as_deref())))
     }
 
     pub fn effective_effort<'a>(&'a self, graph: &Graph, agent: &'a AgentNode, launched: Option<&'a NodeRun>) -> Option<(&'a str, Source)> {
-        let definition = || self.agent_setting(graph, agent.agent.as_deref(), &self.agent_efforts, |s| s.effort.as_deref());
+        let definition = || self.agent_setting(graph.folder(), agent.agent.as_deref(), &self.agent_efforts, |s| s.effort.as_deref());
         effective_setting(agent.effort.as_deref(), definition, self.defaults.effort.as_deref(),
             launched.map(|row| (row, row.effort.as_deref())))
     }
 
-    pub fn start_settings(&self, graph: &Graph, start: &Start) -> (Option<String>, Option<String>) {
+    pub fn start_settings(&self, folder: Option<&Path>, start: &Start) -> (Option<String>, Option<String>) {
         let name = start.agent.as_deref();
         let model = effective_setting(start.model.as_deref(),
-            || self.agent_setting(graph, name, &self.agent_models, |s| s.model.as_deref()), self.defaults.model.as_deref(), None);
+            || self.agent_setting(folder, name, &self.agent_models, |s| s.model.as_deref()), self.defaults.model.as_deref(), None);
         let effort = effective_setting(start.effort.as_deref(),
-            || self.agent_setting(graph, name, &self.agent_efforts, |s| s.effort.as_deref()), self.defaults.effort.as_deref(), None);
+            || self.agent_setting(folder, name, &self.agent_efforts, |s| s.effort.as_deref()), self.defaults.effort.as_deref(), None);
         (model.map(|(value, _)| value.to_owned()), effort.map(|(value, _)| value.to_owned()))
     }
 
-    fn agent_setting<'a>(&'a self, graph: &Graph, name: Option<&str>, defaults: &'a BTreeMap<String, String>,
+    fn agent_setting<'a>(&'a self, folder: Option<&Path>, name: Option<&str>, defaults: &'a BTreeMap<String, String>,
         setting: impl FnOnce(&'a AgentSettings) -> Option<&'a str>) -> Option<&'a str>
     {
         let name = name?;
-        match graph.folder().and_then(|folder| self.folder_agent_settings.get(folder)?.get(name)) {
+        match folder.and_then(|folder| self.folder_agent_settings.get(folder)?.get(name)) {
             Some(definition) => setting(definition),
             None => defaults.get(name).map(String::as_str),
         }
@@ -451,15 +461,24 @@ impl Run {
 
     fn active(&self) -> bool { matches!(self.status, RunStatus::Running | RunStatus::Paused) }
 
-    pub fn agent_graph(&self, path: &str) -> Option<&Graph> {
-        let row = self.agent_row(path)?;
-        Some(self.graph(self.groups[self.agents[&row].group].scope))
+    /// Bundle folder for a live visit's role, independent of its remapped scheduling scope.
+    pub fn agent_role_folder(&self, path: &str) -> Option<&Path> {
+        self.role_folder(&self.agents[&self.agent_row(path)?])
     }
 
-    pub fn live_agent_scopes(&self) -> impl Iterator<Item = (&Graph, &str)> {
+    pub fn live_bundled_agents(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.agents.values().filter_map(|agent| {
-            Some((self.graph(self.groups[agent.group].scope), agent.start.agent.as_deref()?))
+            let name = agent.start.agent.as_deref()?;
+            Some((self.role_folder(agent)?, name))
         })
+    }
+
+    fn role_folder<'a>(&'a self, agent: &'a Agent) -> Option<&'a Path> {
+        match &agent.role_origin {
+            Some(RoleOrigin::Standalone) => None,
+            Some(RoleOrigin::Bundle(folder)) => Some(folder),
+            None => self.graph(self.groups[agent.group].scope).folder(),
+        }
     }
 
     fn agent_row(&self, path: &str) -> Option<usize> {
@@ -579,7 +598,8 @@ impl Run {
         let group = &self.groups[job.group];
         let scope = group.scope;
         let context = &self.scopes[scope];
-        let model = &self.graph(scope).nodes[group.node.unwrap()];
+        let graph = self.graph(scope);
+        let model = &graph.nodes[group.node.unwrap()];
         let mut path = qualify(&context.prefix, &model.id);
         use std::fmt::Write as _;
         if let Some(slot) = job.slot { let _ = write!(path, "[{slot}]"); }
@@ -608,9 +628,13 @@ impl Run {
                     isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), cwd: agent.cwd.as_deref().map(expand),
                     main: context.main.clone(), channel,
                 };
+                let role_origin = Some(match graph.folder() {
+                    Some(folder) => RoleOrigin::Bundle(folder.to_owned()),
+                    None => RoleOrigin::Standalone,
+                });
                 self.begin_node(node);
                 self.groups[job.group].rows.push(row);
-                self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false });
+                self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false, role_origin });
                 self.count_live(scope, true);
                 Some(Action::Start(start))
             }

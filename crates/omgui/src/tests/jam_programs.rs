@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use omgui_contracts::tools::{CallCtx, ToolOutput};
 use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};
+use omgui_jam::graph;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::{hooks, sessions::StateAccess as _};
 use omgui_ui_tools::tools::StateAccess as _;
@@ -227,6 +228,7 @@ fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
     let refused = lead_write(&mut test, &root, &next, None);
     assert!(refused.is_error, "{}", refused.joined_text());
     assert!(refused.joined_text().contains("Original check"));
+    let next = graph::parse(Path::new("next.toml"), &next).unwrap();
     hooks::jam_save_config(&test.app, &root, "next", &next, false).unwrap();
     let refused = omgui_ui_tools::tools::jam::runner::start_run(&mut test.app, &root, "next", Default::default()).err().unwrap();
     assert!(refused.contains("Original check"), "{refused}");

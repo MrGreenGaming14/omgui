@@ -207,7 +207,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let Some(Prompt::Save { run, name, global }) = ui.headers[i].prompt.as_ref() else { return Task::none(); };
             let Some(run) = ui.records().find(|record| &record.id == run) else { return Task::none(); };
             if name.trim().is_empty() { return Task::none(); }
-            let result = hooks::jam_save_config(app, &root, name.trim(), &graph::to_toml(run.loaded.top()), *global);
+            let result = hooks::jam_save_config(app, &root, name.trim(), run.loaded.top(), *global);
             let state = &mut current_mut(app).unwrap().headers[i];
             state.error = result.err();
             if state.error.is_none() { state.prompt = None; }
@@ -374,7 +374,8 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
                 Some(column![controls, fields].spacing(sp(S::Xs)).into())
             }
         }
-        Prompt::Save { name, global, .. } => Some(row![text_input("Config name", name).on_input(move |value| send(tile, Msg::SaveName(value))).on_submit(send(tile, Msg::Save)).style(style::input),
+        Prompt::Save { name, global, .. } => Some(row![text_input("Config name", name).id("jam-save-config-name")
+            .on_input(move |value| send(tile, Msg::SaveName(value))).on_submit(send(tile, Msg::Save)).style(style::input),
             action(tile, if *global { "Global" } else { "Project" }, B::Secondary, Msg::SaveWhere), action(tile, "Back", B::Ghost, Msg::Dismiss),
             w::text_button("Save", B::Primary, (!name.trim().is_empty()).then(|| send(tile, Msg::Save)))].spacing(sp(S::S)).align_y(Center).into()),
         Prompt::Cancel(_) | Prompt::Settings(_) => None,

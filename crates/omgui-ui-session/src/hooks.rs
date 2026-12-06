@@ -105,7 +105,7 @@ pub struct Hooks {
     pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
     pub jam_start_source: fn(&mut App, &str, &str, Option<&Path>, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
     pub jam_configs: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
-    pub jam_save_config: fn(&App, &str, &str, &str, bool) -> Result<(), String>,
+    pub jam_save_config: fn(&App, &str, &str, &omgui_jam::graph::Graph, bool) -> Result<(), String>,
     /// Unpack a zipped jam folder into the root's project jams; returns its name.
     pub jam_import: fn(&App, &str, &std::path::Path) -> Result<String, String>,
     pub jam_graph_validate: fn(&App, &str, &omgui_jam::run::Run, &str) -> Vec<omgui_jam::graph::LoadError>,
@@ -256,7 +256,7 @@ pub fn jam_start_source(app: &mut App, root: &str, source: &str, source_path: Op
     start(app, root, source, source_path, args, paused, replace)
 }
 pub fn jam_configs(app: &App, root: &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String> { (hooks(app).jam_configs)(app, root) }
-pub fn jam_save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, source, global) }
+pub fn jam_save_config(app: &App, root: &str, name: &str, graph: &omgui_jam::graph::Graph, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, graph, global) }
 pub fn jam_import(app: &App, root: &str, zip: &std::path::Path) -> Result<String, String> { (hooks(app).jam_import)(app, root, zip) }
 pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
     (hooks(app).jam_graph_validate)(app, root, run, source)

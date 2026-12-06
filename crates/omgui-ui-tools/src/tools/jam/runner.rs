@@ -1,3 +1,7 @@
+mod save;
+
+pub use save::save_config;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -307,26 +311,6 @@ pub fn configs(app: &App, root: &str) -> Result<Vec<graph::ConfigInfo>, String> 
     Ok(graph::list_configs(&roots))
 }
 
-pub fn save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> {
-    use std::io::Write as _;
-
-    if name.trim().is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
-        return Err("Enter a valid jam config name without a path.".into());
-    }
-    let dir = if global {
-        app.services.dirs.jams.clone()
-    } else {
-        let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
-        effective_settings(app, root, &board)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let folder = dir.join(name);
-    if folder.join(format!("{name}.{}", graph::JAM_EXT)).exists() { return Err(format!("{}: a jam folder with this name exists", folder.display())); }
-    let path = dir.join(format!("{name}.toml"));
-    let mut file = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(source.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// Unpack a zipped jam folder into the project's jam folder; returns the jam's name.
 pub fn import_config(app: &App, root: &str, zip: &Path) -> Result<String, String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
@@ -526,9 +510,9 @@ impl Agents {
                 _ => None,
             }));
         }
-        // Existing visits keep their start definition even if an edit changes the node's agent.
-        for (graph, name) in run.live_agent_scopes() {
-            if let Some(folder) = graph.folder() { names_by_folder.entry(folder).or_default().insert(name); }
+        // Load original roles even if a retained visit's graph is no longer in the loaded graph.
+        for (folder, name) in run.live_bundled_agents() {
+            names_by_folder.entry(folder).or_default().insert(name);
         }
         self.folders = names_by_folder.into_iter().filter_map(|(folder, names)| {
             let definitions = names.into_iter().filter_map(|name| {
@@ -550,8 +534,8 @@ impl Agents {
         self
     }
 
-    fn get(&self, graph: &Graph, name: &str) -> Option<&AgentDefinition> {
-        graph.folder().and_then(|folder| self.folders.get(folder)?.get(name))
+    fn get(&self, folder: Option<&Path>, name: &str) -> Option<&AgentDefinition> {
+        folder.and_then(|folder| self.folders.get(folder)?.get(name))
             .or_else(|| self.defaults.get(name))
     }
 }
@@ -708,11 +692,11 @@ pub(super) fn drive(app: &mut App) -> Task<Message> {
 
 fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> Result<Launch, &'static str> {
     let active = &app.tools().jam.runs.active[key];
-    let graph = active.run.agent_graph(&start.path).unwrap();
-    let definition = start.agent.as_deref().map(|name| active.agents.get(graph, name).ok_or("agent_definition_unavailable")).transpose()?;
+    let folder = active.run.agent_role_folder(&start.path);
+    let definition = start.agent.as_deref().map(|name| active.agents.get(folder, name).ok_or("agent_definition_unavailable")).transpose()?;
     let outcomes = active.run.outcomes(&start.path).unwrap();
     let task = opening(start, definition, outcomes);
-    let (model, effort) = active.run.start_settings(graph, start);
+    let (model, effort) = active.run.start_settings(folder, start);
     let isolation = match start.isolation.as_str() {
         "shared" => Isolation::Shared,
         "worktree" => Isolation::Worktree,
