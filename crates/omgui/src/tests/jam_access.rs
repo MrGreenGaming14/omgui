@@ -198,6 +198,35 @@ fn writable_worktree_launch_preserves_the_lead_checkout() {
 }
 
 #[test]
+fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
+    let mut test = TestApp::test("omp");
+    let (repo, other) = (test.dir.path().join("repo"), test.dir.path().join("other"));
+    for dir in [&repo, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "--template="], None).unwrap();
+    }
+    std::fs::write(repo.join("example"), "committed").unwrap();
+    git(&repo, &["add", "--", "example"], None).unwrap();
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=", "commit", "--no-gpg-sign", "-m", "initial"], None).unwrap();
+    let checkout = repo.join(".claude/worktrees/issue-7");
+    git(&repo, &["worktree", "add", "-q", "-b", "issue-7", "--"], Some(&checkout)).unwrap();
+    test.app.shell.workspace.cwd = repo.clone();
+    let root = lead(&mut test, Some("yolo"), "tools");
+    let node = |id: &str, cwd: &str| format!("[[node]]\nid = '{id}'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{cwd}'\n\n");
+    apply(&mut test, &root, &format!("{}{}", node("worker", ".claude/worktrees/issue-7"), node("stray", "../other")));
+    let worker = child(&mut test, &root, "worker");
+    let seen = test.harness.seen();
+    let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
+    assert_eq!(config.cwd, checkout.canonicalize().unwrap());
+    assert_eq!(config.delegation_source_cwd.as_deref(), Some(repo.as_path()));
+    assert_eq!(test.app.sessions().get(&root).unwrap().cwd().unwrap(), repo);
+    // A Git checkout of another repository is refused rather than started in.
+    test.until("stray node fails", |app| record(app, &root).nodes.iter().any(|node| node.path == "stray" && node.state == NodeState::Failed));
+    let other = other.canonicalize().unwrap();
+    assert!(test.harness.seen().configs.iter().all(|config| !config.cwd.starts_with(&other)));
+}
+
+#[test]
 fn non_omp_lead_does_not_supply_native_read_provenance() {
     let mut test = TestApp::test("claude");
     let root = test.session("Lead the project");

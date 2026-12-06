@@ -447,7 +447,7 @@ pub(crate) fn command<'a>(argv: Option<&[String]>, shell: Option<&'a str>) -> Co
 }
 
 fn default_agent() -> AgentNode {
-    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, effort: None, access: None, isolation: None }
+    AgentNode { agent: None, prompt: "Complete this task and report the outcome.".into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None }
 }
 
 fn new_node(graph: &Graph, kind: Kind) -> Node {
