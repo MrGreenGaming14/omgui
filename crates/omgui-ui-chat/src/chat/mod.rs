@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use iced::advanced::input_method;
 use iced::keyboard::key::Named;
-use iced::widget::{column, container, operation, space, stack};
+use iced::widget::{column, container, operation, sensor, space, stack};
 use iced::{Element, Fill, Padding, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::Prompt;
@@ -31,6 +31,8 @@ pub enum Msg {
     Audio(audio::Msg),
     Shimmer(i64),
     Composing(bool),
+    /// A conversation's floating composer overlay was measured; its transcript keeps that height clear at the bottom.
+    ComposerHeight(Key, f32),
 }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
@@ -42,6 +44,8 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 struct Conv {
     transcript: transcript::State,
     composer: composer::State,
+    /// Measured height of the floating composer overlay; `None` until it first lays out.
+    composer_height: Option<f32>,
 }
 
 #[derive(Default)]
@@ -131,6 +135,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::ComposerHeight(key, height) => {
+            if let Some(conv) = app.chat_mut().convs.get_mut(&key) { conv.composer_height = Some(height) }
+            Task::none()
+        }
     }
 }
 
@@ -187,7 +195,8 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
     let composer = composer_opt(app, key, conv, input);
     let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
     let Some(session) = app.sessions().get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
-    let inset = if floating { width(LayoutRole::ComposerInset) } else { 0.0 };
+    // Until the overlay reports its height, fall back to the theme's estimate.
+    let inset = if floating { conv.composer_height.unwrap_or_else(|| width(LayoutRole::ComposerInset)) } else { 0.0 };
     let transcript = transcript(app, conv, id, session, inset);
     match (composer, floating) {
         (None, _) => transcript,
@@ -195,6 +204,9 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
         (Some(composer), true) => {
             let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
             let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
+            let owned = key.cloned();
+            let measured = move |size: iced::Size| Message::from(Msg::ComposerHeight(owned.clone(), size.height));
+            let composer = sensor(composer).on_show(measured.clone()).on_resize(measured);
             let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(omgui_ui_kit::widgets::scrollbar_width()));
             stack![container(transcript).height(Fill), overlay].into()
         }

@@ -341,8 +341,12 @@ impl State {
         } else if self.known && metrics.offset + HEIGHT_EPSILON < self.metrics.offset {
             self.follow = false;
         }
+        // The slack only reads scroll intent; content that grew under a following transcript (a taller
+        // composer inset, a streamed line) snaps to the exact end.
+        let grew = self.known && metrics.content > self.metrics.content + HEIGHT_EPSILON;
+        let at_end = metrics.offset + metrics.viewport >= metrics.content - HEIGHT_EPSILON;
         (self.metrics, self.known) = (metrics, true);
-        if self.follow && !at_bottom { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
+        if self.follow && (!at_bottom || (grew && !at_end)) { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
@@ -701,6 +705,17 @@ mod tests {
         let _ = following.update(Message::Mounted);
         let _ = following.update(metrics(0.0));
         assert_eq!(following.saved_scroll(), None, "a following transcript keeps following through a remount");
+    }
+
+    #[test]
+    fn growth_under_a_following_transcript_snaps_to_the_exact_end() {
+        let at = |offset, content| Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content });
+        let snaps = |task: Task<Message>| iced_runtime::task::into_stream(task).is_some();
+        let mut state = State::default();
+        assert!(!snaps(state.update(at(400.0, 1000.0))), "already at the end");
+        assert!(snaps(state.update(at(400.0, 1005.0))), "a taller composer inset within the slack still reaches the end");
+        assert!(!snaps(state.update(at(405.0, 1005.0))), "at the end again");
+        assert!(!snaps(state.update(at(401.0, 1005.0))), "a small scroll up with unchanged content stays where the user put it");
     }
 
     fn transcript_dom(user: &str, assistant: &str, system: Option<&str>) -> Dom {
