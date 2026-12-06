@@ -1,29 +1,35 @@
 name: warm-tests
-# Rust test lanes of the warm candidate, both operating systems. Each job
-# restores the seeded `ci` target in place (warm-target), compiles only what
-# changed since the seed and runs nextest straight from target/: no test
-# archive, upload, download or compile barrier between build and test jobs.
+# Rust test lanes of the warm candidate, both operating systems: package
+# partition, layout v2 (scripts/warm-partition.py). Each lane compiles in
+# place, on the stock read-only rust-cache + sccache (warm-target), ONLY the
+# packages whose tests it runs, then runs nextest straight from target/: no
+# test archive, upload, download or compile barrier.
 #
-# rust (linux, default 1/2 + doctests)   lib + bin + integration tests, doctests
-# rust (linux, default 2/2)
+# rust (linux, app 1/2 | app 2/2)        -p omgui --lib --bins, nextest slices
+# rust (linux, libs + doctests)          every other member, all targets; doctests
 # rust (linux, remote-video)             default-off feature, production selector
-# rust (windows, default 1/4 .. 4/4)
+# rust (windows, app 1/4 .. 4/4)
+# rust (windows, harness)                -p omgui-harness
+# rust (windows, libs)
+# control (<os>)                         production's --workspace --lib --bins
+#                                        --test '*' compile, no tests run
+# verify (<os>)                          gate: every lane's Cargo compiler-artifact
+#                                        and build-script-executed record (first-
+#                                        and third-party: package id, kinds, profile
+#                                        incl. test, features, metadata-hashed
+#                                        filenames, out_dir) must be the control's,
+#                                        and the lanes must build every control test
+#                                        executable. Missing lane output fails too.
 #
-# Compile semantics are production's (ci-platform.yml `build`): the default
-# lanes build and run `--workspace --lib --bins --test '*'`, the union of the
-# lib and rest archives. Both are `--workspace` test-mode builds with one
-# feature set, so the union compiles the same units and test binaries, and
-# every binary-id is production's. One nextest run (not lib, then rest) drops
-# the barrier between the two and a second startup; only the scheduling of
-# tests across the shard's threads differs. remote-video keeps its
-# `-p … --features` selector and filter. Doctests and the sandbox stub use
-# production's commands.
-#
-# Runtime as production's test job: pinned OMP, Xvfb + Mesa on Linux,
-# tiny-skia on Windows, the sandbox stub built here, and the test-tagged
-# omgui-netd from warm-go.yml's `netd (<os>)` job in the same run, fetched
-# while cargo compiles (not after Go race/lint). scripts/warm-tests.py
-# overlaps all of that runtime setup with the compile.
+# A `-p` subset resolves first-party features differently from --workspace;
+# `warm-partition.py plan` adds the `--features pkg/feat` restoring the
+# --workspace set, and verify is the authority that it did. The lane matrix
+# below must equal `plan --layout v2`: build refuses a lane/slice the plan
+# lacks, verify-plan fails on any plan lane/slice without output. The test
+# step hands cargo-nextest the exact selector the build step compiled
+# (WARM_PARTITION_ARGS), so it compiles nothing. Doctests, remote-video and
+# the sandbox stub use production's commands; runtime (pinned OMP, Xvfb +
+# Mesa, tiny-skia, test-tagged netd from warm-go.yml) as warm-tests v1.
 on:
   workflow_call:
     inputs:
@@ -40,29 +46,35 @@ permissions:
   contents: read
   actions: read
 
+env:
+  LAYOUT: v2
+
 jobs:
   rust:
-    name: rust (${{ matrix.os }}, ${{ matrix.lane }}${{ matrix.shards && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }}${{ matrix.doctests && ' + doctests' || '' }})
+    name: rust (${{ matrix.os }}, ${{ matrix.lane }}${{ matrix.shards > 1 && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }}${{ matrix.doctests && ' + doctests' || '' }})
     runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, lane: default, shard: 1, shards: 2, doctests: true }
-          - { os: linux, lane: default, shard: 2, shards: 2 }
+          - { os: linux, lane: app, shard: 1, shards: 2 }
+          - { os: linux, lane: app, shard: 2, shards: 2 }
+          - { os: linux, lane: libs, shard: 1, shards: 1, doctests: true }
           - { os: linux, lane: remote-video }
-          - { os: windows, lane: default, shard: 1, shards: 4 }
-          - { os: windows, lane: default, shard: 2, shards: 4 }
-          - { os: windows, lane: default, shard: 3, shards: 4 }
-          - { os: windows, lane: default, shard: 4, shards: 4 }
+          - { os: windows, lane: app, shard: 1, shards: 4 }
+          - { os: windows, lane: app, shard: 2, shards: 4 }
+          - { os: windows, lane: app, shard: 3, shards: 4 }
+          - { os: windows, lane: app, shard: 4, shards: 4 }
+          - { os: windows, lane: harness, shard: 1, shards: 1 }
+          - { os: windows, lane: libs, shard: 1, shards: 1 }
     env:
-      PARTITION: slice:${{ matrix.shard }}/${{ matrix.shards }}
       XVFB: ${{ matrix.os == 'linux' && 'xvfb-run -a' || '' }}
+      PY: ${{ matrix.os == 'windows' && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # As .github/actions/rust, minus rust-cache and sccache: warm-target
-      # supplies the target and registry, and refuses RUSTC_WRAPPER.
+      # supplies the target and registry.
       - name: Configure Windows toolchain
         if: runner.os == 'Windows'
         shell: pwsh
@@ -97,14 +109,31 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/warm-tests.py build ${{ matrix.lane }}
+          OS: ${{ matrix.os }}
+          LANE: ${{ matrix.lane }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$LANE" = remote-video ]; then
+            $PY scripts/warm-tests.py build remote-video
+          else
+            $PY scripts/warm-partition.py build "$OS" "$LANE" "$SHARD" --layout "$LAYOUT"
+          fi
+      - name: Upload partition compile records
+        if: ${{ always() && matrix.lane != 'remote-video' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-partition-${{ matrix.os }}-${{ matrix.lane }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: target/warm-partition/${{ matrix.os }}-${{ matrix.lane }}-${{ matrix.shard }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
 
-      - name: Run lib, bin and integration tests
-        if: matrix.lane == 'default'
+      - name: Run lib, bin and integration tests (${{ matrix.lane }} lane)
+        if: matrix.lane != 'remote-video'
         shell: bash
-        run: >-
-          $XVFB cargo nextest run --no-fail-fast --partition "$PARTITION"
-          --workspace --lib --bins --test '*' --cargo-profile ci --locked
+        run: |
+          eval "set -- $WARM_PARTITION_ARGS"
+          echo "+ $XVFB cargo nextest run --no-fail-fast $WARM_PARTITION_ARGS --cargo-profile ci --locked"
+          $XVFB cargo nextest run --no-fail-fast "$@" --cargo-profile ci --locked
       - name: Run doctests
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.doctests }}
         run: cargo test --workspace --doc --profile ci --locked --offline
@@ -124,3 +153,64 @@ jobs:
           path: target/cargo-timings/cargo-timing.html
           if-no-files-found: ignore
           retention-days: 14
+
+  control:
+    name: control (${{ matrix.os }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Same toolchain environment as the lanes, so only the selector differs.
+      - name: Configure Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HTTP_CHECK_REVOKE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $sysroot = (rustc --print sysroot).Trim()
+          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          if (Test-Path $lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using Windows linker: $lld"
+          } else {
+            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
+          }
+      - uses: ./.github/actions/warm-target
+        with:
+          seed-run: ${{ inputs.seed-run }}
+          seed-sha: ${{ inputs.seed-sha }}
+      - name: Compile the --workspace control (no tests run)
+        shell: bash
+        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/warm-partition.py control ${{ matrix.os }}
+      - name: Upload control compile records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-partition-${{ matrix.os }}-control-${{ github.run_attempt }}
+          path: target/warm-partition/${{ matrix.os }}-control.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+
+  verify:
+    name: verify (${{ matrix.os }})
+    needs: [rust, control]
+    # Runs whenever the lanes or control ran at all: a failed or missing lane
+    # output is a verify failure, never a skip.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: warm-partition-${{ matrix.os }}-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/warm-partition
+          merge-multiple: true
+      - name: Lanes compile exactly the --workspace control's units
+        run: python3 scripts/warm-partition.py verify-plan ${{ matrix.os }} --dir "$RUNNER_TEMP/warm-partition" --layout "$LAYOUT"
