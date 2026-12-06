@@ -9,7 +9,7 @@ pub enum Owner {
 
 #[derive(Clone, Debug)]
 pub enum Protection {
-    Active,
+    Active(Limits),
     Unavailable(String),
 }
 
@@ -43,7 +43,6 @@ pub struct Group {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub protection: Protection,
-    pub limits: Option<Limits>,
     pub total: Usage,
     pub groups: Vec<Group>,
 }
@@ -54,7 +53,7 @@ impl Default for Snapshot {
 
 impl Snapshot {
     fn unavailable(reason: impl Into<String>) -> Self {
-        Self { protection: Protection::Unavailable(reason.into()), limits: None, total: Usage::default(), groups: Vec::new() }
+        Self { protection: Protection::Unavailable(reason.into()), total: Usage::default(), groups: Vec::new() }
     }
 }
 

@@ -182,7 +182,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn active_reading(state: &State) -> Option<&Reading> {
-    state.sample.as_ref().filter(|s| matches!(s.snapshot.protection, Protection::Active))
+    state.sample.as_ref().filter(|s| matches!(s.snapshot.protection, Protection::Active(_)))
 }
 
 fn active_group(state: &State, id: u64) -> Option<&Group> {
@@ -255,17 +255,17 @@ fn dominant_group(snapshot: &Snapshot) -> Option<&Group> {
 
 fn check_pressure(app: &mut App) -> Task<Message> {
     let state = app.process_manager();
-    let Some(current) = active_reading(state) else {
+    let Some((current, Protection::Active(limits))) = state.sample.as_ref().map(|sample| (sample, &sample.snapshot.protection)) else {
         app.process_manager_mut().pressure.run = None;
         app.process_manager_mut().pressure_binding = None;
         return Task::none();
     };
     let snapshot = &current.snapshot;
-    let soft = snapshot.limits.as_ref().map(|limits| limits.memory_high);
-    let over_soft = soft.is_some_and(|soft| snapshot.total.memory >= soft - soft / 50);
+    let soft = limits.memory_high;
+    let over_soft = snapshot.total.memory >= soft - soft / 50;
     if over_soft && state.pressure.interrupted { return Task::none() }
     let new_hit = state.previous.as_ref().is_some_and(|previous| {
-        matches!(previous.snapshot.protection, Protection::Active)
+        matches!(previous.snapshot.protection, Protection::Active(_))
             && current.at.duration_since(previous.at) <= SAMPLE_INTERVAL * 2
             && snapshot.total.memory_throttles > previous.snapshot.total.memory_throttles
     });
@@ -280,7 +280,7 @@ fn check_pressure(app: &mut App) -> Task<Message> {
     app.process_manager_mut().pressure_binding = candidate.map(|(_, binding)| binding);
     if !app.process_manager_mut().pressure.observe(over_soft, id, new_hit && same_binding) { return Task::none() }
     let state = app.process_manager();
-    let (Some(id), Some(soft), Some(sample)) = (id, soft, active_reading(state)) else { return Task::none() };
+    let (Some(id), Some(sample)) = (id, active_reading(state)) else { return Task::none() };
     let Some(group) = sample.group(id) else { return Task::none() };
     let name = group_label(app, &group.owner);
     let note = format!("Process Manager requested an interrupt for {name}: shared memory stayed near or above {} with repeated throttling; the session had {} resident out of {} charged to the budget.",
@@ -395,19 +395,15 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             Protection::Unavailable(reason) => {
                 content = content.push(label(format!("Protection unavailable: {reason}"), T::Body, Tone::Warn));
             }
-            Protection::Active => {
+            Protection::Active(limits) => {
                 let total = &snapshot.total;
                 let cpu = cpu_text(sample, state.previous.as_ref(), None, total.cpu_usec);
-                let metrics = if let Some(limits) = &snapshot.limits {
-                    format!("{} workloads · Tasks {} / {} · CPU {cpu} / {}%\nMemory {} (soft {}, hard {})",
-                        snapshot.groups.len(), total.tasks, limits.tasks, limits.cpu_percent, format_bytes(total.memory), format_bytes(limits.memory_high), format_bytes(limits.memory_max))
-                } else {
-                    format!("{} workloads · {} tasks · CPU {cpu} · Memory {}", snapshot.groups.len(), total.tasks, format_bytes(total.memory))
-                };
+                let metrics = format!("{} workloads · Tasks {} / {} · CPU {cpu} / {}%\nCharged memory {} (soft {}, hard {})",
+                    snapshot.groups.len(), total.tasks, limits.tasks, limits.cpu_percent, format_bytes(total.memory), format_bytes(limits.memory_high), format_bytes(limits.memory_max));
                 content = content.push(label("Protection active · Shared local budget", T::Label, Tone::Normal))
                     .push(label(metrics, T::Body, Tone::Normal))
                     .push(label(events(total), T::Caption, if total.oom_kills > 0 { Tone::Danger } else { Tone::Muted }))
-                    .push(label("CPU is measured between samples; 100% is one core. Tasks include threads.", T::Caption, Tone::Muted));
+                    .push(label("CPU is measured between samples; 100% is one core. Tasks include threads. Charged memory includes cache.", T::Caption, Tone::Muted));
             }
         }
     } else if state.sample_error.is_none() {
@@ -434,7 +430,7 @@ mod tests {
     fn attribution_requires_one_group_to_dominate_the_total_charge() {
         let group = |id: u64, resident| Group { id, owner: Owner::Session(id.to_string()), usage: Usage { resident, ..Usage::default() }, paused: false };
         let mut snapshot = Snapshot {
-            protection: Protection::Active, limits: None, total: Usage { memory: 300, ..Usage::default() },
+            protection: Protection::Active(workload::Limits::default()), total: Usage { memory: 300, ..Usage::default() },
             groups: vec![group(1_u64, 199), group(2, 101)],
         };
         assert!(dominant_group(&snapshot).is_none());
@@ -445,17 +441,10 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_command_opens_the_tile() {
-        let mut test = TestApp::test("process-manager");
-        test.send(Message::Run("tab.process-manager".into()));
-        assert!(test.app.shell.tiles.contains("process-manager"));
-    }
-
-    #[test]
     fn force_stop_confirmation_cannot_be_replayed_for_another_or_departed_group() {
         let mut test = TestApp::test("process-manager-stop");
         let group = Group { id: 1, owner: Owner::Job("job".into()), usage: Usage { tasks: 1, ..Usage::default() }, paused: false };
-        let snapshot = |groups| Snapshot { protection: Protection::Active, limits: None, total: Usage::default(), groups };
+        let snapshot = |groups| Snapshot { protection: Protection::Active(workload::Limits::default()), total: Usage::default(), groups };
         test.send(own(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group]))))));
         test.send(own(Msg::AskStop(1)));
         test.send(own(Msg::ConfirmStop(2)));

@@ -74,6 +74,7 @@ pub struct Tab {
     term: Term<Listener>, parser: Processor, events: std::sync::mpsc::Receiver<TermEvent>, size: GridSize,
     cache: iced::widget::canvas::Cache, drawn_with: Cell<Option<TermPalette>>,
     input: mpsc::UnboundedSender<Input>, pending: Option<mpsc::UnboundedReceiver<Input>>, _reader: Option<iced::task::Handle>,
+    _writer: Option<iced::task::Handle>,
 }
 
 fn dimensions(s: GridSize) -> TermSize { TermSize::new(usize::from(s.cols.max(2)), usize::from(s.rows.max(1))) }
@@ -101,7 +102,13 @@ impl Tab {
                 let (read, handle) = Task::run(pty::read_stream(reader), move |o| Message::from(Msg::Output(id, o))).abortable();
                 self._reader = Some(handle.abort_on_drop());
                 let closed = move |r: omgui_util::error::Result<()>| Message::from(Msg::Output(id, r.map(|()| ShellRead::Closed { exit_status: None }).map_err(|e| e.to_string())));
-                return Task::batch([read, Task::perform(write_loop(writer, pending), closed)]);
+                let write = Task::perform(write_loop(writer, pending), closed);
+                if cfg!(target_os = "linux") && matches!(self.target, Target::Local(_)) {
+                    let (write, handle) = write.abortable();
+                    self._writer = Some(handle.abort_on_drop());
+                    return Task::batch([read, write]);
+                }
+                return Task::batch([read, write]);
             }
             Msg::Output(_, Ok(ShellRead::Data(bytes))) => return self.output(&bytes),
             Msg::Output(_, Err(error)) if !matches!(self.status, Status::Failed(_)) => self.status = Status::Failed(error),
@@ -227,7 +234,7 @@ fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
     let opening = pty::open(id, target.clone(), pane.grid, service);
     pane.tabs.push(Tab {
         id, title: target.title(), target, status: Status::Connecting, term, parser: Processor::new(), events, size: pane.grid,
-        cache: iced::widget::canvas::Cache::new(), drawn_with: Cell::new(None), input, pending: Some(pending), _reader: None,
+        cache: iced::widget::canvas::Cache::new(), drawn_with: Cell::new(None), input, pending: Some(pending), _reader: None, _writer: None,
     });
     pane.active = Some(id);
     Task::perform(opening, move |r| Message::from(match r {
@@ -251,6 +258,16 @@ pub fn interrupt(app: &mut App, id: u64) {
     if tab.input.send(Input::Bytes(Bytes::from_static(b"\x03"))).is_err() {
         app.notify("Can't interrupt: the terminal input channel is closed.");
     }
+}
+
+pub fn close_for_quit(app: &mut App) -> bool {
+    let state = app.terminal_mut();
+    let local = state.local.tabs.iter().chain(&state.remote.tabs).any(|tab| matches!(tab.target, Target::Local(_)));
+    state.local.tabs.clear();
+    state.local.active = None;
+    state.remote.tabs.clear();
+    state.remote.active = None;
+    local
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {

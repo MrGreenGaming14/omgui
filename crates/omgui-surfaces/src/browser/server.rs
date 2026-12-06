@@ -131,7 +131,11 @@ impl Instance {
 
             let canonical = tokio::fs::canonicalize(&config.executable).await?;
             let executable = if canonical.ends_with("snap") { std::path::absolute(&config.executable)? } else { canonical };
-            builder = builder.chrome_executable(std::env::current_exe()?)
+            let launcher = profile.path().join("workload-launch");
+            let desktop = std::process::id();
+            let script = format!("#!/bin/sh\n[ \"$PPID\" = {desktop} ] || exit 1\nexec /proc/{desktop}/exe \"$@\"\n");
+            omgui_util::fs::write_atomic(&launcher, script.as_bytes(), Some(0o700))?;
+            builder = builder.chrome_executable(launcher)
                 .env(CHROMIUM_BINARY, STANDARD.encode(executable.as_os_str().as_encoded_bytes()))
                 .env(CHROMIUM_CGROUP, STANDARD.encode(group.cgroup_procs().as_os_str().as_encoded_bytes()));
         }

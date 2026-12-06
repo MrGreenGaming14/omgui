@@ -140,6 +140,8 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder, owner: Owner) 
             return Err(error);
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(group) = &enrollment { group.entered(); }
     let mut killer = child.clone_killer();
     let master: Master = Arc::new(Mutex::new(Some(pair.master)));
     #[cfg(windows)]
@@ -182,7 +184,7 @@ fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Re
         }
     };
     command.get_argv_mut().extend([
-        std::env::current_exe()?.into_os_string(),
+        "/proc/self/exe".into(),
         "--pty-bootstrap".into(),
         group.cgroup_procs().as_os_str().to_owned(),
         socket_path.into_os_string(),
@@ -233,5 +235,11 @@ impl LocalWriter {
         let master = master.as_ref().ok_or_else(|| Error::new(Errc::Closed, "terminal channel is closed"))?;
         master.resize(pty_size(size)).map_err(|e| Error::new(Errc::Io, e.to_string()))
     }
-    fn kill(&mut self) { let _ = self.killer.take().map(|mut killer| killer.kill()); }
+    fn kill(&mut self) {
+        if let Some(mut killer) = self.killer.take() {
+            let _ = killer.kill();
+            #[cfg(target_os = "linux")]
+            if let Some(group) = &self._enrollment { let _ = group.terminal_closed(); }
+        }
+    }
 }

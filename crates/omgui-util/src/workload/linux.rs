@@ -39,7 +39,7 @@ static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
 
 pub(super) fn init() -> Protection {
     match MANAGER.get_or_init(|| host_limits().and_then(Manager::start).map_err(|e| format!("Linux cgroup protection unavailable: {e}"))) {
-        Ok(_) => Protection::Active,
+        Ok(manager) => Protection::Active(manager.limits),
         Err(reason) => Protection::Unavailable(reason.clone()),
     }
 }
@@ -89,12 +89,22 @@ struct Leaf {
     path: PathBuf,
     procs: PathBuf,
     stopped: Arc<AtomicBool>,
+    entered: AtomicBool,
+    closing: Mutex<bool>,
 }
 
 pub struct Enrollment(Arc<Leaf>);
 
 impl Enrollment {
     pub fn cgroup_procs(&self) -> &Path { &self.0.procs }
+
+    pub fn entered(&self) { self.0.entered.store(true, Ordering::Relaxed); }
+
+    pub fn terminal_closed(&self) -> io::Result<()> {
+        let mut closing = self.0.closing.locked();
+        *closing = true;
+        fs::write(self.0.path.join("cgroup.freeze"), "0")
+    }
 
     pub(super) fn attach(self, command: &mut Command) -> io::Result<()> {
         let procs = OpenOptions::new().write(true).open(self.cgroup_procs())?;
@@ -144,7 +154,7 @@ impl Manager {
         }
         let max_groups = MAX_GROUPS.min(self.limits.tasks as usize);
         if groups.rows.len() >= max_groups { groups.reap(); }
-        let pending = groups.rows.values().filter(|leaf| Arc::strong_count(leaf) > 1).count() as u64;
+        let pending = groups.rows.values().filter(|leaf| !leaf.entered.load(Ordering::Relaxed) && Arc::strong_count(leaf) > 1).count() as u64;
         if groups.rows.len() >= max_groups || number(&self.root, "pids.current")?.saturating_add(pending) >= self.limits.tasks {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "OMGUI workload task budget is full; stop or wait for a workload"));
         }
@@ -152,7 +162,9 @@ impl Manager {
         let path = self.root.join(id.to_string());
         let procs = path.join("cgroup.procs");
         fs::create_dir(&path)?;
-        let leaf = Arc::new(Leaf { owner, path, procs, stopped: Arc::clone(&self.stopped) });
+        let leaf = Arc::new(Leaf {
+            owner, path, procs, stopped: Arc::clone(&self.stopped), entered: AtomicBool::new(false), closing: Mutex::new(false),
+        });
         groups.last_id = id;
         groups.rows.insert(id, Arc::clone(&leaf));
         Ok(Enrollment(leaf))
@@ -163,18 +175,18 @@ impl Manager {
         let groups: Vec<_> = {
             let mut groups = self.groups.locked();
             groups.reap();
-            groups.rows.iter().map(|(&id, leaf)| (id, Arc::clone(leaf))).collect()
+            groups.rows.iter().map(|(&id, leaf)| (id, leaf.owner.clone(), leaf.path.clone())).collect()
         };
-        let groups = groups.into_iter().filter_map(|(id, leaf)| {
-            let state = fs::read_to_string(leaf.path.join("cgroup.events")).ok()?;
+        let groups = groups.into_iter().filter_map(|(id, owner, path)| {
+            let state = fs::read_to_string(path.join("cgroup.events")).ok()?;
             if field(&state, "populated") == 0 { return None; }
-            let paused = matches!(leaf.owner, Owner::Terminal { .. })
-                && (field(&state, "frozen") == 1 || number(&leaf.path, "cgroup.freeze").ok() == Some(1));
+            let paused = matches!(owner, Owner::Terminal { .. })
+                && (field(&state, "frozen") == 1 || number(&path, "cgroup.freeze").ok() == Some(1));
             Some(Group {
-                id, owner: leaf.owner.clone(), usage: usage(&leaf.path).ok()?, paused,
+                id, owner, usage: usage(&path).ok()?, paused,
             })
         }).collect();
-        Ok(Snapshot { protection: Protection::Active, limits: Some(self.limits), total, groups })
+        Ok(Snapshot { protection: Protection::Active(self.limits), total, groups })
     }
 
     fn control(&self, id: u64, action: Control) -> io::Result<()> {
@@ -183,6 +195,13 @@ impl Manager {
         match action {
             Control::Kill => fs::write(leaf.path.join("cgroup.kill"), "1"),
             Control::Pause | Control::Resume if matches!(leaf.owner, Owner::Terminal { .. }) => {
+                let closing = leaf.closing.locked();
+                if *closing {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "This terminal is closing"));
+                }
+                if !leaf.entered.load(Ordering::Relaxed) {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "This terminal is still starting"));
+                }
                 fs::write(leaf.path.join("cgroup.freeze"), if action == Control::Pause { "1" } else { "0" })
             }
             _ => Err(io::Error::new(io::ErrorKind::Unsupported, "Only terminals can be paused without timing out their app protocol")),
@@ -207,7 +226,6 @@ fn host_limits() -> io::Result<Limits> {
     let mem = fs::read_to_string("/proc/meminfo")?;
     let mut memory = field(&mem, "MemTotal:") * 1024;
     let available = field(&mem, "MemAvailable:") * 1024;
-    if available != 0 { memory = memory.min(available.max(64 * 1024 * 1024)); }
     let mut tasks = u64::MAX;
     let relative = fs::read_to_string("/proc/self/cgroup")?;
     let relative = relative.lines().find_map(|line| line.strip_prefix("0::/"))
@@ -217,6 +235,7 @@ fn host_limits() -> io::Result<Limits> {
         if let Ok(value) = number(ancestor, "memory.max") { memory = memory.min(value); }
         if let Ok(value) = number(ancestor, "pids.max") { tasks = tasks.min(value); }
     }
+    if available != 0 { memory = memory.min(available.max(memory / 2)); }
     let cores = std::thread::available_parallelism()?.get() as u64;
     let tasks = (tasks / 4 * 3).min((cores * 48).clamp(128, 2048));
     if tasks < 8 || memory < 64 * 1024 * 1024 {

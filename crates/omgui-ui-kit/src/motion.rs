@@ -75,17 +75,12 @@ fn query_system() -> bool {
 
 #[cfg(all(not(windows), not(any(test, feature = "testing"))))]
 fn query_system() -> bool {
-    use omgui_util::workload::{Owner, track};
-
     let (program, args, reduced): (&str, &[&str], &str) = if cfg!(target_os = "macos") {
         ("defaults", &["read", "com.apple.universalaccess", "reduceMotion"], "1")
     } else {
         ("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"], "false")
     };
-    let mut command = std::process::Command::new(program);
-    command.args(args);
-    if track(&mut command, Owner::Job("System motion preference".into())).is_err() { return false; }
-    command.output().ok().filter(|out| out.status.success())
+    std::process::Command::new(program).args(args).output().ok().filter(|out| out.status.success())
         .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == reduced)
 }
 
