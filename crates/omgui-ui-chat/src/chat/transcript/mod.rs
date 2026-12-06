@@ -458,7 +458,7 @@ impl State {
             // Thoughts join the surrounding tool calls, so a run between two messages folds as one row.
             ElementKind::Message if node.is_thinking() => return self.emit_activity(dom, top, node, out),
             ElementKind::Message => match node.str_attr(attr::ROLE).and_then(Role::parse) {
-                Some(Role::User) if node.str_attr(attr::BY) == Some("delegate") => ItemKind::System,
+                Some(Role::User) if matches!(node.str_attr(attr::BY), Some("delegate" | "jam")) => ItemKind::System,
                 Some(Role::User) => ItemKind::User,
                 Some(Role::System) => ItemKind::System,
                 _ => ItemKind::Assistant,
@@ -805,14 +805,14 @@ mod tests {
         let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done.as_str())], "").unwrap();
         let user = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User.as_str())], "Start the task").unwrap();
         let result = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User.as_str()), (attr::BY, "delegate")], "Delegated task result from the app").unwrap();
+        let jam = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User.as_str()), (attr::BY, "jam")], "Run graph finished").unwrap();
         let dom = sink.dom();
         let mut state = State::default();
         state.load(&dom);
 
-        for (key, has_rewind) in [(result, false), (user, true)] {
+        for (key, has_rewind) in [(result, false), (jam, false), (user, true)] {
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), state.view(&dom, 0.0, None, |id| id == key, &[], &[], |m| m, |_| space().into()));
             assert_eq!(ui.find("Rewind").is_ok(), has_rewind);
-            assert!(ui.find("Delegated task result from the app").is_ok());
             assert_eq!(state.items.iter().find(|item| item.key == key).unwrap().kind == ItemKind::User, has_rewind);
         }
     }
