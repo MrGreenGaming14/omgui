@@ -85,7 +85,7 @@ pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
         spec(send, "board_channel", "Create a private channel or add members to one you can see. Use a #channel name and supply members as @labels from board_titles.", Op::Channel),
         spec(send, "jam_done", "Report your graph node's outcome and summary before ending your turn. Choose one of the outcomes in your opening prompt. Supply items if the graph needs a list for fan-out.", Op::Done),
         spec(send, "jam_graph", "Read a jam run's top-level graph as TOML, plus node states, outcomes, visits, and any programs waiting for user approval. Omit run to read the latest run.", Op::Graph),
-        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Pass a run ID to revise that run. Omit run to start a new one only when no run is live. The paused flag only affects new runs. Use jam_graph to read back your graph and node states.", Op::GraphWrite),
+        spec(send, "jam_graph_write", "Lead only: apply a complete graph in TOML. Agent nodes may specify access: read-only (default), ask, edits, or full. The board and lead both limit access. Pass a run ID to revise a run, or omit it to start a new one when none is live. The paused flag only affects new runs. Use jam_graph to read back the graph and node states.", Op::GraphWrite),
     ]
 }
 
@@ -146,16 +146,19 @@ const INSTRUCTIONS: &str = "This session is in a jam. Skim with board_titles bef
 const LEAD_GRAPH_INSTRUCTIONS: &str = "\
 You are the jam lead. You can design a graph for this task and start it with jam_graph_write(toml). \
 In TOML, use a [[node]] table per step with a unique id and a list of outcomes. For an agent node, set prompt and optionally agent (an installed agent name). \
+Agent nodes default to read-only. Set access to \"ask\" for prompted tools, \"edits\" to allow edits but ask before shell commands, or \"full\" to allow all native tools. \
+Ask first allows at most ask, Auto agents allows at most edits, and Full access allows at most full. Requests above either the jam's mode or the lead's access are denied. \
+Set isolation = \"worktree\" for a separate Git checkout; this does not sandbox commands. \
 Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
 Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
 Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \
 Read the current graph and its run ID with jam_graph, and send revised whole TOML with jam_graph_write and that run ID to change the graph while it runs.\n\n\
 A program node runs a deterministic check instead of an agent. Set run to an argv array (each element can use graph templates), or to a shell string (no templates; read values from environment variables). \
 Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared outcomes. By default, zero maps to the first outcome; nonzero to the second, or failed if there is no second. \
-Set timeout_ms to override the ten-minute limit. A timeout reports failed. \
+Set timeout_ms to override the run's default program timeout. A timeout reports failed. \
 Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
 A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
-Each new command waits for the user's approval before it runs.";
+Unless the board is on Full access, new program commands wait for the user's approval before they run.";
 
 pub fn first_prompt(app: &App, parent: &str) -> Option<String> {
     let root = root_of(app, parent)?;
@@ -164,14 +167,15 @@ pub fn first_prompt(app: &App, parent: &str) -> Option<String> {
 
 pub fn opening_prompt(app: &App, root: &str, viewer: &str) -> Option<String> {
     let board = app.services.boards.load(root).ok()?;
-    Some(introduction(&board, viewer))
+    let effective = runner::effective_settings(app, root, &board).ok()?;
+    Some(introduction(&board, viewer, effective.jam.first_prompt_titles))
 }
 
-fn introduction(board: &Board, viewer: &str) -> String {
+fn introduction(board: &Board, viewer: &str, max_titles: usize) -> String {
     let mut text = INSTRUCTIONS.to_owned();
     text.push_str("\n\nVisible channels:");
     for channel in board.channels_for(viewer) { let _ = write!(text, " {}", channel.name); }
-    let mut titles = board.posts.iter().rev().filter(|post| board.can_see(viewer, &post.channel)).take(20).peekable();
+    let mut titles = board.posts.iter().rev().filter(|post| board.can_see(viewer, &post.channel)).take(max_titles).peekable();
     if titles.peek().is_some() { text.push_str("\n\nCurrent board titles:"); }
     for row in titles {
         let _ = write!(text, "\n- {} {} @{}: {}", row.channel, row.id, board.label(&row.author), row.title);
@@ -216,15 +220,20 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     };
     if root != id { return; }
     if let Ok(board) = app.services.boards.load(&root) {
+        let effective = match runner::effective_settings(app, &root, &board) {
+            Ok(effective) => effective,
+            Err(error) => { app.notify(format!("Can't read jam settings: {error}")); return; }
+        };
         if first {
             prompt.text.push_str("\n\n");
-            prompt.text.push_str(&introduction(&board, id));
+            prompt.text.push_str(&introduction(&board, id, effective.jam.first_prompt_titles));
         }
         if design_graph {
             prompt.text.push_str("\n\n");
             prompt.text.push_str(LEAD_GRAPH_INSTRUCTIONS);
+            let _ = write!(prompt.text, "\nThe default program timeout for new runs is {} seconds.", effective.jam.program_timeout_secs);
         }
-        pings::append_unread(&mut prompt.text, &board, id);
+        pings::append_unread(&mut prompt.text, &board, id, effective.jam.digest_items);
     }
 }
 

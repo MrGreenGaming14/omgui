@@ -45,7 +45,7 @@ struct Metrics { size: Size, step: Size, pad: f32 }
 impl Metrics {
     fn new(t: &TokenSet) -> Self {
         let large = t.space(S::Xl);
-        let size = Size::new(large * 3.9, large * 1.35);
+        let size = Size::new(large * 3.9, large * 1.65);
         Self { size, step: Size::new(size.width + large * 1.15, size.height + large * 1.12), pad: t.space(S::S) }
     }
 }
@@ -58,6 +58,7 @@ struct BoxNode<'a> {
     id: String,
     title: String,
     caption: std::borrow::Cow<'a, str>,
+    model: Option<&'a str>,
     visit: Option<String>,
     state: NodeState,
     kind: Draft,
@@ -101,7 +102,8 @@ impl<'a> Scene<'a> {
             let index = self.nodes.len();
             indices.insert(node.id.as_str(), index);
             let invalid = top && ui.errors.iter().any(|error| error.node.as_deref() == Some(node.id.as_str()));
-            self.nodes.push(BoxNode { node, id, title, caption, visit, state, kind: draft, invalid, grouped: false, parent: None, top, rect });
+            self.nodes.push(BoxNode { node, id, title, caption, model: runs::model_label(run, node, data),
+                visit, state, kind: draft, invalid, grouped: false, parent: None, top, rect });
         }
         let mut lanes = HashMap::<_, u32>::new();
         let mut connect = |from: usize, to: usize, edge, outcome, limit, invalid| {
@@ -417,6 +419,9 @@ fn draw_box(frame: &mut Frame, t: &TokenSet, rect: Rectangle, zoom: f32, b: &Box
         _ => C::Text3,
     };
     text_at(frame, t, &b.caption, T::Caption, caption_role, Point::new(left, y), caption_width, zoom, TextAlign::Left, dim);
+    if let Some(model) = b.model {
+        text_at(frame, t, model, T::Caption, C::Text3, Point::new(left, y + line), available, zoom, TextAlign::Left, dim);
+    }
     match b.kind {
         Draft::New | Draft::Deleted => {
             let (word, role) = if b.kind == Draft::New { ("new", C::Accent) } else { ("will be deleted", C::Danger) };

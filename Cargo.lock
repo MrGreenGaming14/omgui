@@ -5067,7 +5067,9 @@ name = "omgui-jam"
 version = "0.1.0"
 dependencies = [
  "omgui-bus",
+ "omgui-contracts",
  "omgui-core",
+ "omgui-settings",
  "omgui-util",
  "omgui-workspace-hack",
  "serde",
@@ -5173,6 +5175,7 @@ dependencies = [
  "omgui-contracts",
  "omgui-core",
  "omgui-session",
+ "omgui-settings",
  "omgui-util",
  "omgui-workspace-hack",
  "schemars",
@@ -5428,7 +5431,9 @@ name = "omgui-ui-jam"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "omgui-contracts",
  "omgui-jam",
+ "omgui-settings",
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-session",

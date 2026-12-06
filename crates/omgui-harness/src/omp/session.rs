@@ -18,8 +18,9 @@ use serde_json::{Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -65,8 +66,11 @@ impl OmpAdapterConfig {
         }
         let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let id = if id.is_empty() { "session" } else { id.as_str() };
-        if let Some(approvals) = host_tool_approvals(&session.host_tools) {
-            arg("--config", write_state_file(&self.state_dir, &format!("host-tools-{id}.yml"), &approvals)?.into());
+        if session.delegated_access.is_none() {
+            let approvals = host_approvals(&session.host_tools, None);
+            if !approvals.is_empty() {
+                arg("--config", write_state_file(&self.state_dir, &format!("tool-approvals-{id}.yml"), &json!({"tools": {"approval": approvals}}).to_string())?.into());
+            }
         }
         let context = session.context.as_deref().filter(|s| digests && !s.trim().is_empty());
         let instructions = session.instructions.as_deref().filter(|s| !s.trim().is_empty());
@@ -77,10 +81,12 @@ impl OmpAdapterConfig {
         if let Some(dir) = &self.session_dir {
             arg("--session-dir", dir.into());
         }
-        if session.delegated_access.is_some() {
-            arg("--approval-mode", "always-ask".into());
-        } else if let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
-            .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
+        if session.delegated_access == Some(AccessLevel::Full) {
+            // The board and lead granted Full. OMP still honors per-tool policies in yolo.
+            arg("--approval-mode", "yolo".into());
+        } else if session.delegated_access.is_none()
+            && let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
+                .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
             arg("--approval-mode", mode.into());
         }
         if let Some(model) = &session.model {
@@ -89,22 +95,25 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if let Some(access) = session.delegated_access {
-            if access != AccessLevel::ReadOnly || !session.mcp_servers.is_empty() {
-                return fail(Errc::Unsupported, "target_access_unsupported");
-            }
-            // Delegation can inherit a sandbox with narrower read scope than OMP.
-            opts.args.extend(["--no-tools", "--no-extensions", "--no-skills", "--no-lsp", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
-            if let Some(effort) = &session.effort { opts.args.push(format!("--thinking={effort}").into()); }
+        if session.delegated_access == Some(AccessLevel::ReadOnly) {
+            opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
         } else if !session.disabled_tools.is_empty() {
-            let tools: Vec<&str> = DEFAULT_TOOLS.iter().copied().filter(|tool| !session.disabled_tools.iter().any(|off| off == tool)).collect();
-            opts.args.push(tools_arg(&tools));
+            opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
+        }
+        if session.delegated_access.is_some() && let Some(effort) = &session.effort {
+            opts.args.push(format!("--thinking={effort}").into());
         }
         Ok(opts)
     }
 }
 
 const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob", "find", "eval", "task", "wait", "todo", "ask", "web_search", "lsp", "ast_edit", "debug"];
+const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
+const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn enabled_builtins(disabled: &[String]) -> Vec<&'static str> {
+    DEFAULT_TOOLS.iter().copied().filter(|tool| !disabled.iter().any(|off| off == tool)).collect()
+}
 
 fn tools_arg(tools: &[&str]) -> OsString {
     if tools.is_empty() { "--no-tools".into() } else { format!("--tools={}", tools.join(",")).into() }
@@ -114,21 +123,166 @@ fn drop_unavailable_tools(opts: &mut SpawnOptions, stderr: &str) -> bool {
     const MARKER: &str = " unavailable in this session: ";
     let Some((_, list)) = stderr.lines().filter(|line| line.contains("Built-in tool")).find_map(|line| line.split_once(MARKER)) else { return false };
     let unavailable: Vec<&str> = list.trim_end_matches('.').split(',').map(str::trim).filter(|tool| !tool.is_empty()).collect();
-    let Some(arg) = opts.args.iter_mut().find(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--tools="))) else { return false };
-    let current = arg.to_string_lossy().into_owned();
-    let next = tools_arg(&current["--tools=".len()..].split(',').filter(|tool| !unavailable.contains(tool)).collect::<Vec<_>>());
-    next != *arg && {
-        *arg = next;
-        true
+    let Some(index) = opts.args.iter().position(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("--tools="))) else { return false };
+    let current = &opts.args[index];
+    let next = tools_arg(&current.to_string_lossy()["--tools=".len()..].split(',').filter(|tool| !unavailable.contains(tool)).collect::<Vec<_>>());
+    if next == *current { return false; }
+    if next == "--no-tools" && opts.args.iter().any(|arg| arg == "--no-tools") {
+        opts.args.remove(index);
+    } else {
+        opts.args[index] = next;
+    }
+    true
+}
+
+/// Host tools are exec-tier to OMP; grant only app-verified reads that
+/// don't shadow an operator policy or a default built-in.
+fn host_approvals(tools: &[ToolSpec], inherited: Option<&serde_json::Map<String, Json>>) -> serde_json::Map<String, Json> {
+    tools.iter().filter_map(|tool| {
+        let name = tool.name.as_str();
+        (tool.read_only && !tool.destructive && !DEFAULT_TOOLS.contains(&name)
+            && !inherited.is_some_and(|policies| policies.contains_key(name)))
+            .then(|| (tool.name.clone(), json!("allow")))
+    }).collect()
+}
+
+fn flag_help<'a>(help: &'a str, flag: &str) -> Option<&'a str> {
+    let (start, found) = help.match_indices(flag).find(|(start, found)| {
+        help[..*start].rsplit('\n').next().is_some_and(|prefix| prefix.trim().is_empty())
+            && help[*start + found.len()..].chars().next().is_none_or(|c| c == '=' || c.is_whitespace())
+    })?;
+    let description = &help[start + found.len()..];
+    let end = description.match_indices('\n')
+        .find(|(start, _)| description[*start + 1..].trim_start_matches([' ', '\t']).starts_with('-'))
+        .map_or(description.len(), |(start, _)| start);
+    Some(&description[..end])
+}
+
+fn no_tools_help(help: &str) -> Option<String> {
+    Some(flag_help(help, "--no-tools")?.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+const READ_ONLY: u8 = 1;
+const CAPPED_WRITES: u8 = 2;
+const FULL: u8 = 4;
+
+fn delegation_support(help: &str, no_tools: Option<&str>) -> u8 {
+    let mut supported = 0;
+    if no_tools.is_some_and(|description| description.contains("load no MCP")
+        && description.contains("extensions") && description.contains("custom tools")) {
+        supported |= READ_ONLY;
+    }
+    if let Some(approval) = flag_help(help, "--approval-mode") {
+        if approval.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == "yolo") {
+            supported |= FULL;
+        }
+        if approval.contains("always-ask|always-ask-cached|write|yolo") && help.contains("--no-extensions") {
+            supported |= CAPPED_WRITES;
+        }
+    }
+    supported
+}
+
+fn same_effective_policy(source: &Json, target: &Json) -> bool {
+    // Compare effective values, not config-list provenance or unrelated preferences.
+    const KEYS: &[&str] = &[
+        "tools.approval", "tools.approvalMode", "tools.restrictedFolders", "tools.commands",
+        "toolInterceptor.enabled", "toolInterceptor.rules", "workspace.additionalDirectories",
+        "bash.enabled", "bash.patterns", "bash.allowedEnvVars", "bash.allowCompoundCommands",
+        "bash.gitGuard", "bashInterceptor.enabled", "bashInterceptor.patterns", "bash.direnv",
+        "shellPath", "shellCommandPrefix",
+        "extensions", "disabledExtensions", "extensionHandlers.modeControl",
+        "mcp.enableProjectConfig", "mcp.evalNamespaces", "mcp.builtinTransforms",
+        "skills.enabled", "skills.enableSkillCommands", "skills.customDirectories",
+        "skills.ignoredSkills", "skills.includeSkills", "skills.manualSkills",
+        "skills.enableClaudeProject", "skills.enablePiUser", "skills.enablePiProject",
+        "skills.enableAgentsUser", "skills.enableAgentsProject",
+        "commands.enableClaudeProject", "commands.enableOpencodeProject",
+        "lsp.enabled", "lsp.formatOnWrite", "lsp.diagnosticsOnWrite", "lsp.diagnosticsOnEdit",
+        "edit.mode", "edit.blockAutoGenerated", "edit.enforceSeenLines",
+        "eval.js", "eval.py", "eval.tools.enabled", "python.interpreter",
+        "ask.enabled", "astEdit.enabled", "astGrep.enabled", "async.enabled", "autolearn.enabled",
+        "checkpoint.enabled", "debug.enabled", "find.enabled", "glob.enabled", "grep.enabled",
+        "github.enabled", "gitlab.enabled", "launch.enabled", "security.enabled", "todo.enabled",
+        "web_search.enabled", "generate_image.enabled", "speechgen.enabled", "task.maxRecursionDepth",
+        "archive.enabled", "commit.enabled", "computer.enabled", "computer.takeover", "vault.enabled",
+    ];
+    source.is_object() && target.is_object() && KEYS.iter().all(|key| {
+        source.get(*key).and_then(|entry| entry.get("value"))
+            == target.get(*key).and_then(|entry| entry.get("value"))
+    })
+}
+
+fn config_value<'a>(config: &'a Json, key: &str) -> Result<&'a Json> {
+    config.get(key).and_then(|entry| entry.get("value"))
+        .ok_or_else(|| Error::new(Errc::Unsupported, format!("OMP couldn't report {key}; update OMP to delegate writable access")))
+}
+
+fn delegated_mode(access: AccessLevel, native: &str, app: Option<&str>) -> Result<&'static str> {
+    // Ask-and-remember can auto-approve writes from the persistent approval
+    // cache, yet ordinary always-ask would stop asking about file reads.
+    // OMP has no mode that intersects these two behaviors.
+    if [Some(native), app].contains(&Some("always-ask-cached")) {
+        return fail(Errc::Unsupported, "OMP can't cap cached approvals for this delegation; choose Always Ask or Write instead");
+    }
+    if [Some(native), app].contains(&Some("always-ask")) || access == AccessLevel::Ask {
+        Ok("always-ask")
+    } else {
+        Ok("write")
     }
 }
 
-/// omp puts host tools in its exec tier, so it asks before each call in every mode but yolo. Read-only app
-/// tools (board, status, capability lookups) are allowed outright, as the app already does for MCP harnesses.
-fn host_tool_approvals(tools: &[ToolSpec]) -> Option<String> {
-    let mut allowed = tools.iter().filter(|tool| tool.read_only).peekable();
-    allowed.peek()?;
-    Some(allowed.fold("tools:\n  approval:\n".to_owned(), |out, tool| out + &format!("    {}: allow\n", serde_json::Value::from(tool.name.as_str()))))
+fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) -> Result<(&'static str, Json)> {
+    let mode = config_value(config, "tools.approvalMode")?.as_str()
+        .filter(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode))
+        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP returned an unknown approval mode"))?;
+    let mode = delegated_mode(access, mode, session.approval_mode.as_deref())?;
+    let inherited = config_value(config, "tools.approval")?.as_object()
+        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't report per-tool approvals"))?;
+    let patterns = config_value(config, "bash.patterns")?.as_array()
+        .ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't report Bash approval patterns"))?;
+    if patterns.iter().any(|rule| is_allow(&rule["approval"])) {
+        // A matching Bash allow outranks the approval mode and user `prompt`
+        // policies. OMP selects the first eligible rule using its shell AST;
+        // inserting a catch-all prompt could mask a later deny, and nonempty
+        // overlays prepend rather than replacing the native rules.
+        return fail(Errc::Unsupported, "OMP can't cap Bash allow patterns without changing ordered restrictions; remove the allow rules to delegate Ask or Edits access");
+    }
+    let mut approvals = host_approvals(&session.host_tools, Some(inherited));
+    // Mask only inherited grants. Don't replace deny or prompt (including
+    // rules for tools not known to this GUI) or enable otherwise-disabled tools.
+    approvals.extend(inherited.iter().filter(|(_, value)| is_allow(value)).map(|(name, _)| (name.clone(), Json::Null)));
+    // Stock --tools can force-include session-managed tools. Keep explicit
+    // exclusions blocked even if OMP adds one of them to the roster.
+    approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
+    // --no-extensions still allows explicitly configured extension roots.
+    // Suppress those roots and project MCP startup, not native tools or
+    // operator-installed MCP; these sources can execute before an approval.
+    Ok((mode, json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}})))
+}
+
+fn is_allow(value: &Json) -> bool {
+    value.as_str().is_some_and(|value| value.trim().eq_ignore_ascii_case("allow"))
+}
+
+async fn access_probe(mut command: tokio::process::Command, args: &[&str]) -> Option<Vec<u8>> {
+    command.args(args);
+    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command)).await.ok()?.ok()?;
+    result.status.success().then_some(result.stdout)
+}
+
+fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
+    std::fs::create_dir_all(dir)?;
+    // OMP watches --config files, so a reopened session must not replace
+    // the policy file of an earlier one that is still shutting down.
+    let mut file = tempfile::Builder::new().prefix("delegated-").suffix(".yml").tempfile_in(dir)?;
+    file.write_all(policy.to_string().as_bytes())?;
+    options.args.extend(["--config".into(), file.path().into()]);
+    Ok(file)
+}
+
+async fn effective_config(command: tokio::process::Command) -> Option<Json> {
+    serde_json::from_slice(&access_probe(command, &["config", "list", "--json"]).await?).ok()
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
@@ -143,6 +297,7 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
+    delegation_support: Arc<AtomicU8>,
 }
 
 enum LaunchSource<'a> {
@@ -153,7 +308,7 @@ enum LaunchSource<'a> {
 
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
-        Self { config }
+        Self { config, delegation_support: Arc::default() }
     }
 
     async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
@@ -163,15 +318,85 @@ impl OmpAdapter {
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
         let mut options = self.config.spawn_options(&config, resume)?;
-        if config.delegated_access.is_some() {
-            let mut probe = crate::kit::proc::session_command(&config, &self.config.executable);
-            probe.arg("--help").kill_on_drop(true);
-            let supported = tokio::time::timeout(Duration::from_secs(5), probe.output()).await.ok().and_then(|output| output.ok())
-                .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
-                    line.contains("--no-tools") && line.contains("load no MCP") && line.contains("extensions") && line.contains("custom tools")
-                }));
-            if !supported { return fail(Errc::Unsupported, "target_access_unsupported"); }
-        }
+        let policy_file = if let Some(access) = config.delegated_access {
+            if !config.mcp_servers.is_empty() {
+                return fail(Errc::Unsupported, "target_access_unsupported");
+            }
+            let probe = || crate::kit::proc::session_command(&config, &self.config.executable);
+            let source = config.delegation_source_cwd.as_deref();
+            if source.is_none() && access != AccessLevel::ReadOnly {
+                return fail(Errc::Unsupported, "OMP can't delegate writable access without the lead's original project folder");
+            }
+            let relocated = source.filter(|source| *source != config.cwd.as_path());
+            let read_only = access == AccessLevel::ReadOnly;
+            let strict = matches!(access, AccessLevel::Ask | AccessLevel::Edits);
+            let help = access_probe(probe(), &["--help"]).await;
+            let help = help.as_deref().map(String::from_utf8_lossy);
+            let help = help.as_deref().unwrap_or_default();
+            let no_tools = no_tools_help(help);
+            let supported = delegation_support(help, no_tools.as_deref());
+            if read_only && supported & READ_ONLY == 0 {
+                return fail(Errc::Unsupported, "OMP can't disable native MCP, extensions and custom tools; update OMP to delegate Read Only access");
+            }
+            if access == AccessLevel::Full && supported & FULL == 0 {
+                return fail(Errc::Unsupported, "OMP lacks the yolo session approval override; update OMP to delegate Full access");
+            }
+            if strict && supported & CAPPED_WRITES == 0 {
+                return fail(Errc::Unsupported, "OMP lacks session approval overrides; update OMP to delegate Ask or Edits access");
+            }
+            let exact_reads = read_only && no_tools.is_some_and(|description| description.contains("only the built-in tools named in --tools"));
+            let settings = if strict || relocated.is_some() || exact_reads || read_only && !config.host_tools.is_empty() {
+                effective_config(probe()).await
+            } else { None };
+            let same_policy = if let Some(source) = relocated {
+                let mut command = probe();
+                command.current_dir(source);
+                // Scoped config may resolve differently in a worktree.
+                if let Some(settings) = &settings {
+                    effective_config(command).await.is_some_and(|source| same_effective_policy(&source, settings))
+                } else { false }
+            } else {
+                source.is_some()
+            };
+            if !same_policy && !read_only {
+                return fail(Errc::Unsupported, "OMP can't preserve the lead's settings for tool access in this checkout; delegate in the shared project folder");
+            }
+            match access {
+                AccessLevel::ReadOnly => {
+                    // Without exact built-in selection or matching read policy,
+                    // keep the verified no-native-tools fallback.
+                    if same_policy && exact_reads && settings.as_ref().is_some_and(Json::is_object) {
+                        let reads: Vec<_> = READ_TOOLS.iter().copied().filter(|name| !config.disabled_tools.iter().any(|off| off.as_str() == *name)).collect();
+                        if !reads.is_empty() { options.args.push(tools_arg(&reads)); }
+                    }
+                    let inherited = settings.as_ref().and_then(|settings| settings["tools.approval"]["value"].as_object());
+                    let mut approvals = inherited.map(|policies| host_approvals(&config.host_tools, Some(policies))).unwrap_or_default();
+                    for tool in config.host_tools.iter().filter(|tool| !tool.read_only || tool.destructive) {
+                        if inherited.and_then(|policies| policies.get(&tool.name)).is_some_and(is_allow) {
+                            approvals.insert(tool.name.clone(), json!("prompt"));
+                        }
+                    }
+                    let cached = settings.as_ref().is_some_and(|settings| settings["tools.approvalMode"]["value"] == "always-ask-cached");
+                    let mode = if cached { "always-ask-cached" } else { "always-ask" };
+                    options.args.extend(["--approval-mode".into(), mode.into()]);
+                    Some(add_config(&mut options, &self.config.state_dir, &json!({"extensions": [], "mcp": {"enableProjectConfig": false}, "tools": {"approval": approvals}}))?)
+                }
+                AccessLevel::Ask | AccessLevel::Edits => {
+                    let home = config.env.get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                        .map(PathBuf::from).or_else(omgui_util::fs::home);
+                    if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
+                        return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
+                    }
+                    let settings = settings.ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't read the project's effective approval settings"))?;
+                    let (mode, policy) = writable_policy(&settings, access, &config)?;
+                    // OMP can run project-supplied language-server launchers
+                    // before a tool call or from automatic write diagnostics.
+                    options.args.extend(["--no-extensions".into(), "--no-lsp".into(), "--approval-mode".into(), mode.into()]);
+                    Some(add_config(&mut options, &self.config.state_dir, &policy)?)
+                }
+                AccessLevel::Full => None,
+            }
+        } else { None };
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
@@ -239,7 +464,7 @@ impl OmpAdapter {
             }
         });
         let live_voice = audio::probe(&client).await;
-        Ok(OmpSession { client, shared, session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice })
+        Ok(OmpSession { client, shared, session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice, _policy_file: policy_file })
     }
 }
 
@@ -250,7 +475,15 @@ impl Adapter for OmpAdapter {
     }
 
     async fn availability(&self) -> Availability {
-        Availability::probe(&self.config.executable, &["--version"]).await
+        let availability = Availability::probe(&self.config.executable, &["--version"]).await;
+        let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
+            access_probe(tokio::process::Command::new(executable), &["--help"]).await.map_or(0, |help| {
+                let help = String::from_utf8_lossy(&help);
+                delegation_support(&help, no_tools_help(&help).as_deref())
+            })
+        } else { 0 };
+        self.delegation_support.store(supported, Ordering::Relaxed);
+        availability
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -260,7 +493,17 @@ impl Adapter for OmpAdapter {
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
     }
 
-    fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
+    fn delegation_access(&self) -> &'static [AccessLevel] {
+        let supported = self.delegation_support.load(Ordering::Relaxed);
+        match (supported & READ_ONLY != 0, supported & CAPPED_WRITES != 0, supported & FULL != 0) {
+            (true, true, _) => &AccessLevel::ALL,
+            (false, true, _) => &[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full],
+            (true, false, true) => &[AccessLevel::ReadOnly, AccessLevel::Full],
+            (true, false, false) => &[AccessLevel::ReadOnly],
+            (false, false, true) => &[AccessLevel::Full],
+            (false, false, false) => &[],
+        }
+    }
 
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;
@@ -503,6 +746,7 @@ pub struct OmpSession {
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     bash_running: AtomicUsize,
     live_voice: bool,
+    _policy_file: Option<tempfile::NamedTempFile>,
 }
 
 #[derive(Default)]
@@ -1023,6 +1267,28 @@ mod tests {
     }
 
     #[test]
+    fn delegated_tool_refusals_do_not_restore_default_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = OmpAdapterConfig::new("owner", dir.path());
+        let mut session = SessionConfig {
+            cwd: dir.path().join("worktree"), delegated_access: Some(AccessLevel::ReadOnly),
+            disabled_tools: DEFAULT_TOOLS.iter().filter(|&&tool| tool != "find").map(|&tool| tool.to_owned()).collect(),
+            ..Default::default()
+        };
+        let mut opts = config.spawn_options(&session, None).unwrap();
+        opts.args.push(tools_arg(&["find"]));
+        assert_eq!(opts.cwd.as_deref(), Some(session.cwd.as_path()));
+        assert!(drop_unavailable_tools(&mut opts, "Error: Built-in tools unavailable in this session: find."));
+        let assert_empty_native_set = |opts: SpawnOptions| {
+            assert_eq!(opts.args.iter().filter(|arg| *arg == "--no-tools").count(), 1);
+            assert!(opts.args.iter().all(|arg| !arg.to_string_lossy().starts_with("--tools=")));
+        };
+        assert_empty_native_set(opts);
+        session.disabled_tools.push("find".into());
+        assert_empty_native_set(config.spawn_options(&session, None).unwrap());
+    }
+
+    #[test]
     fn omp_launch_discards_approval_modes_from_other_adapters() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionConfig { approval_mode: Some("acceptEdits".into()), ..Default::default() };
@@ -1037,16 +1303,23 @@ mod tests {
     #[test]
     fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
         let dir = tempfile::tempdir().unwrap();
-        let tool = |name: &str, read_only| ToolSpec {
-            name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive: false,
+        let tool = |name: &str, read_only, destructive| ToolSpec {
+            name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive,
             run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts::tools::ToolOutput::text("")) })),
         };
-        let session = SessionConfig { session_id: "s1".into(), host_tools: vec![tool("board_post", true), tool("delegate", false)], ..Default::default() };
+        let session = SessionConfig {
+            session_id: "s1".into(),
+            host_tools: vec![tool("board_post", true, false), tool("delegate", false, false), tool("bash", true, false), tool("delete", true, true)],
+            ..Default::default()
+        };
         let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
-        let args = config.spawn_options(&session, None).unwrap().args;
-        let overlay = args.windows(2).find(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).unwrap();
-        assert_eq!(overlay, "tools:\n  approval:\n    \"board_post\": allow\n");
-        let session = SessionConfig { host_tools: vec![tool("delegate", false)], ..session };
+        let overlay = |session: &SessionConfig| {
+            let args = config.spawn_options(session, None).unwrap().args;
+            args.windows(2).find(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).unwrap()
+        };
+        let policy: Json = serde_json::from_str(&overlay(&session)).unwrap();
+        assert_eq!(policy["tools"]["approval"], json!({"board_post": "allow"}));
+        let session = SessionConfig { host_tools: vec![tool("delegate", false, false)], ..session };
         assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--config"));
     }
 

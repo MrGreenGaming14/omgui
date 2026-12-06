@@ -69,17 +69,23 @@ impl FileSettingsStore {
         Self { dir: dir.into() }
     }
 
+    pub fn in_data_dir(data: &Path) -> Self { Self::new(data.join("projects")) }
+
     fn file(&self, project: &str, suffix: &str) -> PathBuf {
         let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
         let name: String = project.bytes().map(|b| if keep(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
         self.dir.join(name + suffix)
     }
 
-    pub(crate) fn load(&self, project: &str) -> Result<ProjectSettings> {
-        Ok(omgui_util::fs::read_json(&self.file(project, SETTINGS))?.unwrap_or_default())
+    pub fn load(&self, project: &str) -> Result<ProjectSettings> {
+        let path = self.file(project, SETTINGS);
+        let settings: ProjectSettings = omgui_util::fs::read_json(&path)?.unwrap_or_default();
+        settings.jam.validate().with_context(|| path.display())?;
+        Ok(settings)
     }
 
     pub(crate) fn save(&self, project: &str, settings: &ProjectSettings) -> Result<()> {
+        settings.jam.validate()?;
         omgui_util::fs::write_json_atomic(&self.file(project, SETTINGS), settings)
     }
 
@@ -174,4 +180,25 @@ fn decode_name(stem: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_jam_overrides_are_not_saved_or_loaded() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = FileSettingsStore::new(temp.path());
+        let path = store.file("app", SETTINGS);
+        let mut settings = ProjectSettings::default();
+        settings.jam.max_depth = Some(0);
+        assert_eq!(store.save("app", &settings).unwrap_err().code, Errc::InvalidArgument);
+        assert!(!path.exists());
+
+        fs::write(&path, br#"{"jam":{"project_dir":"../other"}}"#).unwrap();
+        let error = store.load("app").unwrap_err();
+        assert_eq!(error.code, Errc::InvalidArgument);
+        assert!(error.msg.contains("jam.project_dir") && error.msg.contains("app.json"), "{}", error.msg);
+    }
 }

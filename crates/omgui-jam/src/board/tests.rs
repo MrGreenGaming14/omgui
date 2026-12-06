@@ -52,6 +52,31 @@ fn board_projects_node_links_from_the_journal() {
 }
 
 #[test]
+fn session_settings_are_local_persistent_and_clearable() {
+    let (dir, boards) = setup();
+    boards.create(OTHER, "lead", "full").unwrap();
+    let settings = JamOverrides { project_dir: Some(".omp/ci-jams".into()), model: Some("@slow".into()), max_live: Some(2), ..Default::default() };
+    boards.set_settings(ROOT, &settings).unwrap();
+    let other = JamOverrides { program_timeout_secs: Some(120), ..Default::default() };
+    boards.set_settings(OTHER, &other).unwrap();
+    let invalid = JamOverrides { project_dir: Some("../outside".into()), ..Default::default() };
+    assert!(boards.set_settings(ROOT, &invalid).is_err());
+    drop(boards);
+
+    let boards = Boards::open(dir.path()).unwrap();
+    let root = boards.load(ROOT).unwrap();
+    assert_eq!(root.settings, settings);
+    assert_eq!(root.permissions.as_deref(), Some("ask"));
+    boards.set_settings(ROOT, &JamOverrides::default()).unwrap();
+    drop(boards);
+
+    let boards = Boards::open(dir.path()).unwrap();
+    assert!(boards.load(ROOT).unwrap().settings.is_empty());
+    assert_eq!(boards.load(OTHER).unwrap().settings, other);
+    assert_eq!(boards.load(OTHER).unwrap().permissions.as_deref(), Some("full"));
+}
+
+#[test]
 fn private_threads_are_visible_only_to_members_and_user() {
     let (_dir, boards) = setup();
     assert_eq!(boards.channel(ROOT, ROOT, "#uart/impl", &[WORKER.into(), WORKER.into()]).unwrap(), [ROOT, WORKER]);

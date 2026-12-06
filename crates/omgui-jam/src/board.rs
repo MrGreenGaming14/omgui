@@ -8,6 +8,8 @@ pub use store::Boards;
 
 pub use crate::{MAIN, USER};
 use omgui_core::{Dom, ElementKind as K, Node, attr};
+use omgui_settings::app::JamOverrides;
+use omgui_util::error::{Context, Result};
 use std::collections::{HashMap, HashSet};
 
 pub const TITLE_MAX: usize = 100;
@@ -67,6 +69,7 @@ pub struct Board {
     pub runs: Vec<RunEntry>,
     pub approved: Vec<String>,
     pub permissions: Option<String>,
+    pub settings: JamOverrides,
     read: HashMap<String, HashSet<String>>,
 }
 
@@ -140,10 +143,18 @@ impl Board {
         viewer != author && !self.read.get(viewer).is_some_and(|read| read.contains(id))
     }
 
-    fn project(dom: &Dom, root: &Node) -> Self {
+    fn project(dom: &Dom, root: &Node) -> Result<Self> {
+        let settings = match root.str_attr(attr::JAM_SETTINGS) {
+            Some(json) => {
+                let settings: JamOverrides = serde_json::from_str(json).with_context(|| "Read jam session settings")?;
+                settings.validate()?;
+                settings
+            }
+            None => JamOverrides::default(),
+        };
         let mut out = Self { root: field(root, attr::ID).to_owned(), members: vec![], channels: vec![], posts: vec![], runs: vec![],
             approved: strings(root, attr::APPROVED).map(str::to_owned).collect(),
-            permissions: root.str_attr(attr::PERMISSIONS).map(str::to_owned), read: HashMap::new() };
+            permissions: root.str_attr(attr::PERMISSIONS).map(str::to_owned), settings, read: HashMap::new() };
         let mut posts = Vec::new();
         for node in dom.children(root.id) {
             match node.kind {
@@ -179,7 +190,7 @@ impl Board {
                 mentions: strings(r, attr::MENTIONS).map(str::to_owned).collect(), created: created(r), edited: r.int_attr(attr::EDITED),
             }).collect(),
         }).collect();
-        out
+        Ok(out)
     }
 }
 
@@ -211,6 +222,7 @@ pub enum Event {
     Run { root: String, run: String },
     Approved { root: String },
     Permissions { root: String },
+    Settings { root: String },
 }
 
 impl Event {
@@ -218,7 +230,7 @@ impl Event {
         match self {
             Self::Created { root } | Self::Joined { root, .. } | Self::Posted { root, .. } | Self::Replied { root, .. }
             | Self::Edited { root, .. } | Self::Deleted { root, .. } | Self::Channel { root, .. } | Self::Status { root, .. }
-            | Self::Run { root, .. } | Self::Approved { root } | Self::Permissions { root } => root,
+            | Self::Run { root, .. } | Self::Approved { root } | Self::Permissions { root } | Self::Settings { root } => root,
         }
     }
 }

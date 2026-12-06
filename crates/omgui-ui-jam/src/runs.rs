@@ -256,6 +256,11 @@ pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, 
     }
 }
 
+pub(crate) fn model_label<'a>(run: &'a Run, node: &'a Node, data: Option<&'a NodeRun>) -> Option<&'a str> {
+    let NodeKind::Agent(agent) = &node.kind else { return None };
+    Some(run.effective_model(agent, data).map_or("default", |(model, _)| model))
+}
+
 pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32) -> Element<'a, Msg> {
     let narrow = width < NARROW;
     let mode = ui.mode.unwrap_or(if narrow { Mode::Outline } else { Mode::Canvas });
@@ -264,7 +269,7 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
     let editing = ui.editor.editing() && active(&run.status);
     let cwd = app.sessions().get(&board.root).and_then(|session| session.cwd_attr());
     let selected = ui.path.as_deref().and_then(|path| definition(run, graph, path).map(|(graph, node)| (path, graph, node)));
-    let form = if editing { ui.editor.pane(graph, saved) } else { None };
+    let form = if editing { ui.editor.pane(app, graph, saved) } else { None };
     let detail = form.or_else(|| selected.map(|(graph_path, graph, node)| detail::node(board, run, ui, cwd, graph_path, graph, node)));
     let selected_held = ui.path.as_deref().and_then(|path| ui.progress(run, path).0).map(|node| node.path.as_str());
     let held = run.nodes.iter().filter(|node| active(&run.status) && node.state == NodeState::Held && Some(node.path.as_str()) != selected_held);
@@ -435,10 +440,12 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             else if ui.expanded.contains(&path) { format!("▾ {id}") }
             else if matches!(&node.kind, NodeKind::Graph { .. }) { format!("▸ {id}") }
             else { id.to_owned() };
-        push_outline(list, depth, name, &path, node_state(run, data), caption(run, node, data, progress).into_owned(), ui);
+        push_outline(list, depth, name, &path, node_state(run, data),
+            caption(run, node, data, progress).into_owned(), model_label(run, node, data), ui);
         if node.for_each.is_some() {
             for worker in rows.clone().filter(|row| row.node == id && row.item.is_some()) {
-                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state, worker.item.clone().unwrap_or_default(), ui);
+                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state,
+                    worker.item.clone().unwrap_or_default(), model_label(run, node, Some(worker)), ui);
             }
         }
         if let NodeKind::Graph { graph: name, .. } = &node.kind {
@@ -453,9 +460,11 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
     }
 }
 
-fn push_outline<'a>(list: &mut Vec<Element<'a, Msg>>, depth: usize, name: String, path: &str, state_: NodeState, caption: String, ui: &RunUi) {
+fn push_outline<'a>(list: &mut Vec<Element<'a, Msg>>, depth: usize, name: String, path: &str, state_: NodeState, caption: String, model: Option<&'a str>, ui: &RunUi) {
     let label = if state_ == NodeState::Held { "approval needed" } else { state(state_) };
-    let line = row![w::label(name, T::Mono, Tone::Normal).width(Fill), state_label(state_, label),
+    let title = column![w::label(name, T::Mono, Tone::Normal),
+        model.map(|model| w::label(model, T::Caption, Tone::Muted))].width(Fill);
+    let line = row![title, state_label(state_, label),
         (!matches!(state_, NodeState::Held | NodeState::Asked) && !caption.is_empty()).then(|| w::label(caption, T::Caption, Tone::Muted))]
         .spacing(sp(S::Xs)).align_y(Alignment::Center).padding(Padding::ZERO.left(sp(S::Xs) + sp(S::M) * depth as f32).right(sp(S::Xs)));
     list.push(w::row_button(line, ui.path.as_deref() == Some(path), Msg::Select(path.to_owned())));

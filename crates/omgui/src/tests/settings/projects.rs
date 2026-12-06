@@ -9,6 +9,83 @@ use omgui_ui_core::app::Message;
 use omgui_ui_settings::settings::projects::*;
 
 #[test]
+fn jam_settings_save_app_defaults_and_keep_project_overrides_local() {
+    use crate::app::tests::TestApp;
+    use iced::{Event, Point, Size, mouse};
+    use iced::widget::Id;
+    use omgui_ui_core::app::App;
+    use omgui_ui_core::shell::{self, sidebar, windows::{self, SettingsTab, jams}};
+
+    const VIEWPORT: Size = Size::new(1280.0, 800.0);
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        let view = app.shell.windows.overlay.map_or_else(|| view_screen(app), |overlay| crate::shell::windows::overlay_view(app, overlay));
+        iced_test::Simulator::with_size(iced::Settings::default(), VIEWPORT, view)
+    }
+    fn enter(test: &mut TestApp, field: jams::Field, value: &str) {
+        let mut ui = render(&test.app);
+        let id = Id::new(field.id());
+        let target = ui.find(id.clone()).unwrap();
+        if target.visible_bounds().is_none() {
+            // Scroll the page from its gutter, outside the nested text editors.
+            let y = VIEWPORT.height / 2.0;
+            let x = if test.app.shell.windows.overlay.is_some() { target.bounds().center_x() } else { VIEWPORT.width * 0.9 };
+            ui.point_at(Point::new(x, y));
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: y - target.bounds().center_y() },
+            })]);
+        }
+        ui.click(id).unwrap();
+        ui.typewrite(value);
+        for message in ui.into_messages() { test.send(message); }
+    }
+    fn click(test: &mut TestApp, name: &str) {
+        let mut ui = render(&test.app);
+        ui.click(name).unwrap();
+        for message in ui.into_messages() { test.send(message); }
+    }
+    let window = |msg| Message::Shell(shell::Msg::Window(msg));
+    let mut test = TestApp::test("omp");
+    let folder = test.app.services.dirs.data.clone();
+    let config = test.app.services.config.clone();
+    let projects = omgui_projects::FileSettingsStore::in_data_dir(&folder);
+    test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject)));
+    test.send(own(Msg::Form(FormEdit::Name("ci".into()))));
+    test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+    test.send(own(Msg::Form(FormEdit::Instructions(Action::Edit(TextEdit::Paste(Arc::new("Run checks before submitting".into())))))));
+    test.send(own(Msg::Create));
+    enter(&mut test, jams::Field::ProjectDir, "ci/jams");
+    test.until("project Jam settings are autosaved", |_| projects.load("ci").unwrap().jam.project_dir.is_some());
+
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Jams)));
+    enter(&mut test, jams::Field::Model, "@review");
+    enter(&mut test, jams::Field::Effort, "high");
+    config.edit(|c| {
+        c.jam.permissions = "tools".into();
+        c.jam.max_depth = 6;
+    }).unwrap();
+    click(&mut test, "Save");
+    let saved = config.load().unwrap().jam;
+    assert_eq!(saved.model.as_deref(), Some("@review"));
+    assert_eq!(saved.effort.as_deref(), Some("high"));
+    assert_eq!((saved.max_depth, saved.permissions.as_str()), (6, "tools"));
+    assert!(projects.load("ci").unwrap().jam.model.is_none());
+
+    enter(&mut test, jams::Field::Concurrency, "0");
+    click(&mut test, "Save");
+    assert_eq!(config.load().unwrap().jam, saved);
+    click(&mut test, "Revert");
+    test.send(window(windows::Msg::CloseOverlay));
+    test.send(own(Msg::Open("ci".into())));
+    let project = projects.load("ci").unwrap();
+    assert_eq!(project.jam.project_dir.as_deref(), Some(std::path::Path::new("ci/jams")));
+    assert!(project.jam.model.is_none() && project.jam.effort.is_none());
+    assert_eq!(project.folder, Some(folder));
+    assert_eq!(project.instructions, "Run checks before submitting");
+    assert_eq!(config.load().unwrap().jam, saved);
+}
+
+#[test]
 fn sidebar_project_rename_preserves_settings_and_refuses_active_peer_grants() {
     use omgui_ui_core::shell::{self, sidebar};
     let mut test = crate::app::tests::TestApp::test("omp");

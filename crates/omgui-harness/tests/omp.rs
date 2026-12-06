@@ -1,5 +1,5 @@
 use omgui_contracts::agent_run::{Activity, RunDetails};
-use omgui_contracts::harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};
@@ -366,6 +366,303 @@ fn session_script(state: &str, audio: bool) -> String {
 
 fn adapter(dir: &Path, fake: &FakeProcess) -> OmpAdapter {
     OmpAdapter::new(OmpAdapterConfig { executable: fake.executable().to_owned(), ..OmpAdapterConfig::new("owner", dir.join("state")) })
+}
+
+fn native_policy(cwd: &Path, mode: &str, approvals: Value, bash: Value) {
+    let policy = json!({
+        "tools.approvalMode": {"value": mode},
+        "tools.approval": {"value": approvals},
+        "bash.patterns": {"value": bash},
+    });
+    std::fs::write(cwd.join("native-policy.json"), policy.to_string()).unwrap();
+}
+
+const DELEGATION_HELP: &str = r#"
+  --no-tools    Allow only the built-in tools named in --tools; load no MCP,
+                LSP, extensions, custom tools or memory
+  --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
+  --no-extensions    Disable extension discovery
+"#;
+
+fn delegated_fake(dir: &Path, script: &str) -> (OmpAdapter, FakeProcess) {
+    delegated_fake_with_help(dir, script, DELEGATION_HELP)
+}
+
+fn delegated_fake_with_help(dir: &Path, script: &str, help: &str) -> (OmpAdapter, FakeProcess) {
+    let fake = FakeProcess::install(dir, script).unwrap();
+    native_policy(dir, "yolo", json!({}), json!([]));
+    let program = dir.join("omp");
+    let child = if cfg!(windows) { fake.executable().with_extension("sh") } else { fake.executable().to_owned() };
+    let body = format!(r#"#!/bin/sh
+if [ "$1" = --help ]; then
+    printf '%s\n' '{help}'
+    exit 0
+fi
+if [ "$1" = --version ]; then
+    printf '%s\n' '19.4.1'
+    exit 0
+fi
+if [ "$1" = config ] && [ "$2" = list ] && [ "$3" = --json ]; then
+    exec cat native-policy.json
+fi
+exec bash '{}' "$@"
+"#, child.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
+    omgui_util::exec::write_executable(&program, body).unwrap();
+    let mut adapter = adapter(dir, &fake);
+    adapter.config.executable = program;
+    adapter.config.approval_mode = Some("yolo".into());
+    (adapter, fake)
+}
+
+#[tokio::test]
+async fn delegated_omp_scopes_native_tools_and_approval_to_the_granted_level() {
+    let state = r#"{"sessionId":"native-1","isStreaming":false}"#;
+    for (level, mode) in [
+        (AccessLevel::ReadOnly, "always-ask"),
+        (AccessLevel::Ask, "always-ask"),
+        (AccessLevel::Edits, "write"),
+        (AccessLevel::Full, "yolo"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut adapter, fake) = delegated_fake(dir.path(), &session_script(state, false));
+        if level == AccessLevel::Full {
+            adapter.config.approval_mode = Some("always-ask".into());
+            native_policy(dir.path(), "always-ask", json!({"edit":"deny"}), json!([]));
+        }
+        assert!(adapter.delegation_access().is_empty(), "unprobed executable must not advertise delegation");
+        assert!(adapter.availability().await.is_ready());
+        assert_eq!(adapter.delegation_access(), &AccessLevel::ALL);
+        let config = SessionConfig {
+            session_id: "child".into(), cwd: dir.path().to_owned(), delegated_access: Some(level),
+            delegation_source_cwd: Some(dir.path().to_owned()), effort: Some("low".into()), ..Default::default()
+        };
+        let session = adapter.start(config, Arc::new(WatchSink::default())).await.unwrap();
+        session.shutdown().await.unwrap();
+        let args = fake.args();
+        assert!(!args.iter().any(|arg| arg == "--allow-home"));
+        assert_eq!(args.iter().any(|arg| arg == "--no-tools"), level == AccessLevel::ReadOnly);
+        assert_eq!(args.iter().any(|arg| arg == "--no-extensions"), level != AccessLevel::Full);
+        if level == AccessLevel::Full {
+            let overlays: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--config").collect();
+            assert_eq!(overlays.len(), 1, "Full should not overlay native per-tool policy");
+            assert_eq!(std::fs::read_to_string(&overlays[0][1]).unwrap(), MEMORY_OFF);
+        }
+        assert_eq!(args.windows(2).find(|pair| pair[0] == "--approval-mode").map(|pair| pair[1].as_str()), Some(mode));
+        assert!(args.iter().any(|arg| arg == "--thinking=low"));
+        let tools = args.iter().find_map(|arg| arg.strip_prefix("--tools="));
+        assert_eq!(tools, (level == AccessLevel::ReadOnly).then_some("read,grep,glob,find"));
+        if level != AccessLevel::ReadOnly {
+            assert!(!args.iter().any(|arg| matches!(arg.as_str(), "--no-skills" | "--no-rules" | "--no-context-files")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn delegated_omp_requires_verified_tool_isolation_and_approval_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    let (modern, _) = delegated_fake(dir.path(), &script);
+    assert!(modern.availability().await.is_ready());
+    let legacy = tempfile::tempdir().unwrap();
+    let help = "  --no-tools    Disable all built-in tools\n  --approval-mode=<value>    Session approval mode (always-ask|write)";
+    let (old, fake) = delegated_fake_with_help(legacy.path(), &script, help);
+    assert!(old.availability().await.is_ready());
+    assert!(old.delegation_access().is_empty());
+    let config = SessionConfig {
+        session_id: "child".into(), cwd: dir.path().to_owned(), delegation_source_cwd: Some(dir.path().to_owned()),
+        executable: Some(old.config.executable.clone()), ..Default::default()
+    };
+    for (level, message) in [
+        (AccessLevel::ReadOnly, "can't disable native MCP"),
+        (AccessLevel::Ask, "lacks session approval overrides"),
+        (AccessLevel::Full, "lacks the yolo session approval override"),
+    ] {
+        let error = modern.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!(error.code, Errc::Unsupported);
+        assert!(error.msg.contains(message), "{}", error.msg);
+    }
+    assert!(fake.args().is_empty(), "the configured default's support must not authorize launching a different executable");
+}
+
+#[tokio::test]
+async fn delegated_omp_can_fall_back_to_a_verified_no_native_tools_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    let help = DELEGATION_HELP.replace("Allow only the built-in tools named in --tools;", "Disable all built-in tools;");
+    let (adapter, fake) = delegated_fake_with_help(dir.path(), &script, &help);
+    assert!(adapter.availability().await.is_ready());
+    assert!(adapter.delegation_access().contains(&AccessLevel::ReadOnly));
+    let config = SessionConfig {
+        session_id: "child".into(), cwd: dir.path().to_owned(), delegation_source_cwd: Some(dir.path().to_owned()),
+        delegated_access: Some(AccessLevel::ReadOnly), ..Default::default()
+    };
+    let session = adapter.start(config, Arc::new(WatchSink::default())).await.unwrap();
+    session.shutdown().await.unwrap();
+    assert!(fake.args().iter().any(|arg| arg == "--no-tools"));
+    assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")));
+}
+
+#[tokio::test]
+async fn delegated_omp_refuses_app_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, fake) = delegated_fake(dir.path(), "");
+    for level in AccessLevel::ALL {
+        let config = SessionConfig {
+            delegated_access: Some(level),
+            mcp_servers: vec![McpServerSpec { name: "external".into(), transport: McpTransport::Stdio {
+                command: "external-mcp".into(), args: Vec::new(), env: Default::default(),
+            }}],
+            session_id: "child".into(), cwd: dir.path().to_owned(), ..Default::default()
+        };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+        assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+    }
+    assert!(fake.args().is_empty(), "must not start RPC with unsupported MCP");
+}
+
+#[tokio::test]
+async fn delegated_edits_keep_operator_denies_and_downgrade_grants_without_rewriting_bash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, fake) = delegated_fake(dir.path(), &session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false));
+    let cwd = dir.path().to_owned();
+    let config = SessionConfig {
+        session_id: "child".into(), cwd: cwd.clone(), delegation_source_cwd: Some(cwd.clone()), delegated_access: Some(AccessLevel::Edits),
+        disabled_tools: vec!["debug".into()], ..Default::default()
+    };
+    let bash = json!([
+        {"match":"git status*", "approval":"prompt"},
+        {"match":"git *", "approval":"deny"}
+    ]);
+    native_policy(&cwd, "always-ask", json!({"write":"deny", "edit":"prompt", "eval":" ALLOW "}), bash);
+    let session = adapter.start(config, Arc::new(WatchSink::default())).await.unwrap();
+    let args = fake.args();
+    assert!(args.windows(2).any(|pair| pair[0] == "--approval-mode" && pair[1] == "always-ask"), "Edits must retain the lead's stricter mode");
+    let overlay = args.windows(2).filter(|pair| pair[0] == "--config").last().unwrap();
+    let overlay: Value = serde_json::from_slice(&std::fs::read(&overlay[1]).unwrap()).unwrap();
+    let approvals = overlay["tools"]["approval"].as_object().unwrap();
+    assert!(!approvals.contains_key("write"), "must not replace an inherited deny");
+    assert!(!approvals.contains_key("edit"), "must not replace an inherited prompt");
+    assert_eq!(approvals.get("eval"), Some(&Value::Null), "an inherited eval grant must fall back to exec-tier approval");
+    assert_eq!(approvals.get("debug"), Some(&json!("deny")), "disabled tools must not be callable even if OMP adds them");
+    assert!(overlay.get("bash").is_none(), "OMP must evaluate the original ordered restrictions");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn delegated_omp_refuses_a_bash_grant_and_missing_source_restrictions_in_a_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (adapter, fake) = delegated_fake(dir.path(), "");
+    let cwd = dir.path().to_owned();
+    let mut config = SessionConfig {
+        session_id: "child".into(), cwd: cwd.clone(), delegation_source_cwd: Some(cwd.clone()),
+        delegated_access: Some(AccessLevel::Ask), ..Default::default()
+    };
+    native_policy(&cwd, "yolo", json!({}), json!([
+        {"match":"git status*", "approval":"allow"},
+        {"match":"git *", "approval":"deny"},
+    ]));
+    let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert_eq!(error.code, Errc::Unsupported);
+    assert!(error.msg.contains("Bash allow patterns") && !error.msg.contains("use Full"));
+    assert!(fake.args().is_empty());
+
+    let checkout = cwd.join("worktree");
+    std::fs::create_dir(&checkout).unwrap();
+    config.cwd = checkout.clone();
+    let settings_file = |path: &Path| path.join("native-policy.json");
+    let baseline = json!({
+        "tools.approvalMode": {"value":"yolo"},
+        "tools.approval": {"value":{"write":"deny"}, "source":"project"},
+        "tools.restrictedFolders": {"value":["private"]},
+        "bash.patterns": {"value":[{"match":"git *","approval":"deny"}]},
+        "disabledExtensions": {"value":["unsafe-extension"]},
+        "mcp.enableProjectConfig": {"value":false},
+    });
+    std::fs::write(settings_file(&cwd), baseline.to_string()).unwrap();
+    for (key, value) in [
+        ("tools.approval", json!({})),
+        ("tools.restrictedFolders", json!([])),
+        ("bash.patterns", json!([])),
+        ("disabledExtensions", json!([])),
+        ("mcp.enableProjectConfig", json!(true)),
+    ] {
+        let mut target = baseline.clone();
+        target[key]["value"] = value;
+        std::fs::write(settings_file(&checkout), target.to_string()).unwrap();
+        for level in [AccessLevel::Ask, AccessLevel::Full] {
+            let error = adapter.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.err().unwrap();
+            assert_eq!(error.code, Errc::Unsupported, "{key} at {level:?}");
+            assert!(error.msg.contains("lead's settings"), "{key}: {}", error.msg);
+        }
+    }
+    assert!(fake.args().is_empty(), "must not start RPC with a weaker checkout policy");
+}
+
+#[tokio::test]
+async fn delegated_omp_ignores_harmless_worktree_differences_but_keeps_read_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path();
+    let checkout = source.join("worktree");
+    std::fs::create_dir(&checkout).unwrap();
+    let (adapter, fake) = delegated_fake(source, &session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false));
+    let settings = |model: &str, theme: &str, provenance: &str, folders: Value| json!({
+        "defaultModel": {"value":model},
+        "theme": {"value":theme},
+        "tools.outputMaxColumns": {"value":theme.len()},
+        "tools.approvalMode": {"value":"yolo"},
+        "tools.approval": {"value":{"read":"prompt", "write":"deny"}, "source":provenance},
+        "tools.restrictedFolders": {"value":folders},
+        "bash.patterns": {"value":[]},
+    }).to_string();
+    std::fs::write(source.join("native-policy.json"), settings("lead/model", "dark", "global", json!(["private"]))).unwrap();
+    let config = SessionConfig {
+        session_id: "child".into(), cwd: checkout.clone(), delegation_source_cwd: Some(source.to_owned()), ..Default::default()
+    };
+    for (level, folders, native_reads) in [
+        (AccessLevel::ReadOnly, json!(["private"]), true),
+        (AccessLevel::ReadOnly, json!([]), false),
+        (AccessLevel::Edits, json!(["private"]), false),
+        (AccessLevel::Full, json!(["private"]), false),
+    ] {
+        std::fs::write(checkout.join("native-policy.json"), settings("child/model", "light", "local", folders)).unwrap();
+        let session = adapter.start(SessionConfig { delegated_access: Some(level), ..config.clone() }, Arc::new(WatchSink::default())).await.unwrap();
+        session.shutdown().await.unwrap();
+        assert_eq!(fake.args().iter().any(|arg| arg == "--tools=read,grep,glob,find"), native_reads, "{level:?}");
+    }
+}
+
+#[tokio::test]
+async fn delegated_omp_ask_surfaces_and_replies_to_native_write_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+    script.push_str(r#"> {"type":"agent_start"}
+> {"type":"tool_execution_start","toolCallId":"write-1","toolName":"write","args":{"path":"note.txt","content":"note"}}
+> {"type":"extension_ui_request","id":"write-approval","method":"select","title":"Allow tool: write\nPath: note.txt","options":["Approve","Deny"]}
+< extension_ui_response
+> {"type":"tool_execution_end","toolCallId":"write-1","toolName":"write","result":"denied","isError":true}
+> {"type":"prompt_result","status":"completed","agentInvoked":true}
+"#);
+    let (adapter, fake) = delegated_fake(dir.path(), &script);
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig {
+        session_id: "child".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Ask),
+        delegation_source_cwd: Some(dir.path().to_owned()), named: true, ..Default::default()
+    };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(Prompt { text: "Write a note".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    let approval = |dom: &Dom| dom.iter().find(|node| node.kind == ElementKind::Decision).map(|node| node.id);
+    sink.until("native write approval", |dom| approval(dom).is_some()).await;
+    let decision = sink.inner.with_dom(|dom| {
+        let decision = approval(dom).unwrap();
+        let call = dom.iter().find(|node| node.kind == ElementKind::Call).unwrap();
+        assert_eq!(dom.get(decision).unwrap().attr(attr::CALL), Some(&call.id.into()));
+        decision
+    });
+    session.answer(decision, Answer { values: vec!["deny".into()], by: "owner".into(), reason: None }).await.unwrap();
+    session.shutdown().await.unwrap();
+    let frames = fake.received();
+    assert_eq!(frames.iter().find(|frame| frame["id"] == "write-approval").unwrap()["value"], "Deny");
 }
 
 const REWIND_TREE: &str = r#"[{"entry":{"id":"e1","parentId":null,"type":"message","message":{"role":"user","content":"target"}},"children":[]}]"#;

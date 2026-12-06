@@ -32,6 +32,7 @@ use omgui_ui_session::sessions::{self, Change, Target};
 use omgui_ui_core::watch::{PtrKey, watch};
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_core::shell::{self, sidebar};
+use omgui_ui_core::shell::windows::jams;
 
 const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";
@@ -142,7 +143,7 @@ pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |ap
 pub fn boot(app: &mut App) -> Task<Message> {
     let library = &app.services.library;
     let sessions = LiveSessions::new(Arc::clone(library));
-    let settings = FileSettingsStore::new(app.services.dirs.data.join("projects"));
+    let settings = FileSettingsStore::in_data_dir(&app.services.dirs.data);
     let (service, outcomes) = ProjectService::start(sessions.clone(), settings, app.services.summarizer.clone());
     let s = app.projects_mut();
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
@@ -671,6 +672,7 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
 pub enum Edit {
     Instructions(text_editor::Action),
     DigestModel(String),
+    Jam(jams::Edit),
     PinPath(String),
     PinNote(String),
     AddPin,
@@ -687,6 +689,7 @@ struct Page {
     instructions: text_editor::Content,
     pinned: Vec<PinnedFile>,
     digest_model: String,
+    jam: jams::Draft,
     new_pin: (String, String),
     /// When the draft last changed and has not been written yet.
     edited: Option<Instant>,
@@ -710,18 +713,10 @@ impl Page {
         match result {
             Ok(settings) => {
                 self.error = None;
+                self.jam = Default::default();
                 if let Some(o) = &mut self.overview { o.settings = settings; }
             }
             Err(error) => (self.error, self.edited) = (Some(error), Some(Instant::now())),
-        }
-    }
-
-    pub fn draft(&self) -> ProjectSettings {
-        ProjectSettings {
-            instructions: self.instructions.text().trim_end().to_owned(),
-            pinned: self.pinned.clone(),
-            digest_model: self.model().map(str::to_owned),
-            ..ProjectSettings::default()
         }
     }
 
@@ -730,7 +725,7 @@ impl Page {
     pub fn is_dirty(&self) -> bool {
         self.overview.as_ref().is_some_and(|o| {
             let s = &o.settings;
-            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model()
+            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model() || self.jam.is_dirty()
         })
     }
 
@@ -739,16 +734,20 @@ impl Page {
             self.instructions = text_editor::Content::with_text(&o.settings.instructions);
             self.pinned.clone_from(&o.settings.pinned);
             self.digest_model = o.settings.digest_model.clone().unwrap_or_default();
+            self.jam = Default::default();
         }
     }
 
     pub fn edit(&mut self, edit: Edit) {
-        if matches!(edit, Edit::Instructions(_) | Edit::DigestModel(_) | Edit::AddPin | Edit::RemovePin(_)) {
+        if matches!(edit, Edit::Instructions(_) | Edit::DigestModel(_) | Edit::Jam(_) | Edit::AddPin | Edit::RemovePin(_)) {
             self.edited = Some(Instant::now());
         }
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
             Edit::DigestModel(model) => self.digest_model = model,
+            Edit::Jam(edit) => if let Some(o) = self.overview.as_ref() {
+                self.jam.edit(edit, o.settings.jam.graph_dirs.as_deref().unwrap_or_default());
+            },
             Edit::PinPath(path) => self.new_pin.0 = path,
             Edit::PinNote(note) => self.new_pin.1 = note,
             Edit::AddPin => {
@@ -768,7 +767,23 @@ impl Page {
     /// The draft to write, or `None` when there are no unsaved edits.
     pub fn save(&mut self) -> Option<ProjectSettings> {
         self.edited = None;
-        self.is_dirty().then(|| self.draft())
+        if !self.is_dirty() { return None }
+        let current = &self.overview.as_ref()?.settings;
+        let jam = match self.jam.overrides(&current.jam) {
+            Ok(jam) => jam,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        let settings = ProjectSettings {
+            instructions: self.instructions.text().trim_end().to_owned(),
+            pinned: self.pinned.clone(),
+            digest_model: self.model().map(str::to_owned),
+            jam,
+            ..ProjectSettings::default()
+        };
+        Some(settings)
     }
 
     pub fn set_included(&mut self, session: &str, included: bool) -> bool {
@@ -781,11 +796,20 @@ impl Page {
         let sessions = self.overview.as_ref().map(|o| o.sessions.len());
         let confirm = self.confirm_delete.then(|| container(self.delete_view(sessions)).padding(sp(SpaceRole::M)).style(style::container(Surface::Card)));
         let body: Element<'_, Message> = match &self.overview {
-            None => label("Loading project…", TextRole::Label, Tone::Muted).into(),
-            Some(o) => column![self.settings_view(), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into(),
+            None => {
+                let status = match &self.error {
+                    Some(error) => label(error.as_str(), TextRole::Label, Tone::Danger),
+                    None => label("Loading project…", TextRole::Label, Tone::Muted),
+                };
+                status.into()
+            }
+            Some(o) => {
+                column![self.settings_view(o), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into()
+            }
         };
         let history = history.map(|listing| self.history_view(listing, busy));
-        scroll(container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
+        let content = container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill);
+        scroll(content).into()
     }
 
     pub fn history_view<'a>(&'a self, listing: &'a Listing, busy: bool) -> Element<'a, Message> {
@@ -838,7 +862,7 @@ impl Page {
         row![column![title, details].spacing(sp(SpaceRole::Xs)), Space::new().width(Fill), new_chat].align_y(Alignment::Center).into()
     }
 
-    pub fn settings_view(&self) -> Element<'_, Message> {
+    fn settings_view<'a>(&'a self, overview: &'a ProjectOverview) -> Element<'a, Message> {
         let hint = |s| label(s, TextRole::Label, Tone::Muted);
         let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(|a| own(Msg::Edit(Edit::Instructions(a)))))];
         let pin_label = |p: &PinnedFile| p.note.as_ref().map_or_else(|| p.path.clone(), |n| format!("{}  ·  {n}", p.path));
@@ -846,14 +870,18 @@ impl Page {
         let note = field("Why it matters (optional)", &self.new_pin.1, |n| own(Msg::Edit(Edit::PinNote(n)))).on_submit(own(Msg::Edit(Edit::AddPin)));
         let empty = self.pinned.is_empty().then(|| hint("No pinned files. Type the path of a file every chat should know about."));
         let digest = column![hint("Model or role that writes session digests. Empty uses omp's smol role."), field("@smol", &self.digest_model, |m| own(Msg::Edit(Edit::DigestModel(m)))).width(width(LayoutRole::LabelColumn) * 2.0)];
+        let (jam_fields, _) = jams::view_overrides(&self.jam, &overview.settings.jam, "Use app setting", true, |edit| own(Msg::Edit(Edit::Jam(edit))));
+        let jams = column![
+            hint("Overrides for new runs in this project. Leave a field blank to use the app setting."),
+            jam_fields,
+        ].spacing(sp(SpaceRole::M));
         let status = match &self.error {
             Some(error) => label(error.as_str(), TextRole::Caption, Tone::Danger),
             None if self.is_dirty() => label("Saving…", TextRole::Caption, Tone::Muted),
             None => label("All changes saved", TextRole::Caption, Tone::Muted),
         };
-        let actions = row![status, Space::new().width(Fill)].align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
-        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
+        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), section(None, "Jams", jams), status].spacing(sp(SpaceRole::L)).into()
     }
 }
 

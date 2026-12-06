@@ -5,6 +5,7 @@ use iced::{Center, Element, Fill, FillPortion, Task};
 use omgui_jam::{graph::{self, ConfigInfo}, run::{Control, NodeState, Run, RunStatus}};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::shell::picker::{self, Choice};
+use omgui_ui_core::shell::windows::jams;
 use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::{style::{self, ButtonKind as B, Surface, Tone}, text::format_clock, theme::{ColorRole as C, LayoutRole as L, SpaceRole as S, TextRole as T, for_theme, sp, tokens, width}, widgets::{self as w, popover}};
 use omgui_ui_session::hooks;
@@ -23,9 +24,9 @@ pub(super) struct State {
 pub(super) enum Menu { Configs, More }
 
 const PERMISSIONS: [(&str, &str, &str); 3] = [
-    ("ask", "Ask first", "Programs and agent actions ask"),
-    ("tools", "Auto agents", "Agent actions run; programs ask"),
-    ("full", "Full access", "Everything runs without asking"),
+    ("ask", "Ask first", "Agents need approval for writes; programs ask"),
+    ("tools", "Auto agents", "Agent edits run; shell commands and programs ask"),
+    ("full", "Full access", "Allows full agent access and runs programs"),
 ];
 
 #[derive(Clone, Debug)]
@@ -39,6 +40,7 @@ enum Prompt {
     Start { start: Start, replace: Option<String>, args: BTreeMap<String, (String, bool)> },
     Cancel(String),
     Save { run: String, name: String, global: bool },
+    Settings(jams::Draft),
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +48,7 @@ pub(super) enum Msg {
     Page(Page), Menu(Option<Menu>), Pick(Start), Arg(String, String), Start, Cancel(String), ConfirmCancel,
     Control(String, Control), SaveAs(String), SaveName(String), SaveWhere, Save, Dismiss, History(Option<String>),
     MarkAllRead, NewTile(Page), Permissions(&'static str),
+    Settings, EditSettings(jams::Edit), SaveSettings,
 }
 
 fn send(tile: Tile, msg: Msg) -> Message { Message::from(super::Msg::Header(tile, msg)) }
@@ -74,7 +77,12 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let configs = (menu == Some(Menu::Configs)).then(|| hooks::jam_configs(app, &root));
             let state = &mut current_mut(app).unwrap().headers[i];
             state.menu = menu;
-            if let Some(configs) = configs { state.configs = configs; }
+            if let Some(configs) = configs {
+                match configs {
+                    Ok(configs) => { state.configs = configs; state.error = None; }
+                    Err(error) => { state.configs.clear(); state.error = Some(error); }
+                }
+            }
         }
         Msg::Pick(start) => {
             refresh(app, root.clone());
@@ -167,6 +175,32 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let state = &mut current_mut(app).unwrap().headers[i];
             state.error = result.err();
             if state.error.is_none() { state.prompt = None; }
+        }
+        Msg::Settings => if let Some(ui) = current_mut(app) {
+            let state = &mut ui.headers[i];
+            state.menu = None;
+            state.error = None;
+            state.prompt = Some(Prompt::Settings(jams::Draft::default()));
+        },
+        Msg::EditSettings(edit) => if let Some(ui) = current_mut(app) {
+            if let (Some(Prompt::Settings(draft)), Some(board)) = (&mut ui.headers[i].prompt, &ui.snapshot) {
+                draft.edit(edit, board.settings.graph_dirs.as_deref().unwrap_or_default());
+                ui.headers[i].error = None;
+            }
+        },
+        Msg::SaveSettings => {
+            let Some(ui) = current(app) else { return Task::none(); };
+            let (Some(Prompt::Settings(draft)), Some(board)) = (&ui.headers[i].prompt, &ui.snapshot) else { return Task::none(); };
+            let result = draft.overrides(&board.settings).and_then(|settings| {
+                app.services.boards.set_settings(&root, &settings).map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => {
+                    current_mut(app).unwrap().headers[i].prompt = None;
+                    refresh(app, root);
+                }
+                Err(error) => current_mut(app).unwrap().headers[i].error = Some(error),
+            }
         }
         Msg::Dismiss => if let Some(ui) = current_mut(app) { ui.headers[i].prompt = None; ui.headers[i].error = None; },
         Msg::History(id) => if let Some(ui) = current_mut(app) {
@@ -275,7 +309,8 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
             Page::Board => menu_row(tile, "Open graph in new tile", Msg::NewTile(Page::Graph)),
             Page::Graph => menu_row(tile, "Open board in new tile", Msg::NewTile(Page::Board)),
         };
-        menu(items.push(menu_row(tile, "Mark all read", Msg::MarkAllRead)).push(other), (width(L::NavWidth) - sp(S::M)).min(popup_limit))
+        menu(items.push(menu_row(tile, "Session settings", Msg::Settings))
+            .push(menu_row(tile, "Mark all read", Msg::MarkAllRead)).push(other), (width(L::NavWidth) - sp(S::M)).min(popup_limit))
     });
     let picker = button(w::label(format!("{name} ⌄"), T::Label, Tone::Normal)
         .font(iced::Font { weight: iced::font::Weight::Semibold, ..tokens().font(T::Label) }))
@@ -304,14 +339,33 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
             }
         }
         Prompt::Save { name, global, .. } => Some(row![text_input("Config name", name).on_input(move |value| send(tile, Msg::SaveName(value))).on_submit(send(tile, Msg::Save)).style(style::input),
-            action(tile, if *global { "global" } else { ".omp/jams" }, B::Secondary, Msg::SaveWhere), action(tile, "Back", B::Ghost, Msg::Dismiss),
+            action(tile, if *global { "Global" } else { "Project" }, B::Secondary, Msg::SaveWhere), action(tile, "Back", B::Ghost, Msg::Dismiss),
             w::text_button("Save", B::Primary, (!name.trim().is_empty()).then(|| send(tile, Msg::Save)))].spacing(sp(S::S)).align_y(Center).into()),
-        Prompt::Cancel(_) => None,
+        Prompt::Cancel(_) | Prompt::Settings(_) => None,
     });
     let own_row = narrow || matches!(&state.prompt, Some(Prompt::Start { args, .. }) if !args.is_empty());
     let inline = if own_row { inline } else { head = head.push(inline); None };
     head = head.push(Space::new().width(Fill)).push(permissions(app, ui, tile, narrow, popup_limit)).push(more);
     strip(column![head, inline, state.error.as_deref().map(|error| w::label(error, T::Caption, Tone::Danger))].spacing(sp(S::Xs)))
+}
+
+pub(super) fn editing_settings(ui: &JamUi, tile: Tile) -> bool {
+    matches!(ui.headers[tile.index()].prompt, Some(Prompt::Settings(_)))
+}
+
+pub(super) fn settings_view(ui: &JamUi, tile: Tile) -> Option<Element<'_, Message>> {
+    let state = &ui.headers[tile.index()];
+    let Some(Prompt::Settings(draft)) = &state.prompt else { return None; };
+    let board = ui.snapshot.as_ref()?;
+    let (form, valid) = jams::view_overrides(draft, &board.settings, "Inherit", true, move |edit| send(tile, Msg::EditSettings(edit)));
+    let title = strip(row![w::label("Jam session settings", T::Label, Tone::Normal), Space::new().width(Fill),
+        action(tile, "Back", B::Ghost, Msg::Dismiss),
+        w::text_button("Save", B::Primary, (draft.is_dirty() && valid).then(|| send(tile, Msg::SaveSettings)))]
+        .spacing(sp(S::S)).align_y(Center));
+    let body = column![w::label("These overrides apply only to this Jam. Run defaults apply to new runs.", T::Body, Tone::Muted),
+        form, state.error.as_deref().map(|error| w::label(error, T::Caption, Tone::Danger))]
+        .spacing(sp(S::M)).padding(sp(S::M));
+    Some(column![title, scrollable(body).width(Fill).height(Fill)].height(Fill).into())
 }
 
 pub(super) fn run_status(run: &Run) -> (&str, Tone) {

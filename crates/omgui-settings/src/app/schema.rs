@@ -12,6 +12,13 @@ pub const DEFAULT_PORT: u16 = 31415;
 pub const CHAT_LINE_LENGTH_MIN: u16 = 20;
 pub const CHAT_LINE_LENGTH_MAX: u16 = 240;
 
+pub const JAM_MAX_DEPTH: usize = 8;
+
+const JAM_PROJECT_DIR: &str = ".omp/jams";
+const JAM_PERMISSIONS: &str = "ask";
+const JAM_DIGEST_ITEMS: usize = 10;
+const JAM_FIRST_PROMPT_TITLES: usize = 20;
+
 macro_rules! serde_default {
     ($($ty:ty),*) => {$(
         impl Default for $ty {
@@ -99,14 +106,96 @@ impl Default for Config {
 #[serde(default)]
 pub struct JamSettings {
     pub permissions: String,
+    pub project_dir: PathBuf,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub graph_dirs: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub program_timeout_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_live: Option<usize>,
+    pub max_depth: usize,
+    pub digest_items: usize,
+    pub first_prompt_titles: usize,
 }
 
 impl Default for JamSettings {
-    fn default() -> Self { Self { permissions: "ask".into() } }
+    fn default() -> Self {
+        Self {
+            permissions: JAM_PERMISSIONS.into(),
+            project_dir: JAM_PROJECT_DIR.into(),
+            graph_dirs: Vec::new(),
+            model: None,
+            effort: None,
+            program_timeout_secs: Self::DEFAULT_PROGRAM_TIMEOUT_SECS,
+            concurrency: None,
+            max_live: None,
+            max_depth: Self::DEFAULT_MAX_DEPTH,
+            digest_items: JAM_DIGEST_ITEMS,
+            first_prompt_titles: JAM_FIRST_PROMPT_TITLES,
+        }
+    }
 }
 
 impl JamSettings {
-    fn is_default(&self) -> bool { self.permissions == "ask" }
+    pub const DEFAULT_MAX_DEPTH: usize = 4;
+    pub const DEFAULT_PROGRAM_TIMEOUT_SECS: u64 = 600;
+
+    fn is_default(&self) -> bool {
+        self.permissions == JAM_PERMISSIONS && self.project_dir == Path::new(JAM_PROJECT_DIR)
+            && self.graph_dirs.is_empty() && self.model.is_none() && self.effort.is_none()
+            && self.program_timeout_secs == Self::DEFAULT_PROGRAM_TIMEOUT_SECS && self.concurrency.is_none() && self.max_live.is_none()
+            && self.max_depth == Self::DEFAULT_MAX_DEPTH && self.digest_items == JAM_DIGEST_ITEMS && self.first_prompt_titles == JAM_FIRST_PROMPT_TITLES
+    }
+
+    pub fn with(&self, overrides: &JamOverrides) -> Self {
+        Self {
+            permissions: self.permissions.clone(),
+            project_dir: overrides.project_dir.as_ref().unwrap_or(&self.project_dir).clone(),
+            graph_dirs: overrides.graph_dirs.as_ref().unwrap_or(&self.graph_dirs).clone(),
+            model: overrides.model.as_ref().or(self.model.as_ref()).cloned(),
+            effort: overrides.effort.as_ref().or(self.effort.as_ref()).cloned(),
+            program_timeout_secs: overrides.program_timeout_secs.unwrap_or(self.program_timeout_secs),
+            concurrency: overrides.concurrency.or(self.concurrency),
+            max_live: overrides.max_live.or(self.max_live),
+            max_depth: overrides.max_depth.unwrap_or(self.max_depth),
+            digest_items: overrides.digest_items.unwrap_or(self.digest_items),
+            first_prompt_titles: overrides.first_prompt_titles.unwrap_or(self.first_prompt_titles),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JamOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_dirs: Option<Vec<PathBuf>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_timeout_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_live: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_prompt_titles: Option<usize>,
+}
+
+impl JamOverrides {
+    pub fn is_empty(&self) -> bool { *self == Self::default() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,6 +594,35 @@ mod tests {
         let loaded = config("[jam]\npermissions = 'tools'");
         let saved = toml::to_string(&loaded).unwrap();
         assert_eq!(config(&saved).jam.permissions, "tools");
+    }
+
+    #[test]
+    fn jam_project_overrides_replace_app_values_without_overriding_permissions() {
+        let app = config("[jam]\npermissions = 'tools'\nproject_dir = 'workflows'\ngraph_dirs = ['/graphs']\nmodel = '@default'\neffort = 'low'\nmax_depth = 5");
+        let overrides = JamOverrides {
+            project_dir: Some(".local/workflows".into()),
+            graph_dirs: Some(Vec::new()),
+            model: Some("provider/model:high".into()),
+            effort: Some("high".into()),
+            ..JamOverrides::default()
+        };
+        let effective = app.jam.with(&overrides);
+        assert_eq!(effective.project_dir, Path::new(".local/workflows"));
+        assert!(effective.graph_dirs.is_empty());
+        assert_eq!(effective.model.as_deref(), Some("provider/model:high"));
+        assert_eq!(effective.effort.as_deref(), Some("high"));
+        assert_eq!(effective.permissions, "tools");
+        assert_eq!(effective.max_depth, 5);
+        assert_eq!(app.jam.with(&JamOverrides::default()), app.jam);
+    }
+
+    #[test]
+    fn jam_defaults_keep_existing_execution_policy() {
+        let defaults = Config::default().jam;
+        assert_eq!(defaults.project_dir, Path::new(".omp/jams"));
+        assert!(defaults.graph_dirs.is_empty());
+        assert_eq!((defaults.model, defaults.effort, defaults.concurrency, defaults.max_live), (None, None, None, None));
+        assert_eq!((defaults.program_timeout_secs, defaults.max_depth, defaults.digest_items, defaults.first_prompt_titles), (600, 4, 10, 20));
     }
 
     #[test]

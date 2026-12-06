@@ -73,7 +73,7 @@ fn jam_shell_config_replacement_and_cancel_wait_for_confirmation() {
     super::jam_ui_board::seed_demo_posts(&test, &root);
     saved_configs(&test, &root);
     let loaded = graph::load_source(&config("Earlier work", "check"), &graph::Roots {
-        project: None, global: test.app.services.dirs.jams.clone(), agents: Default::default(),
+        global: test.app.services.dirs.jams.clone(), ..graph::Roots::default()
     }, Default::default()).unwrap();
     for (i, status) in [RunStatus::Finished { outcome: Some("approved".into()) }, RunStatus::Failed, RunStatus::Cancelled].into_iter().enumerate() {
         let mut prior = Run::new(format!("earlier-{i}"), loaded.clone(), 1);

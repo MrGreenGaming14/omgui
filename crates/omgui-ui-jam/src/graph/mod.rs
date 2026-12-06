@@ -73,6 +73,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Edit(Edit::Apply) => return apply(app, root),
         _ => {}
     }
+    let model_roles = matches!(msg, Msg::Edit(Edit::Begin)).then(|| hooks::delegation_model_roles(app, &root));
     let boards = app.services.boards.clone();
     let Some(jam) = current_mut(app) else { return Task::none() };
     let Some(id) = jam.selected_run().map(|run| run.id.clone()) else { return Task::none() };
@@ -90,6 +91,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Edit(Edit::Discard) => ui.discard(run),
         Msg::Edit(edit) if active => {
+            if let Some(roles) = model_roles { ui.editor.model_roles = roles; }
             let selection = matches!(edit, Edit::Begin | Edit::EditEdge(_) | Edit::Connect);
             let old_id = matches!(edit, Edit::Node(Field::Id, _)).then(|| ui.editor.selected_id(ui.editor.graph(saved)).map(str::to_owned)).flatten();
             let added = matches!(edit, Edit::Add(_));

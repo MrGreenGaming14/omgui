@@ -107,7 +107,7 @@ pub(super) fn seed_run(test: &TestApp, root: &str) {
     let source: String = ["plan", "split", "impl", "docs", "integrate", "check", "lint", "fix", "review", "uart"]
         .iter().map(|id| format!("[[node]]\nid = '{id}'\nrun = ['true']\noutcomes = ['done']\n")).collect();
     let dirs = tempfile::tempdir().unwrap();
-    let roots = Roots { project: None, global: dirs.path().into(), agents: vec![] };
+    let roots = Roots { global: dirs.path().into(), ..Roots::default() };
     let mut run = Run::new("run", load_source(&source, &roots, Default::default()).unwrap(), 10);
     run.config = Some("soc_bringup".into());
     run.set_clock(omgui_util::time::now_ms());
