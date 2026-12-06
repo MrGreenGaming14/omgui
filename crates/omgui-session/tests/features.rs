@@ -141,6 +141,31 @@ async fn sessions_persist_fork_import_and_export() {
     assert!(lib.export_xml("imp-1", &out).is_ok() && std::fs::read_to_string(&out).unwrap().contains("<session"));
 }
 
+#[test]
+fn deferred_close_keeps_the_journal_writable_and_never_closes_a_reopened_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Arc::new(library(dir.path()));
+    let old = library.create("chat").unwrap();
+    let root = old.writer.commit(Draft::insert(NodeId::DOCUMENT, K::Session,
+        [(attr::ID, "chat".into()), (attr::HARNESS, "echo".into()), (attr::NODE, "me".into()), (attr::CREATED, Value::Int(1))], "")).unwrap().node;
+    let turn = old.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, "running")], "")).unwrap().node;
+    let close = library.defer_close(&old.writer).unwrap();
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::Busy);
+    assert_eq!(library.delete("chat").unwrap_err().code, Errc::Busy);
+    assert!(!library.close("chat").unwrap(), "a worker release cannot overtake shutdown");
+    old.writer.commit(Draft::set(turn, attr::STATUS, "cancelled")).unwrap();
+    assert!(close.finish(false).unwrap());
+
+    let reopened = library.open("chat").unwrap();
+    reopened.writer.with_dom(|dom| assert_eq!(dom.get(turn).unwrap().str_attr(attr::STATUS), Some("cancelled")));
+    let delete = library.defer_close(&reopened.writer).unwrap();
+    assert!(!close.finish(true).unwrap(), "replaying the old completion cannot delete the new journal");
+    drop(close);
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::Busy, "the old guard cannot unreserve the replacement");
+    assert!(delete.finish(true).unwrap());
+    assert_eq!(library.open("chat").err().unwrap().code, Errc::NotFound);
+}
+
 #[tokio::test]
 async fn plan_mode_denies_tool_approvals_until_the_plan_is_approved() {
     let dir = tempfile::tempdir().unwrap();

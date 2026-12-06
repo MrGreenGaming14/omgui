@@ -2,7 +2,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -58,12 +58,14 @@ const QUIT: &str = "omgui.quit";
 const ACK_TIMEOUT: u32 = 2_000;
 const TAKEOVER_TIMEOUT: u32 = 5_000;
 
-pub fn primary() -> std::io::Result<Launch> {
-    let key = instance_key();
+pub fn primary(data: &Path) -> std::io::Result<Launch> {
+    std::fs::create_dir_all(data)?;
+    let key = instance_key(data);
+    let requests = data.join("wake");
     let mutex = create_mutex(&format!("Local\\OMGUI.Owner.{key:016x}"))?;
     match claim(mutex, 0) {
-        Ok(true) => start(key, mutex),
-        Ok(false) => secondary(key, mutex),
+        Ok(true) => start(key, mutex, requests),
+        Ok(false) => secondary(key, mutex, requests),
         Err(error) => {
             close(mutex);
             Err(error)
@@ -71,19 +73,17 @@ pub fn primary() -> std::io::Result<Launch> {
     }
 }
 
-fn start(key: u64, mutex: *mut c_void) -> std::io::Result<Launch> {
+fn start(key: u64, mutex: *mut c_void, requests: PathBuf) -> std::io::Result<Launch> {
     let wake = create_event(&wake_name(key))?;
     unsafe { ResetEvent(wake) };
-    let requests = request_dir()?;
     std::fs::create_dir_all(&requests)?;
     let _ = STATE.set(State { key, wake: wake as usize, requests });
     Ok(Launch::Primary(Instance { mutex: mutex as usize }))
 }
 
-fn secondary(key: u64, mutex: *mut c_void) -> std::io::Result<Launch> {
+fn secondary(key: u64, mutex: *mut c_void, requests: PathBuf) -> std::io::Result<Launch> {
     let pid = std::process::id();
     let ack = create_event(&ack_name(key, pid))?;
-    let requests = request_dir()?;
     std::fs::create_dir_all(&requests)?;
     let request = requests.join(pid.to_string());
     std::fs::File::create(&request)?;
@@ -119,23 +119,17 @@ fn secondary(key: u64, mutex: *mut c_void) -> std::io::Result<Launch> {
     close(ack);
     close(wake);
     if claimed {
-        return start(key, mutex);
+        return start(key, mutex, requests);
     }
     close(mutex);
     Ok(if acknowledged { Launch::Handled } else { Launch::Unresponsive })
 }
 
 /// Identical spellings of the data directory hash alike, so one instance always wins.
-fn instance_key() -> u64 {
-    let dir = omgui_util::fs::data_dir("omgui");
-    if let Some(dir) = &dir {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let canonical = dir.as_ref().and_then(|dir| std::fs::canonicalize(dir).ok());
+fn instance_key(dir: &Path) -> u64 {
+    let canonical = std::fs::canonicalize(dir).ok();
     let mut hash = DefaultHasher::new();
-    if let Some(path) = canonical.as_ref().or(dir.as_ref()) {
-        path.to_string_lossy().to_lowercase().hash(&mut hash);
-    }
+    canonical.as_deref().unwrap_or(dir).to_string_lossy().to_lowercase().hash(&mut hash);
     hash.finish()
 }
 
@@ -145,13 +139,6 @@ fn wake_name(key: u64) -> String {
 
 fn ack_name(key: u64, pid: u32) -> String {
     format!("Local\\OMGUI.Ack.{key:016x}.{pid}")
-}
-
-fn request_dir() -> std::io::Result<PathBuf> {
-    let dir = omgui_util::fs::data_dir("omgui").ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "OMGUI has no data directory")
-    })?;
-    Ok(dir.join("wake"))
 }
 
 fn create_event(name: &str) -> std::io::Result<*mut c_void> {

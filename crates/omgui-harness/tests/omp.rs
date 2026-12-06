@@ -980,6 +980,37 @@ async fn startup_errors_name_the_stage_and_hide_omp_output() {
 }
 
 #[tokio::test]
+async fn rejected_startup_shuts_down_with_a_full_event_queue() {
+    let mut script = handshake_v2();
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] {
+        script.push_str(&reply(command, "{}"));
+    }
+    let notification = "> {\"type\":\"future_event\"}\n";
+    script.push_str(&notification.repeat(1024));
+    script.push_str(&failure("get_state", "private-startup-value"));
+    script.push_str(notification);
+    // Keep the fake from reaching stdin EOF while stdout is blocked on the full queue.
+    script.push_str("> ");
+    script.extend(std::iter::repeat_n(' ', 256 * 1024));
+    script.push('\n');
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig {
+        executable: fake.executable().to_owned(),
+        shutdown_grace: Duration::from_millis(180),
+        ..OmpAdapterConfig::new("owner", dir.path().join("state"))
+    });
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let result = tokio::time::timeout(Duration::from_secs(3), adapter.start(config, Arc::new(WatchSink::default())))
+        .await.expect("startup rejection should shut down the child even with a full notification queue");
+    let error = result.err().expect("the fake rejected startup");
+    assert_eq!(error.code, Errc::Rejected);
+    assert!(error.msg.contains("get_state"), "{error}");
+    assert!(!error.msg.contains("private-startup-value"), "{error}");
+}
+
+#[tokio::test]
 async fn dormant_omp_rewind_checks_the_native_identity_and_only_navigates_the_requested_target() {
     for actual_id in ["native-1", "wrong-session"] {
         let matches = actual_id == "native-1";
@@ -1134,25 +1165,87 @@ async fn live_voice_events_stay_ephemeral() {
 }
 
 #[tokio::test]
-async fn shutdown_cancels_only_unfinished_background_agents() {
-    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
-    for (id, status) in [("alpha", "started"), ("beta", "started"), ("beta", "completed")] {
-        let event = json!({"type": "subagent_lifecycle", "payload": {"id": id, "agent": "builder", "status": status}});
-        script.push_str(&format!("> {event}\n"));
+async fn closing_omp_persists_unfinished_work_without_overwriting_completed_work() {
+    use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_session::library::Library;
+
+    struct LocalOnly;
+    impl Authorize for LocalOnly {
+        fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> omgui_util::error::Result<()> {
+            Err(omgui_util::error::Error::new(Errc::PermissionDenied, "local only"))
+        }
     }
-    script.push_str("> {\"type\":\"session_settled\"}\n");
+
+    for child_exits in [false, true] {
+        let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+        script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+        script.push_str("> {\"type\":\"agent_start\"}\n");
+        for id in ["alpha", "beta"] {
+            script.push_str(&format!("> {}\n", lifecycle(id, "started", &[])));
+        }
+        script.push_str(&format!("> {}\n", progress(0, "alpha", "running", &[], &[("currentTool", json!("read"))])));
+        script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+        script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+        script.push_str("> {\"type\":\"agent_start\"}\n");
+        script.push_str("> {\"type\":\"tool_execution_start\",\"toolCallId\":\"shell\",\"toolName\":\"bash\",\"args\":{\"command\":\"pwd\"}}\n");
+        script.push_str(&format!("> {}\n", lifecycle("beta", "completed", &[])));
+        script.push_str("< get_session_stats\nexit 7\n");
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let store = Store::new(dir.path().join("journal"), JournalOptions::default()).unwrap();
+        let library = Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly));
+        let live = library.create("app").unwrap();
+        let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+        let session = adapter(dir.path(), &fake).start(config, live.writer.clone()).await.unwrap();
+        let send = |text: &str| session.send(Prompt { text: text.to_owned(), ..Default::default() });
+        send("completed turn").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+        send("incomplete turn").await.unwrap();
+        if child_exits {
+            assert!(session.stats().await.is_err());
+            assert!(tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().is_err());
+        } else {
+            session.shutdown().await.unwrap();
+        }
+        library.close("app").unwrap();
+
+        let dom = library.store().read("app").unwrap();
+        let turns: Vec<_> = dom.iter().filter(|node| node.kind == ElementKind::Turn)
+            .map(|turn| (turn.str_attr(attr::STATUS), turn.int_attr(attr::ENDED).is_some())).collect();
+        assert_eq!(turns, [(Some("done"), true), (Some("cancelled"), true)], "child_exits={child_exits}");
+        for (id, expected) in [("alpha", "cancelled"), ("beta", "done"), ("shell", "cancelled")] {
+            let job = job(&dom, id);
+            assert_eq!((job.str_attr(attr::STATUS), job.int_attr(attr::ENDED).is_some()), (Some(expected), true), "{id}, child_exits={child_exits}");
+        }
+        assert!(RunDetails::from_job(job(&dom, "alpha")).unwrap().current_tool.is_none());
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn closing_omp_settles_an_in_flight_shell_job() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(&reply("bash", r#"{"output":"finished","exitCode":0,"cancelled":false}"#));
+    script.push_str("< bash\n");
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), &script).unwrap();
     let sink = Arc::new(WatchSink::default());
     let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
     let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
-    sink.until("the foreground settles", |dom| dom.iter().any(|node| node.kind == ElementKind::Turn && !node.is_open_turn())).await;
-    session.shutdown().await.unwrap();
-    let dom = sink.inner.dom();
-    for (id, expected) in [("alpha", "cancelled"), ("beta", "done")] {
-        let job = dom.iter().find(|node| node.kind == ElementKind::Job && node.str_attr(attr::ID) == Some(id)).unwrap();
-        assert_eq!(job.str_attr(attr::STATUS), Some(expected));
-    }
+    session.shell("first".into(), false).await.unwrap();
+    let (interrupted, ()) = tokio::join!(session.shell("second".into(), false), async {
+        sink.until("a pending shell job", |dom| dom.iter().any(|node| node.str_attr(attr::COMMAND) == Some("second"))).await;
+        session.shutdown().await.unwrap();
+        sink.inner.with_dom(|dom| {
+            for (command, status, text) in [("first", "done", "finished"), ("second", "cancelled", "")] {
+                let row = dom.iter().find(|node| node.str_attr(attr::COMMAND) == Some(command)).unwrap();
+                assert_eq!((row.str_attr(attr::STATUS), row.text.as_str()), (Some(status), text));
+                assert!(row.int_attr(attr::ENDED).is_some());
+            }
+        });
+    });
+    assert_eq!(interrupted.unwrap_err().code, Errc::Closed);
 }
 
 #[tokio::test]

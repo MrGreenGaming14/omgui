@@ -48,7 +48,8 @@ type Answer<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug)]
 pub enum Msg {
     Open(String),
-    Listed(Answer<Vec<ProjectSummary>>),
+    RefreshCatalogue,
+    Listed(u64, Answer<Vec<ProjectSummary>>),
     Overview(u64, String, Answer<ProjectOverview>),
     Edit(Edit),
     /// Ticks while the project page has unsaved edits.
@@ -86,6 +87,32 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 type Listing = Answer<Option<Vec<ProjectSession>>>;
 
+/// Each scan has at most one running task and one queued refresh, regardless of burst size.
+#[derive(Default)]
+struct Refresh {
+    request: u64,
+    running: bool,
+    queued: bool,
+}
+
+impl Refresh {
+    fn start(&mut self) -> Option<u64> {
+        if self.running {
+            self.queued = true;
+            return None;
+        }
+        self.running = true;
+        self.request += 1;
+        Some(self.request)
+    }
+
+    fn finish(&mut self, request: u64) -> Option<bool> {
+        if !self.running || request != self.request { return None }
+        self.running = false;
+        Some(std::mem::take(&mut self.queued))
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     service: Option<ProjectService>,
@@ -95,7 +122,8 @@ pub struct State {
     projects: Vec<ProjectSummary>,
     page: Option<Page>,
     notes: notes::State,
-    overview_request: u64,
+    catalogue_refresh: Refresh,
+    overview_refresh: Refresh,
     creating: Option<NewProject>,
     contexts: HashMap<String, Option<String>>,
     new_chat: Option<(String, Option<PathBuf>)>,
@@ -149,7 +177,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
     *s.outcomes.locked() = Some(outcomes);
     let context = app.shell.workspace.project.clone().map_or_else(Task::none, |project| refresh_context(app, project));
-    Task::batch([list(app), context])
+    Task::batch([Task::done(own(Msg::RefreshCatalogue)), context])
 }
 
 fn call<T: Send + 'static, M: Into<Message>>(app: &App, work: impl FnOnce(&ProjectService) -> Result<T> + Send + 'static, done: impl FnOnce(Answer<T>) -> M + Send + 'static) -> Task<Message> {
@@ -161,12 +189,11 @@ fn perform<T: Send + 'static>(work: impl Future<Output = Result<T>> + Send + 'st
     Task::perform(async move { work.await.map_err(|e| e.to_string()) }, move |result| own(done(result)))
 }
 
-fn list(app: &App) -> Task<Message> { call(app, |s| s.projects(), Msg::Listed) }
-
-fn load_overview(app: &mut App, project: String) -> Task<Message> {
-    app.projects_mut().overview_request += 1;
-    let (request, name) = (app.projects().overview_request, project.clone());
-    call(app, move |s| s.overview(&name), move |result| Msg::Overview(request, project, result))
+fn list(app: &mut App) -> Task<Message> {
+    let s = app.projects_mut();
+    if s.service.is_none() { return Task::none() }
+    let Some(request) = s.catalogue_refresh.start() else { return Task::none() };
+    call(app, |s| s.projects(), move |result| Msg::Listed(request, result))
 }
 
 fn refresh_context(app: &App, project: String) -> Task<Message> {
@@ -175,10 +202,12 @@ fn refresh_context(app: &App, project: String) -> Task<Message> {
 }
 
 fn reload_page(app: &mut App) -> Task<Message> {
-    match app.projects().page.as_ref().map(|page| page.project.clone()) {
-        Some(project) => load_overview(app, project),
-        None => Task::none(),
-    }
+    let s = app.projects_mut();
+    let Some(page) = s.page.as_ref().filter(|_| s.service.is_some()) else { return Task::none() };
+    let Some(request) = s.overview_refresh.start() else { return Task::none() };
+    let project = page.project.clone();
+    let name = project.clone();
+    call(app, move |s| s.overview(&name), move |result| Msg::Overview(request, project, result))
 }
 
 fn folder(app: &App, project: &str) -> Option<PathBuf> {
@@ -219,7 +248,7 @@ fn show(app: &mut App, project: String) -> Task<Message> {
     app.projects_mut().creating = None;
     let mut flushed = Task::none();
     if app.projects().page.as_ref().is_none_or(|page| page.project != project) {
-        flushed = flush(app);
+        flushed = save_edits(app).map_or_else(Task::none, |project| refresh_context(app, project));
         if let Some(page) = app.projects().page.as_ref().filter(|page| page.edited.is_some()) {
             let notice = format!("Edits to project {} weren't saved: {}", page.project, page.error.as_deref().unwrap_or("it's busy"));
             app.notify(notice);
@@ -228,7 +257,7 @@ fn show(app: &mut App, project: String) -> Task<Message> {
     }
     let screen = shell::show_screen(app, "projects");
     set_history(app, None, None);
-    Task::batch([flushed, screen, load_overview(app, project.clone()), refresh_context(app, project)])
+    Task::batch([flushed, screen, reload_page(app), refresh_context(app, project)])
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
@@ -327,13 +356,18 @@ fn autosave(app: &mut App) -> Task<Message> {
 /// Writes the project page's pending edits now. The write is synchronous, so nothing is left in
 /// flight when the page is replaced or the app quits; a failed or blocked write stays pending.
 pub fn flush(app: &mut App) -> Task<Message> {
+    let Some(project) = save_edits(app) else { return Task::none() };
+    Task::batch([reload_page(app), refresh_context(app, project)])
+}
+
+fn save_edits(app: &mut App) -> Option<String> {
     let s = app.projects_mut();
-    let (Some(service), Some(page)) = (s.service.clone(), s.page.as_mut()) else { return Task::none() };
-    if page.edited.is_none() || s.busy.contains(&page.project) { return Task::none() }
-    let Some(settings) = page.save() else { return Task::none() };
+    let (service, page) = (s.service.as_ref()?, s.page.as_mut()?);
+    if page.edited.is_none() || s.busy.contains(&page.project) { return None }
+    let settings = page.save()?;
     let project = page.project.clone();
     page.saved(service.save_settings(&project, settings).map_err(|e| e.to_string()));
-    Task::batch([reload_page(app), refresh_context(app, project)])
+    Some(project)
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -422,15 +456,31 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     use Msg::*;
     match msg {
         Open(project) => return open(app, project),
-        Listed(result) => if let Some(projects) = app.report("Can't list projects", result) {
-            app.projects_mut().projects = projects;
-            let uncached: Vec<String> = app.projects().projects.iter().filter(|p| !app.projects().contexts.contains_key(&p.name)).map(|p| p.name.clone()).collect();
-            return Task::batch(uncached.into_iter().map(|p| refresh_context(app, p)));
-        },
-        Overview(request, project, result) if request == app.projects().overview_request => {
+        RefreshCatalogue => return list(app),
+        Listed(request, result) => {
+            let Some(queued) = app.projects_mut().catalogue_refresh.finish(request) else { return Task::none() };
+            // A queued refresh supersedes this snapshot, including any failure reading it.
+            if queued { return list(app) }
+            if let Some(projects) = app.report("Can't list projects", result) {
+                app.projects_mut().projects = projects;
+                let uncached: Vec<String> = app.projects().projects.iter().filter(|p| !app.projects().contexts.contains_key(&p.name)).map(|p| p.name.clone()).collect();
+                return Task::batch(uncached.into_iter().map(|p| refresh_context(app, p)));
+            }
+        }
+        Overview(request, project, result) => {
+            let Some(queued) = app.projects_mut().overview_refresh.finish(request) else { return Task::none() };
+            // Resolve the target again: the user may have selected another page while this ran.
+            if queued { return reload_page(app) }
             let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project) else { return Task::none() };
-            let Some(overview) = result.inspect_err(|e| page.error = Some(format!("Can't load project {project}: {e}"))).ok() else { return Task::none() };
+            let overview = match result {
+                Ok(overview) => overview,
+                Err(error) => {
+                    page.overview_error = Some(format!("Can't load project {project}: {error}"));
+                    return Task::none();
+                }
+            };
             let folder = overview.settings.folder.clone().filter(|f| f.is_dir());
+            page.overview_error = None;
             page.set_overview(overview, omgui_util::time::now_ms());
             if app.projects().history_folder != folder {
                 return scan_history(app, folder);
@@ -591,7 +641,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let _ = app.report("Can't delete OMP terminal session", result);
             return rescan_history(app);
         }
-        Overview(..) | OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, None) | HistoryLoaded(..) => {}
+        OpenSession(_) | Rebuild(RebuildOutcome::Skipped { .. }) | FolderChosen(_, None) | HistoryLoaded(..) => {}
     }
     Task::none()
 }
@@ -694,6 +744,7 @@ struct Page {
     /// When the draft last changed and has not been written yet.
     edited: Option<Instant>,
     error: Option<String>,
+    overview_error: Option<String>,
     confirm_delete: bool,
     confirm_delete_history: Option<String>,
 }
@@ -792,13 +843,15 @@ impl Page {
         true
     }
 
+    fn error(&self) -> Option<&str> { self.error.as_deref().or(self.overview_error.as_deref()) }
+
     pub fn view<'a>(&'a self, history: Option<&'a Listing>, busy: bool) -> Element<'a, Message> {
         let sessions = self.overview.as_ref().map(|o| o.sessions.len());
         let confirm = self.confirm_delete.then(|| container(self.delete_view(sessions)).padding(sp(SpaceRole::M)).style(style::container(Surface::Card)));
         let body: Element<'_, Message> = match &self.overview {
             None => {
-                let status = match &self.error {
-                    Some(error) => label(error.as_str(), TextRole::Label, Tone::Danger),
+                let status = match self.error() {
+                    Some(error) => label(error, TextRole::Label, Tone::Danger),
                     None => label("Loading project…", TextRole::Label, Tone::Muted),
                 };
                 status.into()
@@ -875,8 +928,8 @@ impl Page {
             hint("Overrides for new runs in this project. Leave a field blank to use the app setting."),
             jam_fields,
         ].spacing(sp(SpaceRole::M));
-        let status = match &self.error {
-            Some(error) => label(error.as_str(), TextRole::Caption, Tone::Danger),
+        let status = match self.error() {
+            Some(error) => label(error, TextRole::Caption, Tone::Danger),
             None if self.is_dirty() => label("Saving…", TextRole::Caption, Tone::Muted),
             None => label("All changes saved", TextRole::Caption, Tone::Muted),
         };

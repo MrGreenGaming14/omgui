@@ -33,6 +33,8 @@ pub struct State {
     pub machines_open: bool,
     pub move_menu: Option<String>,
     pub rename: Option<Rename>,
+    /// Sessions whose work finished while the user was elsewhere; cleared when the session is opened.
+    pub done: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]

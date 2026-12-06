@@ -309,3 +309,121 @@ fn project_commands_route_by_prefix() {
     test.send(Message::Run("projects.bogus".into()));
     assert_eq!(test.app.shell.notice.as_deref(), Some("Unknown command projects.bogus"));
 }
+
+fn refresh_after_turn(test: &mut crate::app::tests::TestApp) -> iced::Task<Message> {
+    use omgui_ui_session::sessions::Change;
+    changed(&mut test.app, &Change::TurnEnded {
+        session: omgui_bus::SessionId::from("finished"),
+        turn: omgui_core::NodeId(1),
+        status: omgui_core::TurnStatus::Done,
+    })
+}
+
+// Read the real worker responses without delivering them to the UI, so overlaps don't depend on timing.
+fn refresh_results(test: &crate::app::tests::TestApp, task: iced::Task<Message>) -> Vec<Msg> {
+    use futures::StreamExt;
+    use iced_runtime::Action;
+    let Some(stream) = iced_runtime::task::into_stream(task) else { return Vec::new() };
+    test.runtime.block_on(async {
+        let results = stream.filter_map(|action| async move {
+            let Action::Output(message) = action else { return None };
+            message.into_feature::<Msg>().ok()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), results.collect()).await.expect("project refresh responses")
+    })
+}
+
+fn save_project_pin(test: &crate::app::tests::TestApp, project: &str, pin: &str) {
+    use omgui_projects::model::{PinnedFile, ProjectSettings};
+    let path = test.app.services.dirs.data.join(format!("projects/{project}.json"));
+    let settings = ProjectSettings { pinned: vec![PinnedFile { path: pin.into(), note: None }], ..Default::default() };
+    omgui_util::fs::write_json_atomic(&path, &settings).unwrap();
+}
+
+fn project_page_has(test: &crate::app::tests::TestApp, text: &str) -> bool {
+    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 1000.0), view_screen(&test.app))
+        .find(text).is_ok()
+}
+
+#[test]
+fn turn_end_refresh_burst_keeps_the_last_catalogue_and_overview() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    save_project_pin(&test, "demo", "initial.txt");
+    test.send(own(Msg::Open("demo".into())));
+    assert!(project_page_has(&test, "initial.txt"));
+
+    let first = refresh_after_turn(&mut test);
+    let first = refresh_results(&test, first);
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().any(|msg| matches!(msg, Msg::Listed(_, Ok(_)))));
+    assert!(first.iter().any(|msg| matches!(msg, Msg::Overview(_, _, Ok(_)))));
+
+    for _ in 0..5 {
+        let extra = refresh_after_turn(&mut test);
+        assert!(refresh_results(&test, extra).is_empty(), "turns don't start redundant scans");
+    }
+    let trailing = iced::Task::batch(first.into_iter().map(|msg| update(&mut test.app, msg)));
+    // The trailing read fails; a turn that arrives while it is in flight must still be serviced.
+    std::fs::write(test.app.services.dirs.data.join("projects/demo.json"), "{").unwrap();
+    let failed = refresh_results(&test, trailing);
+    assert_eq!(failed.len(), 2);
+    assert!(failed.iter().any(|msg| matches!(msg, Msg::Listed(_, Err(_)))));
+    assert!(failed.iter().any(|msg| matches!(msg, Msg::Overview(_, _, Err(_)))));
+
+    save_project_pin(&test, "demo", "latest.txt");
+    save_project_pin(&test, "new-project", "new.txt");
+    for _ in 0..5 {
+        let extra = refresh_after_turn(&mut test);
+        assert!(refresh_results(&test, extra).is_empty(), "the trailing scans are coalesced too");
+    }
+    let final_refresh = iced::Task::batch(failed.into_iter().map(|msg| update(&mut test.app, msg)));
+    assert!(!test.app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with("Can't list projects")));
+    test.run(final_refresh);
+    assert_eq!(names(&test.app), ["demo", "new-project"]);
+    assert!(project_page_has(&test, "latest.txt"));
+}
+
+#[test]
+fn turn_end_refresh_does_not_replace_a_reselected_project_with_an_old_snapshot() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    save_project_pin(&test, "alpha", "initial.txt");
+    save_project_pin(&test, "beta", "beta.txt");
+    test.send(own(Msg::Open("alpha".into())));
+
+    save_project_pin(&test, "alpha", "obsolete.txt");
+    let old = refresh_after_turn(&mut test);
+    let old = refresh_results(&test, old);
+
+    test.send(own(Msg::Open("beta".into())));
+    save_project_pin(&test, "alpha", "fresh.txt");
+    test.send(own(Msg::Open("alpha".into())));
+    let trailing = iced::Task::batch(old.into_iter().map(|msg| update(&mut test.app, msg)));
+    assert!(!project_page_has(&test, "obsolete.txt"));
+    test.run(trailing);
+    assert!(project_page_has(&test, "fresh.txt"));
+}
+
+#[test]
+fn turn_end_refresh_recovers_after_a_failure_without_a_queued_turn() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    save_project_pin(&test, "demo", "initial.txt");
+    test.send(own(Msg::Open("demo".into())));
+
+    std::fs::write(test.app.services.dirs.data.join("projects/demo.json"), "{").unwrap();
+    let refresh = refresh_after_turn(&mut test);
+    let results = refresh_results(&test, refresh);
+    let error = results.iter().find_map(|msg| match msg {
+        Msg::Overview(_, name, Err(error)) => Some(format!("Can't load project {name}: {error}")),
+        _ => None,
+    }).expect("the damaged project settings fail to load");
+    for msg in results { test.send(own(msg)); }
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with("Can't list projects")));
+    assert!(project_page_has(&test, &error));
+
+    save_project_pin(&test, "demo", "recovered.txt");
+    let refresh = refresh_after_turn(&mut test);
+    test.run(refresh);
+    assert_eq!(names(&test.app), ["demo"]);
+    assert!(project_page_has(&test, "recovered.txt"));
+    assert!(!project_page_has(&test, &error));
+}

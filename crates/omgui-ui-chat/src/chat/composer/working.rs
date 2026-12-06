@@ -3,13 +3,12 @@ use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{container, rich_text, row, span, svg};
-use iced::{Color, Element, Font, Length, Padding, Radians, Subscription, font};
+use iced::widget::{container, rich_text, row, span};
+use iced::{Color, Element, Font, Length, Padding, Subscription, font};
 use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
-use omgui_ui_kit::icons::{Icon, icon};
 use omgui_ui_kit::style::Tone;
 use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::label;
+use omgui_ui_kit::widgets::{label, spinner};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Message;
@@ -96,11 +95,6 @@ pub(super) fn trailer(started: Option<i64>, now: i64) -> String {
     format!("{elapsed} · {INTERRUPT_HINT}")
 }
 
-/// The spinner's angle in turns of a circle: still under Reduce motion.
-fn rotation(progress: f32, turns: f32, reduced: bool) -> f32 {
-    if reduced { 0.0 } else { std::f32::consts::TAU * (progress * turns).fract() }
-}
-
 /// The label as coloured runs, `[base, mid, peak]` swept across it; a single `peak` run under Reduce motion.
 fn sweep(title: &str, progress: f32, band: f32, palette: [Color; 3], reduced: bool) -> Vec<(Range<usize>, Color)> {
     if reduced { return if title.is_empty() { Vec::new() } else { vec![(0..title.len(), palette[2])] } }
@@ -112,10 +106,7 @@ pub(super) fn view<'a>(title: String, trailer: Option<String>, phase: u8) -> Ele
     let reduced = omgui_ui_kit::motion::reduced();
     let t = tokens();
     let progress = progress(phase);
-    let loader = t.color(ColorRole::Loader);
-    let spinner = icon(Icon::LoaderCircle, ts(T::Label))
-        .style(move |_, _| svg::Style { color: Some(loader) })
-        .rotation(Radians(rotation(progress, t.motion.spinner_turns, reduced)));
+    let spinner = spinner(T::Label);
     let palette = [t.color(ColorRole::ShimmerBase), t.color(ColorRole::ShimmerMid), t.color(ColorRole::ShimmerPeak)];
     let spans: Vec<Span<'a, (), Font>> = sweep(&title, progress, t.motion.shimmer_band, palette, reduced).into_iter().map(|(range, color)| span(title[range].to_owned()).color(color)).collect();
     let bold = Font { weight: font::Weight::Semibold, ..t.font(T::Label) };
@@ -154,7 +145,6 @@ mod tests {
         assert_eq!(every_step(), Duration::from_millis(32));
         assert_eq!(frame(), Duration::from_millis(90));
         assert_eq!((phase_at(0), phase_at(900), phase_at(1799), phase_at(1800)), (0, 28, 55, 0));
-        assert!((rotation(0.25, 2.0, false) - std::f32::consts::PI).abs() < 1e-5, "two turns per sweep");
     }
 
     #[test]
@@ -167,20 +157,17 @@ mod tests {
     }
 
     #[test]
-    fn band_and_turns_come_from_the_tokens() {
+    fn band_comes_from_the_tokens() {
         let palette = [Color::BLACK, Color::from_rgb(0.5, 0.5, 0.5), Color::WHITE]; // lint:allow
         let peak_graphemes = |band: f32| sweep("abcdefghijklmnop", 0.5, band, palette, false).iter().filter(|(_, c)| *c == Color::WHITE).map(|(r, _)| r.len()).sum::<usize>(); // lint:allow
         assert!(peak_graphemes(6.0) > peak_graphemes(1.5), "a wider band lights more graphemes");
-        assert_eq!(rotation(0.25, 0.0, false), 0.0, "zero turns never spin");
-        assert!((rotation(0.125, 4.0, false) - std::f32::consts::PI).abs() < 1e-5);
     }
 
     #[test]
-    fn reduced_motion_draws_the_peak_colour_without_a_sweep_or_spin() {
+    fn reduced_motion_draws_the_peak_colour_without_a_sweep() {
         let palette = [Color::BLACK, Color::from_rgb(0.5, 0.5, 0.5), Color::WHITE]; // lint:allow
         assert_eq!(sweep("Working…", 0.5, 3.0, palette, true), vec![(0.."Working…".len(), Color::WHITE)]); // lint:allow
         assert!(sweep("Working…", 0.5, 3.0, palette, false).len() > 1, "unreduced sweeps across the label");
-        assert_eq!(rotation(0.5, 2.0, true), 0.0);
         assert!(sweep("", 0.5, 3.0, palette, true).is_empty());
     }
 
