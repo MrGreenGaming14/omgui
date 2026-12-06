@@ -91,12 +91,12 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
             (Disabled, spec(Some(Alpha(bg, AlphaRole::Disabled)), None, None, None)),
         ])
     };
-    let hovered = |base: Option<StyleSpec>, hover: Option<StyleSpec>, selected: Option<StyleSpec>| states(&[(Base, base), (Hover, hover), (Selected, selected)]);
     let plain = |bg: Option<C>, fg: Option<C>, border: Option<Paint>, r| states(&[(Base, spec(bg.map(Role), fg, border, r))]);
     let only_bg = |bg: Paint, r| states(&[(Base, spec(Some(bg), None, None, Some(r)))]);
     let border = |role: C| spec(None, None, Some(Role(role)), None);
     let hover = spec(Some(Role(C::Hover)), Some(C::Text), None, None);
     let selected = spec(Some(Role(C::Selected)), Some(C::Text), None, None);
+    let disabled_text = spec(None, Some(C::Text3), None, None);
     let field = states(&[(Base, spec(Some(Role(C::Side)), Some(C::Text), Some(Role(C::Line)), Some(Chip))), (Hover, border(C::LineStrong)), (Focused, border(C::Accent))]);
     let mut popup = plain(Some(C::Card), Some(C::Text), Some(Role(C::LineStrong)), Some(Card));
     if let Some(base) = &mut popup[Base as usize] {
@@ -108,11 +108,14 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
         ("button", "primary", filled(C::Text, C::Side, Row)),
         ("button", "accent", filled(C::Accent, C::OnAccent, Row)),
         ("button", "danger", filled(C::Danger, C::OnAccent, Row)),
-        ("button", "secondary", hovered(spec(None, Some(C::Text), Some(Role(C::LineStrong)), Some(Row)), hover, None)),
-        ("button", "ghost", hovered(spec(None, Some(C::Text2), None, Some(Chip)), hover, None)),
-        ("button", "row", states(&[(Base, spec(None, Some(C::Text), None, Some(Row))), (Hover, hover), (Pressed, selected), (Selected, selected)])),
-        ("button", "tab", hovered(spec(None, Some(C::Text2), None, Some(Row)), hover, selected)),
-        ("button", "flat", plain(None, Some(C::Text), None, Some(Chip))),
+        ("button", "secondary", states(&[(Base, spec(None, Some(C::Text), Some(Role(C::LineStrong)), Some(Row))), (Hover, hover), (Disabled, disabled_text)])),
+        ("button", "ghost", states(&[(Base, spec(None, Some(C::Text2), None, Some(Chip))), (Hover, hover), (Disabled, disabled_text)])),
+        ("button", "row", states(&[(Base, spec(None, Some(C::Text), None, Some(Row))), (Hover, hover), (Pressed, selected), (Selected, selected), (Disabled, disabled_text)])),
+        ("button", "tab", states(&[(Base, spec(None, Some(C::Text2), None, Some(Row))), (Hover, hover), (Selected, selected), (Disabled, disabled_text)])),
+        ("button", "flat", states(&[(Base, spec(None, Some(C::Text), None, Some(Chip))), (Disabled, disabled_text)])),
+        ("button", "new_session", states(&[])),
+        ("tile", "tab", states(&[])),
+        ("sidebar", "list", states(&[])),
         ("container", "ground", plain(Some(C::Ground), Some(C::Text), None, None)),
         ("container", "side", plain(Some(C::Side), Some(C::Text), None, None)),
         ("container", "card", plain(Some(C::Card), Some(C::Text), Some(Role(C::Line)), Some(Card))),

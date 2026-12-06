@@ -60,6 +60,38 @@ fn sidebar_new_session_label_fits_beside_its_shortcut() {
 }
 
 #[test]
+fn sidebar_rail_reserves_space_only_in_the_list_viewport() {
+    use iced::{Settings, Size};
+    use iced_test::Simulator;
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.session("Review the build");
+    let original = tokens();
+    let mut framed = (*original).clone();
+    let overrides = toml::from_str("[style.sidebar.list.base]\nrail.color = 'accent'\nrail.width = 2\nrail.gap = 8\n[style.button.new_session.base]\nbg = 'accent'\nfg = 'on.accent'\ncut.bottom_right = 12").unwrap();
+    assert!(framed.apply_table(&overrides).is_empty());
+    for size in [Size::new(320.0, 640.0), Size::new(210.0, 480.0)] {
+        let layout = |set: &omgui_ui_kit::theme::TokenSet| {
+            omgui_ui_kit::theme::set_active(set.clone());
+            let mut ui = Simulator::with_size(Settings::default(), size, sidebar::view(&test.app));
+            ["Projects", "Recents", "Settings"].map(|s| ui.find(s).unwrap().bounds())
+        };
+        let [projects, recents, footer] = layout(&original);
+        let [framed_projects, framed_recents, framed_footer] = layout(&framed);
+        assert!(framed_projects.x >= projects.x + 8.0 && framed_recents.x >= recents.x + 8.0);
+        assert_eq!((framed_footer.x, framed_footer.size()), (footer.x, footer.size()));
+        assert!((framed_footer.y - footer.y).abs() < 0.01, "the rail must not move the footer");
+        if let Some(dir) = std::env::var_os("OMGUI_SIDEBAR_PNG") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut ui = Simulator::with_size(Settings::default(), size, sidebar::view(&test.app));
+            assert!(ui.snapshot(&framed.theme()).unwrap().matches_image(dir.join(format!("rail-{}.png", size.width))).unwrap());
+        }
+    }
+    omgui_ui_kit::theme::set_active((*original).clone());
+}
+
+#[test]
 fn a_session_that_finishes_in_the_background_is_marked_done_until_opened() {
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
     use omgui_ui_session::sessions::{Session, StateAccess as _};

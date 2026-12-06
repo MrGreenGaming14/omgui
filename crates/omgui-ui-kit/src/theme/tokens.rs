@@ -1,4 +1,5 @@
 use super::{AlphaRole, ColorRole, LayoutRole, LineRole, RadiusRole, SpaceRole, StyleState, TextRole, Variant};
+use super::{Corners, Interaction, Rail};
 use omgui_util::error::{Errc, Error};
 use iced::font::{Family, Stretch, Style as FontStyle, Weight};
 use iced::theme::Palette;
@@ -92,6 +93,19 @@ pub struct StyleKey {
     pub part: &'static str,
 }
 
+impl StyleKey {
+    /// The recipe supplying fields not set by this component.
+    pub fn fallback(self) -> Option<Self> {
+        Some(match (self.component, self.part) {
+            ("editor", "field") | ("input", "bare") => Self { component: "input", part: "field" },
+            ("editor", "bare") => Self { component: "editor", part: "field" },
+            ("button", "new_session") => Self { component: "button", part: "row" },
+            ("tile", "tab") => Self { component: "button", part: "tab" },
+            _ => return None,
+        })
+    }
+}
+
 /// One state of a style recipe; every field is optional and falls back to the base state.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StyleSpec {
@@ -106,6 +120,10 @@ pub struct StyleSpec {
     pub shadow_blur: Option<f32>,
     pub padding_x: Option<f32>,
     pub padding_y: Option<f32>,
+    pub cut: Corners<Option<f32>>,
+    pub rail_color: Option<Paint>,
+    pub rail_width: Option<f32>,
+    pub rail_gap: Option<f32>,
 }
 
 impl StyleSpec {
@@ -123,6 +141,10 @@ impl StyleSpec {
             shadow_blur: self.shadow_blur.or(base.shadow_blur),
             padding_x: self.padding_x.or(base.padding_x),
             padding_y: self.padding_y.or(base.padding_y),
+            cut: self.cut.over(base.cut),
+            rail_color: self.rail_color.or(base.rail_color),
+            rail_width: self.rail_width.or(base.rail_width),
+            rail_gap: self.rail_gap.or(base.rail_gap),
         }
     }
 
@@ -140,6 +162,11 @@ pub struct Look {
     pub shadow: Shadow,
     pub padding_x: Option<f32>,
     pub padding_y: Option<f32>,
+    /// Diagonal corner cuts in logical pixels, before fitting to the widget's bounds.
+    /// Zero leaves the corner's radius in effect.
+    pub cut: Corners<f32>,
+    /// Layout decoration for the sidebar list; independent of the face's border.
+    pub rail: Option<Rail>,
 }
 
 impl Look {
@@ -258,45 +285,61 @@ impl TokenSet {
 
     pub fn theme(&self) -> Theme { Theme::custom(self.name.clone(), self.palette()) }
 
-    /// The recipe for `key` in `state`, merged field by field over its base state.
-    /// Pressed falls back to the hover recipe when it has none of its own.
-    fn spec(&self, key: StyleKey, state: StyleState) -> StyleSpec {
-        let states = self.styles.get(&key).copied().unwrap_or_default().0;
-        let base = states[0].unwrap_or_default();
-        let over = states[state as usize].or(if state == StyleState::Pressed { states[StyleState::Hover as usize] } else { None });
-        over.map_or(base, |o| o.over(base))
+    fn state_entry(&self, key: StyleKey, state: StyleState) -> Option<StyleSpec> {
+        self.styles.get(&key)?.0[state as usize]
     }
 
-    /// The recipe a key falls back to for the fields it doesn't set.
-    fn fallback(key: StyleKey) -> Option<StyleKey> {
-        match (key.component, key.part) {
-            ("editor", "field") => Some(StyleKey { component: "input", part: "field" }),
-            ("editor", "bare") => Some(StyleKey { component: "editor", part: "field" }),
-            ("input", "bare") => Some(StyleKey { component: "input", part: "field" }),
-            _ => None,
-        }
+    pub(super) fn recipe_slots(&self, key: StyleKey, state: StyleState) -> impl Iterator<Item = (StyleKey, StyleState)> {
+        self.interaction_slots(key, state.into())
     }
 
-    /// Whether `key`'s recipe sets `state` itself (pressed counts as set when it falls back to hover).
-    fn has_state_entry(&self, key: StyleKey, state: StyleState) -> bool {
-        self.styles.get(&key).is_some_and(|s| s.0[state as usize].is_some())
-    }
-
-    /// The effective recipe for `key` in `state`: the key's own base/state merge, layered over the
-    /// effective recipe of the key it falls back to, so unset fields inherit it. An editor hover
-    /// without its own hover entry falls back to the editor base and inherits the input recipe's base
-    /// (not its hover highlight), so the default hover stays unchanged.
-    pub fn spec_of(&self, key: StyleKey, state: StyleState) -> StyleSpec {
-        let own = self.spec(key, state);
-        match Self::fallback(key) {
-            Some(parent) => {
-                let parent_state = if key.component == "editor" && key.part == "field" && state == StyleState::Hover && !self.has_state_entry(key, StyleState::Hover) {
-                    StyleState::Base
-                } else { state };
-                own.over(self.spec_of(parent, parent_state))
+    /// Shared by the resolver and inspector so provenance follows the same precedence.
+    pub(super) fn interaction_slots(&self, key: StyleKey, interaction: Interaction) -> impl Iterator<Item = (StyleKey, StyleState)> {
+        use StyleState::*;
+        std::iter::successors(Some((key, interaction)), |&(key, mut state)| {
+            if (key.component, key.part) == ("editor", "field") && self.state_entry(key, Hover).is_none() {
+                // Editors don't inherit the input's idle hover border.
+                state.hovered = false;
             }
-            None => own,
-        }
+            Some((key.fallback()?, state))
+        })
+        .flat_map(move |(key, state)| {
+            let selected = state.selected.then_some(Selected);
+            let states = if state.disabled {
+                [Some(Disabled), selected, None, None, None, Some(Base)]
+            } else {
+                let pressed = state.pressed && self.state_entry(key, Pressed).is_some();
+                let hovered = state.hovered || (state.pressed && !pressed);
+                [
+                    state.focused.then_some(Focused),
+                    pressed.then_some(Pressed),
+                    (state.selected && hovered).then_some(SelectedHover),
+                    selected,
+                    hovered.then_some(Hover),
+                    Some(Base),
+                ]
+            };
+            states.into_iter().flatten().map(move |s| (key, s))
+        })
+    }
+
+    fn merge_slots(&self, slots: impl Iterator<Item = (StyleKey, StyleState)>) -> StyleSpec {
+        slots.filter_map(|(key, state)| self.state_entry(key, state))
+            .fold(StyleSpec::default(), |stronger, weaker| stronger.over(weaker))
+    }
+
+    /// The effective recipe for a single state, with unset fields inherited.
+    pub fn spec_of(&self, key: StyleKey, state: StyleState) -> StyleSpec {
+        self.merge_slots(self.recipe_slots(key, state))
+    }
+
+    /// Resolve independent states field by field. Within a recipe the order from
+    /// weakest to strongest is base, hover, selected, selected-hover, pressed and
+    /// focused. Pressed uses hover when no pressed recipe is set. Disabled keeps
+    /// selection but suppresses hover, press and focus. A more specific recipe's
+    /// fields take precedence over those of its fallback recipe.
+    pub fn spec_with(&self, key: StyleKey, interaction: Interaction) -> StyleSpec {
+        self.merge_slots(self.interaction_slots(key, interaction))
     }
 
     fn look_from(&self, s: StyleSpec) -> Look {
@@ -314,13 +357,26 @@ impl TokenSet {
             shadow,
             padding_x: s.padding_x.map(|x| x * self.space_scale),
             padding_y: s.padding_y.map(|y| y * self.space_scale),
+            cut: s.cut.map(|size| size.unwrap_or_default()),
+            rail: s.rail_color.filter(|_| s.rail_width != Some(0.0)).map(|p| Rail {
+                color: self.paint(p),
+                width: s.rail_width.unwrap_or(1.0),
+                gap: s.rail_gap.unwrap_or_default(),
+            }),
         }
     }
 
-    /// The effective look for `key` in `state`: unset fields are inherited from the fallback
-    /// recipe (`editor.field` from `input.field`; `editor.bare`/`input.bare` from `editor.field`/`input.field`).
+    /// The effective look for a single state.
     pub fn look(&self, key: StyleKey, state: StyleState) -> Look {
-        let mut spec = self.spec_of(key, state);
+        self.look_for(key, self.spec_of(key, state))
+    }
+
+    /// The effective look for the control's composed interaction state.
+    pub fn look_with(&self, key: StyleKey, interaction: Interaction) -> Look {
+        self.look_for(key, self.spec_with(key, interaction))
+    }
+
+    fn look_for(&self, key: StyleKey, mut spec: StyleSpec) -> Look {
         // While a ground is active the built-in `container.ground` bg becomes transparent so the
         // ground shows through; an explicitly themed bg is kept.
         if self.active_ground().is_some() && key.component == "container" && key.part == "ground" && spec.bg == Some(Paint::Role(ColorRole::Ground)) {
@@ -371,35 +427,29 @@ impl TokenSet {
     /// Applies `<component>.<part>.<state>.<field>`, or `<component>.<state>.<field>` when the
     /// component has a `field` part (or only one part); nothing changes when the path or value is bad.
     fn apply_style(&mut self, path: &str, v: &TokenValue) -> Option<()> {
-        let mut parts: Vec<&str> = path.split('.').collect();
-        // The field may itself be dotted (`border.width`); it always ends the path.
-        let field = if parts.len() >= 2 && parts[parts.len() - 2] == "border" && parts[parts.len() - 1] == "width" {
-            parts.truncate(parts.len() - 2);
-            "border.width"
-        } else {
-            parts.pop()?
-        };
-        let state = StyleState::parse(parts.pop()?)?;
-        let component = *parts.first()?;
-        let part = parts.get(1).copied().unwrap_or("");
-        let key = {
+        let (component, tail) = path.split_once('.')?;
+        let (part_or_state, tail) = tail.split_once('.')?;
+        let (key, state, field) = if let Some(state) = StyleState::parse(part_or_state) {
             let mut candidates = self.styles.keys().filter(|k| k.component == component);
-            match part {
-                "" => {
-                    if let Some(k) = candidates.clone().find(|k| k.part == "field") {
-                        *k
-                    } else {
-                        let first = candidates.next()?;
-                        if candidates.next().is_some() { return None }
-                        *first
-                    }
-                }
-                p => *candidates.find(|k| k.part == p)?,
-            }
+            let key = if let Some(key) = candidates.clone().find(|k| k.part == "field") {
+                key
+            } else {
+                let first = candidates.next()?;
+                if candidates.next().is_some() { return None }
+                first
+            };
+            (*key, state, tail)
+        } else {
+            let (state, field) = tail.split_once('.')?;
+            let key = self.styles.keys().find(|k| k.component == component && k.part == part_or_state)?;
+            (*key, StyleState::parse(state)?, field)
         };
         let number = match v { TokenValue::Number(n) if n.is_finite() => Some(*n), _ => None };
         let size = number.filter(|n| *n >= 0.0);
         let mut spec = self.styles.get(&key)?.0[state as usize].unwrap_or_default();
+        let cut = matches!((key.component, key.part), ("button", "new_session") | ("tile", "tab"));
+        let rail = (key.component, key.part) == ("sidebar", "list");
+        if rail && (state != StyleState::Base || !field.starts_with("rail.")) { return None; }
         match field {
             "bg" => spec.bg = Some(self.to_paint(v)?),
             "fg" => spec.fg = Some(self.to_paint(v)?),
@@ -416,6 +466,13 @@ impl TokenSet {
             }
             "padding_x" => spec.padding_x = Some(size?),
             "padding_y" => spec.padding_y = Some(size?),
+            "cut.top_left" if cut => spec.cut.top_left = Some(size?),
+            "cut.top_right" if cut => spec.cut.top_right = Some(size?),
+            "cut.bottom_left" if cut => spec.cut.bottom_left = Some(size?),
+            "cut.bottom_right" if cut => spec.cut.bottom_right = Some(size?),
+            "rail.color" if rail => spec.rail_color = Some(self.to_paint(v)?),
+            "rail.width" if rail => spec.rail_width = Some(size?),
+            "rail.gap" if rail => spec.rail_gap = Some(size?),
             _ => return None,
         }
         self.styles.get_mut(&key)?.0[state as usize] = Some(spec);
@@ -941,6 +998,16 @@ fn export_spec(s: &StyleSpec, out: &mut toml::Table) {
     for (field, n) in numbers {
         if let Some(n) = n { out.insert(field.into(), number(n)); }
     }
+    let cut = [
+        ("top_left", s.cut.top_left), ("top_right", s.cut.top_right),
+        ("bottom_left", s.cut.bottom_left), ("bottom_right", s.cut.bottom_right),
+    ].into_iter().filter_map(|(k, v)| Some((k.to_owned(), number(v?)))).collect::<toml::Table>();
+    if !cut.is_empty() { out.insert("cut".into(), toml::Value::Table(cut)); }
+    let mut rail = toml::Table::new();
+    if let Some(color) = s.rail_color { rail.insert("color".into(), paint_value(color)); }
+    if let Some(width) = s.rail_width { rail.insert("width".into(), number(width)); }
+    if let Some(gap) = s.rail_gap { rail.insert("gap".into(), number(gap)); }
+    if !rail.is_empty() { out.insert("rail".into(), toml::Value::Table(rail)); }
 }
 
 pub fn export_font(f: Font) -> toml::Value {
