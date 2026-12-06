@@ -58,3 +58,48 @@ fn sidebar_new_session_label_fits_beside_its_shortcut() {
         }
     }
 }
+
+#[test]
+fn a_session_that_finishes_in_the_background_is_marked_done_until_opened() {
+    use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
+    use omgui_ui_session::sessions::{Session, StateAccess as _};
+
+    let open = |id: &str| Message::Shell(Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::OpenSession(id.to_owned())));
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let first = test.session("first");
+    let second = test.session("second");
+    assert!(test.app.shell.sidebar.done.is_empty(), "a turn that ends in view leaves no mark");
+
+    test.send(open(&first));
+    test.until("first is active", |app| app.sessions().is_active(&first));
+    test.prompt("again");
+    test.send(open(&second));
+    test.until("first finishes in the background", |app| app.sessions().get(&first).is_some_and(|s| !s.busy()));
+    assert!(test.app.shell.sidebar.done.contains(&first), "the finished background session is marked");
+    assert!(!test.app.shell.sidebar.done.contains(&second));
+
+    let third = test.session("third");
+    let session = test.app.sessions().get(&third).unwrap();
+    let root = session.dom.root().unwrap().id;
+    DomWriter::new(session.writer.clone().unwrap().as_ref()).insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running.as_str())], "").unwrap();
+    test.until("third runs", |app| app.sessions().get(&third).is_some_and(Session::running));
+    test.send(open(&second));
+    if let Some(dir) = std::env::var_os("OMGUI_SIDEBAR_PNG") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(300.0, 480.0), sidebar::view(&test.app));
+        for frame in 0..12 {
+            assert!(ui.snapshot(&iced::Theme::Dark).unwrap().matches_image(dir.join(format!("sidebar-{frame:02}.png"))).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(75));
+        }
+        let mut themed = (*tokens()).clone();
+        assert!(themed.apply_table(&toml::from_str("[color]\nloader = \"#ff7bb0\"\ndone = \"#79c0ff\"").unwrap()).is_empty());
+        let theme = themed.theme();
+        omgui_ui_kit::theme::set_active(themed);
+        assert!(ui.snapshot(&theme).unwrap().matches_image(dir.join("sidebar-themed.png")).unwrap());
+    }
+
+    test.send(open(&first));
+    test.until("first is active again", |app| app.sessions().is_active(&first));
+    assert!(!test.app.shell.sidebar.done.contains(&first), "opening the session clears its mark");
+}

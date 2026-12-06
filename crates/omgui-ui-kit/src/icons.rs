@@ -1,5 +1,5 @@
 use crate::style::Tone;
-use crate::theme::{IconSpec, TextRole, for_theme};
+use crate::theme::{ColorRole, IconSpec, TextRole, for_theme};
 use iced::widget::svg::{self, Handle, Svg};
 use iced::{Color, Length, Theme};
 use std::borrow::Cow;
@@ -121,7 +121,7 @@ fn build_handles() -> (std::sync::Arc<[Handle]>, Vec<String>) {
     (std::sync::Arc::from(handles), notices)
 }
 
-fn handles() -> std::sync::Arc<[Handle]> {
+pub(crate) fn handles() -> std::sync::Arc<[Handle]> {
     let current = crate::theme::generation();
     ICON_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -148,7 +148,7 @@ pub fn icon_notices() -> Vec<String> {
 
 /// `size` × `icon.scale`. Exposed so call sites that pass literal sizes keep
 /// working while the theme controls the multiplier.
-fn scaled(size: f32) -> f32 { size * crate::theme::tokens().icon.scale }
+pub(crate) fn scaled(size: f32) -> f32 { size * crate::theme::tokens().icon.scale }
 
 pub fn tinted<'a>(icon: Icon, size: TextRole, tone: Tone) -> Svg<'a, Theme> {
     sized(icon, crate::theme::tokens().text(size)).style(crate::style::tint(tone))
@@ -164,6 +164,11 @@ pub fn muted<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> {
 }
 
 pub fn colored<'a>(icon: Icon, size: f32, color: Color) -> Svg<'a, Theme> { sized(icon, size).style(move |_: &Theme, _| svg::Style { color: Some(color) }) }
+
+/// `icon` at text role `size`, drawn in colour role `role` of the theme it renders under.
+pub fn painted<'a>(icon: Icon, size: TextRole, role: ColorRole) -> Svg<'a, Theme> {
+    sized(icon, crate::theme::tokens().text(size)).style(move |theme: &Theme, _| svg::Style { color: Some(for_theme(theme).color(role)) })
+}
 
 fn sized<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> {
     let size = scaled(size);

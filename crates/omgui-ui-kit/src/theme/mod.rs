@@ -35,7 +35,7 @@ roles! {
         SyntaxComment = "syntax.comment", SyntaxVariable = "syntax.variable", SyntaxString = "syntax.string",
         SyntaxType = "syntax.type", SyntaxFunction = "syntax.function", SyntaxKeyword = "syntax.keyword",
         SyntaxSupport = "syntax.support", SyntaxNumber = "syntax.number", SyntaxConstant = "syntax.constant",
-        ShimmerBase = "shimmer.base", ShimmerPeak = "shimmer.peak", ShimmerMid = "shimmer.mid", Loader = "loader",
+        ShimmerBase = "shimmer.base", ShimmerPeak = "shimmer.peak", ShimmerMid = "shimmer.mid", Loader = "loader", Done = "done",
     }
     TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
     LineRole { Prose = "prose", Terminal = "terminal", Code = "code" }
@@ -70,7 +70,7 @@ impl ColorRole {
     pub fn chip(n: u32) -> Self { Self::ALL[Self::Chip1 as usize + (n.saturating_sub(1) as usize % 5)] }
 
     /// Roles that follow another role until a theme sets them: syntax colours track the terminal palette,
-    /// shimmer roles track the text/accent palette, and the spinner follows accent.
+    /// shimmer roles track the text/accent palette, the spinner follows accent and the done mark follows ok.
     pub fn fallback(self) -> Option<Paint> {
         Some(match self {
             Self::SyntaxComment => Paint::Role(Self::Text3),
@@ -85,6 +85,7 @@ impl ColorRole {
             Self::ShimmerPeak => Paint::Role(Self::Accent),
             Self::ShimmerMid => Paint::Alpha(Self::ShimmerPeak, AlphaRole::Muted),
             Self::Loader => Paint::Role(Self::Accent),
+            Self::Done => Paint::Role(Self::Ok),
             _ => return None,
         })
     }
