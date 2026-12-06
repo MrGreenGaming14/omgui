@@ -323,7 +323,7 @@ fn cpu_percent(usec: u64, previous: u64, elapsed: Duration) -> Option<f64> {
 }
 
 fn cpu_text(current: &Reading, prior: Option<&Reading>, id: Option<u64>, value: u64) -> String {
-    let cpu = prior.filter(|p| matches!(p.snapshot.protection, Protection::Active)).and_then(|p| {
+    let cpu = prior.filter(|p| matches!(p.snapshot.protection, Protection::Active(_))).and_then(|p| {
         let previous = match id { Some(id) => p.group(id)?.usage.cpu_usec, None => p.snapshot.total.cpu_usec };
         cpu_percent(value, previous, current.at.checked_duration_since(p.at)?)
     });
