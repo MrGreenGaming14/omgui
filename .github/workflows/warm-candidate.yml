@@ -79,16 +79,18 @@ jobs:
           echo "Release: ${channel:-none} ${version}"
 
       - id: seed
-        name: Locate validated ancestor seed
+        name: Locate the sparse index seed run
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The producer separately authenticates the product SHA in its manifest.
-          # An absent/expired seed is an ordinary cold miss; no tests are skipped.
-          if ! run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/warm-seed.yml/runs?event=push&branch=ci/warm-track-lab&status=success&per_page=1" --jq '.workflow_runs[0].id // empty'); then
-            echo "::warning::Seed lookup unavailable; building from source"
+          # Each consumer job re-verifies the run (workflow path, push event,
+          # branch, repository) and the manifest (product SHA = PR base, its
+          # Cargo.lock blob, tarball sha256). Absent or rejected seed: misses
+          # are fetched online before compilation; no tests are skipped.
+          if ! run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/warm-sparse-seed.yml/runs?event=push&branch=ci/warm-sparse-lab&status=success&per_page=1" --jq '.workflow_runs[0].id // empty'); then
+            echo "::warning::Seed lookup unavailable; Cargo fetches the index online"
             run=''
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

@@ -1,11 +1,15 @@
-name: Stock dependency caches
-description: Direct-test experiment using production PR cache readers, without any workspace seed.
+name: Stock dependency caches + sparse index seed
+description: >-
+  Production PR cache readers (rust-cache, sccache; both read-only), then only
+  the crates.io sparse index from a verified warm-sparse-seed.yml run. Index or
+  .crate misses against this checkout's Cargo.lock are fetched online here,
+  before any compilation (scripts/warm-sparse.py restore).
 inputs:
   seed-run:
-    description: Not applicable to this experiment.
+    description: warm-sparse-seed.yml run ID; empty means no seed (online fetch of misses only).
     default: ''
   seed-sha:
-    description: Not applicable to this experiment.
+    description: Product SHA the seed must have fetched for (the pull request base).
     default: ''
   os:
     description: Operating system of the calling matrix job.
@@ -18,10 +22,14 @@ runs:
         shared-key: ci
         cache-on-failure: true
         save-if: 'false'
+    - name: Restore the sparse Cargo index seed
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SEED_RUN: ${{ inputs.seed-run }}
+        SEED_SHA: ${{ inputs.seed-sha }}
+      run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/warm-sparse.py restore
     - if: vars.SCCACHE_DISABLE != 'true'
       uses: ./.github/actions/sccache
       with:
         write: 'false'
-    - shell: bash
-      run: |
-        echo 'WARM-TARGET: stock PR cache readers only; no workspace seed'

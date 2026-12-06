@@ -124,3 +124,11 @@ jobs:
           path: target/cargo-timings/cargo-timing.html
           if-no-files-found: ignore
           retention-days: 14
+      # Measurement only, after every test: the lane's exact selector again,
+      # offline with JSON messages, so every unit is fresh (no compile). Its
+      # step time is excluded from treatment wall; it never fails the job.
+      - name: Sparse index compiler coverage (measurement only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/warm-sparse.py coverage tests ${{ matrix.lane }}

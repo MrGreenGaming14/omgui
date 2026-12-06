@@ -98,3 +98,10 @@ jobs:
           path: target/cargo-timings/cargo-timing.html
           if-no-files-found: ignore
           retention-days: 14
+      # Measurement only, last: stage-release.sh's cargo selector again, offline
+      # with JSON messages (every unit fresh). Excluded from treatment wall.
+      - name: Sparse index compiler coverage (measurement only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/warm-sparse.py coverage package

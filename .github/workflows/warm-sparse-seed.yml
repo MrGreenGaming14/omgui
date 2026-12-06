@@ -1,0 +1,82 @@
+name: warm-sparse-seed
+# Producer of the sparse Cargo registry index seed (warm-candidate experiment
+# only; see scripts/warm-sparse.py). Natively on each OS, `cargo fetch --locked`
+# for the fixed trusted product parent in a fresh CARGO_HOME, then uploads only
+# the crates.io index cache files. No build, no cache writes, no publishing,
+# read-only token, no persisted credentials.
+on:
+  push:
+    branches: [ci/warm-sparse-lab]
+    paths:
+      - .github/workflows/warm-sparse-seed.yml
+      - scripts/warm-sparse.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-sparse-seed-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # First parent of merged #829: the PR base the candidate measures against.
+  SEED_SHA: 63f66ab83f26b8268ad5b7e0969ac9650e9772c1
+
+jobs:
+  index:
+    name: sparse index (${{ matrix.os }})
+    if: github.ref == 'refs/heads/ci/warm-sparse-lab' && github.repository_owner == 'MrGreenGaming14'
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows]
+    steps:
+      - name: Check out the producer script
+        uses: actions/checkout@v4
+        with:
+          path: tools
+          sparse-checkout: scripts/warm-sparse.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out the seed product
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SEED_SHA }}
+          path: product
+          persist-credentials: false
+      - name: Require the product to be the fixed parent, on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(git -C product rev-parse HEAD)"
+          if [ "$head" != "$SEED_SHA" ]; then
+            echo "::error::product checkout is $head, not $SEED_SHA"
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$SEED_SHA" --jq .status)"
+          case "$status" in
+            behind|identical) echo "$SEED_SHA is on main ($status)" ;;
+            *) echo "::error::$SEED_SHA is $status relative to main; only main ancestors seed"; exit 1 ;;
+          esac
+      - uses: dtolnay/rust-toolchain@stable
+      # Network settings as the consumers' (.github/actions/rust); the linker is irrelevant to fetch.
+      - name: Configure Windows Cargo network
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HTTP_CHECK_REVOKE=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Fetch and pack the index
+        shell: bash
+        run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} tools/scripts/warm-sparse.py seed --product product --out "$RUNNER_TEMP/warm-sparse-seed"
+      - name: Upload the index seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-sparse-index-${{ matrix.os }}
+          path: ${{ runner.temp }}/warm-sparse-seed/artifact/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
