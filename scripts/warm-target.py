@@ -535,6 +535,11 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
         raise Miss(f"artifacts {sorted(by_name)} do not match manifest parts {sorted(names)}")
     if not any(p["base"] == "repo" for p in parts) or not any(p["base"] == "cargo-home" for p in parts):
         raise Miss("seed lacks a target or cargo-home part")
+    if args.skip_cargo_home:
+        # The registry comes from elsewhere (scripts/warm-regvolume.py mounts it); every
+        # artifact above was still matched against the manifest, only target/ is fetched.
+        parts = [p for p in parts if p["base"] == "repo"]
+        names = {n: p for n, p in names.items() if p["base"] == "repo"}
     now = time.time()
     if now <= parse_time(run["updated_at"]):
         raise Miss("runner clock is not after the seed run")
@@ -700,7 +705,7 @@ def parse_cargo(stderr: str) -> dict:
 def cargo_report(cmd: list[str]) -> dict:
     env = dict(os.environ, CARGO_TERM_COLOR="never")
     log(f"$ cargo {' '.join(cmd)} -v")
-    proc = subprocess.run(["cargo", *cmd, "-v"], env=env, capture_output=True, text=True)
+    proc = subprocess.run(["cargo", *cmd, "-v"], env=env, capture_output=True, encoding="utf-8")
     for line in proc.stderr.splitlines():
         if not line.strip().startswith(("Running ", "Fresh ")):
             log(f"  {line}")
@@ -1049,7 +1054,8 @@ def cmd_unittest(_: argparse.Namespace) -> int:
             self.addCleanup(server.shutdown)
             args = argparse.Namespace(root=str(ws), seed_run="7", seed_sha="product",
                                       trusted_branches=["ci/warm-track-lab"], require_image=True,
-                                      repo="o/r", token="tok", api_url=f"http://127.0.0.1:{server.server_port}")
+                                      repo="o/r", token="tok", api_url=f"http://127.0.0.1:{server.server_port}",
+                                      skip_cargo_home=False)
             work = self.dir / "work"
             work.mkdir()
 
@@ -1111,6 +1117,14 @@ def cmd_unittest(_: argparse.Namespace) -> int:
                 self.assertGreater((ws / rel).stat().st_mtime, built)
             self.assertEqual((out["changed"], out["removed"]), ("2", "2"))  # x.svg and gone.rs
 
+            # Registry served elsewhere: only target/ is fetched, CARGO_HOME is not touched.
+            shutil.rmtree(home / "registry")
+            args.skip_cargo_home = True
+            out = restore(args, work)
+            self.assertEqual(out["hit"], "true")
+            self.assertFalse((home / "registry").exists())
+            self.assertTrue((ws / "target/ci/deps/liba.rlib").exists())
+
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(T))
     return 0 if result.wasSuccessful() else 1
 
@@ -1132,6 +1146,8 @@ def main() -> int:
     s.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     s.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     s.add_argument("--token", default=os.environ.get("GH_TOKEN", ""))
+    s.add_argument("--skip-cargo-home", action="store_true",
+                   help="restore target/ only; the registry is provided another way (warm-regvolume.py)")
     s.set_defaults(fn=cmd_restore)
     s = sub.add_parser("scenario", help="hosted: prove freshness after a hit on the seed product (runs cargo)")
     s.add_argument("--root", default=".")

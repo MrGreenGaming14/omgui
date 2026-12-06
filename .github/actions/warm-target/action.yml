@@ -52,28 +52,42 @@ inputs:
       Rust toolchain for dtolnay/rust-toolchain (production uses stable). Empty
       skips the install and Windows linker setup when the caller did both.
     default: stable
+  registry-volume:
+    description: >-
+      Windows only: 'true' mounts the Cargo registry from the pinned
+      warm-regvolume producer artifact while only the seed's target parts are
+      fetched, both at once (scripts/warm-volume-hybrid.py). Any doubt about the
+      volume runs the full tar restore instead; a target miss detaches it and
+      takes the fallback below. Ignored on Linux.
+    default: "false"
   github-token:
     description: Token with actions:read on this repository.
     default: ${{ github.token }}
 outputs:
   hit:
     description: "'true' if the seed was restored, 'false' on a miss."
-    value: ${{ steps.restore.outputs.hit || 'false' }}
+    value: ${{ steps.restore.outputs.hit || steps.volume.outputs.hit || 'false' }}
   reason:
     description: Why the seed was or was not used.
-    value: ${{ steps.restore.outputs.reason }}
+    value: ${{ steps.restore.outputs.reason || steps.volume.outputs.reason }}
   seed-sha:
     description: Product SHA of the restored seed (empty on a miss).
-    value: ${{ steps.restore.outputs.seed-sha }}
+    value: ${{ steps.restore.outputs.seed-sha || steps.volume.outputs.seed-sha }}
   changed:
     description: Number of workspace files dated now (changed, new or renamed since the seed).
-    value: ${{ steps.restore.outputs.changed }}
+    value: ${{ steps.restore.outputs.changed || steps.volume.outputs.changed }}
   removed:
     description: Number of seed files missing from this checkout.
-    value: ${{ steps.restore.outputs.removed }}
+    value: ${{ steps.restore.outputs.removed || steps.volume.outputs.removed }}
   seconds:
     description: Download + verify + extract wall seconds (empty on a miss).
-    value: ${{ steps.restore.outputs.seconds }}
+    value: ${{ steps.restore.outputs.seconds || steps.volume.outputs.seconds }}
+  registry-volume:
+    description: "'true' if the Cargo registry is the mounted registry volume."
+    value: ${{ steps.volume.outputs.reg-hit || 'false' }}
+  registry-volume-reason:
+    description: Why the registry volume was or was not mounted (empty when not attempted).
+    value: ${{ steps.volume.outputs.reg-reason }}
 runs:
   using: composite
   steps:
@@ -82,9 +96,11 @@ runs:
       env:
         FALLBACK: ${{ inputs.fallback }}
         REQUIRE_IMAGE: ${{ inputs.require-image }}
+        REGISTRY_VOLUME: ${{ inputs.registry-volume }}
       run: |
         case "$FALLBACK" in rust | none) ;; *) echo "::error::warm-target: fallback must be rust or none, got '$FALLBACK'"; exit 2 ;; esac
         case "$REQUIRE_IMAGE" in true | false) ;; *) echo "::error::warm-target: require-image must be true or false"; exit 2 ;; esac
+        case "$REGISTRY_VOLUME" in true | false) ;; *) echo "::error::warm-target: registry-volume must be true or false"; exit 2 ;; esac
     - if: inputs.toolchain != ''
       uses: dtolnay/rust-toolchain@master
       with:
@@ -104,6 +120,7 @@ runs:
           Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
         }
     - id: restore
+      if: runner.os != 'Windows' || inputs.registry-volume != 'true'
       name: Restore warm target
       shell: bash
       env:
@@ -117,14 +134,29 @@ runs:
         py=python3; [ "$RUNNER_OS" = Windows ] && py=python
         "$py" "$GITHUB_ACTION_PATH/../../../scripts/warm-target.py" restore --root "$GITHUB_WORKSPACE" \
           --seed-run "$SEED_RUN" --seed-sha "$SEED_SHA" --trusted-branches "$TRUSTED" --require-image "$REQUIRE_IMAGE"
+    # Windows: target parts || verified registry volume; volume doubt -> the full restore above, run by the script.
+    - id: volume
+      name: Restore warm target parts and mount the registry volume
+      if: runner.os == 'Windows' && inputs.registry-volume == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        SEED_RUN: ${{ inputs.seed-run }}
+        SEED_SHA: ${{ inputs.seed-sha }}
+        TRUSTED: ${{ inputs.trusted-branches }}
+        REQUIRE_IMAGE: ${{ inputs.require-image }}
+      run: |
+        set -euo pipefail
+        python "$GITHUB_ACTION_PATH/../../../scripts/warm-volume-hybrid.py" restore --root "$GITHUB_WORKSPACE" \
+          --seed-run "$SEED_RUN" --seed-sha "$SEED_SHA" --trusted-branches "$TRUSTED" --require-image "$REQUIRE_IMAGE"
     - name: Read production compiler cache for dirty units
-      if: steps.restore.outputs.hit == 'true' && inputs.sccache == 'true'
+      if: (steps.restore.outputs.hit || steps.volume.outputs.hit) == 'true' && inputs.sccache == 'true'
       uses: ./.github/actions/sccache
       with:
         write: "false"
     # A miss gets exactly what a production pull-request job gets: read-only caches.
     - name: Fall back to the production Rust setup (read-only caches)
-      if: steps.restore.outputs.hit != 'true' && inputs.fallback == 'rust'
+      if: (steps.restore.outputs.hit || steps.volume.outputs.hit) != 'true' && inputs.fallback == 'rust'
       uses: ./.github/actions/rust
       with:
         cache-key: ci

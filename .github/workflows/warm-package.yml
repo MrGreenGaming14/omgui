@@ -61,6 +61,8 @@ jobs:
           seed-run: ${{ inputs.seed-run }}
           seed-sha: ${{ inputs.seed-sha }}
           toolchain: ''
+          # Windows: registry from the pinned registry volume when every gate passes; Linux unchanged.
+          registry-volume: "true"
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
 
       - name: Start the app and stub build in the background
