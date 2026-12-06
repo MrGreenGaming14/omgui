@@ -18,3 +18,5 @@ pub use schema::{
 pub use sink::{MemorySink, PatchSink};
 pub use value::{IntoAttrs, Value, ValueType};
 pub use writer::DomWriter;
+
+const _: () = ();
