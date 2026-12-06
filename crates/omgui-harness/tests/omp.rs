@@ -229,6 +229,94 @@ fn retry_compaction_and_notice_events_map_to_dom_rows() {
     }
 }
 
+fn todo_rows(dom: &Dom) -> Vec<(&str, Option<&str>, Option<&str>)> {
+    dom.children_of_kind(dom.root().unwrap().id, ElementKind::Todo)
+        .filter(|node| node.str_attr(attr::ORIGIN) == Some("harness"))
+        .map(|node| (node.text.as_str(), node.str_attr(attr::STATE), node.str_attr(attr::PHASE)))
+        .collect()
+}
+
+fn todo_phase(name: &str, tasks: &[(&str, &str)]) -> Value {
+    let tasks: Vec<_> = tasks.iter().map(|(text, state)| json!({"content":text,"status":state})).collect();
+    json!({"name":name,"tasks":tasks})
+}
+
+fn todo_tool(tool_name: &str, id: &str, op: &str, phases: &[Value], error: bool) -> [Value; 2] {
+    [
+        json!({"type":"tool_execution_start","toolCallId":id,"toolName":tool_name,"args":{"op":op}}),
+        json!({"type":"tool_execution_end","toolCallId":id,"isError":error,"result":{"details":{"op":op,"phases":phases}}}),
+    ]
+}
+
+#[test]
+fn omp_live_todos_replace_the_list_and_ignore_incomplete_or_non_mutating_frames() {
+    let phases = [
+        todo_phase("Prepare", &[("Build", "completed"), ("Review", "in_progress")]),
+        todo_phase("Deploy", &[("Release", "blocked"), ("Rollback", "abandoned")]),
+    ];
+    let mut frames = todo_tool("todo", "initial", "init", &phases, false).to_vec();
+    frames.extend(todo_tool("todo", "view", "view", &[], false));
+    frames.extend(todo_tool("todo", "error", "rm", &[], true));
+    frames.extend(todo_tool("read", "other-tool", "rm", &[], false));
+    frames.extend(todo_tool("todo", "malformed", "rm", &[todo_phase("Prepare", &[("bad", "unknown")])], false));
+    frames.extend([
+        json!({"type":"todo_reminder","todos":[{"content":"Review","status":"in_progress"}]}),
+        json!({"type":"todo_auto_clear"}),
+    ]);
+    let (mut mapper, sink) = feed_into(Mapper::new, &frames);
+    assert_eq!(todo_rows(&sink.dom()), [
+        ("Build", Some("done"), Some("Prepare")),
+        ("Review", Some("in_progress"), Some("Prepare")),
+        ("Release", Some("blocked"), Some("Deploy")),
+        ("Rollback", Some("cancelled"), Some("Deploy")),
+    ]);
+
+    let root = sink.dom().root().unwrap().id;
+    let w = DomWriter::new(&sink);
+    let before = sink.with_dom(|dom| dom.children_of_kind(root, ElementKind::Todo).next().unwrap().id);
+    for frame in todo_tool("todo", "shorter", "rm", &[todo_phase("Deploy", &[("Release", "pending")])], false) {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
+    }
+    sink.with_dom(|dom| {
+        assert_eq!(todo_rows(dom), [("Release", Some("pending"), Some("Deploy"))]);
+        let ids: Vec<_> = dom.children_of_kind(root, ElementKind::Todo).map(|node| node.id).collect();
+        assert_eq!(ids, [before]);
+    });
+    for frame in todo_tool("todo", "clear", "rm", &[], false) {
+        mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
+    }
+    assert!(sink.with_dom(|dom| dom.children_of_kind(root, ElementKind::Todo).next().is_none()));
+}
+
+#[test]
+fn omp_native_import_projects_the_latest_canonical_todos_on_the_active_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("todos.jsonl");
+    let mut entries = vec![
+        json!({"type":"session","id":"native","version":3}),
+        json!({"type":"message","id":"call","parentId":null,"message":{"role":"assistant","content":[{"type":"toolCall","id":"a","name":"todo","arguments":{"op":"init"}}]}}),
+        json!({"type":"message","id":"result","parentId":"call","message":{"role":"toolResult","toolCallId":"a","toolName":"todo","isError":false,"details":{"op":"init","phases":[todo_phase("Initial", &[("Original", "completed")])]}}}),
+    ];
+    let import = |entries: &[Value]| {
+        std::fs::write(&file, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let sink = MemorySink::new();
+        <OmpNative as NativeCodec>::import(&file, &sink).unwrap();
+        sink.dom()
+    };
+    assert_eq!(todo_rows(&import(&entries)), [("Original", Some("done"), Some("Initial"))]);
+
+    entries.extend([
+        json!({"type":"custom","id":"edit","parentId":"result","customType":"user_todo_edit","data":{"phases":[todo_phase("Edited", &[("Replacement", "blocked"), ("Follow-up", "pending")])]}}),
+        json!({"type":"custom","id":"abandoned","parentId":"result","customType":"user_todo_edit","data":{"phases":[]}}),
+        json!({"type":"message","id":"view","parentId":"edit","message":{"role":"toolResult","toolName":"todo","details":{"op":"view","phases":[]}}}),
+        json!({"type":"custom","id":"hud","parentId":"view","customType":"todo_hud_state","data":{"visibility":"dismissed"}}),
+    ]);
+    assert_eq!(todo_rows(&import(&entries)), [
+        ("Replacement", Some("blocked"), Some("Edited")),
+        ("Follow-up", Some("pending"), Some("Edited")),
+    ]);
+}
+
 #[test]
 fn native_sessions_round_trip() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/omp/native");
@@ -671,19 +759,29 @@ fn rewind_tree(leaf: Value) -> String {
     json!({"leafId":leaf, "tree":serde_json::from_str::<Value>(REWIND_TREE).unwrap()}).to_string()
 }
 
+fn rewind_todo_tree(leaf: Value) -> String {
+    let mut target = serde_json::from_str::<Value>(REWIND_TREE).unwrap()[0].clone();
+    target["entry"]["parentId"] = json!("prior-edit");
+    json!({"leafId":leaf,"tree":[{
+        "entry":{"id":"prior-edit","parentId":null,"type":"custom","customType":"user_todo_edit",
+            "data":{"phases":[todo_phase("Earlier", &[("Prior task", "blocked")])]}},
+        "children":[target]
+    }]}).to_string()
+}
+
 #[tokio::test]
 async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
     for (response, leaf, error) in [
-        (r#"{"cancelled":false,"editorText":"wrong draft"}"#, Some(Value::Null), None),
+        (r#"{"cancelled":false,"editorText":"wrong draft"}"#, Some(json!("prior-edit")), None),
         (r#"{"cancelled":true}"#, Some(json!("e1")), Some(Errc::Cancelled)),
         (r#"{"cancelled":false}"#, Some(json!("wrong-leaf")), Some(Errc::Protocol)),
         (r#"{}"#, None, Some(Errc::Protocol)),
     ] {
         let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
-        script.push_str(&reply("get_tree", &rewind_tree(json!("e1"))));
+        script.push_str(&reply("get_tree", &rewind_todo_tree(json!("e1"))));
         script.push_str(&reply("navigate_tree", response));
         if let Some(leaf) = leaf {
-            script.push_str(&reply("get_tree", &rewind_tree(leaf)));
+            script.push_str(&reply("get_tree", &rewind_todo_tree(leaf)));
         }
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeProcess::install(dir.path(), &script).unwrap();
@@ -694,6 +792,7 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
         let root = sink.inner.dom().root().unwrap().id;
         let turn = writer.insert(root, ElementKind::Turn, [] as [(&str, &str); 0], "").unwrap();
         let target = writer.insert(turn, ElementKind::Message, [(attr::ROLE, "user"), ("x-omp-entry", r#"{"id":"e1"}"#)], "target").unwrap();
+        writer.insert(root, ElementKind::Todo, [(attr::ID, "0"), (attr::STATE, "done"), (attr::ORIGIN, "harness")], "Later task").unwrap();
         let source = sink.inner.dom();
         let binding = RewindBinding { session_id: "app-1".into(), operation_id: "fixture".into(), target };
         let bound = binding.clone();
@@ -701,8 +800,12 @@ async fn omp_rewind_requires_a_matched_tree_entry_and_verified_destination() {
         let record = move |receipt: &RewindReceipt| {
             assert!(error.is_none());
             assert_eq!(receipt.binding, bound);
-            assert_eq!(receipt.root_attrs, vec![("x-rewind-entry".to_owned(), Some("e1".to_owned()))]);
+            assert_eq!(receipt.root_attrs, vec![
+                ("x-rewind-entry".to_owned(), Some("e1".to_owned())),
+                ("x-omp-rewind-todos".to_owned(), Some(r#"[["Prior task","blocked","Earlier"]]"#.to_owned())),
+            ]);
             assert!(record_sink.inner.with_dom(|dom| dom.root().unwrap().str_attr("x-rewind-entry").is_none()));
+            assert_eq!(todo_rows(&record_sink.inner.dom()), [("Later task", Some("done"), None)]);
             Ok(())
         };
         let wrong = session.rewind_in_place(&binding, &source, 0, "wrong prompt", &record).await;
@@ -781,6 +884,70 @@ async fn omp_reopen_checks_that_the_saved_rewind_reaches_the_expected_leaf() {
             sink.inner.with_dom(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::NATIVE_ID), Some("native-1")));
         }
     }
+}
+
+#[tokio::test]
+async fn omp_reopen_todos_restore_and_reuse_legacy_nodes_without_adopting_app_todos() {
+    for state_has_todos in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.jsonl");
+        let phase = todo_phase("Restored", &[("Current", "blocked"), ("Carry", "completed")]);
+        let mut state = json!({"sessionId":"native-1","sessionFile":path,"isStreaming":false});
+        if state_has_todos {
+            state["todoPhases"] = json!([phase]);
+        } else {
+            let header = json!({"type":"session","version":3,"id":"native-1"});
+            let edit = json!({"type":"custom","id":"edit","parentId":null,"customType":"user_todo_edit","data":{"phases":[phase]}});
+            std::fs::write(&path, format!("{header}\n{edit}\n")).unwrap();
+        }
+        let mut script = session_script(&state.to_string(), false);
+        script.push_str(&reply("prompt", r#"{"agentInvoked":true}"#));
+        for frame in todo_tool("todo", "next-call", "rm", &[todo_phase("Live", &[("Next", "in_progress")])], false) {
+            script.push_str(&format!("> {frame}\n"));
+        }
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let sink = Arc::new(WatchSink::default());
+        let w = DomWriter::new(&sink.inner);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+            (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+            (attr::CREATED, 1_i64.into()), (attr::TITLE, "Named".into()), ("x-omp-session-file", path.to_string_lossy().into_owned().into()),
+        ], "").unwrap();
+        let app_todo = w.insert(root, ElementKind::Todo, [(attr::ID, "0"), (attr::ORIGIN, "app"), (attr::STATE, "in_progress")], "Plan mode").unwrap();
+        let legacy = w.insert(root, ElementKind::Todo, [(attr::ID, "0"), (attr::STATE, "cancelled")], "Stale").unwrap();
+        let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+        let session = adapter(dir.path(), &fake).resume(config, &sink.inner.dom(), sink.clone()).await.unwrap();
+        assert_eq!(todo_rows(&sink.inner.dom()), [("Current", Some("blocked"), Some("Restored")), ("Carry", Some("done"), Some("Restored"))]);
+        session.send(Prompt { text: "Continue".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+        sink.until("current todo replacement", |dom| todo_rows(dom) == [("Next", Some("in_progress"), Some("Live"))]).await;
+        sink.inner.with_dom(|dom| {
+            assert_eq!(dom.get(legacy).unwrap().text, "Next");
+            assert_eq!(dom.get(app_todo).unwrap().text, "Plan mode");
+            assert_eq!(dom.get(app_todo).unwrap().str_attr(attr::STATE), Some("in_progress"));
+            assert_eq!(dom.children_of_kind(root, ElementKind::Todo).count(), 2);
+        });
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn omp_reopen_todos_after_rewind_come_from_the_verified_branch_not_startup_state() {
+    let wrong = todo_phase("Wrong branch", &[("Later task", "completed")]);
+    let mut script = session_script(&json!({"sessionId":"native-1","todoPhases":[wrong]}).to_string(), false);
+    script.push_str(&reply("get_tree", &rewind_todo_tree(json!("e1"))));
+    script.push_str(&reply("navigate_tree", r#"{"cancelled":false}"#));
+    script.push_str(&reply("get_tree", &rewind_todo_tree(json!("prior-edit"))));
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let w = DomWriter::new(&sink.inner);
+    w.insert(NodeId::DOCUMENT, ElementKind::Session, vec![
+        (attr::ID, omgui_core::Value::from("app-1")), (attr::HARNESS, "omp".into()), (attr::NODE, "owner".into()),
+        (attr::CREATED, 1_i64.into()), ("x-rewind-entry", "e1".into()), ("x-omp-session-file", "native.jsonl".into()),
+    ], "").unwrap();
+    let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).resume(config, &sink.inner.dom(), sink.clone()).await.unwrap();
+    assert_eq!(todo_rows(&sink.inner.dom()), [("Prior task", Some("blocked"), Some("Earlier"))]);
+    session.shutdown().await.unwrap();
 }
 
 #[tokio::test]

@@ -49,6 +49,7 @@ roles! {
         WindowWidth = "window.width", WindowHeight = "window.height", DialogWidth = "dialog.width",
         DetachWidth = "detach.width", DetachHeight = "detach.height", TallHeight = "tall.height",
         MinWidth = "min.width", MinHeight = "min.height", BarHeight = "bar.height", ScrollbarWidth = "scrollbar.width",
+        TodosHeight = "todos.height",
     }
 }
 

@@ -5,7 +5,7 @@ use omgui_contracts::harness::{Answer, Prompt, SessionConfig, SessionState};
 use omgui_core::schema::TEXT;
 use omgui_core::{
     CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role,
-    TodoState, TurnStatus, Value, answer, attr,
+    TodoState, TurnStatus, Value, answer, attr, is_harness_root_todo,
 };
 use omgui_util::time::now_ms;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -157,7 +157,7 @@ impl Mapper {
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => mapper.turns.push(child.id),
-                E::Todo => mapper.todos.push(child.id),
+                E::Todo if is_harness_root_todo(root, child) => mapper.todos.push(child.id),
                 E::Compaction => {
                     if let Some(last) = child.attr(attr::COVERS).and_then(Value::as_list).and_then(<[_]>::last).and_then(Value::as_int) {
                         let covered = mapper.turns.iter().position(|t| Value::from(*t).as_int() == Some(last));
@@ -512,7 +512,7 @@ impl Mapper {
     }
 
     fn plan_updated(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
-        let steps = params.get("plan").and_then(Json::as_array).map_or(&[][..], Vec::as_slice);
+        let Some(steps) = params.get("plan").and_then(Json::as_array) else { return Ok(()) };
         for (index, step) in steps.iter().enumerate() {
             let state = match str_at(step, "status") {
                 Some("completed") => TodoState::Done,
@@ -525,10 +525,10 @@ impl Mapper {
                     w.set(todo, attr::STATE, state)?;
                     w.set(todo, TEXT, text)?;
                 }
-                None => self.todos.push(w.insert(self.ledger.session, E::Todo, [(attr::STATE, state)], text)?),
+                None => self.todos.push(w.insert(self.ledger.session, E::Todo, [(attr::STATE, Value::from(state)), (attr::ORIGIN, "harness".into())], text)?),
             }
         }
-        self.todos.drain(steps.len()..).try_for_each(|todo| w.set(todo, attr::STATE, TodoState::Cancelled))
+        self.todos.drain(steps.len()..).try_for_each(|todo| w.remove(todo))
     }
 
     fn token_usage(&mut self, params: &Json) {
@@ -743,5 +743,43 @@ impl Mapper {
         w.answer(decision, answer.values.clone(), &answer.by, answer.reason.as_deref())?;
         self.unwait(decision, w)?;
         Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn current_todos_replace_only_codex_owned_rows_after_attach() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let config = SessionConfig { session_id: "session".into(), ..SessionConfig::default() };
+        let mut mapper = Mapper::start(&config, "thread", None, &w).unwrap();
+        let root = mapper.root();
+        let plan = w.insert(root, E::Todo, [(attr::ORIGIN, "plan")], "Plan note").unwrap();
+        let ambiguous = w.insert(root, E::Todo, [(attr::STATE, "pending")], "Anonymous note").unwrap();
+        let update = |mapper: &mut Mapper, plan: Json| {
+            mapper.handle(None, "turn/plan/updated", &plan, &w).unwrap();
+        };
+        update(&mut mapper, json!({"plan": [
+            {"step": "Compile", "status": "inProgress"}, {"step": "Review", "status": "pending"}
+        ]}));
+        let dom = sink.dom();
+        let [first, surplus] = dom.children_of_kind(root, E::Todo)
+            .filter(|todo| todo.str_attr(attr::ORIGIN) == Some("harness"))
+            .map(|todo| todo.id).collect::<Vec<_>>().try_into().unwrap();
+
+        let mut mapper = Mapper::attach(&dom, &w).unwrap();
+        update(&mut mapper, json!({"plan": [{"step": "Compile", "status": "completed"}]}));
+        update(&mut mapper, json!({}));
+        let dom = sink.dom();
+        assert_eq!(dom.get(first).unwrap().str_attr(attr::STATE), Some("done"));
+        assert!(!dom.contains(surplus));
+        update(&mut mapper, json!({"plan": []}));
+        let dom = sink.dom();
+        let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
+        assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
     }
 }
