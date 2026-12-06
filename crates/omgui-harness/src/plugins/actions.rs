@@ -5,13 +5,18 @@ use std::path::{Component, Path};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(any(feature = "omp", feature = "claude"))]
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 const TRUSTED: &str = "Plugins are trusted code: they can run commands, read files and use the network with your permissions.";
 const RELOAD_ACTIVE: &str = "Run /reload-plugins in open omp sessions. Restart omp if the plugin adds hooks, tools or extensions.";
 const RELOAD_RESTART: &str = "Running omp sessions keep the plugin until they restart.";
 const RELOAD_CLAUDE: &str = "Restart Claude Code sessions to load the change.";
+const RELOAD_CODEX: &str = "Start a new Codex session to load the change.";
+const CODEX_SCOPE: &str = "Codex plugins are installed for your user only.";
+const CODEX_UPDATE: &str = "Codex has no plugin update command. Remove and reinstall the plugin to get a newer version.";
+const CODEX_TOGGLE: &str = "Codex has no command to turn a plugin on or off. Remove it, or use the Codex app.";
+const CODEX_SIGN_IN: &str = "Codex may ask you to sign in to this plugin's service the first time it is used.";
 
 pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
     let Some(plugin) = plugin else {
@@ -26,6 +31,10 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
         Installed::Yes { enabled } => (true, enabled),
         Installed::No => (false, None),
     };
+    // Codex has no scopes, no update command and no way to turn a plugin on or off.
+    if harness == "codex" {
+        return codex_capabilities(plugin, installed, enabled);
+    }
     let id = &plugin.id;
     if plugin.catalog.is_some() && !id.ends_with("@builtin") && matches!(harness, "omp" | "claude") {
         return if installed {
@@ -66,10 +75,6 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
                     None => {}
                 }
             }
-            "codex" => {
-                actions.push(handoff(ActionKind::Remove, format!("codex plugin remove {id}")));
-                actions.push(Capability::Unavailable(ActionKind::Update, "Codex has no documented plugin update command.".into()));
-            }
             _ => actions.push(Capability::Unavailable(ActionKind::Remove, format!("OMGUI cannot manage {harness} plugins."))),
         }
         actions
@@ -80,7 +85,6 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
                 None => format!("omp plugin install {id}"),
             })],
             "claude" => vec![handoff(ActionKind::Install, format!("claude plugin install {id}"))],
-            "codex" => vec![handoff(ActionKind::Install, format!("codex plugin add {id}"))],
             _ => vec![Capability::Unavailable(ActionKind::Install, format!("OMGUI cannot manage {harness} plugins."))],
         }
     }
@@ -88,6 +92,29 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
 
 fn handoff(kind: ActionKind, command: String) -> Capability {
     Capability::Handoff(kind, format!("Run `{command}` in a terminal, then Refresh."))
+}
+
+/// Codex installs into `$CODEX_HOME` only, cannot update a plugin, and cannot turn one on or off.
+fn codex_capabilities(plugin: &Plugin, installed: bool, enabled: Option<bool>) -> Vec<Capability> {
+    if installed {
+        return vec![
+            Capability::Native(ActionKind::Remove),
+            Capability::Unavailable(ActionKind::Update, CODEX_UPDATE.into()),
+            Capability::Unavailable(codex_toggle(enabled), CODEX_TOGGLE.into()),
+        ];
+    }
+    if let Some(policy) = plugin.install_policy.as_deref().filter(|policy| *policy != "AVAILABLE") {
+        return vec![Capability::Unavailable(ActionKind::Install, format!("Codex reports this plugin as {policy}."))];
+    }
+    if plugin.catalog.is_some() && !plugin.id.ends_with("@builtin") {
+        return vec![Capability::Native(ActionKind::Install)];
+    }
+    vec![handoff(ActionKind::Install, format!("codex plugin add {}", plugin.id))]
+}
+
+/// The on/off action a user would reach for, so its refusal is the relevant one.
+fn codex_toggle(enabled: Option<bool>) -> ActionKind {
+    if enabled == Some(false) { ActionKind::Enable } else { ActionKind::Disable }
 }
 
 /// `name@marketplace`, the id omp's plugin commands take.
@@ -267,6 +294,34 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 reload: Some(RELOAD_CLAUDE.into()),
             })
         }
+        ("codex", kind @ (ActionKind::Install | ActionKind::Remove)) => {
+            let id = plugin_id(&action.target)?;
+            if action.scope.as_deref() != Some("user") {
+                return Err(CODEX_SCOPE.into());
+            }
+            let (verb, effects, warnings) = match kind {
+                ActionKind::Install => (
+                    "add",
+                    vec![
+                        format!("Installs {id} for Codex for your user (every project)."),
+                        format!("Adds `[plugins.\"{id}\"] enabled = true` to Codex's config.toml through the Codex CLI."),
+                        "omp, Claude Code and other harnesses are not changed.".into(),
+                    ],
+                    // The row's authPolicy is not part of an Action, so the sign-in hint stays a possibility.
+                    vec![TRUSTED.into(), CODEX_SIGN_IN.into()],
+                ),
+                _ => ("remove", vec![format!("Uninstalls {id} from Codex and removes its local cache.")], Vec::new()),
+            };
+            Ok(Preview {
+                action,
+                program: omgui_util::exec::resolve(program),
+                args: vec!["plugin".into(), verb.into(), id, "--json".into()],
+                cwd: cwd.to_owned(),
+                effects,
+                warnings,
+                reload: Some(RELOAD_CODEX.into()),
+            })
+        }
         _ => Err(format!(
             "{} is not available natively for {harness} in OMGUI. Run the {harness} command in a terminal instead.",
             kind.label()
@@ -389,6 +444,12 @@ pub async fn run(preview: Preview) -> Outcome {
             return run_with(preview, None).await;
         }
     }
+    #[cfg(feature = "codex")]
+    {
+        if preview.action().harness == "codex" {
+            return run_codex(preview).await;
+        }
+    }
     #[cfg(feature = "claude")]
     {
         if preview.action().harness == "claude" {
@@ -409,7 +470,7 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
     }
 }
 
-#[cfg(any(feature = "omp", feature = "claude"))]
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
 fn outcome_of(preview: &Preview) -> Outcome {
     Outcome {
         action: preview.action().clone(),
@@ -420,6 +481,154 @@ fn outcome_of(preview: &Preview) -> Outcome {
         stderr: String::new(),
         reload: preview.reload_value().map(str::to_owned),
     }
+}
+
+/// Runs one Codex lifecycle command and accepts it only when `codex plugin list --json` shows the change.
+#[cfg(feature = "codex")]
+async fn run_codex(preview: Preview) -> Outcome {
+    let mut outcome = outcome_of(&preview);
+    let action = preview.action().clone();
+    if action.scope.as_deref() != Some("user") {
+        outcome.summary = CODEX_SCOPE.into();
+        return outcome;
+    }
+    let (id, kind) = (action.target.as_str(), action.kind);
+    let before = match codex_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let before_target = match codex_row(&before, id) {
+        Ok(row) => row,
+        Err(message) => {
+            outcome.summary = format!("Not run: {message}");
+            return outcome;
+        }
+    };
+    let precondition = match kind {
+        ActionKind::Install if before_target.is_some() => Some(format!("{id} is already installed in Codex.")),
+        ActionKind::Remove if before_target.is_none() => Some(format!("{id} is not installed in Codex.")),
+        _ => None,
+    };
+    if let Some(message) = precondition {
+        outcome.summary = message;
+        return outcome;
+    }
+    let executed = execute(preview.program(), preview.args(), preview.cwd(), TIMEOUT).await;
+    let truncated = executed.truncated();
+    outcome.code = executed.code;
+    outcome.stdout = executed.stdout;
+    outcome.stderr = executed.stderr;
+    if let Some(error) = executed.error {
+        outcome.summary = format!("Could not run Codex: {error}");
+        return outcome;
+    }
+    if executed.timed_out {
+        outcome.summary = "Codex did not finish within 120 s; its process tree was stopped.".into();
+        return outcome;
+    }
+    if executed.stdout_truncated {
+        outcome.summary = "Codex's output exceeded 1 MiB and was truncated; its result cannot be trusted.".into();
+        return outcome;
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        let verb = if kind == ActionKind::Install { "add" } else { "remove" };
+        outcome.summary = format!("Codex could not {verb} {id} (exit {code}).{}", first_line(&outcome.stderr));
+        return outcome;
+    }
+    let after = match codex_list(&preview).await {
+        Ok(list) => list,
+        Err(message) => {
+            outcome.summary = format!("Codex reported success but {message}");
+            return outcome;
+        }
+    };
+    let target = match codex_row(&after, id) {
+        Ok(row) => row,
+        Err(message) => {
+            outcome.summary = format!("Codex reported success but {message}");
+            return outcome;
+        }
+    };
+    let verified = match kind {
+        ActionKind::Install => before_target.is_none() && target.is_some(),
+        ActionKind::Remove => before_target.is_some() && target.is_none(),
+        _ => false,
+    };
+    let note = codex_note(truncated);
+    if !verified {
+        outcome.summary = match kind {
+            ActionKind::Remove => format!("Codex reported success but {id} was still installed.{note}"),
+            _ => format!("Codex reported success but {id} was not installed.{note}"),
+        };
+        return outcome;
+    }
+    outcome.ok = true;
+    outcome.summary = match kind {
+        ActionKind::Install => {
+            let version = target.and_then(|row| row.get("version")).and_then(serde_json::Value::as_str);
+            match version {
+                Some(version) => format!("Installed {id} for Codex ({version}).{note}"),
+                None => format!("Installed {id} for Codex.{note}"),
+            }
+        }
+        ActionKind::Remove => format!("Removed {id} from Codex.{note}"),
+        _ => unreachable!(),
+    };
+    outcome
+}
+
+#[cfg(feature = "codex")]
+fn codex_note(truncated: bool) -> &'static str {
+    if truncated { " Codex's output exceeded 1 MiB and was truncated." } else { "" }
+}
+
+/// Codex's plugin list run with the action's program, cwd and environment.
+#[cfg(feature = "codex")]
+async fn codex_list(preview: &Preview) -> Result<serde_json::Value, String> {
+    let args = ["plugin".to_owned(), "list".to_owned(), "--json".to_owned()];
+    let executed = execute(preview.program(), &args, preview.cwd(), LIST_TIMEOUT).await;
+    if let Some(error) = executed.error {
+        return Err(format!("could not run Codex: {error}"));
+    }
+    if executed.timed_out {
+        return Err("`codex plugin list --json` did not finish within 30 s.".into());
+    }
+    if executed.stdout_truncated {
+        return Err("`codex plugin list --json` printed more than 1 MiB of output.".into());
+    }
+    if executed.code != Some(0) {
+        let code = executed.code.map_or_else(|| "unknown".into(), |code| code.to_string());
+        return Err(format!("`codex plugin list --json` exited {code}.{}", first_line(&executed.stderr)));
+    }
+    let list = match super::codex_json(executed.stdout.as_bytes()) {
+        Ok(list) => list,
+        Err(err) if err == "no JSON document" => return Err("`codex plugin list --json` printed no JSON.".into()),
+        Err(err) => return Err(format!("`codex plugin list --json` printed unreadable JSON: {err}")),
+    };
+    super::codex_installed_rows(&list)?;
+    Ok(list)
+}
+
+/// The installed row for `id` in Codex's list; a row Codex reports as not installed is absent.
+#[cfg(feature = "codex")]
+fn codex_row<'a>(list: &'a serde_json::Value, id: &str) -> Result<Option<&'a serde_json::Value>, String> {
+    let mut matches = super::codex_installed_rows(list)?.iter()
+        .filter(|row| codex_row_installed(row) && row.get("pluginId").and_then(serde_json::Value::as_str) == Some(id));
+    let Some(first) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err(format!("`codex plugin list --json` lists {id} more than once."));
+    }
+    Ok(Some(first))
+}
+
+/// Only a row Codex marks `installed: true` counts as installed.
+#[cfg(feature = "codex")]
+fn codex_row_installed(row: &serde_json::Value) -> bool {
+    row.get("installed").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 #[cfg(feature = "omp")]
@@ -1800,6 +2009,266 @@ printf '%s\\tproject\\t1.0.1\\t2026-01-02T00:00:00Z\\ttrue\\t{b}\\n' 'code-revie
             let outcome = run_claude(plan(ActionKind::Install, "project", &program, dir.path()), None).await;
             assert!(!outcome.ok);
             assert!(outcome.summary.contains("truncated"), "{}", outcome.summary);
+        }
+    }
+
+    #[cfg(feature = "codex")]
+    mod codex_run {
+        use super::*;
+
+        /// A fake `codex plugin list --json`: a WARNING line, then one row per state line.
+        const LIST: &str = r#"if [ "$1" = plugin ] && [ "$2" = list ]; then
+  printf 'WARNING: ignoring PATH aliases\n'
+  printf '{"installed":['
+  first=1
+  if [ -f "@@STATE@@" ]; then
+    while IFS= read -r id; do
+      [ -z "$id" ] && continue
+      [ $first -eq 1 ] || printf ','
+      first=0
+      printf '{"pluginId":"%s","name":"%s","marketplaceName":"team","version":"1.0.0","installed":true,"enabled":true}' "$id" "$id"
+    done < "@@STATE@@"
+  fi
+  printf ']}\n'
+  exit 0
+fi
+"#;
+
+        fn state_path(dir: &Path) -> String { dir.join("state").to_string_lossy().replace('\\', "/") }
+
+        fn fake(dir: &Path, name: &str, state: &str, body: &str) -> std::path::PathBuf {
+            std::fs::write(dir.join("state"), state).unwrap();
+            let list = LIST.replace("@@STATE@@", &state_path(dir));
+            crate::account_support::fake_program(dir, name, &format!("{list}\n{body}"))
+        }
+
+        fn plan(kind: ActionKind, scope: &str, program: &Path, cwd: &Path) -> Preview {
+            preview(Action { harness: "codex".into(), kind, target: "code-review@team".into(), scope: Some(scope.into()) }, program, cwd).unwrap()
+        }
+
+        fn codex_planned(kind: ActionKind, target: &str, scope: Option<&str>, cwd: &Path) -> Result<Preview, String> {
+            preview(Action { harness: "codex".into(), kind, target: target.into(), scope: scope.map(str::to_owned) }, Path::new("/opt/codex"), cwd)
+        }
+
+        #[test]
+        fn catalog_plugins_offer_install_or_remove_and_nothing_else() {
+            let row = |installed: Installed, policy: Option<&str>| Plugin {
+                id: "review@team".into(),
+                name: "review".into(),
+                catalog: Some("team".into()),
+                install_policy: policy.map(str::to_owned),
+                installed,
+                ..Plugin::default()
+            };
+            assert_eq!(capabilities("codex", Some(&row(Installed::No, None))), vec![Capability::Native(ActionKind::Install)]);
+            assert_eq!(capabilities("codex", Some(&row(Installed::No, Some("AVAILABLE")))), vec![Capability::Native(ActionKind::Install)]);
+            let blocked = capabilities("codex", Some(&row(Installed::No, Some("NOT_AVAILABLE"))));
+            assert_eq!(blocked, vec![Capability::Unavailable(ActionKind::Install, "Codex reports this plugin as NOT_AVAILABLE.".into())]);
+            for (enabled, toggle) in [(Some(true), ActionKind::Disable), (Some(false), ActionKind::Enable), (None, ActionKind::Disable)] {
+                assert_eq!(
+                    capabilities("codex", Some(&row(Installed::Yes { enabled }, Some("AVAILABLE")))),
+                    vec![
+                        Capability::Native(ActionKind::Remove),
+                        Capability::Unavailable(ActionKind::Update, CODEX_UPDATE.into()),
+                        Capability::Unavailable(toggle, CODEX_TOGGLE.into()),
+                    ],
+                    "{enabled:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn preview_builds_the_user_wide_command() {
+            let dir = tempfile::tempdir().unwrap();
+            let install = codex_planned(ActionKind::Install, "code-review@team", Some("user"), dir.path()).unwrap();
+            let expected: Vec<String> = ["plugin", "add", "code-review@team", "--json"].iter().map(|word| word.to_string()).collect();
+            assert_eq!(install.args(), expected.as_slice());
+            assert_eq!(install.effects()[0], "Installs code-review@team for Codex for your user (every project).");
+            assert_eq!(install.effects()[1], "Adds `[plugins.\"code-review@team\"] enabled = true` to Codex's config.toml through the Codex CLI.");
+            assert_eq!(install.effects()[2], "omp, Claude Code and other harnesses are not changed.");
+            assert_eq!(install.warnings(), [TRUSTED.to_owned(), CODEX_SIGN_IN.to_owned()].as_slice());
+            assert_eq!(install.reload(), Some(RELOAD_CODEX));
+            assert_eq!(install.program(), omgui_util::exec::resolve(Path::new("/opt/codex")));
+
+            let remove = codex_planned(ActionKind::Remove, "code-review@team", Some("user"), dir.path()).unwrap();
+            let expected: Vec<String> = ["plugin", "remove", "code-review@team", "--json"].iter().map(|word| word.to_string()).collect();
+            assert_eq!(remove.args(), expected.as_slice());
+            assert_eq!(remove.effects(), ["Uninstalls code-review@team from Codex and removes its local cache.".to_owned()].as_slice());
+            assert!(remove.warnings().is_empty());
+        }
+
+        #[test]
+        fn preview_refuses_anything_but_user_scope_and_bad_ids() {
+            let dir = tempfile::tempdir().unwrap();
+            for scope in [None, Some(""), Some("project"), Some("local"), Some("User")] {
+                assert_eq!(codex_planned(ActionKind::Install, "review@team", scope, dir.path()).unwrap_err(), CODEX_SCOPE, "{scope:?}");
+            }
+            for target in ["", "review", "@team", "review@", "review@team@x", "re view@team", "-review@team", "review@-team", "review/team@x"] {
+                assert!(codex_planned(ActionKind::Install, target, Some("user"), dir.path()).is_err(), "{target}");
+            }
+            assert!(codex_planned(ActionKind::Update, "review@team", Some("user"), dir.path()).is_err());
+            assert!(codex_planned(ActionKind::Enable, "review@team", Some("user"), dir.path()).is_err());
+            assert!(codex_planned(ActionKind::Disable, "review@team", Some("user"), dir.path()).is_err());
+        }
+
+        #[tokio::test]
+        async fn install_is_verified_despite_a_warning_line_before_the_json() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = format!("printf '%s\\n' 'code-review@team' >> '{}'", state_path(dir.path()));
+            let program = fake(dir.path(), "fake-codex-add", "", &body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Installed code-review@team for Codex (1.0.0).");
+            assert_eq!(outcome.reload.as_deref(), Some(RELOAD_CODEX));
+        }
+
+        #[tokio::test]
+        async fn remove_is_verified_from_the_same_list() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = format!(": > '{}'", state_path(dir.path()));
+            let program = fake(dir.path(), "fake-codex-remove", "code-review@team\n", &body);
+            let outcome = run_codex(plan(ActionKind::Remove, "user", &program, dir.path())).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Removed code-review@team from Codex.");
+        }
+
+        #[tokio::test]
+        async fn removing_an_absent_plugin_stops_before_running_codex() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("spawned");
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let program = fake(dir.path(), "fake-codex-noop-remove", "", &body);
+            let outcome = run_codex(plan(ActionKind::Remove, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is not installed in Codex.");
+            assert!(!marker.exists());
+        }
+
+        #[tokio::test]
+        async fn installing_an_installed_plugin_stops_before_running_codex() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("spawned");
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let program = fake(dir.path(), "fake-codex-noop-add", "code-review@team\n", &body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is already installed in Codex.");
+            assert!(!marker.exists());
+        }
+
+        #[tokio::test]
+        async fn success_without_the_plugin_in_the_list_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "printf '{\"pluginId\":\"code-review@team\"}\\n'\nexit 0";
+            let program = fake(dir.path(), "fake-codex-unverified", "", body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.code, Some(0));
+            assert_eq!(outcome.summary, "Codex reported success but code-review@team was not installed.");
+        }
+
+        #[tokio::test]
+        async fn a_missing_plugin_exit_names_the_stderr() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "printf 'Error: plugin `nope` was not found in marketplace `omgui-test`\\n' >&2\nexit 1";
+            let program = fake(dir.path(), "fake-codex-missing", "", body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.code, Some(1));
+            assert_eq!(outcome.summary, "Codex could not add code-review@team (exit 1). Error: plugin `nope` was not found in marketplace `omgui-test`");
+        }
+
+        #[tokio::test]
+        async fn an_unrecognized_list_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "if [ \"$2\" = list ]; then\nprintf '%s\\n' '{\"available\":[]}'\nexit 0\nfi\nexit 0";
+            let program = crate::account_support::fake_program(dir.path(), "fake-codex-shape", body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "Not run: Unrecognized Codex plugin list output.");
+        }
+
+        #[tokio::test]
+        async fn a_truncated_list_is_rejected() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "if [ \"$2\" = list ]; then\n  awk 'BEGIN{for(i=0;i<1100000;i++)printf \" \"}'\n  exit 0\nfi\nexit 0";
+            let program = crate::account_support::fake_program(dir.path(), "fake-codex-huge", body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "Not run: `codex plugin list --json` printed more than 1 MiB of output.");
+        }
+
+        #[tokio::test]
+        async fn one_malformed_installed_row_rejects_the_snapshot() {
+            for list in [
+                r#"{"installed":[{"pluginId":5,"installed":true}]}"#,
+                r#"{"installed":[{"pluginId":"code-review@team"}]}"#,
+                r#"{"installed":[{"pluginId":"code-review@team","installed":"yes"}]}"#,
+                r#"{"installed":[{"pluginId":"","installed":true}]}"#,
+                r#"{"installed":[{"pluginId":"code-review@team","installed":true},{"name":"other","installed":true}]}"#,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let script = format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\nexit 0");
+                let program = crate::account_support::fake_program(dir.path(), "fake-codex-malformed", &script);
+                let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+                assert!(!outcome.ok, "{list}");
+                assert_eq!(outcome.summary, "Not run: Unrecognized Codex plugin list output.", "{list}");
+            }
+        }
+
+        #[tokio::test]
+        async fn trailing_junk_after_the_json_is_a_failure() {
+            let dir = tempfile::tempdir().unwrap();
+            let body = "if [ \"$2\" = list ]; then\nprintf '%s\\n' '{\"installed\":[]}'\nprintf 'WARNING: after\\n'\nexit 0\nfi\nexit 0";
+            let program = crate::account_support::fake_program(dir.path(), "fake-codex-trailing", body);
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert!(outcome.summary.starts_with("Not run: `codex plugin list --json` printed unreadable JSON: "), "{}", outcome.summary);
+        }
+
+        #[tokio::test]
+        async fn a_row_codex_reports_as_not_installed_counts_as_absent() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("spawned");
+            let list = r#"{"installed":[{"pluginId":"code-review@team","installed":false}]}"#;
+            let body = format!("touch '{}'", marker.to_string_lossy().replace('\\', "/"));
+            let script = format!("if [ \"$2\" = list ]; then\nprintf '%s\\n' '{list}'\nexit 0\nfi\n{body}");
+            let program = crate::account_support::fake_program(dir.path(), "fake-codex-not-installed", &script);
+            let outcome = run_codex(plan(ActionKind::Remove, "user", &program, dir.path())).await;
+            assert!(!outcome.ok);
+            assert_eq!(outcome.summary, "code-review@team is not installed in Codex.");
+            assert!(!marker.exists());
+        }
+
+        #[tokio::test]
+        async fn an_install_is_allowed_over_a_row_codex_reports_as_not_installed() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("state.json");
+            std::fs::write(&state, r#"{"installed":[{"pluginId":"code-review@team","installed":false}]}"#).unwrap();
+            let after = dir.path().join("after.json");
+            std::fs::write(&after, r#"{"installed":[{"pluginId":"code-review@team","name":"code-review","marketplaceName":"team","version":"1.0.1","installed":true}]}"#).unwrap();
+            let (state, after) = (state.to_string_lossy().replace('\\', "/"), after.to_string_lossy().replace('\\', "/"));
+            let program = crate::account_support::fake_program(
+                dir.path(),
+                "fake-codex-readd",
+                &format!("if [ \"$2\" = list ]; then\ncat '{state}'\nprintf '\\n'\nexit 0\nfi\ncat '{after}' > '{state}'"),
+            );
+            let outcome = run_codex(plan(ActionKind::Install, "user", &program, dir.path())).await;
+            assert!(outcome.ok, "{}", outcome.summary);
+            assert_eq!(outcome.summary, "Installed code-review@team for Codex (1.0.1).");
+        }
+
+        #[test]
+        fn the_install_policy_gate_applies_before_any_handoff() {
+            let blocked = |id: &str| Plugin { id: id.into(), name: "review".into(), install_policy: Some("NOT_AVAILABLE".into()), ..Plugin::default() };
+            let unavailable = vec![Capability::Unavailable(ActionKind::Install, "Codex reports this plugin as NOT_AVAILABLE.".into())];
+            assert_eq!(capabilities("codex", Some(&blocked("review@team"))), unavailable);
+            assert_eq!(capabilities("codex", Some(&blocked("review@builtin"))), unavailable);
+            let handoff = Plugin { id: "review@team".into(), name: "review".into(), ..Plugin::default() };
+            assert_eq!(
+                capabilities("codex", Some(&handoff)),
+                vec![Capability::Handoff(ActionKind::Install, "Run `codex plugin add review@team` in a terminal, then Refresh.".into())]
+            );
         }
     }
 }

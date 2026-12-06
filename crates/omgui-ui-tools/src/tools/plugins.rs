@@ -10,12 +10,14 @@ use super::{Msg, Section};
 use omgui_ui_core::app::{App, Message};
 
 /// Harnesses #611 lists read-only plugin inventories for.
-pub const HARNESSES: [&str; 3] = ["codex", "claude", "omp"];
+pub const HARNESSES: [&str; 3] = [CODEX, CLAUDE, OMP];
 /// Rows one expanded catalog shows before offering more.
 pub const PAGE: usize = 50;
 /// Catalog groups that hold plugins without a catalog name.
 const OTHER: &str = "Other";
 const OMP: &str = "omp";
+/// The harness with no plugin scopes: every Codex action is user-wide.
+pub const CODEX: &str = "codex";
 /// The harness whose project scope writes a committed `.claude/settings.json`.
 pub const CLAUDE: &str = "claude";
 /// omp's available listing notice when no marketplace is registered.
@@ -333,9 +335,18 @@ fn cached<'a>(rows: &'a DetailsByRow, action: &Action) -> Option<&'a Details> {
     }
 }
 
-/// The action a plugin's native capability plans. Install leaves the scope to the chooser.
+/// Whether a harness's plugin actions ask for a scope. Codex has no plugin scopes:
+/// every action there is user-wide, so its Install goes straight to the preview.
+pub fn scoped(harness: &str) -> bool { harness != CODEX }
+
+/// The action a plugin's native capability plans. Install leaves the scope to the
+/// chooser where the harness has scopes; Codex actions are always user-wide.
 pub fn action_for(harness: &str, plugin: &Plugin, kind: ActionKind) -> Action {
-    let scope = if kind == ActionKind::Install { None } else { plugin.scope.clone() };
+    let scope = match (kind, scoped(harness)) {
+        (ActionKind::Install, true) => None,
+        (_, false) => Some("user".to_owned()),
+        (_, true) => plugin.scope.clone(),
+    };
     Action { harness: harness.to_owned(), kind, target: plugin.id.clone(), scope }
 }
 
@@ -609,12 +620,15 @@ pub fn confirm(app: &mut App, id: u64) -> Task<Message> {
 
 /// Shows the result, then reloads the installed listings and the acting harness's
 /// catalogs from native state so the CTA never leaves the gallery claiming stale
-/// state. The acted plugin's cached details are dropped, so its components and
-/// state are read again on the next open.
+/// state. A harness without scopes (Codex) reloads its catalogs only where this
+/// workspace had already loaded or was loading them, so a run never starts the
+/// remote catalog download. The acted plugin's cached details are dropped, so its
+/// components and state are read again on the next open.
 pub fn ran(app: &mut App, id: u64, outcome: Outcome) -> Task<Message> {
     let live = app.shell.workspace.cwd.clone();
     let acting = index(&outcome.action.harness).and_then(|index| HARNESSES.get(index).copied());
     let target = outcome.action.target.clone();
+    let mut reload = true;
     {
         let plugins = &mut app.tools_mut().plugins;
         if plugins.action.running.is_none() || plugins.action.id != id { return Task::none() }
@@ -624,6 +638,9 @@ pub fn ran(app: &mut App, id: u64, outcome: Outcome) -> Task<Message> {
         plugins.pending = None;
         let old = plugins.running_cwd.take().unwrap_or_else(|| live.clone());
         if let Some(harness) = acting {
+            reload = scoped(harness)
+                || plugins.catalogs.contains_key(&(harness, live.clone()))
+                || plugins.fetches.contains_key(&(harness, live.clone()));
             if let Some(entries) = plugins.details.get_mut(harness) {
                 for (at, rows) in entries.iter_mut() {
                     if at.as_path() == live.as_path() || at.as_path() == old.as_path() { rows.remove(&target); }
@@ -643,8 +660,8 @@ pub fn ran(app: &mut App, id: u64, outcome: Outcome) -> Task<Message> {
     }
     let installed = restart(app, live);
     match acting {
-        Some(harness) => Task::batch([installed, load(app, harness)]),
-        None => installed,
+        Some(harness) if reload => Task::batch([installed, load(app, harness)]),
+        _ => installed,
     }
 }
 
