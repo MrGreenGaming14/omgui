@@ -1,6 +1,7 @@
 //! What the root app plugs into the session feature: registered in the [`App`] state map by the root.
 //! Fan-out slices run in their order; every upcall has a same-named wrapper below that callers here use.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -95,6 +96,17 @@ pub struct Lifecycle {
 pub struct Hooks {
     /// The session behaviour, implemented by the lifecycle leaf.
     pub lifecycle: Lifecycle,
+    pub jam_root: fn(&App, &str) -> Option<String>,
+    pub jam_control: fn(&mut App, &str, &str, omgui_jam::run::Control) -> Task<Message>,
+    pub jam_graph_apply: fn(&mut App, &str, Option<&str>, &str, bool) -> Result<Task<Message>, String>,
+    pub jam_approve: fn(&mut App, &str, &str, &str, bool) -> Task<Message>,
+    pub jam_permissions: fn(&mut App, &str, &str) -> Task<Message>,
+    pub jam_chip: Chip,
+    pub jam_start_config: fn(&mut App, &str, &str, BTreeMap<String, String>, bool) -> Result<Task<Message>, String>,
+    pub jam_start_source: fn(&mut App, &str, &str, BTreeMap<String, String>, bool, bool) -> Result<Task<Message>, String>,
+    pub jam_configs: fn(&App, &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String>,
+    pub jam_save_config: fn(&App, &str, &str, &str, bool) -> Result<(), String>,
+    pub jam_graph_validate: fn(&App, &str, &omgui_jam::run::Run, &str) -> Vec<omgui_jam::graph::LoadError>,
     /// The chat's session changes: first for append-only patches and remote sessions, otherwise after the session's own.
     pub changed_chat: &'static [Changed],
     /// The decisions' session changes: after the chat's on remote sessions, otherwise after the panels'.
@@ -109,7 +121,7 @@ pub struct Hooks {
     pub contribute: &'static [fn(&App, &mut SessionConfig, &Target<'_>)],
     /// A feature's host tools for a starting session.
     pub host_tools: &'static [HostTools],
-    /// Adjusts a prompt right before it is sent, after the session's own adjustments.
+    /// Adjusts an outgoing prompt before the session's own adjustments.
     pub before_send: &'static [fn(&mut App, &SessionId, &mut Prompt)],
 
     pub contribute_delegated: fn(&App, &mut SessionConfig, &Target<'_>, Option<String>),
@@ -134,6 +146,7 @@ pub struct Hooks {
     pub sandbox_tool: fn(&App) -> ToolInfo,
     /// The models a delegated session on `harness` may pick.
     pub delegation_models: fn(&App, &str) -> Vec<String>,
+    pub delegation_model_roles: fn(&App, &str) -> Vec<String>,
     /// The remote service remote shells connect through (owned by the tools feature).
     pub remote_service: fn(&App) -> Arc<RemoteService>,
     pub omp_tool_names: OmpToolNames,
@@ -211,6 +224,39 @@ fn hooks(app: &App) -> &Hooks { app.state::<Hooks>() }
 /// The lifecycle row, for the same-path wrappers over the session behaviour.
 pub(crate) fn lifecycle(app: &App) -> &Lifecycle { &hooks(app).lifecycle }
 
+pub fn jam_root(app: &App, session: &str) -> Option<String> { (hooks(app).jam_root)(app, session) }
+pub fn jam_control(app: &mut App, root: &str, run: &str, control: omgui_jam::run::Control) -> Task<Message> {
+    let send = hooks(app).jam_control;
+    send(app, root, run, control)
+}
+pub fn jam_graph_apply(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<Task<Message>, String> {
+    let apply = hooks(app).jam_graph_apply;
+    apply(app, root, run, source, paused)
+}
+pub fn jam_approve(app: &mut App, root: &str, run: &str, path: &str, approved: bool) -> Task<Message> {
+    let approve = hooks(app).jam_approve;
+    approve(app, root, run, path, approved)
+}
+pub fn jam_permissions(app: &mut App, root: &str, mode: &str) -> Task<Message> {
+    let set = hooks(app).jam_permissions;
+    set(app, root, mode)
+}
+pub fn jam_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).jam_chip)(app) }
+
+pub fn jam_start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String, String>, replace: bool) -> Result<Task<Message>, String> {
+    let start = hooks(app).jam_start_config;
+    start(app, root, name, args, replace)
+}
+pub fn jam_start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
+    let start = hooks(app).jam_start_source;
+    start(app, root, source, args, paused, replace)
+}
+pub fn jam_configs(app: &App, root: &str) -> Result<Vec<omgui_jam::graph::ConfigInfo>, String> { (hooks(app).jam_configs)(app, root) }
+pub fn jam_save_config(app: &App, root: &str, name: &str, source: &str, global: bool) -> Result<(), String> { (hooks(app).jam_save_config)(app, root, name, source, global) }
+pub fn jam_graph_validate(app: &App, root: &str, run: &omgui_jam::run::Run, source: &str) -> Vec<omgui_jam::graph::LoadError> {
+    (hooks(app).jam_graph_validate)(app, root, run, source)
+}
+
 pub fn changed_chat(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_chat; fan_out(app, change, all) }
 pub fn changed_decisions(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_decisions; fan_out(app, change, all) }
 pub fn changed_appended(app: &mut App, change: &Change) -> Vec<Task<Message>> { let all = hooks(app).changed_appended; fan_out(app, change, all) }
@@ -249,6 +295,7 @@ pub fn hosts(app: &App) -> Vec<String> { (hooks(app).hosts)(app) }
 pub fn tool_specs(app: &App) -> Vec<ToolSpec> { (hooks(app).tool_specs)(app) }
 pub fn sandbox_tool(app: &App) -> ToolInfo { (hooks(app).sandbox_tool)(app) }
 pub fn delegation_models(app: &App, harness: &str) -> Vec<String> { (hooks(app).delegation_models)(app, harness) }
+pub fn delegation_model_roles(app: &App, root: &str) -> Vec<String> { (hooks(app).delegation_model_roles)(app, root) }
 pub fn remote_service(app: &App) -> Arc<RemoteService> { (hooks(app).remote_service)(app) }
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> { (hooks(app).omp_tool_names)(app) }
 pub fn relist_omp_tools(app: &mut App) -> Task<Message> { let f = hooks(app).relist_omp_tools; f(app) }

@@ -8,6 +8,12 @@ pub const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhig
 
 pub const THINKING_LEVELS: [&str; 9] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", "inherit"];
 
+/// omp's built-in chat and model-kind roles.
+pub const BUILTIN_ROLES: [&str; 16] = [
+    "default", "smol", "slow", "vision", "plan", "commit", "tiny", "memory", "task", "advisor", "widget",
+    "image", "web", "speech", "dictation", "judge",
+];
+
 pub fn validate_role_name(role: &str) -> Result<()> {
     if role.is_empty() || !role.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err(invalid("role", format!("`{role}` must be letters, digits, `_` or `-`")));
@@ -22,6 +28,14 @@ pub enum Selector {
 }
 
 impl Selector {
+    /// Parse a selector that will be forwarded unchanged as a launch argument.
+    pub fn parse_launch(text: &str) -> Result<Self> {
+        if text.len() > 256 || text.starts_with('-') || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(invalid("selector", "must be at most 256 bytes, contain no whitespace or control characters, and not start with `-`"));
+        }
+        Self::parse(text)
+    }
+
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
         let (body, thinking) = match text.rsplit_once(':') {

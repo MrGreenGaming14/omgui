@@ -180,6 +180,8 @@ pub fn clear_project(app: &mut App) { let clear = hooks(app).clear_project; clea
 /// Forgets a project's tab, pin and activation (root-implemented, see [`crate::hooks::Hooks::forget_project`]).
 pub fn forget_project(app: &mut App, project: &str) { let forget = hooks(app).forget_project; forget(app, project) }
 
+pub fn rename_project(app: &mut App, from: &str, to: &str) { (hooks(app).rename_project)(app, from, to) }
+
 /// A labelled picker chip with a custom menu (root-implemented, see [`crate::hooks::Hooks::picker_with`]).
 pub fn picker_with<'a>(app: &'a App, id: &'static str, glyph: omgui_ui_kit::icons::Icon, label: String, compact: bool, menu: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
     (hooks(app).picker_with)(app, id, glyph, label, compact, menu)

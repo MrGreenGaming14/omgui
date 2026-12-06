@@ -142,6 +142,7 @@ pub enum Msg {
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
     Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
+    RenamedStored(SessionId, Result<String, String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     NoticeReady(SessionId, Weak<dyn HarnessSession>),
     NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<crate::sessions::delegation::DelegatedSend>, String),

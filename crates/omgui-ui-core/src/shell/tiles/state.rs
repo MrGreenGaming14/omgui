@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use iced::widget::pane_grid::{self, Axis as GridAxis, Node, Pane};
+use iced::widget::pane_grid::{self, Axis as GridAxis, Direction, Node, Pane};
 use omgui_settings::app::{Axis, HiddenStack, Layout, Tile, WindowTab};
 
 use super::{drag::Drag, MAX_RATIO, MIN_RATIO};
@@ -22,7 +22,7 @@ pub struct Tiles {
     pub focus: Option<Pane>,
     dock_mru: Vec<Pane>,
     pub drag: Drag,
-    pub menu: Option<(Pane, Option<pane_grid::Axis>)>,
+    pub menu: Option<(Pane, Option<Direction>)>,
     pub windows: Vec<WindowTab>,
     hidden: Vec<HiddenStack>,
     duplicates: Vec<String>,
@@ -219,19 +219,22 @@ impl Tiles {
         }
     }
 
-    /// Adds `id` to `pane`: into its stack, or as a new stack split off when `split` is given.
-    pub fn add(&mut self, pane: Pane, id: &str, split: Option<GridAxis>) {
+    /// Adds `id` to `pane`: into its stack, or as a new stack split off on the `side` given.
+    pub fn add(&mut self, pane: Pane, id: &str, side: Option<Direction>) {
         if self.contains(id) || self.windows.iter().any(|window| window.tab == id) || self.grid.get(pane).is_none() {
             return;
         }
         self.remove_hidden_tab(id);
         let tab = id.to_owned();
-        if let Some(axis) = split {
-            if let Some((new_pane, _)) = self.grid.split(
-                axis,
-                pane,
-                Stack { tabs: vec![tab], active: 0 },
-            ) {
+        if let Some(side) = side {
+            let axis = match side {
+                Direction::Left | Direction::Right => GridAxis::Vertical,
+                Direction::Up | Direction::Down => GridAxis::Horizontal,
+            };
+            if let Some((new_pane, _)) = self.grid.split(axis, pane, Stack { tabs: vec![tab], active: 0 }) {
+                if matches!(side, Direction::Left | Direction::Up) {
+                    self.grid.swap(pane, new_pane);
+                }
                 self.set_focus(new_pane);
                 self.touch();
             }
@@ -768,7 +771,7 @@ mod tests {
         assert_eq!(p.after, true);
         assert!((p.ratio - 0.70).abs() < 1e-6);
         // focusing an eligible stack makes it the dock
-        tiles.add(chat, "files", Some(GridAxis::Horizontal));
+        tiles.add(chat, "files", Some(Direction::Down));
         let files = tiles.find("files").unwrap().0;
         tiles.focus_pane(files);
         assert_eq!(tiles.dock(), Some(files));
@@ -825,11 +828,31 @@ mod tests {
     }
 
     #[test]
+    fn add_splits_on_the_requested_side() {
+        for (side, axis, after) in [
+            (Direction::Left, GridAxis::Vertical, false),
+            (Direction::Right, GridAxis::Vertical, true),
+            (Direction::Up, GridAxis::Horizontal, false),
+            (Direction::Down, GridAxis::Horizontal, true),
+        ] {
+            let mut tiles = Tiles::from_layout(&mk_layout(stack(&["chat"], 0)));
+            let (chat, _) = tiles.find("chat").unwrap();
+            tiles.add(chat, "files", Some(side));
+            let (files, _) = tiles.find("files").unwrap();
+            assert_ne!(files, chat);
+            assert_eq!(tiles.focus, Some(files));
+            assert_eq!(tiles.grid.adjacent(chat, side), Some(files), "{side:?}");
+            let p = placement_of(&tiles, files);
+            assert_eq!((p.axis, p.after), (axis, after), "{side:?}");
+        }
+    }
+
+    #[test]
     fn close_adjusts_active_and_prunes_stale_state() {
         let layout = mk_layout(stack(&["a", "b", "c"], 2));
         let mut tiles = Tiles::from_layout(&layout);
         let pane = tiles.find("a").unwrap().0;
-        tiles.menu = Some((pane, Some(GridAxis::Vertical)));
+        tiles.menu = Some((pane, Some(Direction::Right)));
         assert!(tiles.can_close(pane));
         assert_eq!(tiles.close(pane, 0), Some("a".to_owned()));
         assert_eq!(tiles.grid.get(pane).unwrap().tabs, s(&["b", "c"]));
@@ -839,7 +862,7 @@ mod tests {
         assert_eq!(tiles.grid.get(pane).unwrap().tabs, s(&["b"]));
         assert_eq!(tiles.grid.get(pane).unwrap().active, 0);
         // menu survives closing tabs while the pane stays open
-        assert_eq!(tiles.menu, Some((pane, Some(GridAxis::Vertical))));
+        assert_eq!(tiles.menu, Some((pane, Some(Direction::Right))));
         // the last remaining pane cannot be emptied
         assert_eq!(tiles.close(pane, 0), None);
         assert!(tiles.contains("b"));

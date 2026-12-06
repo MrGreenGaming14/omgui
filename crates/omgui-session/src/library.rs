@@ -101,17 +101,43 @@ impl Library {
         if live.contains_key(id) {
             return fail(Errc::AlreadyExists, format!("session {id} is already open"));
         }
-        let writer = Arc::new(SessionWriter::new(WriterConfig {
+        let writer = Arc::new(self.writer(id, Arc::clone(&journal), dom));
+        let session = Live { writer, journal, rewind: Arc::default() };
+        live.insert(id.to_owned(), session.clone());
+        Ok(session)
+    }
+
+    fn writer(&self, id: &str, journal: Arc<Journal>, dom: Dom) -> SessionWriter {
+        SessionWriter::new(WriterConfig {
             session: id.into(),
             owner: self.local,
             local: self.local,
             dom,
-            persist: Box::new(Arc::clone(&journal)),
+            persist: Box::new(journal),
             authorize: Arc::clone(&self.authorize),
-        }));
-        let session = Live { writer, journal, rewind: Arc::default() };
-        live.insert(id.to_owned(), session.clone());
-        Ok(session)
+        })
+    }
+
+    pub fn edit(&self, id: &str, edit: impl FnOnce(&SessionWriter) -> Result<()>) -> Result<()> {
+        if let Some(live) = self.live(id) {
+            return edit(&live.writer);
+        }
+        let journal = match self.store.open(id) {
+            Ok(journal) => Arc::new(journal),
+            Err(error) if error.code == Errc::Locked => {
+                return match self.live(id) {
+                    Some(live) => edit(&live.writer),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let writer = self.writer(id, Arc::clone(&journal), journal.load()?);
+        edit(&writer)?;
+        journal.close()?;
+        let dom = writer.into_dom();
+        self.cache.locked().insert(id.to_owned(), (dom.seq(), Arc::new(dom)));
+        Ok(())
     }
 
     pub fn live(&self, id: &str) -> Option<Live> {

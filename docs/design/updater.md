@@ -42,11 +42,11 @@ Harmful checks and checks that could not run both hold the update. The report di
 | Channel | Offers |
 | --- | --- |
 | `stable` (default) | Newer non-prerelease versions only; the channel setting does not imply stable assets have been published |
-| `nightly` | Also considers GitHub prereleases. The nightly workflow runs on `main` pushes and manual dispatch, publishes only from `main`, and computes `X.Y.(Z+1)-nightly.<run number>` from workspace version `X.Y.Z`. |
+| `nightly` | Also considers GitHub prereleases. `ci.yml` publishes one for every pull request merged into `main` once that run's CI has passed, versioned `X.Y.(Z+1)-nightly.<ci run number>` from workspace version `X.Y.Z`. |
 
 Switching back to stable never downgrades: the nightly build stays until a newer release.
 
-Each nightly release carries `omgui-<platform>.tar.gz` (`omgui`, `omgui-sandbox-stub`, and `omgui-netd` at the root; `.exe` on Windows), its `.sha256`, and `.sigstore.json`. The workflow creates the keyless attestation with `actions/attest`, checks it with `gh attestation verify`, then publishes. The app verifies the bundle offline against Sigstore's embedded public-good trust root and requires the certificate identity `https://github.com/MrGreenGaming14/omp-gui/.github/workflows/nightly.yml@refs/heads/main` from issuer `https://token.actions.githubusercontent.com`, and that the attested statement covers the artifact's SHA-256. The workflow keeps the newest 10 nightlies.
+Each nightly or stable release carries `omgui-<platform>.tar.gz` (`omgui`, `omgui-sandbox-stub`, and `omgui-netd` at the root; `.exe` on Windows), its `.sha256`, and `.sigstore.json`. `ci.yml`'s `publish` job calls `nightly.yml`, which creates the keyless attestation with `actions/attest`, checks it with `gh attestation verify`, then publishes. For a called workflow the certificate names the called file, so the identity stays `nightly.yml`; the job attests only in this repository, since any public repository could call the workflow. The app verifies the bundle offline against Sigstore's embedded public-good trust root and requires the certificate identity `https://github.com/MrGreenGaming14/omp-gui/.github/workflows/nightly.yml@refs/heads/main` from issuer `https://token.actions.githubusercontent.com`, and that the attested statement covers the artifact's SHA-256. The workflow keeps the newest 10 nightlies.
 
 ## App handoff
 

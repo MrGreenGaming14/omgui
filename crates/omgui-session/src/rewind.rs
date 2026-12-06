@@ -2,8 +2,8 @@
 //! bound receipt authorizes local truncation. The journal remains authoritative
 //! for the draft until the editor has successfully handed it off.
 use crate::library::Live;
-use omgui_contracts::harness::{RewindBinding, RewindReceipt};
-use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, PatchSink, attr};
+use omgui_contracts::harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
+use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, Op, PatchSink, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,16 @@ struct Operation {
 #[derive(Serialize, Deserialize)]
 enum Phase {
     Pending,
-    Confirmed(RewindReceipt),
+    Confirmed(ConfirmedReceipt),
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct ConfirmedReceipt {
+    binding: RewindBinding,
+    editor_text: String,
+    root_attrs: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    omp_todos: Option<Vec<OmpRewindTodo>>,
 }
 
 /// Even an unreadable recovery marker must survive empty-session cleanup for inspection.
@@ -100,7 +109,7 @@ fn read(dom: &Dom) -> Result<Option<Record>> {
             if op.source_revision.checked_add(1) != Some(op.id.0) || op.binding.session_id != session || op.id.to_string() != op.binding.operation_id {
                 return fail(Errc::Conflict, "rewind journal marker belongs to another operation or session");
             }
-            if let Phase::Confirmed(receipt) = &op.phase { validate_receipt(op, receipt)?; }
+            if let Phase::Confirmed(receipt) = &op.phase { validate_receipt(op, receipt, root)?; }
         }
         Record::EditorDraft(draft) if draft.session_id != session => return fail(Errc::Conflict, "editor draft belongs to another session"),
         Record::EditorDraft(_) => {}
@@ -192,23 +201,44 @@ pub fn begin(live: &Live, source_revision: u64, target: NodeId, draft: &str) -> 
     Ok(id)
 }
 
-fn validate_receipt(op: &Operation, receipt: &RewindReceipt) -> Result<()> {
-    if receipt.binding != op.binding || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID && (!key.starts_with("x-") || matches!(key.as_str(), attr::EDITOR_FILES | attr::PENDING_REWIND))) {
+fn validate_receipt(op: &Operation, receipt: &ConfirmedReceipt, root: &Node) -> Result<()> {
+    if receipt.binding != op.binding
+        || (receipt.omp_todos.is_some() && root.str_attr(attr::HARNESS) != Some("omp"))
+        || receipt.root_attrs.iter().any(|(key, _)| key != attr::NATIVE_ID
+            && (!key.starts_with("x-") || matches!(key.as_str(), attr::EDITOR_FILES | attr::PENDING_REWIND | OMP_REWIND_TODOS_ATTR)))
+    {
         return fail(Errc::Conflict, "rewind receipt does not match the operation or contains an invalid session attribute");
     }
     Ok(())
 }
 
+fn project_receipt(receipt: &RewindReceipt) -> Result<ConfirmedReceipt> {
+    let mut root_attrs = Vec::new();
+    let mut omp_todos = None;
+    for (key, value) in &receipt.root_attrs {
+        if key != OMP_REWIND_TODOS_ATTR {
+            root_attrs.push((key.clone(), value.clone()));
+            continue;
+        }
+        let Some(encoded) = value.as_deref().filter(|_| omp_todos.is_none()) else {
+            return fail(Errc::Conflict, "rewind receipt must contain one encoded OMP todo snapshot");
+        };
+        omp_todos = Some(serde_json::from_str(encoded)?);
+    }
+    Ok(ConfirmedReceipt { binding: receipt.binding.clone(), editor_text: receipt.editor_text.clone(), root_attrs, omp_todos })
+}
+
 pub fn confirm(live: &Live, operation: NodeId, receipt: &RewindReceipt) -> Result<()> {
     let _guard = live.rewind.locked();
     let mut op = current(live, operation)?;
-    validate_receipt(&op, receipt)?;
+    let receipt = project_receipt(receipt)?;
+    live.writer.with_dom(|dom| validate_receipt(&op, &receipt, dom.root().ok_or_else(crate::no_session)?))?;
     match &op.phase {
         Phase::Pending => {}
-        Phase::Confirmed(saved) if saved == receipt => return live.journal.sync(),
+        Phase::Confirmed(saved) if saved == &receipt => return live.journal.sync(),
         _ => return fail(Errc::Conflict, "rewind already has a different outcome"),
     }
-    op.phase = Phase::Confirmed(receipt.clone());
+    op.phase = Phase::Confirmed(receipt);
     write(live, Some(Record::Rewind(op)), None)
 }
 
@@ -223,7 +253,7 @@ pub fn reject(live: &Live, operation: NodeId) -> Result<()> {
 
 // Accept partially applied projections written by earlier versions. A concurrent
 // turn or edit to the captured history is a different timeline and requires review.
-fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &RewindReceipt, removals: &[NodeId]) -> Result<u64> {
+fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &ConfirmedReceipt, removals: &[NodeId]) -> Result<u64> {
     let revision = live.writer.seq();
     let mut confirmed = false;
     for patch in live.journal.patches(op.source_revision + 1)? {
@@ -247,6 +277,34 @@ fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &Rewind
     }
     if !confirmed { return fail(Errc::Corrupt, "rewind journal has no corresponding confirmation"); }
     Ok(revision)
+}
+
+fn restore_omp_todos(drafts: &mut Vec<Draft>, dom: &Dom, root: NodeId, todos: &[OmpRewindTodo]) {
+    let mut nodes = omp_root_todos(dom);
+    for (index, OmpRewindTodo(text, state, phase)) in todos.iter().enumerate() {
+        let id = index.to_string();
+        if let Some(node) = nodes.next() {
+            if node.text != *text { drafts.push(Draft::set_text(node.id, text.as_str())); }
+            for (attr, value) in [
+                (attr::ID, Some(id.as_str())),
+                (attr::STATE, Some(state.as_str())),
+                (attr::ORIGIN, Some("harness")),
+                (attr::PHASE, phase.as_deref()),
+            ] {
+                if node.str_attr(attr) != value {
+                    drafts.push(match value {
+                        Some(value) => Draft::set(node.id, attr, value),
+                        None => Draft::clear(node.id, attr),
+                    });
+                }
+            }
+        } else {
+            let attrs = [(attr::ID, Value::from(id)), (attr::STATE, Value::from(*state)), (attr::ORIGIN, Value::from("harness"))];
+            let phase = phase.as_deref().map(|phase| (attr::PHASE, Value::from(phase)));
+            drafts.push(Draft::insert(root, ElementKind::Todo, attrs.into_iter().chain(phase), text.as_str()));
+        }
+    }
+    drafts.extend(nodes.map(|node| Draft::remove(node.id)));
 }
 
 pub fn recover(live: &Live) -> Result<Option<Recovery>> {
@@ -277,6 +335,9 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
             }).collect();
             live.writer.with_dom(|dom| {
                 drafts.extend(removals.into_iter().filter(|id| dom.contains(*id)).map(Draft::remove));
+                if let Some(todos) = &receipt.omp_todos {
+                    restore_omp_todos(&mut drafts, dom, root, todos);
+                }
             });
             let text = if op.draft.text.is_empty() { receipt.editor_text.clone() } else { op.draft.text };
             let draft = EditorDraft { operation: op.id, session_id: op.binding.session_id, text: text.clone(), attachments: op.draft.attachments, submission: None };
@@ -320,7 +381,7 @@ pub fn update_draft(live: &Live, operation: NodeId, text: &str) -> Result<bool> 
 pub fn draft_attachments(live: &Live, operation: NodeId) -> Result<DraftAttachments> {
     let draft = editor_draft(live, operation)?;
     let mut attachments = draft.attachments;
-    if let Some(submission) = draft.submission { attachments.include(submission.attachments); }
+    if let Some(submission) = draft.submission { attachments.include(DraftAttachments { files: Vec::new(), ..submission.attachments }); }
     Ok(attachments)
 }
 
@@ -333,7 +394,7 @@ pub fn update_editor(live: &Live, operation: NodeId, text: &str, attachments: Op
 pub fn save_editor(live: &Live, operation: NodeId, text: &str, attachments: Option<DraftAttachments>, keep_empty: bool) -> Result<bool> {
     let _guard = live.rewind.locked();
     let mut saved = editor_draft(live, operation)?;
-    if text.is_empty() && saved.submission.is_none() && !keep_empty {
+    if text.is_empty() && attachments.as_ref().unwrap_or(&saved.attachments).files.is_empty() && saved.submission.is_none() && !keep_empty {
         write(live, None, None)?;
         return Ok(false);
     }
@@ -395,7 +456,7 @@ fn settle_draft(live: &Live, mut saved: EditorDraft, restore: bool) -> Result<Op
         saved.attachments.include(submission.attachments);
         saved.text = if saved.text.is_empty() { submission.text } else { format!("{}\n\n{}", submission.text, saved.text) };
     }
-    if saved.text.is_empty() {
+    if saved.text.is_empty() && saved.attachments.files.is_empty() {
         write(live, None, None)?;
         return Ok(None);
     }
@@ -436,7 +497,7 @@ pub fn resolve_delivery(live: &Live, operation: NodeId, id: NodeId, restore: boo
 fn recover_draft(live: &Live, saved: EditorDraft) -> Result<Option<Recovery>> {
     let operation = saved.operation;
     let Some(submission) = &saved.submission else {
-        return if saved.text.is_empty() {
+        return if saved.text.is_empty() && saved.attachments.files.is_empty() {
             settle_draft(live, saved, false).map(|_| None)
         } else {
             Ok(Some(Recovery::Completed { operation, draft: saved.text }))

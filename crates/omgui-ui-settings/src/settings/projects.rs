@@ -4,6 +4,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iced::widget::{Column, Space, button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
@@ -31,12 +32,16 @@ use omgui_ui_session::sessions::{self, Change, Target};
 use omgui_ui_core::watch::{PtrKey, watch};
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_core::shell::{self, sidebar};
+use omgui_ui_core::shell::windows::jams;
 
 const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";
 const SHOWN_DECISIONS: usize = 3;
 const NAME_ID: &str = "omgui-new-project-name";
 const NO_PROJECT: &str = "No project";
+/// How long an edit to the project page must settle before it is written.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
+const AUTOSAVE_TICK: Duration = Duration::from_millis(200);
 
 type Answer<T> = std::result::Result<T, String>;
 
@@ -46,8 +51,8 @@ pub enum Msg {
     Listed(Answer<Vec<ProjectSummary>>),
     Overview(u64, String, Answer<ProjectOverview>),
     Edit(Edit),
-    Save,
-    Saved(u64, String, Answer<ProjectSettings>),
+    /// Ticks while the project page has unsaved edits.
+    Autosave,
     SetIncluded { session: String, included: bool },
     Excluded(String, Answer<bool>),
     OpenSession(String),
@@ -65,6 +70,7 @@ pub enum Msg {
     Created(String, Answer<Option<PathBuf>>),
     FolderChosen(Option<String>, Option<PathBuf>),
     FolderSet(String, Answer<PathBuf>),
+    Renamed(String, String, Answer<()>),
     Moved(Answer<()>),
     HistoryLoaded(u64, Answer<Vec<ProjectSession>>),
     OpenHistory(String),
@@ -90,7 +96,6 @@ pub struct State {
     page: Option<Page>,
     notes: notes::State,
     overview_request: u64,
-    save_request: u64,
     creating: Option<NewProject>,
     contexts: HashMap<String, Option<String>>,
     new_chat: Option<(String, Option<PathBuf>)>,
@@ -138,7 +143,7 @@ pub const COMMANDS: &[Command] = &[Command::new("projects.", "", "Projects", |ap
 pub fn boot(app: &mut App) -> Task<Message> {
     let library = &app.services.library;
     let sessions = LiveSessions::new(Arc::clone(library));
-    let settings = FileSettingsStore::new(app.services.dirs.data.join("projects"));
+    let settings = FileSettingsStore::in_data_dir(&app.services.dirs.data);
     let (service, outcomes) = ProjectService::start(sessions.clone(), settings, app.services.summarizer.clone());
     let s = app.projects_mut();
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
@@ -211,14 +216,19 @@ fn open_in(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message
 }
 
 fn show(app: &mut App, project: String) -> Task<Message> {
-    let s = app.projects_mut();
-    s.creating = None;
-    if s.page.as_ref().is_none_or(|page| page.project != project) {
-        s.page = Some(Page::new(project.clone()));
+    app.projects_mut().creating = None;
+    let mut flushed = Task::none();
+    if app.projects().page.as_ref().is_none_or(|page| page.project != project) {
+        flushed = flush(app);
+        if let Some(page) = app.projects().page.as_ref().filter(|page| page.edited.is_some()) {
+            let notice = format!("Edits to project {} weren't saved: {}", page.project, page.error.as_deref().unwrap_or("it's busy"));
+            app.notify(notice);
+        }
+        app.projects_mut().page = Some(Page::new(project.clone()));
     }
     let screen = shell::show_screen(app, "projects");
     set_history(app, None, None);
-    Task::batch([screen, load_overview(app, project.clone()), refresh_context(app, project)])
+    Task::batch([flushed, screen, load_overview(app, project.clone()), refresh_context(app, project)])
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
@@ -228,6 +238,7 @@ pub fn new(app: &mut App) -> Task<Message> {
 }
 
 pub fn new_chat_in(app: &mut App, project: String) -> Task<Message> {
+    if app.shell.sidebar.renaming_project(&project) { return Task::none() }
     let cwd = folder(app, &project);
     app.projects_mut().new_chat = Some((project, cwd));
     let started = sessions::start(app, None);
@@ -244,21 +255,85 @@ pub fn ask_delete(app: &mut App, project: String) -> Task<Message> {
 }
 
 pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<Message> {
+    let renaming = |p: &str| app.shell.sidebar.renaming_project(p);
+    if project.as_deref().is_some_and(renaming) || app.sessions().summary(&id).and_then(|s| s.project.as_deref()).is_some_and(renaming) {
+        app.notify("Wait for the project rename to finish");
+        return Task::none();
+    }
     call(app, move |s| s.move_session(&id, project.as_deref()), Msg::Moved)
+}
+
+pub fn rename(app: &mut App, from: String, to: String) -> Task<Message> {
+    if from == to {
+        app.shell.sidebar.rename = None;
+        return Task::none();
+    }
+    if app.sessions().starting.is_some() {
+        app.notify("Wait for the session to finish starting before renaming a project");
+        return Task::none();
+    }
+    let flushed = if app.projects().page.as_ref().is_some_and(|p| p.project == from) { flush(app) } else { Task::none() };
+    if notes::has_changes(app, &from) || app.projects().page.as_ref().is_some_and(|p| p.project == from && p.edited.is_some()) {
+        app.notify("Save or revert the project's notes and its unsaved edits before renaming");
+        return flushed;
+    }
+    if app.projects().service.is_none() || !claim(app, &from) { return flushed }
+    if let Some(draft) = &mut app.shell.sidebar.rename { draft.saving = true; }
+    let (source, destination) = (from.clone(), to.clone());
+    let grants = Arc::clone(&app.services.node.grants);
+    call(app, move |s| {
+        let now = omgui_util::time::now_ms();
+        if grants.issued()?.into_iter().any(|grant| grant.revoked_ms.is_none() && grant.until_ms.is_none_or(|until| now < until)
+            && grant.scopes.is_some_and(|scopes| scopes.iter().any(|scope| matches!(&scope.resource,
+                omgui_trust::Resource::Project { id } if id == &source || id == &destination))))
+        {
+            return fail(Errc::PermissionDenied, "Revoke peer grants for both project names before renaming");
+        }
+        s.rename(&source, &destination)
+    }, move |r| Msg::Renamed(from, to, r))
+}
+
+fn renamed(app: &mut App, from: String, to: String, result: Answer<()>) -> Task<Message> {
+    app.projects_mut().busy.remove(&from);
+    if app.report("Can't rename project", result).is_none() {
+        if let Some(draft) = &mut app.shell.sidebar.rename { draft.saving = false; }
+        return Task::none();
+    }
+    app.shell.sidebar.rename = None;
+    shell::rename_project(app, &from, &to);
+    for stored in app.sessions_mut().stored.values_mut() {
+        if stored.summary.project.as_deref() == Some(from.as_str()) {
+            stored.summary.project = Some(to.clone());
+        }
+    }
+    sidebar::reorder(app);
+    let s = app.projects_mut();
+    s.contexts.remove(&from);
+    if let Some(page) = s.page.as_mut().filter(|p| p.project == from) { page.project.clone_from(&to); }
+    let notes = notes::renamed(app, &from, &to);
+    Task::batch([list(app), reload_page(app), notes])
 }
 
 fn choose_folder(start: PathBuf, pick: Option<String>) -> Task<Message> {
     omgui_ui_core::app::task(omgui_ui_kit::dialogs::pick_folder(start), move |chosen| own(Msg::FolderChosen(pick.clone(), chosen)))
 }
 
-fn save(app: &mut App) -> Task<Message> {
+/// Writes the page's pending edits once they have settled for [`AUTOSAVE_DELAY`].
+fn autosave(app: &mut App) -> Task<Message> {
+    let settled = app.projects().page.as_ref().and_then(|page| page.edited).is_some_and(|at| at.elapsed() >= AUTOSAVE_DELAY);
+    if settled { flush(app) } else { Task::none() }
+}
+
+/// Writes the project page's pending edits now. The write is synchronous, so nothing is left in
+/// flight when the page is replaced or the app quits; a failed or blocked write stays pending.
+pub fn flush(app: &mut App) -> Task<Message> {
     let s = app.projects_mut();
-    let Some(page) = s.page.as_mut() else { return Task::none() };
+    let (Some(service), Some(page)) = (s.service.clone(), s.page.as_mut()) else { return Task::none() };
+    if page.edited.is_none() || s.busy.contains(&page.project) { return Task::none() }
     let Some(settings) = page.save() else { return Task::none() };
-    s.save_request += 1;
-    let request = s.save_request;
-    let (project, name) = (page.project.clone(), page.project.clone());
-    call(app, move |s| s.save_settings(&name, settings), move |result| Msg::Saved(request, project, result))
+    let project = page.project.clone();
+    page.saved(service.save_settings(&project, settings).map_err(|e| e.to_string()));
+    Task::batch([reload_page(app), refresh_context(app, project)])
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -362,15 +437,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Edit(edit) => if let Some(page) = &mut app.projects_mut().page { page.edit(edit) },
-        Save => return save(app),
-        Saved(request, project, result) => {
-            let latest = app.projects().save_request;
-            if let Some(page) = app.projects_mut().page.as_mut().filter(|p| p.project == project && p.saving && request == latest) {
-                page.saved(result);
-                return Task::batch([reload_page(app), refresh_context(app, project)]);
-            }
-            return refresh_context(app, project);
-        }
+        Autosave => return autosave(app),
         SetIncluded { session, included } => {
             let Some(page) = &mut app.projects_mut().page else { return Task::none() };
             if page.set_included(&session, included) {
@@ -492,6 +559,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             return Task::batch([activated, list(app), reload_page(app)]);
         }
+        Renamed(from, to, result) => return renamed(app, from, to, result),
         Moved(result) => if app.report("Can't move the session", result).is_some() { return list(app) },
         HistoryLoaded(scan, result) if scan == app.projects().history_scan && app.projects().page.is_some() => {
             let folder = app.projects_mut().history_folder.take();
@@ -544,7 +612,8 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             Task::none()
         }
         Change::Activated(_) | Change::Closed(_) => list(app),
-        Change::Patch(_, patch) if matches!(&patch.op, Op::Set { name, .. } if name == attr::PROJECT) => list(app),
+        Change::Patch(_, patch) if matches!(&patch.op, Op::Set { name, value } if name == attr::PROJECT
+            && !value.as_ref().and_then(omgui_core::Value::as_str).is_some_and(|p| app.shell.sidebar.renaming_project(p))) => list(app),
         _ => Task::none(),
     }
 }
@@ -576,7 +645,10 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     }
     let outcomes = Arc::clone(&app.projects().outcomes);
     let open = move || outcomes.locked().take().unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
-    watch(PtrKey(&app.projects().outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))))
+    let rebuilds = watch(PtrKey(&app.projects().outcomes), open, |outcome| Some(own(Msg::Rebuild(outcome))));
+    let pending = app.projects().page.as_ref().is_some_and(|page| page.edited.is_some());
+    let autosave = pending.then(|| iced::time::every(AUTOSAVE_TICK).map(|_| own(Msg::Autosave)));
+    Subscription::batch([Some(rebuilds), autosave].into_iter().flatten())
 }
 
 pub fn view_screen(app: &App) -> Element<'_, Message> {
@@ -600,11 +672,11 @@ pub fn chip(app: &App) -> Option<Element<'_, Message>> {
 pub enum Edit {
     Instructions(text_editor::Action),
     DigestModel(String),
+    Jam(jams::Edit),
     PinPath(String),
     PinNote(String),
     AddPin,
     RemovePin(usize),
-    Revert,
     AskDelete(bool),
     AskDeleteHistory(Option<String>),
 }
@@ -617,8 +689,10 @@ struct Page {
     instructions: text_editor::Content,
     pinned: Vec<PinnedFile>,
     digest_model: String,
+    jam: jams::Draft,
     new_pin: (String, String),
-    saving: bool,
+    /// When the draft last changed and has not been written yet.
+    edited: Option<Instant>,
     error: Option<String>,
     confirm_delete: bool,
     confirm_delete_history: Option<String>,
@@ -628,28 +702,21 @@ impl Page {
     pub fn new(project: String) -> Self { Self { project, ..Self::default() } }
 
     fn set_overview(&mut self, overview: ProjectOverview, now: i64) {
-        let keep = self.is_dirty();
+        // Rebuilding the editor drops the caret, so only do it when the stored settings changed.
+        let keep = self.is_dirty() || self.overview.as_ref().is_some_and(|o| o.settings == overview.settings);
         (self.overview, self.now) = (Some(overview), now);
         if !keep { self.reset() }
     }
 
+    /// Takes in the result of writing [`Page::save`]'s draft; a failed write stays pending and retries.
     pub fn saved(&mut self, result: Answer<ProjectSettings>) {
-        self.saving = false;
         match result {
             Ok(settings) => {
                 self.error = None;
+                self.jam = Default::default();
                 if let Some(o) = &mut self.overview { o.settings = settings; }
             }
-            Err(error) => self.error = Some(error),
-        }
-    }
-
-    pub fn draft(&self) -> ProjectSettings {
-        ProjectSettings {
-            instructions: self.instructions.text().trim_end().to_owned(),
-            pinned: self.pinned.clone(),
-            digest_model: self.model().map(str::to_owned),
-            ..ProjectSettings::default()
+            Err(error) => (self.error, self.edited) = (Some(error), Some(Instant::now())),
         }
     }
 
@@ -658,7 +725,7 @@ impl Page {
     pub fn is_dirty(&self) -> bool {
         self.overview.as_ref().is_some_and(|o| {
             let s = &o.settings;
-            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model()
+            s.instructions != self.instructions.text().trim_end() || s.pinned != self.pinned || s.digest_model.as_deref() != self.model() || self.jam.is_dirty()
         })
     }
 
@@ -667,13 +734,20 @@ impl Page {
             self.instructions = text_editor::Content::with_text(&o.settings.instructions);
             self.pinned.clone_from(&o.settings.pinned);
             self.digest_model = o.settings.digest_model.clone().unwrap_or_default();
+            self.jam = Default::default();
         }
     }
 
     pub fn edit(&mut self, edit: Edit) {
+        if matches!(edit, Edit::Instructions(_) | Edit::DigestModel(_) | Edit::Jam(_) | Edit::AddPin | Edit::RemovePin(_)) {
+            self.edited = Some(Instant::now());
+        }
         match edit {
             Edit::Instructions(action) => self.instructions.perform(action),
             Edit::DigestModel(model) => self.digest_model = model,
+            Edit::Jam(edit) => if let Some(o) = self.overview.as_ref() {
+                self.jam.edit(edit, o.settings.jam.graph_dirs.as_deref().unwrap_or_default());
+            },
             Edit::PinPath(path) => self.new_pin.0 = path,
             Edit::PinNote(note) => self.new_pin.1 = note,
             Edit::AddPin => {
@@ -685,21 +759,31 @@ impl Page {
             }
             Edit::RemovePin(i) if i < self.pinned.len() => drop(self.pinned.remove(i)),
             Edit::RemovePin(_) => {}
-            Edit::Revert => {
-                self.reset();
-                self.error = None;
-            }
             Edit::AskDelete(ask) => self.confirm_delete = ask,
             Edit::AskDeleteHistory(id) => self.confirm_delete_history = id,
         }
     }
 
+    /// The draft to write, or `None` when there are no unsaved edits.
     pub fn save(&mut self) -> Option<ProjectSettings> {
-        if self.saving || !self.is_dirty() {
-            return None;
-        }
-        (self.saving, self.error) = (true, None);
-        Some(self.draft())
+        self.edited = None;
+        if !self.is_dirty() { return None }
+        let current = &self.overview.as_ref()?.settings;
+        let jam = match self.jam.overrides(&current.jam) {
+            Ok(jam) => jam,
+            Err(error) => {
+                self.error = Some(error);
+                return None;
+            }
+        };
+        let settings = ProjectSettings {
+            instructions: self.instructions.text().trim_end().to_owned(),
+            pinned: self.pinned.clone(),
+            digest_model: self.model().map(str::to_owned),
+            jam,
+            ..ProjectSettings::default()
+        };
+        Some(settings)
     }
 
     pub fn set_included(&mut self, session: &str, included: bool) -> bool {
@@ -712,11 +796,20 @@ impl Page {
         let sessions = self.overview.as_ref().map(|o| o.sessions.len());
         let confirm = self.confirm_delete.then(|| container(self.delete_view(sessions)).padding(sp(SpaceRole::M)).style(style::container(Surface::Card)));
         let body: Element<'_, Message> = match &self.overview {
-            None => label("Loading project…", TextRole::Label, Tone::Muted).into(),
-            Some(o) => column![self.settings_view(), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into(),
+            None => {
+                let status = match &self.error {
+                    Some(error) => label(error.as_str(), TextRole::Label, Tone::Danger),
+                    None => label("Loading project…", TextRole::Label, Tone::Muted),
+                };
+                status.into()
+            }
+            Some(o) => {
+                column![self.settings_view(o), sessions_view(&o.sessions, self.now), (!self.confirm_delete).then(|| self.delete_view(sessions))].spacing(sp(SpaceRole::Xl)).into()
+            }
         };
         let history = history.map(|listing| self.history_view(listing, busy));
-        scroll(container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill))
+        let content = container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill);
+        scroll(content).into()
     }
 
     pub fn history_view<'a>(&'a self, listing: &'a Listing, busy: bool) -> Element<'a, Message> {
@@ -769,7 +862,7 @@ impl Page {
         row![column![title, details].spacing(sp(SpaceRole::Xs)), Space::new().width(Fill), new_chat].align_y(Alignment::Center).into()
     }
 
-    pub fn settings_view(&self) -> Element<'_, Message> {
+    fn settings_view<'a>(&'a self, overview: &'a ProjectOverview) -> Element<'a, Message> {
         let hint = |s| label(s, TextRole::Label, Tone::Muted);
         let instructions = column![hint("Given to every chat in this project, like a CLAUDE.md for the whole project."), editor(&self.instructions, "Conventions, constraints, where things live…", Some(|a| own(Msg::Edit(Edit::Instructions(a)))))];
         let pin_label = |p: &PinnedFile| p.note.as_ref().map_or_else(|| p.path.clone(), |n| format!("{}  ·  {n}", p.path));
@@ -777,16 +870,18 @@ impl Page {
         let note = field("Why it matters (optional)", &self.new_pin.1, |n| own(Msg::Edit(Edit::PinNote(n)))).on_submit(own(Msg::Edit(Edit::AddPin)));
         let empty = self.pinned.is_empty().then(|| hint("No pinned files. Type the path of a file every chat should know about."));
         let digest = column![hint("Model or role that writes session digests. Empty uses omp's smol role."), field("@smol", &self.digest_model, |m| own(Msg::Edit(Edit::DigestModel(m)))).width(width(LayoutRole::LabelColumn) * 2.0)];
-        let dirty = self.is_dirty();
+        let (jam_fields, _) = jams::view_overrides(&self.jam, &overview.settings.jam, "Use app setting", true, |edit| own(Msg::Edit(Edit::Jam(edit))));
+        let jams = column![
+            hint("Overrides for new runs in this project. Leave a field blank to use the app setting."),
+            jam_fields,
+        ].spacing(sp(SpaceRole::M));
         let status = match &self.error {
-            Some(error) => Some(label(error.as_str(), TextRole::Caption, Tone::Danger)),
-            None => (!dirty && !self.saving).then(|| label("All changes saved", TextRole::Caption, Tone::Muted)),
+            Some(error) => label(error.as_str(), TextRole::Caption, Tone::Danger),
+            None if self.is_dirty() => label("Saving…", TextRole::Caption, Tone::Muted),
+            None => label("All changes saved", TextRole::Caption, Tone::Muted),
         };
-        let revert = dirty.then(|| action("Revert", ButtonKind::Ghost, (!self.saving).then_some(own(Msg::Edit(Edit::Revert)))));
-        let save = action(if self.saving { "Saving…" } else { "Save" }, ButtonKind::Primary, (dirty && !self.saving).then_some(own(Msg::Save)));
-        let actions = row![status, Space::new().width(Fill), revert, save].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         let gap = sp(SpaceRole::S);
-        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), actions].spacing(sp(SpaceRole::L)).into()
+        column![section(None, "Shared instructions", instructions.spacing(gap)), section(None, "Pinned files", column![empty, pins, note].spacing(gap)), section(None, "Digest model", digest.spacing(gap)), section(None, "Jams", jams), status].spacing(sp(SpaceRole::L)).into()
     }
 }
 
