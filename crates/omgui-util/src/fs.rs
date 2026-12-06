@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path>> {
+pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path> + use<>> {
     tempfile::Builder::new().prefix(prefix).tempdir()
 }
 

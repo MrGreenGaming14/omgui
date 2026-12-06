@@ -163,7 +163,7 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder, owner: Owner) 
 }
 
 #[cfg(target_os = "linux")]
-fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, impl AsRef<Path>)> {
+fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, impl AsRef<Path> + use<>)> {
     use std::os::unix::net::UnixDatagram;
     use std::time::Duration;
 
