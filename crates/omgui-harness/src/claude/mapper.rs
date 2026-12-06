@@ -1,5 +1,5 @@
-mod tasks;
-use tasks::{TaskOutcome, TaskProjection};
+pub(super) mod tasks;
+use tasks::{TaskLists, TaskProjection};
 
 use crate::claude::apps::{self, Candidate};
 use crate::claude::{HARNESS, USAGE, call_title, task_output, workflow::{self, Workflow}};
@@ -221,7 +221,7 @@ struct Cursor {
 
 #[derive(Clone, Default)]
 struct NativeHistory {
-    tasks: HashMap<String, Vec<tasks::TaskRow>>,
+    lists: TaskLists,
     native_id: Option<String>,
     uncompacted: Vec<NodeId>,
     fork_source: Option<String>,
@@ -254,7 +254,6 @@ pub struct Mapper {
     context_window: Option<(String, i64)>,
     compact_window: Option<i64>,
     compact_percent: Option<i64>,
-    todos: Vec<NodeId>,
     subagents: HashMap<String, Vec<AgentExecution>>,
     discarded_agents: HashMap<String, Vec<AgentExecution>>,
     terminal_tasks: HashMap<String, TerminalTask>,
@@ -388,6 +387,7 @@ impl Mapper {
         mapper.session.effort = text(attr::EFFORT);
         mapper.session.effort_preference = text(EFFORT_PREFERENCE);
         mapper.session.launch_permission = LaunchPermission::read(dom);
+        mapper.native.lists.todos.extend(tasks::root_todos(dom, root.id));
         for child in dom.children(root.id) {
             match child.kind {
                 E::Turn => {
@@ -401,7 +401,7 @@ impl Mapper {
                             E::Call => (&mut mapper.native.assistant_cursors, node.str_attr(UUID_ATTR)),
                             E::Todo => {
                                 if let (Some(id), Some(state)) = (node.str_attr(attr::ID), node.str_attr(attr::STATE).and_then(TodoState::parse)) {
-                                    mapper.native.tasks.entry(id.to_owned()).or_default().push(tasks::TaskRow {
+                                    mapper.native.lists.tasks.entry(id.to_owned()).or_default().push(tasks::TaskRow {
                                         turn: child.id, node: node.id, subject: node.text.clone(), state,
                                         series: node.str_attr(attr::TODO_SERIES).map(str::to_owned),
                                     });
@@ -443,6 +443,10 @@ impl Mapper {
         self
     }
 
+    pub(super) fn use_fork_todos(&mut self, todos: Vec<NodeId>) {
+        self.native.lists.todos = todos;
+    }
+
     fn new(sink: Arc<dyn PatchSink>, session: NodeId, native_id: Option<String>, model: Option<String>, mode: Option<SessionMode>) -> Self {
         let session_state = SessionProjection { model, mode, ..Default::default() };
         let native = NativeHistory { native_id, ..Default::default() };
@@ -453,7 +457,7 @@ impl Mapper {
     fn new_attempt(sink: Arc<dyn PatchSink>, root: NodeId, session: SessionProjection, native: NativeHistory) -> Self {
         let (ledger, calls, jobs) = (TurnLedger::new(root), HashMap::new(), HashMap::new());
         Self { sink, ledger, session, native, title_revision: 0, permission_revision: 0, confirmed_init: false, confirmed_permission: false, launch_preference: None, stream: None, calls, jobs, pending: Vec::new(), steers: HashMap::new(), foreground_agents: HashMap::new(), shell_tasks: HashMap::new(), subagents: HashMap::new(), discarded_agents: HashMap::new(), terminal_tasks: HashMap::new(), workflows: HashMap::new(), open_compaction: None, pending_opening: None, active_prompts: BTreeSet::new(), queued_opening_order: None, retry: None, stopping: None,
-            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, todos: Vec::new(), context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
+            mcp_auth_required: BTreeSet::new(), mcp_announced: BTreeSet::new(), app_capabilities: Default::default(), restore_plan: false, endpoint: None, version_warning: false, context: None, context_usage: Value::Null, context_window: None, compact_window: None, compact_percent: None }
     }
 
     pub(super) async fn with_endpoint(mut self, config: &SessionConfig) -> Self {
@@ -496,7 +500,10 @@ impl Mapper {
 
     pub(super) fn for_retry(&self, reason: StartupRetry) -> Self {
         let native = match reason {
-            StartupRetry::FreshSession => NativeHistory::default(),
+            StartupRetry::FreshSession => NativeHistory {
+                lists: TaskLists { todos: self.native.lists.todos.clone(), ..Default::default() },
+                ..Default::default()
+            },
             StartupRetry::LegacyMcp => self.native.clone(),
         };
         Self::new_attempt(self.sink.clone(), self.ledger.session, self.session.clone(), native)
@@ -798,7 +805,7 @@ impl Mapper {
         self.native.cursors.retain(|_, cursor| cursor.turn < turn);
         self.native.assistant_cursors.retain(|_, cursor| cursor.turn < turn);
         self.native.uncompacted.retain(|node| *node < turn);
-        self.native.tasks.retain(|_, versions| {
+        self.native.lists.tasks.retain(|_, versions| {
             versions.retain(|row| row.turn < turn);
             !versions.is_empty()
         });
@@ -837,7 +844,11 @@ impl Mapper {
 
     pub(super) fn after_reset(&mut self, id: String) {
         self.confirmed_init = true;
-        self.native = NativeHistory { native_id: Some(id), ..Default::default() };
+        self.native = NativeHistory {
+            native_id: Some(id),
+            lists: TaskLists { todos: std::mem::take(&mut self.native.lists.todos), ..Default::default() },
+            ..Default::default()
+        };
         self.jobs.clear();
         self.subagents.clear();
         self.discarded_agents.clear();
@@ -1719,14 +1730,24 @@ impl Mapper {
             Some(text) => (text, false),
             None => (content.to_string(), true),
         };
+        let mut attrs = Vec::new();
+        let w = DomWriter::new(&*self.sink);
         let mut is_error = block["is_error"] == true;
-        if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
-            is_error = self.apply_task_result(turn, task, structured, &text)? == TaskOutcome::Rejected;
+        if task.is_some() && !structured.is_null() {
+            attrs.push((tasks::STRUCTURED_RESULT, structured.to_string().into()));
         }
-        let mut attrs = vec![(attr::IS_ERROR, V::Bool(is_error))];
+        if !is_error && let (Some(turn), Some(task)) = (self.turn(), task) {
+            is_error = match block.get("is_error") {
+                None | Some(Value::Bool(false)) => {
+                    self.native.lists.apply(&w, self.ledger.session, turn, task, structured, &text)?.record(&mut attrs)
+                }
+                _ => true,
+            };
+        }
+        attrs.push((attr::IS_ERROR, V::Bool(is_error)));
         attrs.extend(uuid.map(|uuid| (UUID_ATTR, uuid.into())));
         attrs.extend(json.then(|| (attr::FORMAT, "json".into())));
-        let result = self.w().insert(node, E::Result, attrs, text)?;
+        let result = w.insert(node, E::Result, attrs, text)?;
         if uuid.is_some() && let Some(turn) = self.turn() { self.allocate_cursor(turn, result)?; }
         self.w().close(node, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         self.ledger.take(&Key::Call(id.to_owned()));
@@ -1814,7 +1835,6 @@ impl Mapper {
     }
 
     fn clear_turn_reporting(&mut self) {
-        self.todos.clear();
         self.context = None;
         self.context_usage = Value::Null;
     }

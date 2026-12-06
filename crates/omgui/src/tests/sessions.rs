@@ -6,6 +6,50 @@ use omgui_ui_settings::settings::models::{Msg, StateAccess as _, completions, re
 use crate::app::Lifecycle as _;
 
 #[test]
+fn rename_an_unopened_session_without_switching_chats() {
+    use omgui_bus::SessionId;
+    use omgui_core::attr;
+    use omgui_ui_core::shell::{self, sidebar::{Msg, RenameTarget}};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let target = SessionId::from(test.session("The earlier chat"));
+    let active = SessionId::from(test.session("The current chat"));
+    let close = omgui_ui_session::sessions::close(&mut test.app, target.as_str(), false);
+    test.run(close);
+
+    let sidebar = |msg| Message::Shell(shell::Msg::Sidebar(msg));
+    test.send(sidebar(Msg::StartRename(RenameTarget::Session(target.to_string()))));
+    test.send(sidebar(Msg::RenameInput("  Earlier chat, renamed  ".into())));
+    test.send(sidebar(Msg::SaveRename));
+
+    let state = test.app.sessions();
+    assert_eq!(state.active.as_ref(), Some(&active));
+    assert!(state.get(target.as_str()).is_none());
+    assert_eq!(state.stored.get(&target).unwrap().summary.title, "Earlier chat, renamed");
+    assert_eq!(state.active().unwrap().summary().unwrap().title, "The current chat");
+    let library = &test.app.services.library;
+    assert!(library.live(target.as_str()).is_none());
+    let dom = library.load(target.as_str()).unwrap();
+    assert_eq!(dom.root().unwrap().str_attr(attr::TITLE), Some("Earlier chat, renamed"));
+}
+
+#[test]
+fn project_rename_blocks_a_fork_from_a_different_workspace() {
+    use omgui_ui_core::shell::sidebar::{Rename, RenameTarget};
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.app.shell.workspace.project = Some("source".into());
+    let source = test.session("A chat in the project being renamed");
+    test.app.shell.workspace.project = Some("other".into());
+    test.app.shell.sidebar.rename = Some(Rename { target: RenameTarget::Project("source".into()), name: "after".into(), saving: true });
+    test.command("sessions.fork");
+
+    assert_eq!(test.app.services.library.ids().unwrap(), [source]);
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Wait for the project rename to finish")));
+    assert!(test.app.sessions().starting.is_none());
+}
+
+#[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
     use omgui_contracts::harness::{Prompt, RewindBinding, RewindReceipt};
     use omgui_session::rewind as journal;

@@ -5,7 +5,7 @@ use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, SessionWriter, St
 use omgui_session::library::Library;
 use omgui_contracts::tools::{CallCtx, call};
 use omgui_core::{Dom, Draft, ElementKind as K, NodeId, PatchSink, Value, attr};
-use crate::model::{DigestContent, DigestState, ProjectSettings};
+use crate::model::{DigestContent, DigestState, PinnedFile, ProjectSettings};
 use omgui_util::error::{Errc, Result};
 use serde_json::{Value as Json, json};
 use std::pin::Pin;
@@ -95,7 +95,7 @@ async fn digest_open_items_follow_surviving_todo_versions() {
     assert_eq!(current, ["- todo: independent", "- todo: anonymous", "- todo: renamed", "- waiting for an answer: which?"]);
     let c = turn(&writer, "C", "List again", 3);
     let repeated = add(&writer, Some(c), K::Todo, vec![(attr::ID, "1".into()), (attr::TODO_SERIES, "work".into()),
-        (attr::STATE, "pending".into())], "renamed");
+        (attr::STATE, "blocked".into())], "renamed");
     assert_eq!(open_items(), current);
     for state in ["done", "cancelled"] {
         writer.commit(Draft::set(repeated, attr::STATE, state)).unwrap();
@@ -329,4 +329,106 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert!(svc.load_notes("docs").unwrap().1.is_err_and(|e| e.contains("docs.ideas.md")));
     assert_eq!(svc.overview("docs").unwrap().sessions.len(), 1);
     assert!(svc.context("docs", None, "").unwrap().unwrap().contains("Use rustls."), "unreadable notes are left out");
+}
+
+#[tokio::test]
+async fn rename_preserves_project_files_and_live_and_closed_sessions() {
+    let env = env();
+    let svc = &env.service;
+    let (from, to) = ("API / v1", "API é / v2");
+    let folder = env._dir.path().join("repo");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("guide.md"), "guide").unwrap();
+    let settings = ProjectSettings {
+        instructions: "Follow the guide".into(),
+        pinned: vec![PinnedFile { path: "guide.md".into(), note: Some("start here".into()) }],
+        digest_model: Some("digest-model".into()),
+        folder: Some(folder.clone()),
+        notes_in_context: true,
+        jam: omgui_settings::app::JamOverrides { model: Some("@smol".into()), ..Default::default() },
+    };
+    svc.create(from, &settings).unwrap();
+    let note = "- original note\r\n";
+    let seen = svc.load_notes(from).unwrap().1.unwrap().file;
+    svc.save_notes(from, None, Some((note.into(), seen))).unwrap();
+
+    let cwd = folder.to_str().unwrap();
+    let live = open(&env, "live", Some(from), cwd, 10);
+    let closed = open(&env, "closed", Some(from), cwd, 20);
+    let user_turn = turn(&live, "question", "answer", 11);
+    digest(&live, "a saved digest");
+    turn(&closed, "another question", "another answer", 21);
+    env.library.close("closed").unwrap();
+
+    svc.rename(from, to).unwrap();
+    let overview = svc.overview(to).unwrap();
+    assert_eq!(overview.settings, settings);
+    assert_eq!(overview.cwd.as_deref(), Some(cwd));
+    assert_eq!(overview.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["closed", "live"]);
+    let (_shared, saved) = svc.load_notes(to).unwrap();
+    assert_eq!(saved.unwrap().file.contents(), Some(note.as_bytes()));
+    assert_eq!(svc.load_notes(from).unwrap().1.unwrap().file.contents(), None);
+    assert!(svc.projects().unwrap().iter().all(|p| p.name != from));
+    assert_eq!(std::fs::read_to_string(folder.join("guide.md")).unwrap(), "guide");
+
+    env.library.close("live").unwrap();
+    let store = env.library.store();
+    let reopened = Library::new(store.with_root(store.root()).unwrap(), NodeKey([1; 32]), Arc::new(AllowAll));
+    for id in ["closed", "live"] {
+        let dom = reopened.load(id).unwrap();
+        let root = dom.root().unwrap();
+        assert_eq!(root.str_attr(attr::ID), Some(id));
+        assert_eq!(root.str_attr(attr::CWD), Some(cwd));
+        assert_eq!(root.str_attr(attr::PROJECT), Some(to));
+    }
+    let dom = reopened.load("live").unwrap();
+    assert_eq!(digest_of(&dom).unwrap().content.summary, "a saved digest");
+    assert_eq!(dom.children_of_kind(user_turn, K::Message).map(|node| node.text.as_str()).collect::<Vec<_>>(), ["question", "answer"]);
+}
+
+#[tokio::test]
+async fn rename_validates_sources_and_refuses_session_and_file_collisions() {
+    let env = env();
+    let svc = &env.service;
+    let source = open(&env, "source", Some("  implicit  "), "/source", 10);
+    let _dest = open(&env, "dest", Some("occupied"), "/dest", 20);
+    assert_eq!(svc.rename("missing", "missing").unwrap_err().code, Errc::NotFound);
+    assert_eq!(svc.rename("  ", "valid").unwrap_err().code, Errc::InvalidArgument);
+    assert_eq!(svc.rename("implicit", "  ").unwrap_err().code, Errc::InvalidArgument);
+    assert_eq!(svc.rename("implicit", "occupied").unwrap_err().code, Errc::AlreadyExists);
+    svc.create("settings", &ProjectSettings::default()).unwrap();
+    assert_eq!(svc.rename("implicit", "settings").unwrap_err().code, Errc::AlreadyExists);
+    let path = env._dir.path().join("projects/other.ideas.md");
+    std::fs::write(&path, "orphaned notes").unwrap();
+    assert_eq!(svc.rename("implicit", "other").unwrap_err().code, Errc::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "orphaned notes");
+    if env._dir.path().join("projects/Settings.json").exists() {
+        assert_eq!(svc.rename("implicit", "Settings").unwrap_err().code, Errc::AlreadyExists);
+        assert_eq!(svc.rename("settings", "Settings").unwrap_err().code, Errc::AlreadyExists);
+        assert_eq!(svc.rename("Settings", "new").unwrap_err().code, Errc::NotFound);
+    }
+    svc.rename("implicit", "implicit").unwrap();
+    assert_eq!(source.with_dom(|dom| dom.root().unwrap().str_attr(attr::PROJECT).unwrap().to_owned()), "  implicit  ");
+    svc.rename("implicit", "  renamed  ").unwrap();
+    assert_eq!(svc.overview("renamed").unwrap().sessions[0].id, "source");
+    assert_eq!(svc.overview("occupied").unwrap().sessions[0].id, "dest");
+    assert!(!env._dir.path().join("projects/renamed.json").exists());
+}
+
+#[tokio::test]
+async fn rename_restores_settings_when_destination_notes_appear_during_rename() {
+    let env = env();
+    let dir = env._dir.path().join("projects");
+    let svc = &env.service;
+    let settings = ProjectSettings { instructions: "keep me".into(), ..Default::default() };
+    svc.create("old", &settings).unwrap();
+    let seen = svc.load_notes("old").unwrap().1.unwrap().file;
+    svc.save_notes("old", None, Some(("old notes".into(), seen))).unwrap();
+    let plan = FileSettingsStore::new(&dir).plan_rename("old", "new", false).unwrap();
+    std::fs::write(dir.join("new.ideas.md"), "new notes").unwrap();
+    assert_eq!(plan.apply().unwrap_err().code, Errc::AlreadyExists);
+    assert_eq!(svc.overview("old").unwrap().settings, settings);
+    assert_eq!(svc.load_notes("old").unwrap().1.unwrap().text, "old notes");
+    assert_eq!(svc.load_notes("new").unwrap().1.unwrap().text, "new notes");
+    assert!(!dir.join("new.json").exists());
 }

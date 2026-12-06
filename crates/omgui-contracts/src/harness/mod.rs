@@ -17,7 +17,7 @@ pub use capabilities::{Capabilities, CapsBuilder, ContextDelivery, Feature, Mode
 
 use crate::tools::ToolSpec;
 use async_trait::async_trait;
-use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode};
+use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,6 +50,19 @@ pub struct RewindReceipt {
     pub binding: RewindBinding,
     pub editor_text: String,
     pub root_attrs: Vec<(String, Option<String>)>,
+}
+
+/// An adapter receipt extension, not a session attribute. An empty snapshot clears the list.
+pub const OMP_REWIND_TODOS_ATTR: &str = "x-omp-rewind-todos";
+
+/// A row in OMP's ordered current-todo snapshot: text, state, and optional phase.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OmpRewindTodo(pub String, pub TodoState, pub Option<String>);
+
+/// Current OMP todos, in root sibling order, including the legacy unmarked numeric slots.
+pub fn omp_root_todos(dom: &Dom) -> impl Iterator<Item = &Node> {
+    dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some("omp")).into_iter()
+        .flat_map(move |root| dom.children(root.id).filter(move |node| is_harness_root_todo(root, node)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +212,9 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
+    /// The original caller's working directory for delegated policy, not the worker's checkout.
+    /// Only filled from local OMP lineage; this path does not itself grant tool access.
+    pub delegation_source_cwd: Option<PathBuf>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,
@@ -236,6 +252,10 @@ impl Attachment {
 }
 
 pub fn is_inline_image(mime: &str) -> bool { mime.starts_with("image/") && mime != "image/svg+xml" }
+
+pub fn mention(path: &str) -> String {
+    if path.contains(|c: char| c.is_whitespace() || c == '@') { format!("@\"{path}\"") } else { format!("@{path}") }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
@@ -513,6 +533,9 @@ pub trait HarnessSession: Send + Sync {
     async fn rewind_in_place(&self, _binding: &RewindBinding, _source: &Dom, _user_index: usize, _text: &str, _record: &RewindRecorder) -> RewindOutcome {
         RewindOutcome::Unchanged(unsupported(self.harness(), "rewind in place"))
     }
+
+    /// Rebind runtime caches to the committed DOM after local rewind recovery.
+    fn rewind_applied(&self, _dom: &Dom) {}
 
     async fn stats(&self) -> Result<SessionStats> {
         Err(unsupported(self.harness(), "session stats"))

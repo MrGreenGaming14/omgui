@@ -14,8 +14,10 @@ const WATCHDOG: Duration = Duration::from_secs(5);
 /// launcher, which picks whichever build the updater made active (newer or rolled back).
 pub const LAUNCHER_ENV: &str = "OMGUI_LAUNCHER";
 
-pub(crate) fn quit(app: &App) -> Task<Message> {
+pub(crate) fn quit(app: &mut App) -> Task<Message> {
     if QUITTING.swap(true, Ordering::SeqCst) { return Task::none(); }
+    // Unsaved project page edits would otherwise be lost with the process.
+    drop(omgui_ui_settings::settings::projects::flush(app));
     let _ = std::thread::Builder::new().name("quit-watchdog".into()).spawn(|| {
         std::thread::sleep(WATCHDOG);
         relaunch_if_requested();
@@ -31,7 +33,7 @@ pub(crate) fn quit(app: &App) -> Task<Message> {
 }
 
 /// Quits like [`quit`], then starts the app again once this process has let go of it.
-pub(crate) fn restart(app: &App) -> Task<Message> {
+pub(crate) fn restart(app: &mut App) -> Task<Message> {
     RELAUNCH.store(true, Ordering::SeqCst);
     quit(app)
 }

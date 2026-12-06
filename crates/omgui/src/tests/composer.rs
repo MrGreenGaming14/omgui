@@ -52,8 +52,9 @@ fn upload_selection_follows_the_original_draft_across_tabs() {
     test.send(omgui_ui_core::shell::picker::toggle_message(ATTACH_PICKER));
     test.send(own(&first, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
     let state = composer(&mut test.app, &first).unwrap();
-    assert_eq!(state.draft(), "x @\"my notes.txt\" ");
-    assert_eq!(state.draft_attachments(&state.draft()).mentions, ["my notes.txt"]);
+    assert_eq!(state.draft(), "x");
+    assert_eq!(state.files, [PathBuf::from("my notes.txt")]);
+    assert_eq!(state.draft_attachments(&state.draft()).files, ["my notes.txt"]);
     assert!(composer(&mut test.app, &second).unwrap().draft().is_empty());
     assert_eq!(test.app.shell.picker, Some(ATTACH_PICKER));
 }
@@ -69,7 +70,9 @@ fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
         assert_eq!(task.units(), 0);
         assert_eq!(test.app.shell.picker, Some(picker));
     }
-    assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "@notes.txt @notes.txt ");
+    let state = composer(&mut test.app, &key).unwrap();
+    assert!(state.draft().is_empty());
+    assert_eq!(state.files, [PathBuf::from("notes.txt")]);
 }
 
 #[test]
@@ -123,7 +126,9 @@ fn a_replacement_picker_accepts_only_its_own_image() {
     let stale = open_upload(&mut test.app, &key);
     let _ = omgui_ui_chat::chat::rewind_draft(&mut test.app, key.as_ref().unwrap(), "restored", DraftAttachments::default(), "");
     test.send(own(&key, Message::FileChosen(stale, Ok(Some("old.txt".into())))));
-    assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "restored\n\n[Image #1] ");
+    let state = composer(&mut test.app, &key).unwrap();
+    assert_eq!(state.draft(), "restored\n\n[Image #1] ");
+    assert!(state.files.is_empty());
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn reopening_the_same_session_does_not_reuse_its_pending_picker() {
 fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let key = Some(SessionId::from(test.session("first")));
-    composer(&mut test.app, &key).unwrap().queue.push("queued followup".into());
+    composer(&mut test.app, &key).unwrap().queue.push("queued followup".into(), Vec::new());
     let file = PathBuf::from("history.png");
     let drop = file_dropped(&mut test.app, &key, file.clone());
     test.run(drop);
@@ -160,7 +165,7 @@ fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
     test.run(redo);
     let state = composer(&mut test.app, &key).unwrap();
     let text = state.draft();
-    assert_eq!(state.prompt(&text, &[], false).editor_files.images, [(1, file)].into());
+    assert_eq!(state.prompt(&text, &[], Vec::new(), false).editor_files.images, [(1, file)].into());
 }
 
 #[test]

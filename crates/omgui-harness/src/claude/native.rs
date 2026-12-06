@@ -1,4 +1,5 @@
 use crate::claude::{HARNESS, USAGE, call_title};
+use super::mapper::tasks::{STRUCTURED_RESULT, TaskLists, TaskProjection};
 use crate::kit::{NativeCodec, NativeSession, native, residual};
 use omgui_core::{
     CallStatus, Dom, DomWriter, ElementKind as E, JobKind, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role,
@@ -181,6 +182,8 @@ impl Origin {
 
 struct CallState {
     node: NodeId,
+    turn: NodeId,
+    task: Option<TaskProjection>,
     started: i64,
     answered: bool,
     job: Option<NodeId>,
@@ -198,6 +201,7 @@ struct Importer<'a> {
     uncompacted: Vec<V>,
     calls: Vec<CallState>,
     call_index: HashMap<String, usize>,
+    lists: TaskLists,
     messages: HashSet<String>,
     model: Option<String>,
     custom_title: Option<String>,
@@ -233,7 +237,7 @@ impl<'a> Importer<'a> {
         }
         let side_paths = files.iter().map(|(p, _)| p.clone()).collect();
         let (calls, call_index, messages) = (Vec::new(), HashMap::new(), HashSet::new());
-        Ok(Self { sink, root, subagent_file, subagents, side_paths, ts: 0, turn: None, uncompacted: Vec::new(), calls, call_index, messages, model: None, custom_title: None, summary: None, pre_tokens: None })
+        Ok(Self { sink, root, subagent_file, subagents, side_paths, ts: 0, turn: None, uncompacted: Vec::new(), calls, call_index, lists: TaskLists::default(), messages, model: None, custom_title: None, summary: None, pre_tokens: None })
     }
 
     fn w(&self) -> DomWriter<'a> {
@@ -356,11 +360,11 @@ impl<'a> Importer<'a> {
 
     fn results(&mut self, origin: &Origin, uuid: Option<&str>, object: &Map<String, J>, blocks: &[J]) -> Result<()> {
         let single = blocks.iter().filter(|b| b["type"] == "tool_result").count() == 1;
-        let agent = object.get("toolUseResult").filter(|_| single);
+        let structured = object.get("toolUseResult").filter(|_| single);
         for (part, block) in blocks.iter().enumerate() {
             let call = (block["type"] == "tool_result").then(|| block["tool_use_id"].as_str()).flatten();
             if let Some(&call) = call.and_then(|id| self.call_index.get(id)) {
-                self.result(origin, part, block, call, agent)?;
+                self.result(origin, part, block, call, structured)?;
             } else if let Some(text) = block_text(block, "text") {
                 let turn = self.current_turn()?;
                 self.text_message(turn, Role::User, uuid, origin, Some(part), (block, text))?;
@@ -371,7 +375,7 @@ impl<'a> Importer<'a> {
         Ok(())
     }
 
-    fn result(&mut self, origin: &Origin, part: usize, block: &J, call: usize, agent: Option<&J>) -> Result<()> {
+    fn result(&mut self, origin: &Origin, part: usize, block: &J, call: usize, structured: Option<&J>) -> Result<()> {
         let (text, mut attrs, items) = encode(block.get("content"), true);
         let is_error = block.get("is_error").and_then(J::as_bool);
         let fields: &[&str] = if is_error.is_some() { &["tool_use_id", "content", "is_error"] } else { &["tool_use_id", "content"] };
@@ -380,19 +384,27 @@ impl<'a> Importer<'a> {
         attrs.extend(is_error.map(|e| (attr::IS_ERROR, V::Bool(e))));
         attrs.push((X_BLOCK, V::from(sorted_text(J::Object(rest)))));
         attrs.extend(origin.attrs(Some(part)));
+        let w = self.w();
+        let turn = self.calls[call].turn;
+        let failed = match (block.get("is_error"), self.calls[call].task.take()) {
+            (None | Some(J::Bool(false)), Some(task)) => {
+                self.lists.apply(&w, self.root, turn, task, structured.unwrap_or(&J::Null), &text)?.record(&mut attrs)
+            }
+            (Some(_), Some(_)) => true,
+            _ => is_error == Some(true),
+        };
         let state = &self.calls[call];
-        let (node, w) = (state.node, self.w());
+        let node = state.node;
         w.insert(node, E::Result, attrs, text)?;
-        let failed = is_error == Some(true);
         w.close(node, if failed { CallStatus::Error } else { CallStatus::Done })?;
         let job_status = if failed { JobStatus::Error } else { JobStatus::Done };
-        let job = match (state.job, agent.and_then(|a| a["agentId"].as_str())) {
+        let job = match (state.job, structured.and_then(|a| a["agentId"].as_str())) {
             (Some(job), _) => {
                 w.close(job, job_status)?;
                 Some(job)
             }
             (None, Some(agent_id)) => {
-                let agent_type = agent.and_then(|a| str_field(a, "agentType"));
+                let agent_type = structured.and_then(|a| str_field(a, "agentType"));
                 let mut attrs = self.job_attrs(agent_id, node, state.input.as_ref(), agent_type, None);
                 attrs.extend([(attr::STATUS, V::from(job_status)), (attr::STARTED, V::Int(state.started)), (attr::ENDED, V::Int(self.ts))]);
                 Some(w.insert(node, E::Job, attrs, "")?)
@@ -467,7 +479,7 @@ impl<'a> Importer<'a> {
             job = Some(w.insert(node, E::Job, attrs, "")?);
         }
         self.call_index.insert(id.to_owned(), self.calls.len());
-        self.calls.push(CallState { node, started: self.ts, answered: false, job, input: input.cloned() });
+        self.calls.push(CallState { node, turn, task: TaskProjection::from_call(name, input.unwrap_or(&J::Null)), started: self.ts, answered: false, job, input: input.cloned() });
         Ok(node)
     }
 
@@ -722,6 +734,9 @@ impl Writer<'_> {
                 if let Some(source) = self.call_lines.get(&node.parent) {
                     extra.insert("sourceToolAssistantUUID".to_owned(), J::String(source.clone()));
                 }
+                if let Some(output) = node.str_attr(STRUCTURED_RESULT).and_then(|raw| serde_json::from_str(raw).ok()) {
+                    extra.insert("toolUseResult".to_owned(), output);
+                }
                 ("user", user(J::Array(vec![J::Object(self.tool_result(node))])))
             }
             E::Compaction => {
@@ -746,5 +761,68 @@ impl Writer<'_> {
         let line = J::Object(line);
         self.push(&line.to_string(), Some(&line));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::MemorySink;
+
+    #[test]
+    fn claude_native_import_projects_only_confirmed_todo_and_task_results() {
+        let prompt = |text| json!({"type":"user","message":{"content":text}});
+        let call = |id: &str, name: &str, input: J| json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":id,"name":name,"input":input}
+        ]}});
+        let result = |id: &str, content: &str, output: J, error: bool| json!({
+            "type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":content,"is_error":error}]},
+            "toolUseResult":output
+        });
+        let lines = [
+            prompt("First turn"),
+            call("todo", "TodoWrite", json!({"todos":[{"content":"Unconfirmed input","status":"pending"}]})),
+            result("todo", "Updated", json!({"newTodos":[
+                {"content":"Confirmed first","status":"completed"},{"content":"Confirmed second","status":"pending"}
+            ]}), false),
+            call("create", "TaskCreate", json!({"subject":"Original"})),
+            result("create", "Created", json!({"task":{"id":"1","subject":"Original"}}), false),
+            prompt("Second turn"),
+            call("update", "TaskUpdate", json!({"taskId":"1","subject":"Revised","status":"in_progress"})),
+            result("update", "Updated task #1 subject, status", J::Null, false),
+            call("bad-task", "TaskList", json!({})),
+            result("bad-task", "No tasks found", json!({"tasks":[{}]}), false),
+            call("bad-todos", "TodoWrite", json!({"todos":[]})),
+            result("bad-todos", "Todos have been modified successfully.", json!({"newTodos":[{}]}), false),
+            call("denied", "TodoWrite", json!({"todos":[]})),
+            result("denied", "Todos have been modified successfully.", json!({"newTodos":[]}), true),
+            call("unanswered", "TodoWrite", json!({"todos":[]})),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("claude.jsonl");
+        let output = dir.path().join("export.jsonl");
+        let jsonl = lines.iter().map(J::to_string).collect::<Vec<_>>().join("\n");
+        std::fs::write(&input, jsonl).unwrap();
+        let sink = MemorySink::new();
+        ClaudeNative::import(&input, &sink).unwrap();
+        let dom = sink.dom();
+        let root = dom.root().unwrap().id;
+        let todos: Vec<_> = dom.children_of_kind(root, E::Todo).map(|row| {
+            assert_eq!(row.str_attr(attr::ORIGIN), Some("harness"));
+            (row.text.as_str(), row.str_attr(attr::STATE).unwrap())
+        }).collect();
+        assert_eq!(todos, [("Confirmed first", "done"), ("Confirmed second", "pending")]);
+
+        let tasks: Vec<_> = dom.children_of_kind(root, E::Turn)
+            .flat_map(|turn| dom.children_of_kind(turn.id, E::Todo)).collect();
+        let series = tasks[0].str_attr(attr::TODO_SERIES).unwrap();
+        assert_eq!(tasks.iter().map(|row| {
+            (row.text.as_str(), row.str_attr(attr::STATE).unwrap(), row.str_attr(attr::TODO_SERIES).unwrap())
+        }).collect::<Vec<_>>(), [("Original", "pending", series), ("Revised", "in_progress", series)]);
+
+        ClaudeNative::export(&dom, &output).unwrap();
+        let exported = std::fs::read_to_string(output).unwrap();
+        let replay = exported.lines().map(|line| serde_json::from_str::<J>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(replay, lines);
     }
 }

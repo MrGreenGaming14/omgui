@@ -41,6 +41,16 @@ pub(super) fn forget(app: &mut App, project: &str) {
     if page(app).is_some_and(|p| p.project == project) { app.projects_mut().notes.page = None; }
 }
 
+pub(super) fn has_changes(app: &App, project: &str) -> bool {
+    page(app).is_some_and(|p| p.project == project && (p.is_dirty() || p.saving))
+}
+
+pub(super) fn renamed(app: &mut App, from: &str, to: &str) -> Task<Message> {
+    if !page(app).is_some_and(|p| p.project == from) { return Task::none() }
+    app.projects_mut().notes.page = Some(Page::new(to.to_owned()));
+    load(app)
+}
+
 pub fn open_active(app: &mut App) -> Task<Message> {
     if let Some(project) = app.shell.workspace.project.clone() { return open(app, project); }
     app.notify("Open a project to edit its notes");
@@ -88,6 +98,7 @@ fn save(app: &mut App) -> Task<Message> {
 impl FeatureMsg for Msg {
     fn update(self, app: &mut App) -> Task<Message> {
         if matches!(self, Self::Save) { return save(app); }
+        let renaming = page(app).is_some_and(|p| app.shell.sidebar.renaming_project(&p.project));
         let s = &mut app.projects_mut().notes;
         let Some(p) = &mut s.page else { return Task::none() };
         match self {
@@ -95,8 +106,8 @@ impl FeatureMsg for Msg {
                 Ok((shared, notes)) => p.set_loaded(shared, notes),
                 Err(e) => { (p.reloading, p.error) = (false, Some(e)); }
             },
-            Self::Edit(action) => p.edit(action),
-            Self::Share(on) if p.stored.is_some() => p.shared = on,
+            Self::Edit(action) if !renaming => p.edit(action),
+            Self::Share(on) if !renaming && p.stored.is_some() => p.shared = on,
             Self::Revert if !p.saving => p.revert(),
             Self::Reload if p.reload() => return load(app),
             Self::Saved(project, shared, result) if p.project == project => {
@@ -112,7 +123,7 @@ impl FeatureMsg for Msg {
 
 pub fn view_tab(app: &App) -> Element<'_, Message> {
     let body = match page(app) {
-        Some(p) => p.view(),
+        Some(p) => p.view(app.shell.sidebar.renaming_project(&p.project)),
         None => action("Open notes", ButtonKind::Secondary, Some(Message::Run(COMMAND.into()))).into(),
     };
     container(body).padding(sp(SpaceRole::M)).width(Fill).height(Fill).into()
@@ -216,7 +227,7 @@ impl Page {
         true
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    fn view(&self, renaming: bool) -> Element<'_, Message> {
         let title = label(&self.project, TextRole::Title, Tone::Normal);
         let hint = label("Your own notes for this project. Chats see them only while shared.", TextRole::Label, Tone::Muted);
         let unreadable = self.stored.as_ref().and_then(|n| n.as_ref().err()).map(|e| label(e.as_str(), TextRole::Caption, Tone::Danger));
@@ -227,7 +238,7 @@ impl Page {
         let loading = (self.reloading || self.stored.is_none() && self.error.is_none()).then(|| label(if self.reloading { "Reloading the notes…" } else { "Loading notes…" }, TextRole::Caption, Tone::Muted));
         let notes = text_editor(&self.notes).placeholder("Features to try, open questions, plans…").size(text_size(TextRole::Body)).font(tokens().font(TextRole::Body))
             .padding(style::editor_padding(sp(SpaceRole::S))).height(Fill).style(style::editor);
-        let notes = if self.editable() { notes.on_action(|a| Msg::Edit(a).into()) } else { notes };
+        let notes = if self.editable() && !renaming { notes.on_action(|a| Msg::Edit(a).into()) } else { notes };
         let share = self.stored.as_ref().map(|_| check(self.shared, "Use notes as agent context", |on| Msg::Share(on).into()));
         let dirty = self.is_dirty();
         let status = match &self.error {

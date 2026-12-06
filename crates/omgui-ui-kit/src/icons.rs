@@ -37,6 +37,7 @@ icons! {
     Clock = "clock", Timer = "timer", RefreshCw = "refresh-cw", RotateCcw = "rotate-ccw",
     GitBranch = "git-branch", GitPullRequest = "git-pull-request", GitCommit = "git-commit-horizontal",
     Circle = "circle", House = "house", ArrowLeft = "arrow-left", Ellipsis = "ellipsis", FileCode = "file-code",
+    Pencil = "pencil",
 }
 
 /// Icon handles for one theme generation. Rebuilt only when `generation()`

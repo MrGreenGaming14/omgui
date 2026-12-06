@@ -1,7 +1,7 @@
 use omgui_ui_core::shell::sidebar::*;
 use omgui_ui_session::sessions::StateAccess as _;
 
-use iced::widget::{Column, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
+use iced::widget::{Column, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts::session::SessionSummary;
 
@@ -10,10 +10,12 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{label, meter, tip};
+use omgui_ui_kit::widgets::{action, field, label, meter, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
+
+const RENAME_ID: &str = "omgui-sidebar-rename";
 
 fn listed<'a>(app: &'a App, ids: &'a [String]) -> impl Iterator<Item = &'a SessionSummary> { ids.iter().filter_map(|id| app.sessions().summary(id)) }
 
@@ -101,6 +103,36 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.move_menu = None;
             return settings::projects::move_session(app, id, project);
         }
+        Msg::StartRename(target) if s.rename.as_ref().is_none_or(|r| !r.saving) => {
+            let name = match &target {
+                RenameTarget::Session(id) if !omgui_ui_session::sessions::remote::is_remote(id) => app.sessions().summary(id).map(|row| row.title.clone()),
+                RenameTarget::Project(name) => Some(name.clone()),
+                _ => None,
+            };
+            if let Some(name) = name {
+                app.shell.sidebar.rename = Some(Rename { target, name, saving: false });
+                return iced::widget::operation::focus(RENAME_ID);
+            }
+            return Task::none();
+        }
+        Msg::RenameInput(name) => {
+            if let Some(draft) = s.rename.as_mut().filter(|r| !r.saving) { draft.name = name; }
+            return Task::none();
+        }
+        Msg::CancelRename if s.rename.as_ref().is_some_and(|r| !r.saving) => {
+            s.rename = None;
+            return Task::none();
+        }
+        Msg::SaveRename => {
+            let Some(draft) = s.rename.as_ref().filter(|r| r.can_save()) else { return Task::none() };
+            if let RenameTarget::Project(from) = &draft.target {
+                let (from, to) = (from.clone(), draft.name.trim().to_owned());
+                return settings::projects::rename(app, from, to);
+            }
+            let Some(Rename { target: RenameTarget::Session(id), name, .. }) = s.rename.take() else { return Task::none() };
+            return omgui_ui_lifecycle::sessions::rename(app, &omgui_bus::SessionId::from(id), &name);
+        }
+        Msg::StartRename(_) | Msg::CancelRename => return Task::none(),
         Msg::Delete(id) if omgui_ui_session::sessions::remote::is_remote(&id) => {
             app.notify("A peer's session is deleted on its own node; revoke or let the grant end to hide it");
             return Task::none();
@@ -130,7 +162,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let new = row![plus, label("New session", T::Body, Tone::Normal).width(Fill), keys];
     let icon = text_input::Icon { font: tokens().font(T::Body), code_point: '⌕', size: Some(ts(T::Body).into()), spacing: sp(Sp::S), side: text_input::Side::Left };
     let search = text_input("Search", &s.query).id(SEARCH_ID).on_input(|q| own(Msg::Search(q))).icon(icon).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input).padding(row_pad());
-    let top = column![machine_switcher(app, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search].spacing(sp(Sp::Xs));
+    let top = column![machine_switcher(app, &nodes), row_button(line(new), false, Message::Run("session.new".into())), search, s.rename.as_ref().map(rename_view)].spacing(sp(Sp::Xs));
     let header = row![label("Projects", T::Caption, Tone::Faint).width(Fill), row_action(Icon::Plus, own(Msg::NewProject))].align_y(Alignment::Center);
     let header = container(header).padding(Padding { top: sp(Sp::M), right: sp(Sp::Xs), bottom: 0.0, left: row_pad().left });
     let mut lists = Column::new().push(s.machines_open.then(|| machine_list(app, &nodes))).push(header);
@@ -146,7 +178,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let pin = s.pinned_projects.contains(project).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted));
         let running = app.sessions().rows().any(|each| each.project.as_deref() == Some(project) && row_running(app, each)).then(running_indicator);
         let body = row_button(line(row![tinted(Icon::Folder, T::Body, Tone::Muted), label(project.clone(), T::Body, Tone::Normal).width(Fill), running, pin]), on, open_project(project));
-        let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
+        let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
         if on {
             lists = project_sessions(app, lists, project, &projects, shown.is_some());
@@ -251,7 +283,8 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     let selected = !on_page && shown;
     let title = container(label(s.title.as_str(), T::Body, Tone::Normal).wrapping(text::Wrapping::None)).width(Fill).clip(true);
     let node = (sidebar.filter == NodeFilter::All).then(|| label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint));
-    let actions = [row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone()))), row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone()))), row_action(Icon::X, own(Msg::Delete(s.id.clone())))];
+    let rename = (!omgui_ui_session::sessions::remote::is_remote(&s.id)).then(|| rename_action("Rename chat", RenameTarget::Session(s.id.clone())));
+    let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone())))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
     let status: Option<Element<'a, Message>> = if s.waiting {
         Some(label("Needs you", T::Caption, Tone::Warn).into())
     } else if row_running(app, s) {
@@ -259,7 +292,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     } else {
         None
     };
-    let session = hover(row_button(line(row![title, status, node]), selected, own(Msg::OpenSession(s.id.clone()))), row_actions(actions, selected));
+    let session = hover(row_button(line(row![title, status, node]), selected, own(Msg::OpenSession(s.id.clone()))), row_actions(actions.into_iter().flatten(), selected));
     if sidebar.move_menu.as_deref() != Some(s.id.as_str()) {
         return session;
     }
@@ -271,6 +304,20 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     let choices = std::iter::once(choice("No project".to_owned(), None)).chain(projects.iter().map(|p| choice(p.clone(), Some(p.clone()))));
     let menu = container(Column::with_children(choices).spacing(sp(Sp::Xs) / 4.0)).padding(Padding::ZERO.left(sp(Sp::M)).bottom(sp(Sp::Xs)));
     column![session, menu].into()
+}
+
+fn rename_action(hint: &'static str, target: RenameTarget) -> Element<'static, Message> {
+    tip(row_action(Icon::Pencil, own(Msg::StartRename(target))), hint, tooltip::Position::Top)
+}
+
+fn rename_view(draft: &Rename) -> Element<'_, Message> {
+    let heading = match draft.target { RenameTarget::Project(_) => "Rename project", RenameTarget::Session(_) => "Rename chat" };
+    let save = draft.can_save().then(|| own(Msg::SaveRename));
+    let input = field("Name", &draft.name, |name| own(Msg::RenameInput(name))).id(RENAME_ID).on_submit_maybe(save.clone());
+    let actions = row![Space::new().width(Fill), action("Cancel", ButtonKind::Ghost, (!draft.saving).then(|| own(Msg::CancelRename))),
+        action(if draft.saving { "Renaming…" } else { "Rename" }, ButtonKind::Primary, save)].spacing(sp(Sp::Xs));
+    container(column![label(heading, T::Body, Tone::Normal), input, actions].spacing(sp(Sp::Xs)))
+        .padding(sp(Sp::S)).style(style::container(Surface::Card)).into()
 }
 
 fn row_pad() -> Padding { Padding::from([sp(Sp::Xs) * 1.75, sp(Sp::S) * 1.25]) }

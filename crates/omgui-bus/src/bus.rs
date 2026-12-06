@@ -54,6 +54,10 @@ impl SessionWriter {
     pub fn seq(&self) -> u64 { self.inner.locked().dom.seq() }
     pub fn with_dom<R>(&self, read: impl FnOnce(&Dom) -> R) -> R { read(&self.inner.locked().dom) }
 
+    pub fn into_dom(mut self) -> Dom {
+        std::mem::take(&mut self.inner.get_mut().unwrap_or_else(PoisonError::into_inner).dom)
+    }
+
     pub fn subscribe(&self, policy: Policy) -> (Dom, Subscription) {
         let mut inner = self.inner.locked();
         let queue = Queue::new(policy);

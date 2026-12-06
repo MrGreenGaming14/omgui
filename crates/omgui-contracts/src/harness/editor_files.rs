@@ -9,15 +9,20 @@ pub struct DraftAttachments {
     pub mentions: Vec<String>,
     #[serde(with = "image_paths")]
     pub images: BTreeMap<u32, PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 impl DraftAttachments {
-    pub fn is_empty(&self) -> bool { self.mentions.is_empty() && self.images.is_empty() }
+    pub fn is_empty(&self) -> bool { self.mentions.is_empty() && self.images.is_empty() && self.files.is_empty() }
 
     pub fn include(&mut self, other: Self) {
         self.images.extend(other.images);
         for mention in other.mentions {
             if !self.mentions.contains(&mention) { self.mentions.push(mention); }
+        }
+        for file in other.files {
+            if !self.files.contains(&file) { self.files.push(file); }
         }
     }
 }

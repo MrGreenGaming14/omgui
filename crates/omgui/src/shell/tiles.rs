@@ -54,6 +54,9 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("agents", "Agents", Some(Icon::Bot), |app| panels::agents::view_tab(app, "agents").unwrap()),
     ("jobs", "Background Jobs", Some(Icon::Terminal), |app| panels::agents::view_tab(app, "jobs").unwrap()),
     ("session", "Session tree", Some(Icon::GitFork), |app| panels::tree::view_tab(app, "session").unwrap()),
+    ("jam", "Jam", None, omgui_ui_jam::view),
+    ("jam.board", "Jam Board", None, omgui_ui_jam::view_board),
+    ("jam.graph", "Jam Graph", None, omgui_ui_jam::view_graph),
     ("btw", "Side questions", Some(Icon::CircleDot), panels::btw::view),
     ("tools", "Tools", Some(Icon::Wrench), |app| tools::view_tab(app, "tools").unwrap()),
     ("remote-shell", "Remote shell", Some(Icon::Terminal), |app| terminal::view_tab(app, "remote-shell").unwrap()),
@@ -101,14 +104,14 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 Msg::Select(pane, index) => tiles.select(pane, index),
                 Msg::Close(pane, index) => { tiles.close(pane, index); }
-                Msg::Menu(pane, axis) => tiles.menu = if tiles.menu == Some((pane, axis)) { None } else { Some((pane, axis)) },
+                Msg::Menu(pane, side) => tiles.menu = if tiles.menu == Some((pane, side)) { None } else { Some((pane, side)) },
                 Msg::DismissMenu(pane) => {
                     if tiles.menu.is_some_and(|(target, _)| target == pane) { tiles.menu = None; }
                 }
                 Msg::AddKind(pane, id) => {
-                    let Some((_, axis)) = tiles.menu.take().filter(|(target, _)| *target == pane) else { return Task::none() };
+                    let Some((_, side)) = tiles.menu.take().filter(|(target, _)| *target == pane) else { return Task::none() };
                     if title(app, &id).is_none() || !available(app, &id) { return Task::none() }
-                    app.shell.tiles.add(pane, &id, axis);
+                    app.shell.tiles.add(pane, &id, side);
                     if matches!(app.shell.screen, Some(s) if Some(s) == id.strip_prefix("screen.")) {
                         app.shell.screen = None;
                     }
@@ -336,10 +339,12 @@ fn available(app: &App, id: &str) -> bool {
 
 fn menu_view<'a>(app: &'a App, pane: Pane) -> Element<'a, Message> {
     let tiles = &app.shell.tiles;
-    let axis = tiles.menu.as_ref().and_then(|(p, axis)| (*p == pane).then_some(*axis)).flatten();
-    let heading = label(match axis {
-        Some(pane_grid::Axis::Vertical) => "Split right",
-        Some(pane_grid::Axis::Horizontal) => "Split down",
+    let side = tiles.menu.as_ref().and_then(|(p, side)| (*p == pane).then_some(*side)).flatten();
+    let heading = label(match side {
+        Some(pane_grid::Direction::Left) => "Split left",
+        Some(pane_grid::Direction::Right) => "Split right",
+        Some(pane_grid::Direction::Up) => "Split up",
+        Some(pane_grid::Direction::Down) => "Split down",
         None => "Add tile",
     }, T::Caption, Tone::Muted);
     let mut rows = kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
@@ -412,7 +417,7 @@ mod tests {
         let before = test.app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab);
         test.app.shell.layout_locked = true;
         test.send(tile_message(Msg::Close(files, 1)));
-        test.send(tile_message(Msg::Menu(files, Some(pane_grid::Axis::Vertical))));
+        test.send(tile_message(Msg::Menu(files, Some(pane_grid::Direction::Right))));
         test.send(tile_message(Msg::AddKind(files, "terminal".into())));
         test.send(tile_message(Msg::Maximize(files)));
         test.send(tile_message(Msg::Reset));

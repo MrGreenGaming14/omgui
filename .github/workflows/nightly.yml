@@ -1,103 +1,32 @@
 name: nightly
+# Publishes the release archives ci.yml's package jobs built, once the whole CI
+# run has passed: a nightly prerelease for every push to main, or a stable
+# release when ci.yml is dispatched on main with `publish`.
+#
+# Keep this file's name. Installed apps accept only build attestations whose
+# certificate names .github/workflows/nightly.yml@refs/heads/main
+# (crates/omgui-updater/src/service.rs), and for a called workflow that is the
+# called file, not the caller.
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-concurrency:
-  group: nightly
-  cancel-in-progress: true
-permissions:
-  contents: read
+  workflow_call:
+    inputs:
+      channel:
+        description: nightly or stable
+        type: string
+        required: true
+      version:
+        description: Workspace version the archives were built at; the tag is v<version>
+        type: string
+        required: true
+      draft:
+        description: Leave a stable release as a draft to publish by hand
+        type: boolean
+        default: false
 jobs:
-  prepare:
-    runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: meta
-        name: Compute version
-        shell: bash
-        run: |
-          set -euo pipefail
-          base="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,""); print; exit}' Cargo.toml)"
-          if ! [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "::error::Could not parse [workspace.package] version: '$base'"
-            exit 1
-          fi
-          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_NUMBER}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Nightly version: $version"
-
-  build:
-    needs: prepare
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - platform: linux-x64
-            os: ubuntu-24.04
-          - platform: windows-x64
-            os: windows-latest
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_HTTP_CHECK_REVOKE: "false"
-      NIGHTLY_VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: netd/go.mod
-          cache-dependency-path: netd/go.sum
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libvulkan1
-      - name: Configure rust-lld linker for Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $sysroot = (rustc --print sysroot).Trim()
-          $lld = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
-          if (Test-Path $lld) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            Write-Host "Using Windows linker: $lld"
-          } else {
-            Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
-          }
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: nightly-${{ matrix.platform }}
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Set nightly workspace version
-        shell: bash
-        run: |
-          set -euo pipefail
-          awk -v v="$NIGHTLY_VERSION" '
-            /^\[workspace\.package\]/ {s=1; print; next}
-            /^\[/ {s=0}
-            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
-            {print}
-          ' Cargo.toml > Cargo.toml.new
-          mv Cargo.toml.new Cargo.toml
-          grep -q "^version = \"$NIGHTLY_VERSION\"" Cargo.toml
-          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
-          cargo update --workspace
-      - name: Stage release archive (omgui, omgui-sandbox-stub, omgui-netd)
-        shell: bash
-        run: bash scripts/stage-release.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: omgui-${{ matrix.platform }}
-          path: target/release/omgui-${{ matrix.platform }}.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-
   publish:
-    needs: [prepare, build]
-    # The app trusts only attestations from this workflow run on main.
-    if: github.ref == 'refs/heads/main'
+    # Any public repository can call this workflow, and the certificate would
+    # still name this file on main. Only this repository's main may attest.
+    if: github.repository == 'MrGreenGaming14/omp-gui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -106,23 +35,40 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ inputs.version }}
+      DRAFT: ${{ inputs.draft }}
     steps:
+      - name: Check the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            nightly) [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$ ]] ;;
+            stable) [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+            *) echo "::error::Unknown channel '$CHANNEL'"; exit 1 ;;
+          esac
+          # Drafts have no tag yet, so look for the release too.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release v$VERSION already exists"
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: omgui-*
+          pattern: omgui-release-*-${{ github.run_attempt }}
           merge-multiple: true
       - name: Checksums
         shell: bash
         working-directory: dist
         run: |
           set -euo pipefail
+          # Check package's sidecar, then rewrite it here so both platforms share one format.
           for asset in omgui-linux-x64.tar.gz omgui-windows-x64.tar.gz; do
-            test -f "$asset"
+            sha256sum --check "$asset.sha256"
             sha256sum "$asset" > "$asset.sha256"
           done
       - id: attest
@@ -145,7 +91,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          prev="$(git tag --list 'v*-nightly.*' --sort=-creatordate --merged "$GITHUB_SHA" | grep -vx "v$VERSION" | head -n1 || true)"
+          # Nightlies list changes since the previous nightly, stable releases since the previous stable one.
+          if [ "$CHANNEL" = nightly ]; then
+            prev="$(git tag --list 'v*-nightly.*' --sort=-creatordate --merged "$GITHUB_SHA" | grep -vx "v$VERSION" | head -n1 || true)"
+          else
+            prev="$(git tag --list 'v*' --sort=-v:refname --merged "$GITHUB_SHA" | grep -v -- '-' | grep -vx "v$VERSION" | head -n1 || true)"
+          fi
           if [ -n "$prev" ]; then
             range="$prev..$GITHUB_SHA"
             header="Changes since $prev:"
@@ -163,17 +114,23 @@ jobs:
             printf '%s\n' \
               "[Install and verify](<$docs/install.md>) · [First run](<$docs/first-run.md>) · [Troubleshooting](<$docs/troubleshooting.md>)"
           } > notes.md
-      - name: Create prerelease
+      - name: Create release
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$CHANNEL" = nightly ]; then
+            flags=(--prerelease --title "Nightly ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})")
+          else
+            flags=(--latest --title "v$VERSION")
+            if [ "$DRAFT" = true ]; then flags+=(--draft); fi
+          fi
           gh release create "v$VERSION" \
             --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "Nightly ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
+            "${flags[@]}" \
             --notes-file notes.md \
             dist/omgui-*.tar.gz dist/omgui-*.tar.gz.sha256 dist/omgui-*.tar.gz.sigstore.json
       - name: Prune old nightlies
+        if: inputs.channel == 'nightly'
         shell: bash
         run: |
           set -euo pipefail
