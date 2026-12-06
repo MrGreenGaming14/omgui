@@ -113,6 +113,27 @@ pub fn forget_project(app: &mut App, project: &str) {
     }
 }
 
+pub fn rename_project(app: &mut App, from: &str, to: &str) {
+    let workspace = &mut app.shell.workspace;
+    let active = workspace.project.as_deref() == Some(from);
+    if active { workspace.project = Some(to.to_owned()); }
+    if workspace.open_projects.iter().any(|name| name == to) {
+        workspace.open_projects.retain(|name| name != from);
+    } else if let Some(name) = workspace.open_projects.iter_mut().find(|name| name.as_str() == from) {
+        *name = to.to_owned();
+    }
+    if app.shell.sidebar.pinned_projects.remove(from) { app.shell.sidebar.pinned_projects.insert(to.to_owned()); }
+    app.edit_config("project settings", |config| {
+        if config.pinned_projects.remove(from) { config.pinned_projects.insert(to.to_owned()); }
+        if let Some(tools) = config.projects.remove(from) { config.projects.insert(to.to_owned(), tools); }
+        if let Some(project) = config.active_project.as_mut().filter(|p| p.name == from) {
+            project.name = to.to_owned();
+        }
+    });
+    if active { omgui_ui_profiles::script::context_changed(app); }
+    omgui_ui_tools::tools::project_renamed(app, from, to);
+}
+
 pub fn close_tab(app: &mut App, project: &str) { app.shell.workspace.open_projects.retain(|open| open != project) }
 
 pub fn toggle_tabs(app: &mut App) -> Task<Message> {

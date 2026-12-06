@@ -1,5 +1,6 @@
 #[doc(hidden)]
 pub mod interop;
+pub mod jam;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
@@ -15,7 +16,7 @@ use iced::{Element, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, McpServerSpec, McpTransport, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
-use omgui_core::NodeId;
+use omgui_core::{NodeId, attr};
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_mcp::import::{self, Found, ImportReport, Outcome};
 use omgui_mcp::{Registry, Status};
@@ -92,6 +93,8 @@ pub enum Msg {
     ServersOpened(Shared<Registry>),
     InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
     Interop(interop::Request),
+    JamBoard(omgui_jam::board::Event),
+    JamRun(jam::Invocation),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     PluginsRefresh,
@@ -100,6 +103,23 @@ pub enum Msg {
     PluginsCatalogs(&'static str, u64, std::path::PathBuf, omgui_harness::plugins::Listing),
     PluginsToggleCatalog(&'static str, String),
     PluginsMoreCatalog(&'static str, String),
+    PluginsHarness(Option<String>),
+    PluginsState(plugins::StateFilter),
+    PluginsCatalog(Option<String>),
+    PluginsComponent(Option<omgui_harness::plugins::ComponentKind>),
+    PluginsDetails(&'static str, String, Option<String>),
+    PluginsDetailsLoaded(plugins::DetailKey, u64, omgui_harness::plugins::Details),
+    PluginsMarketplaceOpen,
+    PluginsMarketplaceSource(String),
+    PluginsMarketplaceSubmit,
+    PluginsScope(omgui_harness::plugins::Action),
+    PluginsScopePick(plugins::Scope),
+    PluginsScopeSubmit,
+    PluginsPreview(omgui_harness::plugins::Action),
+    PluginsCancel,
+    PluginsConfirm(u64),
+    PluginsRan(u64, omgui_harness::plugins::Outcome),
+    PluginsDone,
     ServersChanged,
     PromptsChanged,
     Scanned(Vec<Found>, Vec<String>),
@@ -123,6 +143,7 @@ pub struct State {
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
     pub interop: interop::Interop,
+    pub jam: jam::State,
     remote: Remote,
     ssh: Arc<OpenSshCli>,
     omp_tools: Option<Result<Vec<ToolInfo>, String>>,
@@ -162,7 +183,7 @@ impl State {
         let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
-            interop: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
+            interop: Default::default(), jam: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
             server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None, plugins: Default::default(),
         };
         (state, warning)
@@ -266,6 +287,13 @@ fn refresh_projects(app: &mut App) {
 
 pub fn project_activated(app: &mut App, project: &str) {
     app.tools_mut().project = Some(project.to_owned());
+    refresh_projects(app);
+}
+
+pub fn project_renamed(app: &mut App, from: &str, to: &str) {
+    if app.tools().project.as_deref() == Some(from) {
+        app.tools_mut().project = Some(to.to_owned());
+    }
     refresh_projects(app);
 }
 
@@ -415,16 +443,35 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = app.tools_mut();
     match msg {
         Msg::Interop(request) => return interop::handle(app, request),
+        Msg::JamBoard(event) => return jam::pings::event(app, event),
+        Msg::JamRun(run) => return jam::start(app, run),
         Msg::Section(section) => {
             tools.section = section;
             return if section == Section::Plugins { plugins::refresh(app) } else { load_omp_tools(app) };
         }
         Msg::PluginsRefresh => return plugins::refetch(app),
-        Msg::PluginsListed(id, generation, listing) => plugins::listed(app, id, generation, listing),
+        Msg::PluginsListed(id, generation, listing) => return plugins::listed(app, id, generation, listing),
         Msg::PluginsLoadCatalogs(id) => return plugins::load(app, id),
         Msg::PluginsCatalogs(id, generation, cwd, listing) => plugins::catalogs(app, id, generation, cwd, listing),
         Msg::PluginsToggleCatalog(id, catalog) => plugins::toggle(app, id, &catalog),
         Msg::PluginsMoreCatalog(id, catalog) => plugins::more(app, id, &catalog),
+        Msg::PluginsHarness(harness) => plugins::filter_harness(app, harness),
+        Msg::PluginsState(state) => plugins::filter_state(app, state),
+        Msg::PluginsCatalog(catalog) => plugins::filter_catalog(app, catalog),
+        Msg::PluginsComponent(kind) => plugins::filter_component(app, kind),
+        Msg::PluginsDetails(id, plugin, scope) => return plugins::toggle_details(app, id, plugin, scope),
+        Msg::PluginsDetailsLoaded(key, stamp, details) => plugins::details_loaded(app, key, stamp, details),
+        Msg::PluginsMarketplaceOpen => plugins::marketplace_open(app),
+        Msg::PluginsMarketplaceSource(source) => plugins::marketplace_source(app, source),
+        Msg::PluginsMarketplaceSubmit => return plugins::marketplace_submit(app),
+        Msg::PluginsScope(action) => plugins::scope_open(app, action),
+        Msg::PluginsScopePick(scope) => plugins::scope_pick(app, scope),
+        Msg::PluginsScopeSubmit => plugins::scope_submit(app),
+        Msg::PluginsPreview(action) => plugins::preview(app, action),
+        Msg::PluginsCancel => plugins::cancel(app),
+        Msg::PluginsConfirm(id) => return plugins::confirm(app, id),
+        Msg::PluginsRan(id, outcome) => return plugins::ran(app, id, outcome),
+        Msg::PluginsDone => plugins::done(app),
         Msg::Filter(filter) => (tools.query, tools.filter) = (filter.trim().to_lowercase(), filter),
         Msg::Project(project) => {
             tools.project = Some(project);
@@ -604,12 +651,13 @@ pub fn forget_session(app: &App, id: &str) {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     let delegation = interop::changed(app, change);
+    let jam = jam::changed(app, change);
     match change {
         Change::Loaded(id) => remote::cancel_stale(app, id),
         Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
-    Task::batch([delegation, match change {
+    Task::batch([delegation, jam, match change {
         Change::Activated(_) | Change::Loaded(_) | Change::Closed(_) => load_omp_tools(app),
         _ => Task::none(),
     }])
@@ -658,7 +706,40 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     tools
 }
 
+fn delegation_source_cwd(app: &App, parent: &str) -> Option<PathBuf> {
+    use std::ops::ControlFlow::{Break, Continue};
+
+    let mut current = parent.to_owned();
+    let mut visited = BTreeSet::new();
+    loop {
+        let step = interop::session_tools::with_local_dom(app, &current, |dom| {
+            let root = dom.root()?;
+            // The app cannot reconstruct non-OMP filesystem restrictions from a journal.
+            if root.str_attr(attr::HARNESS) != Some(OMP) { return None; }
+            // Detached workers keep their policy lineage. Ordinary forks are not delegations.
+            if root.attr(attr::DELEGATED_ACCESS).is_some() || root.attr(attr::PARENT_CALL).is_some() {
+                root.int_attr(attr::PARENT_CALL)?;
+                return Some(Continue(root.str_attr(attr::PARENT_SESSION)?.to_owned()));
+            }
+            let cwd = PathBuf::from(root.str_attr(attr::CWD)?);
+            cwd.is_absolute().then_some(Break(cwd))
+        })??;
+        match step {
+            Break(cwd) => return Some(cwd),
+            Continue(parent) => {
+                visited.insert(current);
+                if visited.contains(&parent) { return None; }
+                current = parent;
+            }
+        }
+    }
+}
+
 pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
+    config.delegation_source_cwd = parent.as_deref().and_then(|parent| delegation_source_cwd(app, parent));
+    for name in session_settings(app, config).disabled_tools {
+        if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
+    }
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
         app.tools().interop.register(config, target, parent, app.services.config.clone());
@@ -677,11 +758,15 @@ pub fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId
 }
 
 pub fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
-    interop::finish(app, id, status, text)
+    let delegation = interop::finish(app, id, status, text);
+    let jam = if status == omgui_core::JobStatus::Error { jam::runner::send_failed(app, id) } else { Task::none() };
+    Task::batch([delegation, jam])
 }
 
 pub fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
-    interop::release_ready(app, id)
+    let delegation = interop::release_ready(app, id);
+    let notice = jam::runner::release(app, id).unwrap_or_else(|| jam::release(app, id));
+    Task::batch([delegation, notice, jam::pings::release_blocked(app, id)])
 }
 
 pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
@@ -704,6 +789,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
     Subscription::batch([
         app.tools().interop.subscription(),
+        jam::subscription(app),
         watch("tools.mcp", move || mcp.events(), |_| Some(Message::from(Msg::ServersChanged))),
         watch(PtrKey(&app.tools().remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
     ])

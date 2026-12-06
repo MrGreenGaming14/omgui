@@ -85,7 +85,7 @@ fn write_theme(dir: &Path, id: &str, body: &str) {
 #[test]
 fn user_theme_resolves_and_profile_override_wins() {
     let dir = tempfile::tempdir().unwrap();
-    write_theme(dir.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\n");
+    write_theme(dir.path(), "solarized", "name = \"Solarized\"\nbase = \"light\"\ncolor.accent = \"#ff0000\"\nlayout.todos.height = 96\n");
     let notices = scan_themes(dir.path());
     assert!(notices.is_empty(), "{notices:?}");
     assert!(user_themes().iter().any(|t| t.id == "solarized"));
@@ -94,9 +94,12 @@ fn user_theme_resolves_and_profile_override_wins() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.variant, Variant::Light);
     assert_eq!(t.color(ColorRole::Accent), Color::from_rgb8(255, 0, 0));
-    let (t, errors) = resolve(&appearance("solarized", r##"color.accent = "#00ff00""##), Variant::Dark);
+    assert_eq!(t.layout(LayoutRole::TodosHeight), 96.0);
+    let (t, errors) = resolve(&appearance("solarized", r##"color.accent = "#00ff00"
+        layout.todos.height = 64.5"##), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.color(ColorRole::Accent), Color::from_rgb8(0, 255, 0));
+    assert_eq!(t.layout(LayoutRole::TodosHeight), 64.5);
 }
 
 #[test]

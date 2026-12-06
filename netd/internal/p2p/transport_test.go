@@ -13,11 +13,13 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/quic-go/quic-go"
 )
 
 func testIdentity(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, []byte) {
@@ -101,6 +103,39 @@ func TestBindAddresses(t *testing.T) {
 	}
 	if _, _, err := net.SplitHostPort(tcp); err != nil {
 		t.Fatalf("bad TCP address %q: %v", tcp, err)
+	}
+}
+
+func TestBindPairPicksAnotherPortAfterCollision(t *testing.T) {
+	blocked, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocked.Close()
+	addr := blocked.LocalAddr().(*net.UDPAddr)
+	pub, priv, der := testIdentity(t)
+	cfg, err := TLSConfig(pub, der, priv, []string{"app/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := Bind(context.Background(), addr.String(), cfg)
+	if err == nil {
+		tr.Close()
+		t.Fatal("a fixed port must not fall back when UDP is occupied")
+	}
+	if !pairedPortTaken(err) {
+		t.Fatalf("expected a bind collision, got %v", err)
+	}
+
+	ql, tl, err := bindPair(addr.IP.String(), strconv.Itoa(addr.Port), 8, cfg, &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ql.Close()
+	defer tl.Close()
+	if udp, tcp := ql.Addr(), tl.Addr(); udp.String() == addr.String() || udp.String() != tcp.String() {
+		t.Fatalf("expected a new shared port, got UDP %v and TCP %v (blocked %v)", udp, tcp, addr)
 	}
 }
 

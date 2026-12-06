@@ -6,7 +6,7 @@ use omgui_contracts::tools::ToolSpec;
 use omgui_core::{Dom, Draft, ElementKind, attr};
 use crate::model::{Notes, ProjectOverview, ProjectSettings, SessionRow};
 use omgui_util::LockExt;
-use omgui_util::error::{Errc, Result, fail};
+use omgui_util::error::{Context, Errc, Result, fail};
 use omgui_util::fs::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -178,6 +178,52 @@ impl ProjectService {
         Ok(settings.folder)
     }
 
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let to = to.trim();
+        if from.trim().is_empty() || to.is_empty() {
+            return fail(Errc::InvalidArgument, "the project name is empty");
+        }
+        let _write = self.settings_write.locked();
+        let mut members = Vec::new();
+        for (info, dom) in self.sessions.all()? {
+            if from != to && info.project == to {
+                return fail(Errc::AlreadyExists, format!("a project named {to} already exists"));
+            }
+            if info.project == from && let Some(root) = dom.root()
+                && let Some(old) = root.str_attr(attr::PROJECT)
+            {
+                members.push((info.id, root.id, old.to_owned()));
+            }
+        }
+        let files = self.settings.plan_rename(from, to, !members.is_empty())?;
+        if from == to {
+            return Ok(());
+        }
+
+        let mut attempted = 0;
+        let result = (|| {
+            for (id, root, _) in &members {
+                attempted += 1;
+                self.sessions.commit(id, Draft::set(*root, attr::PROJECT, to))
+                    .with_context(|| format!("can't rename the project of session {id}"))?;
+            }
+            files.apply()
+        })();
+        if let Err(mut error) = result {
+            for (id, _, old) in members[..attempted].iter().rev() {
+                let restored = self.sessions.get(id).and_then(|dom| {
+                    let Some(root) = dom.root().filter(|root| root.str_attr(attr::PROJECT) == Some(to)) else { return Ok(()) };
+                    self.sessions.commit(id, Draft::set(root.id, attr::PROJECT, old.as_str())).map(drop)
+                });
+                if let Err(rollback) = restored {
+                    error.msg.push_str(&format!("; can't restore the project of session {id}: {rollback}"));
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn set_folder(&self, project: &str, folder: PathBuf) -> Result<PathBuf> {
         let write = self.settings_write.locked();
         let mut settings = self.settings.load(project)?;
@@ -213,6 +259,7 @@ impl ProjectService {
 
     pub fn move_session(&self, session: &str, project: Option<&str>) -> Result<()> {
         let project = project.map(str::trim).filter(|name| !name.is_empty());
+        let _write = self.settings_write.locked();
         let dom = self.sessions.get(session)?;
         let root = dom.root().ok_or_else(|| not_found(session))?;
         if root.str_attr(attr::PROJECT).map(str::trim).filter(|name| !name.is_empty()) == project {

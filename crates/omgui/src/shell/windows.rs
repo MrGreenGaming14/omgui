@@ -235,6 +235,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.windows.interop_limits = Default::default();
                     Task::none()
                 }
+                SettingsTab::Jams => Task::none(),
                 SettingsTab::General => {
                     app.shell.windows.chat_line_draft = None;
                     app.shell.windows.chat_line_synced = app.chat().line_length();
@@ -268,6 +269,31 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             {
                 app.shell.windows.interop_limits = Default::default();
             }
+            Task::none()
+        }
+        Msg::EditJam(edit) => {
+            if matches!(edit, jams::Edit::Field(..) | jams::Edit::InheritGraphDirs(_)) {
+                app.shell.windows.jam_draft.edit(edit, &[]);
+            } else if let Some(config) = app.read_config("Jam settings") {
+                app.shell.windows.jam_draft.edit(edit, &config.jam.graph_dirs);
+            }
+            Task::none()
+        }
+        Msg::SaveJams => {
+            if app.shell.windows.jam_draft.is_dirty() {
+                let draft = std::mem::take(&mut app.shell.windows.jam_draft);
+                match app.edit_config("Jam settings", |config| draft.apply_app(&mut config.jam)) {
+                    Some(Ok(())) => {}
+                    result => {
+                        if let Some(Err(error)) = result { app.notify(error); }
+                        app.shell.windows.jam_draft = draft;
+                    }
+                }
+            }
+            Task::none()
+        }
+        Msg::RevertJams => {
+            app.shell.windows.jam_draft = Default::default();
             Task::none()
         }
         Msg::CloseOverlay => {
@@ -672,6 +698,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
             SettingsTab::Harnesses => settings::models::view_signin(app),
             SettingsTab::Updates => settings::updates::view_screen(app),
             SettingsTab::Interop => interop_settings(app),
+            SettingsTab::Jams => jam_settings(app),
         };
         let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
         let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
@@ -810,6 +837,22 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         .push(invalid.then(|| label("Enter a non-negative whole number for each limit.", TextRole::Caption, Tone::Danger)))
         .push(text_button("Save limits", ButtonKind::Secondary, save.clone()));
     scrollable(controls).into()
+}
+
+fn jam_settings(app: &App) -> Element<'_, Message> {
+    let Ok(config) = app.services.config.load() else {
+        return label("Jam settings could not be read.", TextRole::Body, Tone::Muted).into();
+    };
+    let draft = &app.shell.windows.jam_draft;
+    let fields = jams::view_app(draft, &config.jam, |edit| own(Msg::EditJam(edit)));
+    let error = draft.error();
+    let help = label("Defaults for new runs. Projects and sessions can override these settings.", TextRole::Caption, Tone::Muted);
+    let actions = row![
+        text_button("Revert", ButtonKind::Ghost, draft.is_dirty().then(|| own(Msg::RevertJams))),
+        text_button("Save", ButtonKind::Primary, (draft.is_dirty() && error.is_none()).then(|| own(Msg::SaveJams))),
+    ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    let error = error.map(|error| label(error, TextRole::Caption, Tone::Danger));
+    column![help, scrollable(fields).height(Fill), error, actions].spacing(sp(SpaceRole::M)).into()
 }
 
 #[cfg(test)]
