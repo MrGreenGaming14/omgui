@@ -12,7 +12,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use omgui_ui_kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row, width_responsive};
+use omgui_ui_kit::widgets::{card, confirm, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row, width_responsive};
 use omgui_ui_core::shell::tiles::Tiles;
 use omgui_ui_profiles::script;
 use omgui_ui_profiles::screens;
@@ -233,6 +233,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 SettingsTab::Peers => settings::peers::refresh(app),
                 SettingsTab::Interop => {
                     app.shell.windows.interop_limits = Default::default();
+                    app.shell.windows.interop_inject_pending = None;
                     Task::none()
                 }
                 SettingsTab::Jams => Task::none(),
@@ -246,11 +247,26 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             load
         }
         Msg::InteropEnabled(enabled) => {
+            if !enabled { app.shell.windows.interop_inject_pending = None; }
             app.edit_config("interop settings", |config| config.interop.enabled = enabled);
             Task::none()
         }
         Msg::InteropHarness { harness, injection, enabled } => {
-            app.edit_config("interop settings", |config| config.interop.allow(&harness, injection, enabled));
+            if injection && enabled && warns_before_inject(&harness) {
+                app.shell.windows.interop_inject_pending = Some(harness);
+            } else {
+                if app.shell.windows.interop_inject_pending.as_deref() == Some(harness.as_str()) {
+                    app.shell.windows.interop_inject_pending = None;
+                }
+                app.edit_config("interop settings", |config| config.interop.allow(&harness, injection, enabled));
+            }
+            Task::none()
+        }
+        Msg::InteropInjectAnswer { harness, confirmed } => {
+            app.shell.windows.interop_inject_pending = None;
+            if confirmed {
+                app.edit_config("interop settings", |config| config.interop.allow(&harness, true, true));
+            }
             Task::none()
         }
         Msg::EditInteropLimit(limit, value) => {
@@ -792,11 +808,21 @@ fn close_to_tray(app: &App) -> bool {
     app.services.config.load().ok().and_then(|config| config.close_to_tray).unwrap_or(true)
 }
 
+/// Harnesses that stay out of interop until the user turns them on and run on the
+/// user's own external plan: enabling their session tools shows [`INJECT_WARNING`] first.
+const INJECT_CONSENT: &[&str] = &["antigravity"];
+
+/// What turning on session tools for a harness in [`INJECT_CONSENT`] gives away.
+pub(crate) const INJECT_WARNING: &str = "Turning this on gives Antigravity sessions this app's interop tools, including delegation and its session tools. agy runs them under its own permission settings and this app's approval cards. Use counts against your Antigravity plan. See the Antigravity terms, §6: https://antigravity.[redacted]";
+
+fn warns_before_inject(harness: &str) -> bool { INJECT_CONSENT.contains(&harness) }
+
 fn interop_settings(app: &App) -> Element<'_, Message> {
     let Ok(config) = app.services.config.load() else {
         return label("Interop settings could not be read.", TextRole::Body, Tone::Muted).into();
     };
     let enabled = config.interop.enabled;
+    let pending = app.shell.windows.interop_inject_pending.as_deref().filter(|_| enabled);
     let mut controls = column![
         iced::widget::checkbox(enabled).label("Enable interop").font(tokens().font(TextRole::Body)).on_toggle(|value| own(Msg::InteropEnabled(value))),
         label("Tool availability is applied when a session starts. Turning off injection disables calls from existing sessions.", TextRole::Caption, Tone::Muted),
@@ -816,6 +842,13 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
         if harness.id == "antigravity" {
             controls = controls.push(label("Tasks run on your Antigravity plan. Every file change, command and MCP tool call waits for your approval. Repository hooks and MCP servers are shown before a task starts.", TextRole::Caption, Tone::Muted));
+        }
+        if pending == Some(harness.id.as_str()) {
+            let answer = |confirmed| own(Msg::InteropInjectAnswer { harness: harness.id.clone(), confirmed });
+            controls = controls.push(column![
+                label(INJECT_WARNING, TextRole::Caption, Tone::Warn),
+                confirm("Turn on session tools for Antigravity?", "Turn on", "Cancel", Some(answer(true)), answer(false)),
+            ].spacing(sp(SpaceRole::Xs)));
         }
     }
     let drafts = &app.shell.windows.interop_limits;
