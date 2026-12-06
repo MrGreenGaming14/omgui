@@ -1,0 +1,110 @@
+//! Desktop-owned resource groups. Enrollment is opt-in for a launcher, before it runs user code.
+
+use std::{io, process::Command};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Session(String),
+    Terminal { id: u64, label: String },
+    Job(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum Protection {
+    Active,
+    Unavailable(String),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limits {
+    pub tasks: u64,
+    pub memory_high: u64,
+    pub memory_max: u64,
+    pub cpu_percent: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Usage {
+    pub tasks: u64,
+    pub memory: u64,
+    pub resident: u64,
+    pub cpu_usec: u64,
+    pub task_limit_hits: u64,
+    pub memory_throttles: u64,
+    pub oom_kills: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub id: u64,
+    pub owner: Owner,
+    pub usage: Usage,
+    pub paused: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub protection: Protection,
+    pub limits: Option<Limits>,
+    pub total: Usage,
+    pub groups: Vec<Group>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self { Self::unavailable("Local process protection is not initialized") }
+}
+
+impl Snapshot {
+    fn unavailable(reason: impl Into<String>) -> Self {
+        Self { protection: Protection::Unavailable(reason.into()), limits: None, total: Usage::default(), groups: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control { Pause, Resume, Kill }
+
+/// Called once, before the desktop starts any workload. Child tools do not initialize it.
+pub fn init() -> Protection { platform::init() }
+
+pub fn shutdown() { platform::shutdown() }
+
+pub fn snapshot() -> Snapshot { platform::snapshot() }
+
+pub fn control(id: u64, action: Control) -> io::Result<()> { platform::control(id, action) }
+
+pub use platform::Enrollment;
+#[cfg(target_os = "linux")]
+pub use platform::join_terminal;
+
+pub fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> { platform::enroll(owner) }
+
+pub fn track(command: &mut Command, owner: Owner) -> io::Result<()> {
+    if let Some(group) = enroll(owner)? { group.attach(command)?; }
+    Ok(())
+}
+
+pub fn track_tokio(command: &mut tokio::process::Command, owner: Owner) -> io::Result<()> {
+    track(command.as_std_mut(), owner)
+}
+
+#[cfg(target_os = "linux")]
+#[path = "workload/linux.rs"]
+mod platform;
+
+#[cfg(not(target_os = "linux"))]
+mod platform {
+    use super::*;
+
+    const REASON: &str = "Local process limits are available only on Linux with a delegated systemd user session";
+
+    pub struct Enrollment { _private: () }
+    impl Enrollment {
+        pub(super) fn attach(self, _: &mut Command) -> io::Result<()> { Ok(()) }
+    }
+
+    pub(super) fn init() -> Protection { Protection::Unavailable(REASON.into()) }
+    pub(super) fn shutdown() {}
+    pub(super) fn snapshot() -> Snapshot { Snapshot::unavailable(REASON) }
+    pub(super) fn control(_: u64, _: Control) -> io::Result<()> { Err(io::Error::new(io::ErrorKind::Unsupported, REASON)) }
+    pub(super) fn enroll(_: Owner) -> io::Result<Option<Enrollment>> { Ok(None) }
+}

@@ -55,6 +55,16 @@ For subsequent development, use `cargo run -p omgui` to rebuild and launch the a
 
 Open a project, start an OMP chat, run `pwd` in the Terminal tab, and use the Files tab to open a project file.
 
+### Process Manager
+
+Open **Process Manager** from a pane's **+** menu or search for **Open Process Manager tab** in the command palette. It shows the shared local budget, usage by session, terminal or job, and task-limit, memory-throttling and OOM events.
+
+On a Linux desktop with cgroup v2 and a delegated systemd user session, protection starts with the app and stays on when the tile is closed. Each app instance gives its workloads a shared CPU quota, a process/thread cap, and soft and hard memory limits based on resources available at startup. The desktop itself is outside that budget. Cargo's default parallelism follows the CPU quota; explicit Cargo job settings are not changed. The kernel can kill workload processes at the hard memory limit.
+
+Use **Interrupt** to stop an active session turn or a terminal's foreground job. **Pause/Resume** applies to local terminals only; pausing does not free memory. **Force Stop** ends the selected workload and its descendants after confirmation. Under sustained memory throttling, the app can request a normal interrupt for a clearly dominant active session, but it does not automatically force-stop sessions.
+
+If the tile reports **Protection unavailable**, it is not imposing limits. This includes Windows, macOS, and Linux sessions without the required delegation. Work running on remote hosts, in VM guests, or under external daemons such as Docker is outside the local budget.
+
 ### Optional: run the tests
 
 From the repository root, use Xvfb to provide the display required by GUI tests, as Linux CI does:

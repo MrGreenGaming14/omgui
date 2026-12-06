@@ -221,7 +221,11 @@ pub fn parse_version(text: &str) -> Option<String> {
 
 pub async fn probe_cli(exe: &Path, args: &[&str], timeout: Duration) -> io::Result<String> {
     let shown = exe.display();
-    match tokio::time::timeout(timeout, output(Command::new(exe).args(args))).await {
+    let mut command = Command::new(exe);
+    command.args(args);
+    let name = exe.file_name().unwrap_or(exe.as_os_str()).to_string_lossy();
+    crate::workload::track_tokio(&mut command, crate::workload::Owner::Job(format!("{name} version probe")))?;
+    match tokio::time::timeout(timeout, output(&mut command)).await {
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("`{shown}` didn't answer {}", args.join(" ")))),
         Ok(Err(err)) => Err(io::Error::new(err.kind(), format!("`{shown}` didn't run: {err}"))),
         Ok(Ok(out)) if !out.status.success() => {

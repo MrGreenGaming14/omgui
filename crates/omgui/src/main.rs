@@ -56,7 +56,7 @@ fn main() -> ExitCode {
     let protection = workload::init();
     #[cfg(target_os = "linux")]
     if let workload::Protection::Unavailable(reason) = protection {
-        tracing::warn!("workload protection unavailable: {reason}");
+        eprintln!("{reason}");
     }
     #[cfg(not(target_os = "linux"))]
     let _ = protection;

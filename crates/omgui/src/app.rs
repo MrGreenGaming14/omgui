@@ -10,7 +10,7 @@ use crate::services::Services;
 use crate::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::tiles::{self};
 use crate::shell::{self, Shell};
-use crate::{chat, decisions, panels, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
+use crate::{chat, decisions, panels, process_manager, profiles, sandbox, script, sessions, settings, surfaces, terminal, tools, usage};
 
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -41,6 +41,7 @@ pub enum Message {
     Btw(panels::btw::Msg),
     Diff(panels::diff::Msg),
     Usage(usage::Msg),
+    ProcessManager(process_manager::Msg),
     Key(keyboard::Event),
     Window(window::Id, window::Event),
     Tick,
@@ -77,6 +78,7 @@ pub struct App {
     pub editor: crate::editor::State,
     pub diff: panels::diff::State,
     pub usage: usage::State,
+    pub(crate) process_manager: process_manager::State,
     pub config_stamp: Option<omgui_settings::app::Stamp>,
 }
 
@@ -158,6 +160,7 @@ impl App {
             editor: Default::default(),
             diff: Default::default(),
             usage: Default::default(),
+            process_manager: Default::default(),
             appearance: Default::default(),
             config_stamp,
         };
@@ -183,6 +186,7 @@ impl App {
             panels::files::boot(&mut app),
             panels::diff::boot(&mut app),
             usage::boot(&mut app),
+            process_manager::boot(),
             // Before the profile boots so its theme refresh sees the theme fonts as loading.
             shell::load_theme_fonts(&mut app, &mut theme_notices),
             profiles::boot(&mut app),
@@ -261,6 +265,7 @@ impl App {
             Message::Btw(msg) => panels::btw::update(self, msg),
             Message::Diff(msg) => panels::diff::update(self, msg),
             Message::Usage(msg) => usage::update(self, msg),
+            Message::ProcessManager(msg) => process_manager::update(self, msg),
             Message::Key(event) => shell::key(self, event),
             Message::Window(id, event) => shell::windows::event(self, id, event),
             Message::Tick => Task::none(),
@@ -296,6 +301,7 @@ impl App {
             sandbox::subscription(self),
             surfaces::subscription(self),
             usage::subscription(self),
+            process_manager::subscription(),
         ])
     }
 }

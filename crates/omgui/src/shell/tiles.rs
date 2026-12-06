@@ -42,6 +42,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("diff", "Diff", Some(Icon::GitCompare), |app| panels::diff::view_tab(app, "diff").unwrap()),
     ("files", "Files", Some(Icon::Folder), |app| panels::files::view_tab(app, "files").unwrap()),
     ("terminal", "Terminal", Some(Icon::Terminal), |app| terminal::view_tab(app, "terminal").unwrap()),
+    ("process-manager", "Process Manager", Some(Icon::Cpu), crate::process_manager::view),
     ("harnesses", "Harnesses", None, |app| settings::harness::view_tab(app, "harnesses").unwrap()),
     ("agents", "Agents", Some(Icon::Bot), |app| panels::agents::view_tab(app, "agents").unwrap()),
     ("jobs", "Background Jobs", Some(Icon::Terminal), |app| panels::agents::view_tab(app, "jobs").unwrap()),

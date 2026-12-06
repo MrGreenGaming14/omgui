@@ -5,6 +5,7 @@ pub mod decisions;
 pub mod editor;
 pub mod kit;
 pub mod panels;
+mod process_manager;
 pub mod profiles;
 pub mod sandbox;
 pub mod script;
