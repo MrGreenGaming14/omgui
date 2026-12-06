@@ -64,7 +64,7 @@ fn form_icon<'a, M: 'a>(icon: Icon, role: TextRole, tone: Tone, kind: ButtonKind
 pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) { if from < items.len() && to < items.len() { let item = items.remove(from); items.insert(to, item); } }
 
 pub fn confirm<'a, M: Clone + 'a>(question: impl text::IntoFragment<'a>, yes: &'a str, no: &'a str, on_yes: Option<M>, on_cancel: M) -> Element<'a, M> {
-    row![label(question, TextRole::Caption, Tone::Danger), Space::new().width(Fill), action(no, ButtonKind::Ghost, Some(on_cancel)), action(yes, ButtonKind::Danger, on_yes)]
+    row![label(question, TextRole::Caption, Tone::Danger).width(Fill), action(no, ButtonKind::Ghost, Some(on_cancel)), action(yes, ButtonKind::Danger, on_yes)]
         .spacing(sp(SpaceRole::S))
         .align_y(Alignment::Center)
         .into()

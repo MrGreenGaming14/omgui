@@ -239,6 +239,10 @@ impl State {
         }
     }
 
+    fn file(&self, path: &Path) -> Option<&AgentFile> {
+        self.files.iter().find(|file| file.path == path)
+    }
+
     fn other_agents(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for name in self.files.iter().map(|file| file.definition.name()) {
@@ -250,7 +254,7 @@ impl State {
     }
 
     fn definition(&self, known_tools: &[String]) -> Result<AgentDefinition> {
-        let mut def = match self.base.as_ref().and_then(|base| self.files.iter().find(|file| file.path == *base)) {
+        let mut def = match self.base.as_deref().and_then(|base| self.file(base)) {
             Some(file) => file.definition.clone(),
             None => AgentDefinition::new("", "")?,
         };
@@ -324,7 +328,7 @@ impl State {
 
     fn overwrite(&self, definition: &AgentDefinition, path: &Path) -> Result<PathBuf> {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.user_agents());
-        let enabled = self.files.iter().find(|file| file.path == path).is_none_or(|file| file.enabled);
+        let enabled = self.file(path).is_none_or(|file| file.enabled);
         let written = agents::write(&dir, definition, Overwrite::Yes)?;
         if path != written && path.exists() {
             agents::delete(path)?;
@@ -355,12 +359,13 @@ impl State {
     }
 
     fn toggle(&mut self, project: &Path) -> Option<String> {
-        let path = self.editing.clone()?;
-        let enabled = self.files.iter().find(|file| file.path == path)?.enabled;
-        match agents::set_enabled(&path, !enabled) {
+        let path = self.editing.as_deref()?;
+        let file = self.file(path)?;
+        let enabled = file.enabled;
+        match agents::set_enabled(path, !enabled) {
             Ok(path) => {
                 let verb = if enabled { "Disabled" } else { "Enabled" };
-                let notice = format!("{verb} {}. omp sessions started from now on pick up the change; sessions already running won't.", self.name);
+                let notice = format!("{verb} {}. omp sessions started from now on pick up the change; sessions already running won't.", file.definition.name());
                 self.relist(project);
                 self.edit_path(&path);
                 Some(notice)
@@ -370,10 +375,11 @@ impl State {
     }
 
     fn delete(&mut self, path: &Path, project: &Path) -> Option<String> {
+        let file = self.file(path)?;
         if let Err(error) = agents::delete(path) {
             return self.show_error(error);
         }
-        let notice = format!("Deleted {}. omp sessions started from now on won't have it; sessions already running keep it.", self.name);
+        let notice = format!("Deleted {}. omp sessions started from now on won't have it; sessions already running keep it.", file.definition.name());
         self.relist(project);
         self.fill(None, false);
         Some(notice)
@@ -409,17 +415,20 @@ impl State {
         column![label(name, TextRole::Label, Tone::Muted), input.into()].extend(errors).spacing(sp(SpaceRole::Xs)).into()
     }
 
+    fn confirmation(&self) -> Option<(String, &'static str)> {
+        Some(match self.pending.as_ref()? {
+            Pending::Replace(_) => (format!("Replace {}?", self.name.trim()), "Replace"),
+            Pending::Delete(path) => (format!("Delete {}?", self.file(path)?.definition.name()), "Delete"),
+        })
+    }
+
     fn form<'a>(&'a self, app: &'a App) -> Element<'a, Message> {
         let mut form = column![].spacing(sp(SpaceRole::M)).max_width(width(LayoutRole::ContentWidth));
-        let question = self.pending.as_ref().map(|pending| match pending {
-            Pending::Replace(_) => (format!("Replace {}?", self.name.trim()), "Replace"),
-            Pending::Delete(_) => (format!("Delete {}?", self.name), "Delete"),
-        });
-        if let Some((question, yes)) = question {
+        if let Some((question, yes)) = self.confirmation() {
             form = form.push(confirm(question, yes, "Cancel", Some(own(Msg::Confirm)), own(Msg::Cancel)));
         }
         if let Some(path) = &self.editing {
-            let enabled = self.files.iter().find(|file| file.path == *path).is_none_or(|file| file.enabled);
+            let enabled = self.file(path).is_none_or(|file| file.enabled);
             let toggle = action(if enabled { "Disable" } else { "Enable" }, ButtonKind::Secondary, Some(own(Msg::Toggle)));
             form = form.push(row![toggle, action("Delete", ButtonKind::Danger, Some(own(Msg::Delete)))].spacing(sp(SpaceRole::S)));
         }
@@ -487,4 +496,23 @@ async fn read_agents(backend: Backend, project: PathBuf) -> Result<Data, String>
     let (files, broken) = agents::list(&agent_dir, Some(&project));
     let broken = broken.into_iter().map(|(path, error)| format!("{}: {error}", path.display())).collect();
     Ok(Data { agent_dir, files, broken })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_names_saved_agent_not_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let alpha = agents::write(&dir.path().join("agents"), &AgentDefinition::new("alpha", "Alpha agent").unwrap(), Overwrite::No).unwrap();
+        let mut state = State { agent_dir: Some(dir.path().to_owned()), ..State::default() };
+        state.relist(dir.path());
+        state.edit_path(&alpha);
+        state.name = "beta".to_owned();
+
+        state.pending = Some(Pending::Delete(alpha.clone()));
+        assert_eq!(state.confirmation().unwrap().0, "Delete alpha?");
+        assert!(state.delete(&alpha, dir.path()).is_some_and(|notice| notice.starts_with("Deleted alpha.")));
+    }
 }
