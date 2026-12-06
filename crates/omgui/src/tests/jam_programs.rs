@@ -318,3 +318,60 @@ fn running_program_is_relaunched_from_the_saved_record() {
     assert_eq!(finished.status, RunStatus::Finished { outcome: Some("pass".into()) });
     assert_eq!(finished.nodes[0].summary.as_deref(), Some("restarted"));
 }
+
+#[test]
+fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run the bundled checks");
+    test.app.services.boards.create(&root, "lead", "full").unwrap();
+    let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let folder = cwd.join(".omp/jams/ci");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ci.jam"), "[[node]]\nid = 'check'\nrun = ['check.sh', 'first arg']\noutcomes = ['pass', 'fail']\n\
+        [[node]]\nid = 'step'\ngraph = 'step'\n[[edge]]\nfrom = 'check'\non = 'pass'\nto = 'step'\n").unwrap();
+    std::fs::write(folder.join("step.jam"), "[interface]\noutcomes = ['done']\n[[node]]\nid = 'inner'\nrun = ['inner.sh']\noutcomes = ['done']\n").unwrap();
+    // Not executable: runs through `sh` for its extension. Executable: runs directly by its shebang.
+    std::fs::write(folder.join("check.sh"), "printf '{\"outcome\":\"pass\",\"summary\":\"%s|%s|%s\"}\\n' \"$JAM_DIR\" \"$1\" \"$PWD\"\n").unwrap();
+    std::fs::write(folder.join("inner.sh"), "#!/bin/sh\necho '{\"outcome\":\"done\",\"summary\":\"inner ran\"}'\n").unwrap();
+    std::fs::set_permissions(folder.join("inner.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_config(&mut test.app, &root, "ci", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    let run = record(&test.app, &root);
+    let summary = |path: &str| run.nodes.iter().find(|node| node.path == path).and_then(|node| node.summary.clone());
+    assert_eq!(summary("check").unwrap(), format!("{}|first arg|{}", folder.display(), cwd.display()));
+    assert_eq!(summary("step/inner").as_deref(), Some("inner ran"));
+    assert_eq!(run.status, RunStatus::Finished { outcome: Some("done".into()) });
+}
+
+#[test]
+fn imported_zip_jams_are_listed_and_start() {
+    use std::io::Write as _;
+
+    let mut test = TestApp::test("omp");
+    let root = test.session("Use a shared jam");
+    test.app.services.boards.create(&root, "lead", "full").unwrap();
+    let zip_path = test.dir.path().join("shared.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("shared/shared.jam", options).unwrap();
+    zip.write_all(b"description = 'From a friend'\n[[node]]\nid = 'hello'\nrun = ['hello.sh']\noutcomes = ['ok']\n").unwrap();
+    zip.start_file("shared/hello.sh", options).unwrap();
+    zip.write_all(b"echo hello from the folder\n").unwrap();
+    zip.finish().unwrap();
+    assert_eq!(hooks::jam_import(&test.app, &root, &zip_path).unwrap(), "shared");
+    let configs = hooks::jam_configs(&test.app, &root).unwrap();
+    let shared = configs.iter().find(|config| config.name == "shared").unwrap();
+    assert_eq!(shared.description, "From a friend");
+    assert!(hooks::jam_import(&test.app, &root, &zip_path).unwrap_err().contains("already exists"));
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_config(&mut test.app, &root, "shared", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("hello from the folder"));
+}

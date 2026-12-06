@@ -42,6 +42,9 @@ pub fn approval_key_for(argv: Option<&[String]>, shell: Option<&str>, cwd: &str,
         .expect("approval key contains only JSON-serializable values")
 }
 
+/// The environment variable holding a folder jam's directory; programs' relative files resolve there first.
+pub const JAM_DIR: &str = "JAM_DIR";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct LiveProgram {
     pub group: usize,
@@ -166,6 +169,7 @@ impl Run {
         let mut env = vec![
             ("JAM_RUN".into(), self.id.clone()), ("JAM_NODE".into(), path.into()), ("JAM_ITEM".into(), item.unwrap_or_default().into()),
         ];
+        env.extend(self.graph(scope).folder().map(|dir| (JAM_DIR.into(), dir.to_string_lossy().into_owned())));
         env.extend(context.args.iter().map(|(name, value)| (format!("JAM_ARG_{}", upper_snake(name)), value.clone())));
         for (node, progress) in self.graph(scope).nodes.iter().zip(&context.progress) {
             let Some(group) = progress.latest.map(|id| &self.groups[id]).filter(|g| g.remaining == 0) else { continue };

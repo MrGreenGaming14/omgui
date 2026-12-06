@@ -49,6 +49,7 @@ pub(super) enum Msg {
     Control(String, Control), SaveAs(String), SaveName(String), SaveWhere, Save, Dismiss, History(Option<String>),
     MarkAllRead, NewTile(Page), Permissions(&'static str),
     Settings, EditSettings(jams::Edit), SaveSettings,
+    Import, Imported(Option<std::path::PathBuf>),
 }
 
 fn send(tile: Tile, msg: Msg) -> Message { Message::from(super::Msg::Header(tile, msg)) }
@@ -84,6 +85,19 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
                 }
             }
         }
+        Msg::Import => {
+            if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; }
+            let start = app.shell.workspace.cwd.clone();
+            return omgui_ui_core::app::task(omgui_ui_kit::dialogs::open_file(start, "*.zip"), move |chosen| send(tile, Msg::Imported(chosen)));
+        }
+        Msg::Imported(Some(zip)) => match hooks::jam_import(app, &root, &zip) {
+            Ok(name) => {
+                app.notify(format!("Imported jam {name} into the project's jams."));
+                return update(app, tile, Msg::Menu(Some(Menu::Configs)));
+            }
+            Err(error) => if let Some(ui) = current_mut(app) { ui.headers[i].error = Some(error); },
+        },
+        Msg::Imported(None) => {}
         Msg::Pick(start) => {
             refresh(app, root.clone());
             let ui = current_mut(app).unwrap();
@@ -285,7 +299,7 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
         items = items.push(match run {
             Some(run) => menu_row(tile, "Save current as…", Msg::SaveAs(run.id.clone())),
             None => w::text_button("Save current as…", B::Ghost, None),
-        });
+        }).push(menu_row(tile, "Import jam (.zip)…", Msg::Import));
         menu(items, (width(L::ListWidth) + sp(S::L) + sp(S::Xl)).min(popup_limit))
     });
     let more = (state.menu == Some(Menu::More)).then(|| {

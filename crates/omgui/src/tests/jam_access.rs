@@ -212,3 +212,20 @@ fn non_omp_lead_does_not_supply_native_read_provenance() {
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
     assert!(config.delegation_source_cwd.is_none());
 }
+
+#[test]
+fn folder_jam_agents_come_from_its_agents_folder() {
+    let mut test = TestApp::test("omp");
+    let root = lead(&mut test, Some("yolo"), "tools");
+    let folder = test.app.sessions().get(&root).unwrap().cwd().unwrap().join(".omp/jams/fix");
+    std::fs::create_dir_all(folder.join("agents")).unwrap();
+    std::fs::write(folder.join("fix.jam"), "[[node]]\nid = 'worker'\nagent = 'fixer'\nprompt = 'Fix the build.'\noutcomes = ['ok']\n").unwrap();
+    std::fs::write(folder.join("agents/fixer.md"), "---\nname: fixer\n---\nBundled fixer instructions.\n").unwrap();
+    let task = {
+        let _entered = test.runtime.enter();
+        omgui_ui_session::hooks::jam_start_config(&mut test.app, &root, "fix", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    child(&mut test, &root, "worker");
+    assert!(test.harness.seen().prompts.iter().any(|prompt| prompt.contains("Bundled fixer instructions.") && prompt.contains("Fix the build.")));
+}

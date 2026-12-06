@@ -535,3 +535,26 @@ run = "check literal"
     assert_eq!(selected, [(Some(argv.as_slice()), None), (None, Some("check literal"))]);
     assert_eq!(changed_literal_programs(None, &new).count(), 3);
 }
+
+#[test]
+fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
+    let jams = Jams::new();
+    let folder = jams.roots.global.join("ci");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ci.jam"), format!("description = 'folder'\n{INSTANCE}args = {{ x = '1' }}\n")).unwrap();
+    std::fs::write(folder.join("child.jam"), format!("{CHILD}{NODE}")).unwrap();
+    // Same names outside the folder lose: the `.toml` to the folder, the global child to the sibling.
+    jams.put("ci", &format!("description = 'flat'\n{NODE}"));
+    jams.put("child", "[interface]\noutcomes = ['other']\n");
+    let loaded = jams.load("ci").unwrap();
+    assert_eq!(loaded.top().path, folder.join("ci.jam"));
+    assert_eq!(loaded.top().folder(), Some(folder.as_path()));
+    assert_eq!(loaded.graph("child").path, folder.join("child.jam"));
+    let listed = list_configs(&jams.roots);
+    let ci: Vec<_> = listed.iter().filter(|config| config.name == "ci").collect();
+    assert_eq!(ci.len(), 1);
+    assert_eq!((ci[0].path.as_path(), ci[0].description.as_str()), (folder.join("ci.jam").as_path(), "folder"));
+    // A sibling `.jam` is not a top-level config, and a `.toml` jam has no folder.
+    assert!(!listed.iter().any(|config| config.path == folder.join("child.jam")));
+    assert_eq!(jams.load("child").unwrap().top().folder(), None);
+}

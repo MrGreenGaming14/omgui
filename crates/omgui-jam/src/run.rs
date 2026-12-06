@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 mod program;
-pub use program::{Exec, PendingExec, approval_key, approval_key_for};
+pub use program::{Exec, JAM_DIR, PendingExec, approval_key, approval_key_for};
 mod reconfigure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

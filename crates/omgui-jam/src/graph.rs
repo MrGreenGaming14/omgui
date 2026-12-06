@@ -32,6 +32,16 @@ pub struct Graph {
     pub edges: Vec<Edge>,
 }
 
+/// File extension of a jam folder's graphs: `<name>/<name>.jam`, TOML inside.
+pub const JAM_EXT: &str = "jam";
+
+impl Graph {
+    /// The jam folder this graph was loaded from, for its scripts, agents and sibling graphs.
+    pub fn folder(&self) -> Option<&Path> {
+        self.path.extension().is_some_and(|ext| ext == JAM_EXT).then(|| self.path.parent()).flatten()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Interface {
     pub args: BTreeMap<String, ArgReq>,
@@ -207,32 +217,38 @@ pub fn list_configs(roots: &Roots) -> Vec<ConfigInfo> {
     let mut configs = BTreeMap::new();
     for (dir, global) in roots.search_dirs() {
         let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        for entry in entries.flatten() {
+        let mut found: Vec<_> = entries.flatten().filter_map(|entry| {
             let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "toml") || !path.is_file() { continue }
-            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-            if filename(name).is_none() { continue }
-            configs.entry(name.to_owned()).or_insert_with(|| {
+            let name = if path.is_dir() { path.file_name() } else if path.extension().is_some_and(|ext| ext == "toml") { path.file_stem() } else { None };
+            let name = name.and_then(|name| name.to_str()).filter(|name| valid_name(name))?.to_owned();
+            let file = if path.is_dir() { folder_file(dir, &name) } else { path };
+            file.is_file().then_some((name, file))
+        }).collect();
+        // A folder wins over a `.toml` of the same name, as in `find`.
+        found.sort_by_key(|(name, file)| (name.clone(), file.extension().is_none_or(|ext| ext != JAM_EXT)));
+        for (name, path) in found {
+            configs.entry(name.clone()).or_insert_with(|| {
                 let description = std::fs::read_to_string(&path).ok().and_then(|text| {
                     let doc = DeTable::parse(&text).ok()?;
                     doc.get_ref().get("description")?.get_ref().as_str().map(str::to_owned)
                 }).unwrap_or_default();
-                ConfigInfo { name: name.to_owned(), description, path: path.clone(), global }
+                ConfigInfo { name, description, path, global }
             });
         }
     }
     configs.into_values().collect()
 }
 
-/// Find a graph by file stem in search order.
+/// Find a graph by name in search order: `<dir>/<name>/<name>.jam`, then `<dir>/<name>.toml`.
 pub fn find(name: &str, roots: &Roots) -> Option<PathBuf> {
-    let file = filename(name)?;
-    roots.search_dirs().map(|(dir, _)| dir.join(&file)).find(|path| path.is_file())
+    if !valid_name(name) { return None; }
+    roots.search_dirs().flat_map(|(dir, _)| [folder_file(dir, name), dir.join(format!("{name}.toml"))]).find(|path| path.is_file())
 }
 
-fn filename(name: &str) -> Option<String> {
-    (!name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0']))
-        .then(|| format!("{name}.toml"))
+fn folder_file(dir: &Path, name: &str) -> PathBuf { dir.join(name).join(format!("{name}.{JAM_EXT}")) }
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0'])
 }
 
 /// Parse a graph and check references that can be resolved within this file.
@@ -245,7 +261,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Graph, Vec<LoadError>> {
 /// Load a graph and resolve its referenced graphs and agent names.
 pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     let file = find(name, roots).ok_or_else(|| {
-        let path = filename(name).map_or_else(|| roots.global.clone(), |file| roots.global.join(file));
+        let path = if valid_name(name) { roots.global.join(format!("{name}.toml")) } else { roots.global.clone() };
         vec![load_error(&path, 0, format!("unknown graph {name:?}"))]
     })?;
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
@@ -255,8 +271,13 @@ pub fn load(name: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result
 
 /// Load a session's TOML source, resolving child graphs through the normal search path.
 pub fn load_source(text: &str, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
+    load_source_at(text, Path::new("session graph"), roots, args)
+}
+
+/// [`load_source`] for an edit of a graph loaded from `path`, so a jam folder keeps its scripts, agents and siblings.
+pub fn load_source_at(text: &str, path: &Path, roots: &Roots, args: BTreeMap<String, String>) -> Result<Loaded, Vec<LoadError>> {
     let mut loader = Loader { roots, files: HashMap::new(), errors: Vec::new() };
-    let root = parse_file(Path::new("session graph"), text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![error])?;
+    let root = parse_file(path, text, roots.roles.as_deref(), &mut loader.errors).map_err(|error| vec![error])?;
     // No valid saved-graph file name can collide with the source's internal key.
     loader.finish("/session graph", root, args)
 }
@@ -870,7 +891,9 @@ impl Loader<'_> {
                 let mut child = match self.files.remove(child_name) {
                     Some(child) => child,
                     None => {
-                        let Some(child_path) = find(child_name, self.roots) else {
+                        let sibling = path.parent().filter(|_| path.extension().is_some_and(|ext| ext == JAM_EXT))
+                            .map(|dir| dir.join(format!("{child_name}.{JAM_EXT}"))).filter(|sibling| sibling.is_file());
+                        let Some(child_path) = sibling.or_else(|| find(child_name, self.roots)) else {
                             self.errors.push(load_error(path, site.target, format!("unknown graph {child_name:?}")).at_node(&node.id));
                             continue;
                         };

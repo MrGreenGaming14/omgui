@@ -157,6 +157,7 @@ A program node runs a deterministic check instead of an agent. Set run to an arg
 Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared outcomes. By default, zero maps to the first outcome; nonzero to the second, or failed if there is no second. \
 Set timeout_ms to override the run's default program timeout. A timeout reports failed. \
 Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
+In a graph loaded from a jam folder (<name>/<name>.jam), JAM_DIR is that folder and run = [\"script.py\", ...] runs a file from it (.py, .sh, .ps1 and .js through their interpreter unless executable). \
 A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
 Unless the board is on Full access, new program commands wait for the user's approval before they run.";
 

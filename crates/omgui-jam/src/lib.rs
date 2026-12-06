@@ -2,6 +2,7 @@
 //! No UI and no harness access here: `omgui-ui-tools` drives sessions and `omgui-ui-jam` draws.
 
 pub mod board;
+pub mod folder;
 pub mod graph;
 pub mod run;
 

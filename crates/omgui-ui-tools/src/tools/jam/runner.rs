@@ -89,7 +89,10 @@ pub fn start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String
     let previous = board.live_run();
     if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let effective = effective_settings(app, root, &board)?;
-    let (roots, agents) = graph_roots(app, &effective)?;
+    let folder = graph::find(name, &effective.config_roots(app)?)
+        .filter(|file| file.extension().is_some_and(|ext| ext == graph::JAM_EXT))
+        .and_then(|file| file.parent().map(Path::to_path_buf));
+    let (roots, agents) = graph_roots(app, &effective, folder.as_deref())?;
     let loaded = graph::load(name, &roots, args).map_err(load_errors)?;
     let mut run = prepare_run(loaded, effective)?;
     run.config = Some(name.into());
@@ -101,7 +104,7 @@ pub fn start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<Stri
     let previous = board.live_run();
     if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let effective = effective_settings(app, root, &board)?;
-    let (roots, agents) = graph_roots(app, &effective)?;
+    let (roots, agents) = graph_roots(app, &effective, None)?;
     let loaded = graph::load_source(source, &roots, args).map_err(load_errors)?;
     let run = prepare_run(loaded, effective)?;
     install_replacement(app, root, previous, run, agents, paused)
@@ -162,14 +165,22 @@ fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, 
         None => None,
     };
     let effective = effective_settings(app, root, &board)?;
-    let (roots, agents) = graph_roots(app, &effective)?;
-    let (mut run, actions, mut changes, approvals) = if let Some(entry) = entry {
+    let current = entry.map(|entry| -> Result<_, String> {
         key.1.clone_from(&entry.id);
-        let current = match runs.get(&key) {
+        Ok(match runs.get(&key) {
             Some(active) => Cow::Borrowed(&active.run),
             None => Cow::Owned(Run::from_record(&entry.record)?),
-        };
-        let loaded = graph::load_source(source, &roots, current.loaded.args.clone()).map_err(load_errors)?;
+        })
+    }).transpose()?;
+    // An edit of a folder jam stays in its folder: scripts, bundled agents and sibling graphs keep resolving.
+    let folder = current.as_ref().and_then(|run| run.loaded.top().folder()).map(Path::to_path_buf);
+    let (roots, agents) = graph_roots(app, &effective, folder.as_deref())?;
+    let (mut run, actions, mut changes, approvals) = if let Some(current) = current {
+        let args = current.loaded.args.clone();
+        let loaded = match &folder {
+            Some(_) => graph::load_source_at(source, &current.loaded.top().path, &roots, args),
+            None => graph::load_source(source, &roots, args),
+        }.map_err(load_errors)?;
         let changes = node_changes(Some(current.loaded.top()), loaded.top());
         let approvals = graph_approval_keys(app, root, author, Some(current.loaded.top()), loaded.top())?;
         let mut run = current.into_owned();
@@ -257,10 +268,10 @@ impl Effective {
     }
 }
 
-fn graph_roots(app: &App, effective: &Effective) -> Result<(Roots, Agents), String> {
+fn graph_roots(app: &App, effective: &Effective, folder: Option<&Path>) -> Result<(Roots, Agents), String> {
     let cwd = effective.cwd.as_deref().ok_or("The jam's root session has no working directory.")?;
     let agent_dir = agent_dir(app);
-    let agents = agent_definitions(&agent_dir, cwd);
+    let agents = agent_definitions(&agent_dir, cwd, folder);
     let mut roots = effective.config_roots(app)?;
     roots.agents = agents.keys().cloned().collect();
     let (roles, complete) = model_roles(&agent_dir, Some(cwd));
@@ -305,20 +316,32 @@ pub fn save_config(app: &App, root: &str, name: &str, source: &str, global: bool
         effective_settings(app, root, &board)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?
     };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let folder = dir.join(name);
+    if folder.join(format!("{name}.{}", graph::JAM_EXT)).exists() { return Err(format!("{}: a jam folder with this name exists", folder.display())); }
     let path = dir.join(format!("{name}.toml"));
     let mut file = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     file.write_all(source.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Unpack a zipped jam folder into the project's jam folder; returns the jam's name.
+pub fn import_config(app: &App, root: &str, zip: &Path) -> Result<String, String> {
+    let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
+    let dir = effective_settings(app, root, &board)?.project_graph_dir().ok_or("The jam's root session has no working directory.")?;
+    omgui_jam::folder::import_zip(zip, &dir)
+}
+
 pub fn validate_graph(app: &App, root: &str, run: &Run, source: &str) -> Vec<LoadError> {
     let roots = app.services.boards.load(root).map_err(|e| e.to_string())
         .and_then(|board| effective_settings(app, root, &board))
-        .and_then(|effective| graph_roots(app, &effective).map(|(roots, _)| roots));
+        .and_then(|effective| graph_roots(app, &effective, run.loaded.top().folder()).map(|(roots, _)| roots));
     let roots = match roots {
         Ok(roots) => roots,
         Err(message) => return vec![LoadError { file: PathBuf::from("session graph"), line: 0, message, node: None, edge: None }],
     };
-    graph::load_source(source, &roots, run.loaded.args.clone()).err().unwrap_or_default()
+    match run.loaded.top().folder() {
+        Some(_) => graph::load_source_at(source, &run.loaded.top().path, &roots, run.loaded.args.clone()),
+        None => graph::load_source(source, &roots, run.loaded.args.clone()),
+    }.err().unwrap_or_default()
 }
 
 fn load_errors(errors: Vec<LoadError>) -> String {
@@ -444,16 +467,15 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let mut tasks = Vec::new();
     for root in roots {
         let Some(board) = app.report("Can't read saved jam runs", boards.load(&root)) else { continue };
-        let mut agents = None;
         for entry in &board.runs {
             let run = Run::from_record(&entry.record);
             let Some(mut run) = app.report("Can't restore jam run", run) else { continue };
             if !matches!(run.status, RunStatus::Running | RunStatus::Paused) { continue; }
-            let agents = agents.get_or_insert_with(|| Arc::new(root_cwd(app, &root)
-                .map(|cwd| agent_definitions(&agent_dir(app), &cwd)).unwrap_or_default()));
-            record_agent_settings(&mut run, agents);
+            let agents = Arc::new(root_cwd(app, &root)
+                .map(|cwd| agent_definitions(&agent_dir(app), &cwd, run.loaded.top().folder())).unwrap_or_default());
+            record_agent_settings(&mut run, &agents);
             let key = (root.clone(), run.id.clone());
-            app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents: Arc::clone(agents) });
+            app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents });
             tasks.push(advance(app, &key, |run| {
                 let mut actions = run.restarted();
                 if board.permissions.as_deref() == Some("full") { actions.extend(release_held_programs(run)); }
@@ -480,13 +502,21 @@ fn agent_dir(app: &App) -> PathBuf {
         .unwrap_or_else(|| app.services.home.join(".omp/agent"))
 }
 
-fn agent_definitions(agent_dir: &Path, cwd: &Path) -> Agents {
+/// The user's and project's agent definitions; a jam folder's `agents/*.md` take precedence.
+fn agent_definitions(agent_dir: &Path, cwd: &Path, folder: Option<&Path>) -> Agents {
     let (files, _) = agents::list(agent_dir, Some(cwd));
     let mut result = BTreeMap::new();
     for file in files.into_iter().filter(|file| file.enabled) {
         let Some(name) = file.path.file_stem().and_then(|name| name.to_str()) else { continue };
         if file.source == AgentSource::Project || !result.contains_key(name) {
             result.insert(name.to_owned(), file.definition);
+        }
+    }
+    let bundled = folder.and_then(|folder| std::fs::read_dir(folder.join("agents")).ok()).into_iter().flatten().flatten();
+    for path in bundled.map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md")) {
+        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
+        if let Ok(definition) = std::fs::read_to_string(&path).map_err(|_| ()).and_then(|text| agents::parse(&text).map_err(|_| ())) {
+            result.insert(name.to_owned(), definition);
         }
     }
     result

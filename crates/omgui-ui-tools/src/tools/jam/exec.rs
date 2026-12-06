@@ -1,11 +1,11 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use iced::Task;
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
-use omgui_jam::run::{Action, Exec, NodeState, Run, approval_key};
+use omgui_jam::run::{Action, Exec, JAM_DIR, NodeState, Run, approval_key};
 use omgui_jam::USER;
 use omgui_ui_core::app::{App, FeatureMsg, Message};
 use process_wrap::tokio::CommandWrap;
@@ -179,13 +179,20 @@ impl Drop for Job {
 async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
     let mut command = if let Some(argv) = &exec.argv {
         let (program, args) = argv.split_first().expect("loaded program argv is nonempty");
-        let program = Path::new(program);
-        let resolved;
-        let program = if program.is_relative() && program.components().count() > 1 {
-            resolved = cwd.join(program);
-            &resolved
-        } else { program };
-        omgui_util::exec::command(program, args, &exec.env, Some(cwd))
+        let jam_dir = exec.env.iter().find(|(key, _)| key == JAM_DIR).map(|(_, dir)| Path::new(dir));
+        let bundled = jam_dir.filter(|_| Path::new(program).is_relative()).map(|dir| dir.join(program)).filter(|script| script.is_file());
+        if let Some(script) = bundled {
+            let (program, args) = script_command(script, args);
+            omgui_util::exec::command(&program, &args, &exec.env, Some(cwd))
+        } else {
+            let program = Path::new(program);
+            let resolved;
+            let program = if program.is_relative() && program.components().count() > 1 {
+                resolved = cwd.join(program);
+                &resolved
+            } else { program };
+            omgui_util::exec::command(program, args, &exec.env, Some(cwd))
+        }
     } else {
         let script = exec.shell.as_ref().expect("loaded program specifies argv or shell");
         #[cfg(windows)]
@@ -227,6 +234,35 @@ async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
     stderr.push_str(&detail);
     ProcessResult { code: None, stdout, stderr }
 }
+
+/// A script from the jam folder: run directly when executable (Unix), else through its extension's interpreter.
+fn script_command(script: PathBuf, args: &[String]) -> (PathBuf, Vec<String>) {
+    let extension = script.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+    let interpreter: &[&str] = match extension.as_deref() {
+        Some("py") if cfg!(windows) => &["python"],
+        Some("py") => &["python3"],
+        Some("sh") => &["sh"],
+        Some("ps1") => &["pwsh", "-NoProfile", "-File"],
+        Some("js" | "mjs") => &["node"],
+        _ => &[],
+    };
+    match interpreter {
+        [program, flags @ ..] if !executable(&script) => {
+            let script = script.to_string_lossy().into_owned();
+            (PathBuf::from(program), flags.iter().map(|flag| (*flag).to_owned()).chain([script]).chain(args.iter().cloned()).collect())
+        }
+        _ => (script, args.to_vec()),
+    }
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool { false }
 
 const TAIL_BYTES: usize = 16 * 1024;
 
