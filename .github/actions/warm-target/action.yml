@@ -44,8 +44,8 @@ inputs:
     default: rust
   sccache:
     description: >-
-      fallback=rust only: pass production's expression (vars.SCCACHE_DISABLE
-      != 'true') from the caller; composite actions cannot read vars.
+      Enable the production read-only compiler cache for changed units. The
+      caller supplies the same SCCACHE_DISABLE switch as stock CI.
     default: "true"
   toolchain:
     description: >-
@@ -117,6 +117,11 @@ runs:
         py=python3; [ "$RUNNER_OS" = Windows ] && py=python
         "$py" "$GITHUB_ACTION_PATH/../../../scripts/warm-target.py" restore --root "$GITHUB_WORKSPACE" \
           --seed-run "$SEED_RUN" --seed-sha "$SEED_SHA" --trusted-branches "$TRUSTED" --require-image "$REQUIRE_IMAGE"
+    - name: Read production compiler cache for dirty units
+      if: steps.restore.outputs.hit == 'true' && inputs.sccache == 'true'
+      uses: ./.github/actions/sccache
+      with:
+        write: "false"
     # A miss gets exactly what a production pull-request job gets: read-only caches.
     - name: Fall back to the production Rust setup (read-only caches)
       if: steps.restore.outputs.hit != 'true' && inputs.fallback == 'rust'

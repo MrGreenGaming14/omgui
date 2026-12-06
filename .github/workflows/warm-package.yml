@@ -60,6 +60,7 @@ jobs:
         with:
           seed-run: ${{ inputs.seed-run }}
           seed-sha: ${{ inputs.seed-sha }}
+          toolchain: ''
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
 
       - name: Start the app and stub build in the background
@@ -90,6 +91,9 @@ jobs:
             target/release/omgui-${{ matrix.os }}-x64.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
+      - name: Record compile cache hits
+        if: success() && vars.SCCACHE_DISABLE != 'true'
+        run: sccache --show-stats
       - name: Upload Cargo build timings
         if: always()
         uses: actions/upload-artifact@v4
