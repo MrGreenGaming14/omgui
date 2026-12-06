@@ -3,7 +3,7 @@ use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
-use super::{HARNESS, MEMORY_OFF};
+use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
@@ -65,6 +65,7 @@ impl OmpAdapterConfig {
         if digests {
             arg("--config", write_state_file(&self.state_dir, "memory-off.yml", MEMORY_OFF)?.into());
         }
+        arg("--config", write_state_file(&self.state_dir, "goal-continuation.yml", GOAL_CONTINUATION)?.into());
         let id: String = session.session_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
         let id = if id.is_empty() { "session" } else { id.as_str() };
         if session.delegated_access.is_none() {
@@ -1336,13 +1337,18 @@ mod tests {
     use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
     use super::*;
 
+    fn overlays(args: &[OsString]) -> Vec<String> {
+        args.windows(2).filter(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).collect()
+    }
+
     #[test]
     fn omp_memory_skips_context_and_refused_built_ins_are_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionConfig { context: Some("Ctx".into()), disabled_tools: vec!["bash".into()], ..Default::default() };
         let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
         let mut opts = config.spawn_options(&session, Some("f.jsonl")).unwrap();
-        assert!(!opts.args.iter().any(|a| a == "--config" || a == "--append-system-prompt"));
+        assert!(!opts.args.iter().any(|a| a == "--append-system-prompt"));
+        assert_eq!(overlays(&opts.args), [GOAL_CONTINUATION]);
         assert!(opts.args.windows(2).any(|w| w[0] == "--resume" && w[1] == "f.jsonl"));
         assert!(drop_unavailable_tools(&mut opts, "Error: Built-in tools unavailable in this session: find, lsp."));
         let tools = opts.args.last().unwrap().to_string_lossy().into_owned();
@@ -1398,13 +1404,12 @@ mod tests {
         };
         let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
         let overlay = |session: &SessionConfig| {
-            let args = config.spawn_options(session, None).unwrap().args;
-            args.windows(2).find(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).unwrap()
+            overlays(&config.spawn_options(session, None).unwrap().args).pop().unwrap()
         };
         let policy: Json = serde_json::from_str(&overlay(&session)).unwrap();
         assert_eq!(policy["tools"]["approval"], json!({"board_post": "allow"}));
         let session = SessionConfig { host_tools: vec![tool("delegate", false, false)], ..session };
-        assert!(!config.spawn_options(&session, None).unwrap().args.iter().any(|arg| arg == "--config"));
+        assert_eq!(overlays(&config.spawn_options(&session, None).unwrap().args), [GOAL_CONTINUATION]);
     }
 
     #[test]
