@@ -27,6 +27,8 @@ flowchart LR
 
 When a pixel tab falls behind, the viewer skips intermediate hover positions and shows the newest complete JPEG rather than replaying a backlog. Drag paths, wheel events, clicks and key presses stay in order. Partial updates and video frames are not skipped by this optimization.
 
+Browser tabs send consecutive wheel events without waiting for a round trip between each one. All wheel deltas are sent; the next click or key waits for the preceding wheel events to finish. Other surface types keep serial input delivery.
+
 ## Latency budget
 
 The hard limit is 50 ms from a click or key press to the updated pixels on screen, on the same machine and on LAN. These are targets to confirm with a benchmark.

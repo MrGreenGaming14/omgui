@@ -186,7 +186,8 @@ impl BrowserServer {
 
     fn tab_of(uri: SurfaceUri, page: Page, instance: Arc<Instance>, feed: Arc<FrameFeed>, log: Arc<Mutex<InputLog>>, size: Arc<Mutex<(u32, u32)>>, capture: Capture) -> Tab {
         let label = Mutex::new(uri.name().to_owned());
-        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), label, capture }
+        let input_slots = tokio::sync::Semaphore::new(super::tab::WHEEL_WINDOW as usize);
+        Tab { uri, page, instance, feed, log, size, mapper: Default::default(), input_slots, label, capture }
     }
 
     async fn open_screencast_tab(&self, uri: SurfaceUri) -> Result<Tab> {

@@ -1,5 +1,6 @@
 mod frames;
 mod hover;
+mod input;
 
 use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
 use super::code::{self, Code, Origin};
@@ -9,7 +10,6 @@ use omgui_ui_kit::widgets::{badge, plain};
 use omgui_ui_kit::Tone;
 use omgui_ui_kit::style::{self, ButtonKind, Surface as Look};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
-use futures::Stream;
 use iced::widget::image::Handle;
 use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
@@ -129,7 +129,7 @@ impl State {
         let (mode, work) = match info.mode {
             SurfaceMode::Pixel => {
                 let (input, inputs) = hover::channel();
-                let mut work = vec![Task::stream(deliver_input(surface.clone(), inputs))];
+                let mut work = vec![Task::stream(input::deliver(surface.clone(), inputs))];
                 match surface.frames() {
                     Ok(frames) => work.extend([Task::stream(frames::stream(frames)), keyframe(&surface), negotiate(&surface, ACCEPTED)]),
                     Err(e) => notice = Some(e.msg),
@@ -464,15 +464,6 @@ fn negotiate(surface: &Arc<dyn Surface>, accepted: &'static [Encoding]) -> Task<
 fn keyframe(surface: &Arc<dyn Surface>) -> Task<Message> {
     let surface = surface.clone();
     call(async move { surface.request_keyframe().await })
-}
-
-fn deliver_input(surface: Arc<dyn Surface>, inputs: hover::Receiver) -> impl Stream<Item = Message> {
-    futures::stream::unfold((surface, inputs), |(surface, mut inputs)| async move {
-        loop {
-            let event = inputs.recv().await?;
-            if let Err(e) = surface.input(event).await { return Some((Message::Failed(e.msg), (surface, inputs))) }
-        }
-    })
 }
 
 #[cfg(test)]

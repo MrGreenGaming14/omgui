@@ -1,7 +1,7 @@
-//! Coalesce only consecutive pending button-up moves. The caller awaits each delivery
-//! before receiving the next event, so a move already in flight cannot be replaced.
+//! Coalesce only consecutive pending button-up moves. The wheel pump leaves the
+//! first non-wheel event in this queue until it can be delivered.
 
-use omgui_contracts::surface::InputEvent;
+use omgui_contracts::surface::{Input, InputEvent};
 use omgui_util::LockExt;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -58,10 +58,22 @@ impl Drop for Sender {
 
 impl Receiver {
     pub(super) async fn recv(&mut self) -> Option<InputEvent> {
+        self.recv_if(|_| true).await
+    }
+
+    /// Returns `None` at a non-wheel barrier or EOF, without dequeuing the barrier.
+    pub(super) async fn recv_wheel(&mut self) -> Option<InputEvent> {
+        self.recv_if(|event| matches!(event.input, Input::Scroll { .. })).await
+    }
+
+    async fn recv_if(&mut self, take: impl Fn(&InputEvent) -> bool) -> Option<InputEvent> {
         loop {
             {
                 let mut state = self.0.state.locked();
-                if let Some(pending) = state.pending.pop_front() { return Some(pending.event) }
+                if let Some(first) = state.pending.front() {
+                    if !take(&first.event) { return None }
+                    return state.pending.pop_front().map(|pending| pending.event);
+                }
                 if state.sender_closed { return None }
             }
             // With one receiver, notify_one retains a permit even if send happens
@@ -85,7 +97,7 @@ impl Drop for Receiver {
 mod tests {
     use super::*;
     use futures::FutureExt;
-    use omgui_contracts::surface::{Input, MouseButton};
+    use omgui_contracts::surface::MouseButton;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::task::{Context, Poll, Wake, Waker};
 
