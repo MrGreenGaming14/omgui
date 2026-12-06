@@ -7,6 +7,8 @@ use omgui_settings::app::InteropSettings;
 
 use omgui_ui_kit::theme::{Backdrop, ChromePaint};
 
+pub mod jams;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
 
@@ -29,10 +31,10 @@ impl ConfigsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Interop, Updates }
+pub enum SettingsTab { General, Peers, Harnesses, Interop, Jams, Updates }
 
-pub const SETTINGS: [(SettingsTab, &str, Option<&str>); 5] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Updates, "Updates", None)];
+pub const SETTINGS: [(SettingsTab, &str, Option<&str>); 6] =
+    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Jams, "Jams", None), (SettingsTab::Updates, "Updates", None)];
 
 #[derive(Debug, Clone, Copy)]
 pub enum InteropLimit { Depth, Children, Live }
@@ -132,6 +134,7 @@ pub struct Windows {
     pub chat_line_synced: Option<u16>,
     pub docs: Docs,
     pub interop_limits: [Option<String>; 3],
+    pub jam_draft: jams::Draft,
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
@@ -278,6 +281,9 @@ pub enum Msg {
     InteropHarness { harness: String, injection: bool, enabled: bool },
     EditInteropLimit(InteropLimit, String),
     SaveInteropLimits,
+    EditJam(jams::Edit),
+    SaveJams,
+    RevertJams,
     CloseOverlay,
     Detach(String),
     Show(String),

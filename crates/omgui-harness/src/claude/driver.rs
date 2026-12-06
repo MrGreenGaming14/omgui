@@ -1,4 +1,5 @@
 use crate::claude::mapper::{Mapper, OpeningEvidence, Output, StartupRetry, RESUME_AT_ATTR, UUID_ATTR, confirmed_message, control_response, cursor_order};
+use crate::claude::mapper::tasks::fork_todos;
 use crate::claude::{HARNESS, activity::{Activity, Deadline}, apps, attachments, native::ClaudeNative, resume, task_output, workflow};
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer};
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
@@ -541,16 +542,26 @@ impl Adapter for ClaudeAdapter {
         let mut drafts = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner)];
         drafts.extend([attr::NATIVE_ID, RECOVERY_FORK_ATTR, REWIND_RESET_ATTR, RESUME_AT_ATTR].into_iter()
             .filter(|key| root.attr(key).is_some()).map(|key| Draft::clear(root.id, key)));
+        drafts.extend(fork_todos(dom, root.id));
         Ok(drafts)
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         // Session journals stage these drafts atomically. Direct adapter callers supply an unprepared copy.
         let fork = OrdinaryFork::from_prefix(dom)?;
+        let mut staged_todos = None;
         if dom.root().is_some_and(|root| root.attr(attr::NATIVE_ID).is_some()) {
-            for draft in self.prepare_fork(dom)? { DomWriter::new(&*sink).commit(draft)?; }
+            let writer = DomWriter::new(&*sink);
+            let mut todos = Vec::new();
+            for draft in self.prepare_fork(dom)? {
+                let inserts_todo = matches!(&draft, Draft::Insert { kind: ElementKind::Todo, .. });
+                let node = writer.commit(draft)?;
+                if inserts_todo { todos.push(node); }
+            }
+            staged_todos = Some(todos);
         }
-        let mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+        let mut mapper = Mapper::attach(sink, dom)?.expect_fork_init(fork.source);
+        if let Some(todos) = staged_todos { mapper.use_fork_todos(todos); }
         self.launch_with_retry(config, mapper, &fork.launch_args(), LaunchRecovery::PreserveLineage).await
     }
 
@@ -580,6 +591,7 @@ impl Adapter for ClaudeAdapter {
             let mut initial = vec![fork.record(root.id), Draft::set(root.id, FORK_OWNER_ATTR, owner), Draft::clear(root.id, attr::NATIVE_ID),
                 Draft::clear(root.id, RESUME_AT_ATTR), Draft::clear(root.id, REWIND_RESET_ATTR)];
             if root.attr(ORDINARY_FORK_ATTR).is_some() { initial.push(Draft::clear(root.id, ORDINARY_FORK_ATTR)); }
+            initial.extend(fork_todos(dom, root.id));
             let adapter = adapter.clone();
             Ok(PreparedRewindFork::new(initial, move |config, dom, sink| Box::pin(async move {
                 let mapper = Mapper::attach(sink, &dom)?.expect_fork(fork.destination);

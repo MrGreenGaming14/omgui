@@ -1,8 +1,10 @@
-use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Config, DecisionDefault, Relay, invalid};
+use super::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Config, DecisionDefault, JAM_MAX_DEPTH, JamOverrides, JamSettings, Relay, invalid};
+use crate::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::error::Result;
 use omgui_util::text::is_http_url;
 use omgui_contracts::harness::McpTransport;
 use omgui_core::answer;
+use std::path::{Component, Path, PathBuf};
 
 type Check = std::result::Result<(), (String, String)>;
 
@@ -105,6 +107,95 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         RULES.iter().try_for_each(|rule| {
             (rule.check)(self).map_err(|(name, reason)| invalid(rule.key.replacen('*', &name, 1), reason))
-        })
+        })?;
+        self.jam.validate()
+    }
+}
+
+impl JamSettings {
+    pub fn validate(&self) -> Result<()> {
+        JamCheck {
+            project_dir: Some(&self.project_dir),
+            graph_dirs: Some(&self.graph_dirs),
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            program_timeout_secs: Some(self.program_timeout_secs),
+            concurrency: self.concurrency,
+            max_live: self.max_live,
+            max_depth: Some(self.max_depth),
+            digest_items: Some(self.digest_items),
+            first_prompt_titles: Some(self.first_prompt_titles),
+        }.validate()
+    }
+}
+
+impl JamOverrides {
+    pub fn validate(&self) -> Result<()> {
+        JamCheck {
+            project_dir: self.project_dir.as_deref(),
+            graph_dirs: self.graph_dirs.as_deref(),
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+            program_timeout_secs: self.program_timeout_secs,
+            concurrency: self.concurrency,
+            max_live: self.max_live,
+            max_depth: self.max_depth,
+            digest_items: self.digest_items,
+            first_prompt_titles: self.first_prompt_titles,
+        }.validate()
+    }
+}
+
+struct JamCheck<'a> {
+    project_dir: Option<&'a Path>,
+    graph_dirs: Option<&'a [PathBuf]>,
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    program_timeout_secs: Option<u64>,
+    concurrency: Option<usize>,
+    max_live: Option<usize>,
+    max_depth: Option<usize>,
+    digest_items: Option<usize>,
+    first_prompt_titles: Option<usize>,
+}
+
+impl JamCheck<'_> {
+    fn validate(self) -> Result<()> {
+        if self.project_dir.is_some_and(|path| {
+            path.as_os_str().is_empty() || !path.components().all(|part| matches!(part, Component::CurDir | Component::Normal(_)))
+        }) {
+            return Err(invalid("jam.project_dir", "must be a non-empty project-relative path without `..`"));
+        }
+        for (i, path) in self.graph_dirs.into_iter().flatten().enumerate() {
+            if !path.is_absolute() && path.strip_prefix("~").is_err() {
+                return Err(invalid(format!("jam.graph_dirs[{i}]"), "must be an absolute path or start with `~/`"));
+            }
+        }
+        if let Some(model) = self.model {
+            Selector::parse(model).map_err(|error| invalid("jam.model", error.msg))?;
+        }
+        if let Some(effort) = self.effort
+            && !THINKING_LEVELS.contains(&effort)
+        {
+            return Err(invalid("jam.effort", format!("unknown thinking level `{effort}`")));
+        }
+        if self.program_timeout_secs.is_some_and(|n| n == 0 || n > u64::MAX / 1000) {
+            return Err(invalid("jam.program_timeout_secs", "must be a positive timeout in seconds representable in milliseconds"));
+        }
+        for (key, n) in [("jam.concurrency", self.concurrency), ("jam.max_live", self.max_live)] {
+            if n == Some(0) {
+                return Err(invalid(key, POSITIVE));
+            }
+        }
+        for (key, n, min, max) in [
+            ("jam.max_depth", self.max_depth, 1, JAM_MAX_DEPTH),
+            ("jam.digest_items", self.digest_items, 1, 50),
+            ("jam.first_prompt_titles", self.first_prompt_titles, 0, 100),
+        ] {
+            if n.is_some_and(|n| !(min..=max).contains(&n)) {
+                return Err(invalid(key, format!("must be between {min} and {max}")));
+            }
+        }
+        Ok(())
     }
 }

@@ -1,6 +1,6 @@
 //! Read omp's native plugin metadata without launching the harness or migrating its configuration.
 
-use super::{Inventory, Listing, Plugin, catalog, read_json};
+use super::{Installed, Inventory, Listing, Plugin, Source, catalog, proven_dir, read_json};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,11 +17,18 @@ struct InstalledEntry {
     version: Option<String>,
     #[serde(rename = "installPath", default)]
     install_path: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
 struct RuntimeConfig {
-    plugins: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+    plugins: Option<BTreeMap<String, LockEntry>>,
+}
+
+#[derive(Deserialize, Default)]
+struct LockEntry {
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -48,14 +55,42 @@ struct Marketplace {
 
 pub(super) fn list(home: &Path, cwd: &Path) -> Inventory {
     let config = config_dir();
-    let profile = std::env::var("OMP_PROFILE").or_else(|_| std::env::var("PI_PROFILE")).unwrap_or_default();
-    let profile = match profile_name(&profile) {
-        Ok(profile) => profile,
-        Err(()) => return Inventory::unavailable("Invalid omp profile name.".into()),
+    let paths = match marketplace_paths(home) {
+        Ok(paths) => paths,
+        Err(message) => return Inventory::unavailable(message),
     };
-    let base = profiled(home.join(&config), profile);
+    list_at(home, cwd, &config, &paths.base, &paths.root)
+}
+
+/// The omp profile directories that hold `marketplaces.json`; shared by listing and the marketplace action.
+#[derive(Clone, Debug)]
+pub(super) struct MarketplacePaths {
+    pub base: PathBuf,
+    pub root: PathBuf,
+}
+
+pub(super) fn marketplace_paths(home: &Path) -> Result<MarketplacePaths, String> {
+    let profile = std::env::var("OMP_PROFILE").or_else(|_| std::env::var("PI_PROFILE")).unwrap_or_default();
+    let profile = profile_name(&profile).map_err(|()| "Invalid omp profile name.".to_owned())?;
+    let base = profiled(home.join(config_dir()), profile);
     let root = xdg_root(&base, profile).unwrap_or_else(|| base.clone());
-    list_at(home, cwd, &config, &base, &root)
+    Ok(MarketplacePaths { base, root })
+}
+
+/// The registered marketplace names, read without letting omp migrate the legacy registry.
+pub(super) fn marketplace_names(paths: &MarketplacePaths) -> Result<BTreeSet<String>, String> {
+    let mut result = read_json::<Marketplaces>(&paths.root.join("marketplaces.json"));
+    if matches!(result, Ok(None)) && paths.root != paths.base {
+        result = read_json(&paths.base.join("marketplaces.json"));
+    }
+    match result {
+        Ok(None) => Ok(BTreeSet::new()),
+        Ok(Some(registry)) if registry.version.as_u64() == Some(1) => {
+            Ok(registry.marketplaces.into_iter().map(|marketplace| marketplace.name).filter(|name| !name.is_empty()).collect())
+        }
+        Ok(Some(registry)) => Err(format!("omp's marketplace registry has unsupported version {}.", registry.version)),
+        Err(err) => Err(format!("Could not read omp's marketplace registry: {err}")),
+    }
 }
 
 fn list_at(home: &Path, cwd: &Path, config: &Path, base: &Path, root: &Path) -> Inventory {
@@ -93,11 +128,16 @@ fn read_installed(out: &mut Listing, plugins: &Path, fallback_scope: &str) -> Ve
             continue;
         }
         for entry in entries {
-            let scope = entry.scope.filter(|scope| scope == "user" || scope == "project").unwrap_or_else(|| fallback_scope.to_owned());
-            if fallback_scope == "user" && let Some(path) = entry.install_path.and_then(|path| std::fs::canonicalize(path).ok()) {
-                installs.push(path);
+            let InstalledEntry { scope, version, install_path, enabled } = entry;
+            let scope = scope.filter(|scope| scope == "user" || scope == "project").unwrap_or_else(|| fallback_scope.to_owned());
+            let local = install_path.and_then(|path| proven_dir(Path::new(&path)));
+            if fallback_scope == "user" && let Some(path) = &local {
+                installs.push(path.clone());
             }
-            out.rows.push(Plugin::qualified(id.clone(), entry.version, Some(scope)));
+            let mut plugin = Plugin::qualified(id.clone(), version, Some(scope));
+            plugin.installed_at(local);
+            plugin.installed = Installed::Yes { enabled: Some(enabled.unwrap_or(true)) };
+            out.rows.push(plugin);
         }
     }
     installs
@@ -115,7 +155,16 @@ fn read_runtime(out: &mut Listing, plugins: &Path, marketplace_installs: &[PathB
         match read_json::<Package>(&module.join("package.json")) {
             Ok(Some(package)) => {
                 let id = package.name.filter(|name| !name.is_empty()).unwrap_or_else(|| name.clone());
-                out.rows.push(Plugin { name: id.clone(), id, version: package.version, scope: Some("user".into()), catalog: None });
+                out.rows.push(Plugin {
+                    name: id.clone(),
+                    id: id.clone(),
+                    version: package.version,
+                    scope: Some("user".into()),
+                    installed: Installed::Yes { enabled: lock.get(name.as_str()).and_then(|entry| entry.enabled) },
+                    source: Some(Source::Npm(id)),
+                    local: proven_dir(&module),
+                    ..Plugin::default()
+                });
             }
             Ok(None) => {}
             Err(err) => out.notices.push(format!("Could not read omp package {name}: {err}")),
@@ -174,7 +223,8 @@ fn read_marketplaces(inventory: &mut Inventory, home: &Path, base: &Path, root: 
             inventory.available.notices.push(format!("Invalid catalog path for marketplace {}.", marketplace.name));
             continue;
         }
-        catalog(&mut inventory.available, &catalog_path, &marketplace.name, &inventory.installed.rows);
+        let checkout = catalog_path.parent().map(Path::to_owned);
+        catalog(&mut inventory.available, &catalog_path, &marketplace.name, &mut inventory.installed.rows, checkout.as_deref());
     }
 }
 

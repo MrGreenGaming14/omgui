@@ -9,6 +9,172 @@ use omgui_ui_core::app::Message;
 use omgui_ui_settings::settings::projects::*;
 
 #[test]
+fn jam_settings_save_app_defaults_and_keep_project_overrides_local() {
+    use crate::app::tests::TestApp;
+    use iced::{Event, Point, Size, mouse};
+    use iced::widget::Id;
+    use omgui_ui_core::app::App;
+    use omgui_ui_core::shell::{self, sidebar, windows::{self, SettingsTab, jams}};
+
+    const VIEWPORT: Size = Size::new(1280.0, 800.0);
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        let view = app.shell.windows.overlay.map_or_else(|| view_screen(app), |overlay| crate::shell::windows::overlay_view(app, overlay));
+        iced_test::Simulator::with_size(iced::Settings::default(), VIEWPORT, view)
+    }
+    fn enter(test: &mut TestApp, field: jams::Field, value: &str) {
+        let mut ui = render(&test.app);
+        let id = Id::new(field.id());
+        let target = ui.find(id.clone()).unwrap();
+        if target.visible_bounds().is_none() {
+            // Scroll the page from its gutter, outside the nested text editors.
+            let y = VIEWPORT.height / 2.0;
+            let x = if test.app.shell.windows.overlay.is_some() { target.bounds().center_x() } else { VIEWPORT.width * 0.9 };
+            ui.point_at(Point::new(x, y));
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: y - target.bounds().center_y() },
+            })]);
+        }
+        ui.click(id).unwrap();
+        ui.typewrite(value);
+        for message in ui.into_messages() { test.send(message); }
+    }
+    fn click(test: &mut TestApp, name: &str) {
+        let mut ui = render(&test.app);
+        ui.click(name).unwrap();
+        for message in ui.into_messages() { test.send(message); }
+    }
+    let window = |msg| Message::Shell(shell::Msg::Window(msg));
+    let mut test = TestApp::test("omp");
+    let folder = test.app.services.dirs.data.clone();
+    let config = test.app.services.config.clone();
+    let projects = omgui_projects::FileSettingsStore::in_data_dir(&folder);
+    test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject)));
+    test.send(own(Msg::Form(FormEdit::Name("ci".into()))));
+    test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+    test.send(own(Msg::Form(FormEdit::Instructions(Action::Edit(TextEdit::Paste(Arc::new("Run checks before submitting".into())))))));
+    test.send(own(Msg::Create));
+    enter(&mut test, jams::Field::ProjectDir, "ci/jams");
+    test.until("project Jam settings are autosaved", |_| projects.load("ci").unwrap().jam.project_dir.is_some());
+
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Jams)));
+    enter(&mut test, jams::Field::Model, "@review");
+    enter(&mut test, jams::Field::Effort, "high");
+    config.edit(|c| {
+        c.jam.permissions = "tools".into();
+        c.jam.max_depth = 6;
+    }).unwrap();
+    click(&mut test, "Save");
+    let saved = config.load().unwrap().jam;
+    assert_eq!(saved.model.as_deref(), Some("@review"));
+    assert_eq!(saved.effort.as_deref(), Some("high"));
+    assert_eq!((saved.max_depth, saved.permissions.as_str()), (6, "tools"));
+    assert!(projects.load("ci").unwrap().jam.model.is_none());
+
+    enter(&mut test, jams::Field::Concurrency, "0");
+    click(&mut test, "Save");
+    assert_eq!(config.load().unwrap().jam, saved);
+    click(&mut test, "Revert");
+    test.send(window(windows::Msg::CloseOverlay));
+    test.send(own(Msg::Open("ci".into())));
+    let project = projects.load("ci").unwrap();
+    assert_eq!(project.jam.project_dir.as_deref(), Some(std::path::Path::new("ci/jams")));
+    assert!(project.jam.model.is_none() && project.jam.effort.is_none());
+    assert_eq!(project.folder, Some(folder));
+    assert_eq!(project.instructions, "Run checks before submitting");
+    assert_eq!(config.load().unwrap().jam, saved);
+}
+
+#[test]
+fn sidebar_project_rename_preserves_settings_and_refuses_active_peer_grants() {
+    use omgui_ui_core::shell::{self, sidebar};
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let send = |msg| Message::Shell(shell::Msg::Sidebar(msg));
+    let folder = test.app.services.dirs.data.clone();
+    for name in ["before", "taken"] {
+        test.send(send(sidebar::Msg::NewProject));
+        test.send(own(Msg::Form(FormEdit::Name(name.into()))));
+        test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+        test.send(own(Msg::Create));
+    }
+    test.send(own(Msg::Open("before".into())));
+    let chat = test.session("Chat that stays with the project");
+    let close = omgui_ui_session::sessions::close(&mut test.app, &chat, false);
+    test.run(close);
+    assert_eq!(test.app.sessions().summary(&chat).unwrap().project.as_deref(), Some("before"));
+    test.command("projects.pin:before");
+    let tools = omgui_settings::app::ProjectTools { disabled_tools: ["bash".into()].into(), disabled_mcp_tools: [("server".into(), ["write".into()].into())].into() };
+    test.app.services.config.edit(|config| config.projects.insert("before".into(), tools.clone())).unwrap();
+    std::fs::write(folder.join("projects/before.ideas.md"), "Saved project notes").unwrap();
+    test.send(send(sidebar::Msg::OpenNotes("before".into())));
+    test.send(send(sidebar::Msg::StartRename(sidebar::RenameTarget::Project("before".into()))));
+    test.send(send(sidebar::Msg::RenameInput("taken".into())));
+    test.send(send(sidebar::Msg::SaveRename));
+    assert_eq!(test.app.shell.workspace.project.as_deref(), Some("before"));
+    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with("Can't rename project")));
+    test.send(send(sidebar::Msg::RenameInput("  after  ".into())));
+    for name in ["before", "after"] {
+        use omgui_trust::{Action, GrantSpec, NodeIdentity, Resource, Scope};
+        let node = &test.app.services.node;
+        let now = omgui_util::time::now_ms();
+        let scope = Scope::new(Resource::Project { id: name.into() }, [Action::View]).unwrap();
+        let grant = node.grants.issue(&node.identity, NodeIdentity::from_secret_bytes(&[9; 32]).public_key(),
+            GrantSpec { scopes: vec![scope], ttl_ms: omgui_trust::DEFAULT_TTL_MS, reshare: false, until_ms: None }, now).unwrap();
+        test.send(send(sidebar::Msg::SaveRename));
+        assert_eq!(test.app.shell.workspace.project.as_deref(), Some("before"));
+        assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("Revoke peer grants")));
+        let node = &test.app.services.node;
+        node.grants.revoke(&node.identity.public_key(), &grant.id, now).unwrap();
+    }
+    test.send(send(sidebar::Msg::SaveRename));
+    assert_eq!(test.app.shell.workspace.project.as_deref(), Some("after"));
+    assert_eq!(test.app.shell.workspace.cwd, folder);
+    assert_eq!(test.app.shell.workspace.open_projects, ["after", "taken"]);
+    assert!(!names(&test.app).iter().any(|n| n == "before"));
+    assert_eq!(test.app.sessions().summary(&chat).unwrap().project.as_deref(), Some("after"));
+    assert_eq!(notes::page(&test.app).map(notes::Page::project), Some("after"));
+    assert_eq!(notes::page(&test.app).and_then(notes::Page::stored_text), Some("Saved project notes"));
+    let saved = test.app.services.config.load().unwrap();
+    assert!(saved.pinned_projects.contains("after") && !saved.pinned_projects.contains("before"));
+    assert_eq!(saved.projects.get("after"), Some(&tools));
+    assert!(!saved.projects.contains_key("before"));
+    assert_eq!(saved.active_project.unwrap().name, "after");
+}
+
+#[test]
+fn shared_instructions_are_written_without_a_save_click_and_survive_a_restart() {
+    use omgui_ui_core::shell::{self, sidebar};
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let folder = test.app.services.dirs.data.clone();
+    for name in ["keep", "other"] {
+        test.send(Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject)));
+        test.send(own(Msg::Form(FormEdit::Name(name.into()))));
+        test.send(own(Msg::Form(FormEdit::Folder(folder.display().to_string()))));
+        test.send(own(Msg::Create));
+    }
+    let stored = |project: &str| std::fs::read_to_string(folder.join(format!("projects/{project}.json"))).unwrap();
+    let type_in = |test: &mut crate::app::tests::TestApp, text: &str| {
+        test.send(own(Msg::Edit(Edit::Instructions(Action::Edit(TextEdit::Paste(Arc::new(text.into())))))));
+    };
+
+    test.send(own(Msg::Open("keep".into())));
+    type_in(&mut test, "Use rustls.");
+    test.until("the instructions are autosaved", |_| stored("keep").contains("Use rustls."));
+
+    // Leaving the page before the autosave delay still writes the draft.
+    test.send(own(Msg::Open("other".into())));
+    type_in(&mut test, "Pending edit.");
+    test.send(own(Msg::Open("keep".into())));
+    assert!(stored("other").contains("Pending edit."));
+
+    // The restarted app loads the saved text into the editor, so a further edit keeps it.
+    let mut test = test.reopen();
+    test.send(own(Msg::Open("keep".into())));
+    type_in(&mut test, "Prefer ");
+    test.until("the edit is autosaved", |_| { let saved = stored("keep"); saved.contains("Prefer") && saved.contains("Use rustls.") });
+}
+
+#[test]
 fn notes_open_for_the_sidebar_or_active_project_without_discarding_drafts() {
     use omgui_ui_core::shell::{self, sidebar};
     let mut test = crate::app::tests::TestApp::test("omp");
