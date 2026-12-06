@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, Space, button, column, container, row, text_editor};
+use iced::widget::{Column, Space, button, column, container, operation, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::SessionConfig;
@@ -38,6 +38,7 @@ const OPEN_COMMAND: &str = "open:";
 const PIN_COMMAND: &str = "pin:";
 const SHOWN_DECISIONS: usize = 3;
 const NAME_ID: &str = "omgui-new-project-name";
+const PAGE_ID: &str = "omgui-project-page";
 const NO_PROJECT: &str = "No project";
 /// How long an edit to the project page must settle before it is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(600);
@@ -280,7 +281,7 @@ pub fn ask_delete(app: &mut App, project: String) -> Task<Message> {
     if let Some(page) = &mut app.projects_mut().page {
         page.confirm_delete = true;
     }
-    task
+    Task::batch([task, operation::snap_to(PAGE_ID, scrollable::RelativeOffset::START)])
 }
 
 pub fn move_session(app: &mut App, id: String, project: Option<String>) -> Task<Message> {
@@ -486,7 +487,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return scan_history(app, folder);
             }
         }
-        Edit(edit) => if let Some(page) = &mut app.projects_mut().page { page.edit(edit) },
+        Edit(edit) => if let Some(page) = &mut app.projects_mut().page {
+            let reveal = matches!(edit, self::Edit::AskDelete(true));
+            page.edit(edit);
+            if reveal { return operation::snap_to(PAGE_ID, scrollable::RelativeOffset::START) }
+        },
         Autosave => return autosave(app),
         SetIncluded { session, included } => {
             let Some(page) = &mut app.projects_mut().page else { return Task::none() };
@@ -862,7 +867,7 @@ impl Page {
         };
         let history = history.map(|listing| self.history_view(listing, busy));
         let content = container(column![self.header(), confirm, history, body].spacing(sp(SpaceRole::Xl)).max_width(width(LayoutRole::ContentWidth))).center_x(Fill);
-        scroll(content).into()
+        scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).id(PAGE_ID).style(style::scrollbar).height(Fill).into()
     }
 
     pub fn history_view<'a>(&'a self, listing: &'a Listing, busy: bool) -> Element<'a, Message> {
