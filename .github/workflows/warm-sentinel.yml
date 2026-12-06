@@ -12,6 +12,7 @@ on:
     paths:
       - .github/workflows/warm-sentinel.yml
       - scripts/warm-sentinel.py
+      - scripts/warm-target.py
 permissions:
   contents: read
   actions: read

@@ -52,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 
 # Stamp contract (T0, walk skips, sha256 content keys, exec-bit modes): bump on any change,
@@ -267,7 +268,7 @@ def check_carrier(api: Api, run: dict) -> str:
     return status
 
 
-def check_manifest(m: dict, run: dict, seed_sha: str, workspace: Path, tc: dict, env: dict[str, str],
+def check_manifest(m: dict, run: dict, seed_sha: str, workspace: Path, tc: dict, env: Mapping[str, str],
                    require_image: bool) -> None:
     def same(a: str, b: str) -> bool:
         return norm(a) == norm(b)
@@ -520,7 +521,9 @@ def restore(args: argparse.Namespace, workdir: Path) -> dict[str, str]:
 
     # Everything cheap is checked before the large parts are downloaded.
     manifest = download_manifest(api, by_name[prefix + "manifest"], workdir)
-    check_manifest(manifest, run, args.seed_sha, root, toolchain(), dict(os.environ), args.require_image)
+    # On Windows os.environ is case-insensitive; copying it into a dict loses
+    # that behavior and makes the genuine ImageVersion appear to be missing.
+    check_manifest(manifest, run, args.seed_sha, root, toolchain(), os.environ, args.require_image)
     sha = manifest["sha"]
     base, base_what = event_base()
     relation = check_ancestry(api, sha, base) if base else "unknown"
