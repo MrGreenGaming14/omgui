@@ -1,8 +1,12 @@
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
 use iced::Task;
 use omgui_contracts::tools::{CallCtx, ToolOutput};
-use omgui_jam::run::{Control, NodeState, Run, RunStatus};
+use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};
+use omgui_jam::graph;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::{hooks, sessions::StateAccess as _};
 use omgui_ui_tools::tools::StateAccess as _;
@@ -24,13 +28,20 @@ fn record(app: &App, root: &str) -> Run {
 
 fn apply(test: &mut TestApp, root: &str, source: &str) -> Task<Message> {
     let _entered = test.runtime.enter();
-    hooks::jam_graph_apply(&mut test.app, root, None, source, false).unwrap()
+    hooks::jam_graph_apply(&mut test.app, root, None, source, false, None).unwrap()
 }
 
 fn approve(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool) {
+    let held = record(&test.app, root);
+    let reviewed = held.nodes.iter().find(|node| node.path == path)
+        .and_then(|node| node.pending.as_ref()).and_then(|pending| pending.reviewed_key());
+    approve_reviewed(test, root, run, path, yes, reviewed);
+}
+
+fn approve_reviewed(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool, reviewed: Option<&str>) {
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_approve(&mut test.app, root, run, path, yes)
+        hooks::jam_approve(&mut test.app, root, run, path, yes, reviewed)
     };
     test.run(task);
 }
@@ -193,17 +204,17 @@ fn applying_unrelated_graph_edits_does_not_approve_a_held_program() {
     write_graph(&mut test, &root, &original);
     let held = record(&test.app, &root);
     let pending = held.nodes[0].pending.as_ref().unwrap();
-    let held_key = omgui_jam::run::approval_key(held.held_exec("gate").unwrap(), &pending.cwd);
+    let held_key = pending.reviewed_key().unwrap();
     let draft = original + "\n[[node]]\nid = 'other'\nrun = ['true']\noutcomes = ['checked']\n";
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&held.id), &draft, false).unwrap()
+        hooks::jam_graph_apply(&mut test.app, &root, Some(&held.id), &draft, false, None).unwrap()
     };
     test.run(task);
     let applied = record(&test.app, &root);
     assert_eq!(applied.nodes[0].state, NodeState::Held);
     assert_eq!(applied.nodes.iter().find(|node| node.path == "other").unwrap().outcome.as_deref(), Some("checked"));
-    assert!(!test.app.services.boards.load(&root).unwrap().approved.contains(&held_key));
+    assert!(!test.app.services.boards.load(&root).unwrap().approved.iter().any(|key| key == held_key));
     assert!(!test.app.sessions().get(&root).unwrap().cwd().unwrap().join("needs-review").exists());
 }
 
@@ -217,6 +228,7 @@ fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
     let refused = lead_write(&mut test, &root, &next, None);
     assert!(refused.is_error, "{}", refused.joined_text());
     assert!(refused.joined_text().contains("Original check"));
+    let next = graph::parse(Path::new("next.toml"), &next).unwrap();
     hooks::jam_save_config(&test.app, &root, "next", &next, false).unwrap();
     let refused = omgui_ui_tools::tools::jam::runner::start_run(&mut test.app, &root, "next", Default::default()).err().unwrap();
     assert!(refused.contains("Original check"), "{refused}");
@@ -317,6 +329,173 @@ fn running_program_is_relaunched_from_the_saved_record() {
     assert_eq!(finished.id, saved.id);
     assert_eq!(finished.status, RunStatus::Finished { outcome: Some("pass".into()) });
     assert_eq!(finished.nodes[0].summary.as_deref(), Some("restarted"));
+}
+
+fn install_bundle(cwd: &Path, name: &str, source: &str) -> PathBuf {
+    let folder = cwd.join(".omp/jams").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{name}.jam")), source).unwrap();
+    omgui_util::fs::canonicalize(folder).unwrap()
+}
+
+fn start_bundle(test: &mut TestApp, root: &str, name: &str, replace: bool) -> Task<Message> {
+    let _entered = test.runtime.enter();
+    hooks::jam_start_config(&mut test.app, root, name, Default::default(), replace).unwrap()
+}
+
+#[test]
+fn program_approval_distinguishes_bundles_and_rechecks_a_changed_held_invocation() {
+    let (mut test, root) = jam();
+    let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let source = single("['./check.sh', 'two words']");
+    let project = cwd.join("./check.sh");
+    std::fs::write(&project, "#!/bin/sh\nprintf 'project:%s\\n' \"$1\"\n").unwrap();
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let a = install_bundle(&cwd, "bundle-a", &source).join("./check.sh");
+    let b = install_bundle(&cwd, "bundle-b", &source).join("./check.sh");
+    std::fs::write(&a, "printf 'bundle A:%s\\n' \"$1\"\n").unwrap();
+    std::fs::write(&b, "printf 'bundle B:%s\\n' \"$1\"\n").unwrap();
+
+    let obsolete = json!(["jam-exec-v1", ["./check.sh", "two words"], null, cwd, []]).to_string();
+    test.app.services.boards.approve_command(&root, &obsolete).unwrap();
+    write_graph(&mut test, &root, &source);
+    let held = record(&test.app, &root);
+    assert_eq!(held.nodes[0].state, NodeState::Held, "legacy keys must not approve even the project invocation");
+    let pending = held.nodes[0].pending.as_ref().unwrap();
+    assert_eq!(pending.command, format!("{:?} \"two words\"", project.as_os_str()));
+    let project_key = pending.reviewed_key().unwrap();
+    approve(&mut test, &root, &held.id, "gate", true);
+    assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("project:two words"));
+
+    let task = start_bundle(&mut test, &root, "bundle-a", false);
+    test.run(task);
+    let held = record(&test.app, &root);
+    assert_eq!(held.nodes[0].state, NodeState::Held, "project approval must not carry across to a bundle");
+    let pending = held.nodes[0].pending.as_ref().unwrap();
+    assert!(pending.command.ends_with(&format!(" {:?} \"two words\"", a.as_os_str())), "{}", pending.command);
+    let a_key = pending.reviewed_key().unwrap();
+    assert_ne!(a_key, project_key);
+    approve(&mut test, &root, &held.id, "gate", true);
+    assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("bundle A:two words"));
+    let restarted = start_bundle(&mut test, &root, "bundle-a", false);
+    let starting = record(&test.app, &root);
+    assert_eq!(starting.nodes[0].state, NodeState::Running);
+    drop(restarted);
+    let mut test = test.reopen_booted();
+    test.until("the same approved bundle invocation runs after restart", |app| {
+        let run = record(app, &root);
+        run.id == starting.id && run.nodes[0].summary.as_deref() == Some("bundle A:two words")
+    });
+
+    let task = start_bundle(&mut test, &root, "bundle-b", false);
+    test.run(task);
+    let held = record(&test.app, &root);
+    assert_eq!(held.nodes[0].state, NodeState::Held, "bundle A approval must not carry across to bundle B");
+    let pending = held.nodes[0].pending.as_ref().unwrap();
+    assert!(pending.command.ends_with(&format!(" {:?} \"two words\"", b.as_os_str())), "{}", pending.command);
+    let stale = pending.reviewed_key().unwrap();
+    assert_ne!(stale, a_key);
+    std::fs::remove_file(&b).unwrap();
+    approve_reviewed(&mut test, &root, &held.id, "gate", true, Some(stale));
+    let refreshed = record(&test.app, &root);
+    assert_eq!(refreshed.nodes[0].state, NodeState::Held);
+    let pending = refreshed.nodes[0].pending.as_ref().unwrap();
+    assert_eq!(pending.command, format!("{:?} \"two words\"", project.as_os_str()));
+    assert_ne!(pending.reviewed_key().unwrap(), stale);
+    assert_ne!(pending.reviewed_key().unwrap(), project_key);
+    approve_reviewed(&mut test, &root, &held.id, "gate", true, Some(stale));
+    assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held, "a queued stale click must not approve the replacement");
+    let board = test.app.services.boards.load(&root).unwrap();
+    assert!(!board.approved.iter().any(|key| key == stale || Some(key.as_str()) == pending.reviewed_key()));
+    approve(&mut test, &root, &held.id, "gate", true);
+    let dispatched = record(&test.app, &root);
+    assert_eq!(dispatched.nodes[0].summary.as_deref(), Some("project:two words"));
+    assert_eq!(dispatched.nodes[0].invocation.as_ref().unwrap().command, pending.command);
+}
+
+#[test]
+fn graph_apply_does_not_approve_a_bundle_invocation_that_changed_after_review() {
+    let (mut test, root) = jam();
+    let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let folder = install_bundle(&cwd, "bundle", "description = 'Bundle under edit'\n");
+    let script = folder.join("check.sh");
+    std::fs::write(&script, "echo bundled\n").unwrap();
+    let project = cwd.join("check.sh");
+    std::fs::write(&project, "#!/bin/sh\necho project\n").unwrap();
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = start_bundle(&mut test, &root, "bundle", false);
+    test.run(task);
+    let id = record(&test.app, &root).id;
+    let reviewed = ResolvedInvocation::resolve(Some(&["./check.sh".into()]), None, &cwd, &[], Some(&folder));
+    std::fs::remove_file(&script).unwrap();
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_graph_apply(&mut test.app, &root, Some(&id), &single("['./check.sh']"), false,
+            Some(&[reviewed.approval_key().to_owned()])).unwrap()
+    };
+    test.run(task);
+    let run = record(&test.app, &root);
+    let [node] = run.nodes.as_slice() else { panic!("expected one program visit") };
+    assert_eq!(node.state, NodeState::Held);
+    assert_eq!(node.pending.as_ref().unwrap().command, format!("{:?}", cwd.join("./check.sh").as_os_str()));
+    assert!(test.app.services.boards.load(&root).unwrap().approved.is_empty());
+}
+
+#[test]
+fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run the bundled checks");
+    test.app.services.boards.create(&root, "lead", "full").unwrap();
+    let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
+    let folder = cwd.join(".omp/jams/ci");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("ci.jam"), "[[node]]\nid = 'check'\nrun = ['check.sh', 'first arg']\noutcomes = ['pass', 'fail']\n\
+        [[node]]\nid = 'step'\ngraph = 'step'\n[[edge]]\nfrom = 'check'\non = 'pass'\nto = 'step'\n").unwrap();
+    std::fs::write(folder.join("step.jam"), "[interface]\noutcomes = ['done']\n[[node]]\nid = 'inner'\nrun = ['inner.sh']\noutcomes = ['done']\n").unwrap();
+    // Not executable: runs through `sh` for its extension. Executable: runs directly by its shebang.
+    std::fs::write(folder.join("check.sh"), "printf '{\"outcome\":\"pass\",\"summary\":\"%s|%s|%s\"}\\n' \"$JAM_DIR\" \"$1\" \"$PWD\"\n").unwrap();
+    std::fs::write(folder.join("inner.sh"), "#!/bin/sh\necho '{\"outcome\":\"done\",\"summary\":\"inner ran\"}'\n").unwrap();
+    std::fs::set_permissions(folder.join("inner.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_config(&mut test.app, &root, "ci", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    let run = record(&test.app, &root);
+    let summary = |path: &str| run.nodes.iter().find(|node| node.path == path).and_then(|node| node.summary.clone());
+    let folder = omgui_util::fs::canonicalize(folder).unwrap();
+    let cwd = omgui_util::fs::canonicalize(cwd).unwrap();
+    assert_eq!(summary("check").unwrap(), format!("{}|first arg|{}", folder.display(), cwd.display()));
+    assert_eq!(summary("step/inner").as_deref(), Some("inner ran"));
+    assert_eq!(run.status, RunStatus::Finished { outcome: Some("done".into()) });
+}
+
+#[test]
+fn imported_zip_jams_are_listed_and_start() {
+    use std::io::Write as _;
+
+    let mut test = TestApp::test("omp");
+    let root = test.session("Use a shared jam");
+    test.app.services.boards.create(&root, "lead", "full").unwrap();
+    let zip_path = test.dir.path().join("shared.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.start_file("shared/shared.jam", options).unwrap();
+    zip.write_all(b"description = 'From a friend'\n[[node]]\nid = 'hello'\nrun = ['hello.sh']\noutcomes = ['ok']\n").unwrap();
+    zip.start_file("shared/hello.sh", options).unwrap();
+    zip.write_all(b"echo hello from the folder\n").unwrap();
+    zip.finish().unwrap();
+    assert_eq!(hooks::jam_import(&test.app, &root, &zip_path).unwrap(), "shared");
+    let configs = hooks::jam_configs(&test.app, &root).unwrap();
+    let shared = configs.iter().find(|config| config.name == "shared").unwrap();
+    assert_eq!(shared.description, "From a friend");
+    assert!(hooks::jam_import(&test.app, &root, &zip_path).unwrap_err().contains("already exists"));
+    let task = {
+        let _entered = test.runtime.enter();
+        hooks::jam_start_config(&mut test.app, &root, "shared", Default::default(), false).unwrap()
+    };
+    test.run(task);
+    assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("hello from the folder"));
 }
 
 #[test]

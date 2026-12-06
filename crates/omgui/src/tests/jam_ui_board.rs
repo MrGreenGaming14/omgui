@@ -114,7 +114,7 @@ pub(super) fn seed_run(test: &TestApp, root: &str) {
     for (index, action) in run.start().into_iter().enumerate() {
         if let Action::Exec(exec) = action {
             if index < 5 { run.exited(&exec.path, Some(0), ""); }
-            if exec.path == "lint" { run.hold(&exec.path, "/soc"); }
+            if exec.path == "lint" { run.hold(&exec.path, &exec.resolve(std::path::Path::new("/soc"))); }
         }
     }
     test.app.services.boards.save_run(root, &run.id, "soc_bringup", &run.to_record()).unwrap();

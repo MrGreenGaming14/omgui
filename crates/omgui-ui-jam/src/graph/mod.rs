@@ -6,9 +6,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task, Vector};
 use omgui_jam::{board::RunEntry, graph::{LoadError, to_toml}, run::Run};
 use omgui_ui_core::{app::{App, Message}, shell};
-use omgui_ui_session::hooks;
+use omgui_ui_session::{hooks, sessions::StateAccess as _};
 
-use super::{active_root, current, current_mut, editor::{Edit, Editor, Field}, refresh, runs::{self, RunUi}};
+use super::{active_root, current, current_mut, editor::{Edit, Editor, Field, ProgramField}, refresh, runs::{self, RunUi}};
 
 #[derive(Default)]
 pub(crate) struct State { pub runs: HashMap<String, RunUi> }
@@ -30,7 +30,7 @@ pub(crate) enum Zoom { Fit, Actual, Scale(f32), At(f32, Vector) }
 pub(crate) enum Msg {
     Edit(Edit), Select(String), Escape, Mode(Mode), Definition(bool), ToggleInstance(String),
     Place(String, (f32, f32)), Pan(Vector), Zoom(Zoom), Focus(i8), Follow(bool), InspectFocus,
-    Output, Environment, Copy(String), Session(String), Posts(String), Channel(String), Approve(String, String, bool),
+    Output, Environment, Copy(String), Session(String), Posts(String), Channel(String), Approve(String, String, bool, Option<String>),
 }
 
 pub(crate) fn app_message(msg: Msg) -> Message { Message::from(super::Msg::Graph(msg)) }
@@ -69,11 +69,14 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Session(id) => return shell::open_session(app, id),
         Msg::Posts(author) => return super::update(app, super::Msg::ShowPosts { author }),
         Msg::Channel(channel) => return super::update(app, super::Msg::ShowChannel(channel)),
-        Msg::Approve(run, path, approve) => return hooks::jam_approve(app, &root, &run, &path, approve),
+        Msg::Approve(run, path, approve, reviewed) => return hooks::jam_approve(app, &root, &run, &path, approve, reviewed.as_deref()),
         Msg::Edit(Edit::Apply) => return apply(app, root),
         _ => {}
     }
     let model_roles = matches!(msg, Msg::Edit(Edit::Begin)).then(|| hooks::delegation_model_roles(app, &root));
+    let refresh_review = matches!(msg, Msg::Edit(Edit::Add(_) | Edit::Delete | Edit::Node(Field::Id, _)
+        | Edit::CommandKind(_) | Edit::Program(ProgramField::Argv | ProgramField::Shell, _)));
+    let cwd = if refresh_review { app.sessions().get(&root).and_then(|session| session.cwd()) } else { None };
     let boards = app.services.boards.clone();
     let Some(jam) = current_mut(app) else { return Task::none() };
     let Some(id) = jam.selected_run().map(|run| run.id.clone()) else { return Task::none() };
@@ -109,6 +112,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 }
                 ui.arrange(run);
             }
+            if refresh_review { ui.review_programs(saved, cwd.as_deref()); }
             if !selection { ui.errors.clear(); ui.apply_error = None; }
         }
         Msg::Mode(mode) => ui.mode = Some(mode),
@@ -158,7 +162,8 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
         current_mut(app).unwrap().graph.runs.get_mut(&id).unwrap().errors = errors;
         return Task::none();
     }
-    match hooks::jam_graph_apply(app, &root, Some(&id), &source, false) {
+    let reviewed: Vec<_> = ui.program_review.iter().map(|(key, _)| key.clone()).collect();
+    match hooks::jam_graph_apply(app, &root, Some(&id), &source, false, Some(&reviewed)) {
         Ok(task) => {
             let boards = app.services.boards.clone();
             let jam = current_mut(app).unwrap();
@@ -171,6 +176,7 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
                 ui.layout_error = save_layout(&boards, &root, &id, &ui.positions).err();
             }
             ui.editor = Editor::default();
+            ui.program_review.clear();
             ui.apply_error = None;
             ui.errors.clear();
             refresh(app, root);
