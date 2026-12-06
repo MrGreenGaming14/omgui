@@ -258,6 +258,84 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
 }
 
 #[test]
+fn running_agent_nodes_show_their_board_status_until_they_finish() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run integration checks");
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
+    let mut run = demo_run(&mut test, &root);
+    test.app.services.boards.status(&root, "demo-fix", Some("Rerunning stop-bit tests"), None).unwrap();
+    test.command("jam.runs");
+    click(&mut test, WIDE, "Outline");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    capture(&test, WIDE, "29-graph-live-status-outline");
+    click(&mut test, WIDE, "fix");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    click(&mut test, WIDE, "Canvas");
+    capture(&test, WIDE, "30-graph-live-status-canvas");
+    finish(&mut run, "fix@2", "done", "Stop-bit tests pass.", &[]);
+    save(&mut test, &root, &run);
+    let mut ui = tile(&test.app, WIDE);
+    assert!(ui.find("Rerunning stop-bit tests").is_err());
+    assert!(ui.find("done  Stop-bit tests pass.").is_ok());
+}
+
+#[test]
+fn fanout_outline_and_details_keep_worker_status_on_exact_rows() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Review fan-out workers");
+    let boards = test.app.services.boards.clone();
+    boards.create(&root, "lead", "ask").unwrap();
+    let loaded = graph::load_source(r#"
+[[node]]
+id = "plan"
+prompt = "List work"
+outcomes = ["ready"]
+[[node]]
+id = "worker"
+prompt = "Implement {{item}}"
+for_each = "plan.items"
+outcomes = ["done"]
+"#, &Roots::default(), Default::default()).unwrap();
+    let mut run = Run::new("fanout-status", loaded, 4);
+    run.start();
+    finish(&mut run, "plan", "ready", "", &["registers", "receiver", "transmitter"]);
+    finish(&mut run, "worker[0]", "done", "", &[]);
+    let workers = [("worker[1]", "Reading receiver traces"), ("worker[2]", "Checking transmitter timing")];
+    for (path, status) in workers {
+        run.started(path, path, None, None);
+        boards.join(&root, path, path).unwrap();
+        boards.set_member_node(&root, path, &run.id, path).unwrap();
+        boards.status(&root, path, Some(status), None).unwrap();
+    }
+    save(&mut test, &root, &run);
+
+    // The narrow tile shows either Outline or details, never both. Clicking
+    // the caption also checks that it belongs to the row that opens the detail.
+    click(&mut test, NARROW, "1/3 done");
+    {
+        let mut ui = tile(&test.app, NARROW);
+        assert!(ui.find("‹ Outline").is_ok());
+        assert!(ui.find("worker[×3]").is_ok());
+        assert!(ui.find("1/3 done").is_ok(), "aggregate detail caption");
+        for (_, status) in workers { assert!(ui.find(status).is_err(), "worker status leaked into aggregate detail: {status}"); }
+    }
+    click(&mut test, NARROW, "‹ Outline");
+    for (path, status) in workers {
+        click(&mut test, NARROW, status);
+        {
+            let mut ui = tile(&test.app, NARROW);
+            assert!(ui.find("‹ Outline").is_ok());
+            assert!(ui.find(path).is_ok());
+            assert!(ui.find(status).is_ok(), "worker detail caption: {path}");
+            for (_, other) in workers {
+                if other != status { assert!(ui.find(other).is_err(), "wrong worker status in detail: {path}"); }
+            }
+        }
+        click(&mut test, NARROW, "‹ Outline");
+    }
+}
+
+#[test]
 fn graph_shows_model_selectors_on_canvas_outline_and_status() {
     let mut test = TestApp::test("omp");
     let root = test.session("Review node models");
