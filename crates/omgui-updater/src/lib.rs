@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub enum Feed {
     GitHub { owner: String, repo: String },
     Npm { package: String },
+    Manifest { url: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

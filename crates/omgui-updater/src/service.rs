@@ -56,6 +56,7 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
+        ("agy", "Antigravity", Harness("antigravity".into()), "manifest:https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json", None, (!cfg!(windows)).then_some("antigravity")),
         ("opencode", "OpenCode", Harness("opencode".into()), "npm:opencode-ai", None, None),
     ];
     let os = if std::env::consts::OS == "macos" { "darwin" } else { std::env::consts::OS };
@@ -70,6 +71,10 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
             Some(("gh", repo)) => {
                 let (owner, repo) = repo.split_once('/').unwrap_or_default();
                 Feed::GitHub { owner: owner.into(), repo: repo.into() }
+            }
+            Some(("manifest", url)) => {
+                let arch = if arch == "x64" { "amd64" } else { arch };
+                Feed::Manifest { url: url.replace("{platform}", &format!("{os}_{arch}")) }
             }
             _ => Feed::Npm { package: feed.trim_start_matches("npm:").into() },
         };
@@ -562,6 +567,7 @@ impl Updater {
         let source = match &p.feed {
             Feed::GitHub { owner, repo } => format!("GitHub {owner}/{repo}"),
             Feed::Npm { package } => format!("npm {package}"),
+            Feed::Manifest { .. } => format!("{} manifest", p.label),
         };
         let state = self.0.state.locked();
         ProductStatus {

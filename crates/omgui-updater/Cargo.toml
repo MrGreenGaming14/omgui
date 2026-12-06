@@ -32,4 +32,4 @@ omgui-workspace-hack.workspace = true
 [dev-dependencies]
 axum = "0.8"
 omgui-core.workspace = true
-omgui-harness = { workspace = true, features = ["claude"] }
+omgui-harness = { workspace = true, features = ["claude", "acp"] }

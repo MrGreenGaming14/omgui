@@ -18,6 +18,8 @@ Under **App channel**, **Stable** (the default) only offers newer non-prerelease
 
 The harness rows are separate from app updates. For an installed `omp` with an available package, choose **Download `<version>`**, then **Run gate checks**. The report covers tool schemas, session format, config schema, RPC protocol, adapter contract tests, and release notes. The app itself does not run these harness checks. Other harness rows can show feed and installation status without having a usable in-app update; don't treat an offer as proof that a package is installable.
 
+Antigravity sessions the app starts run `agy` with its own auto-update turned off, so its updates come from the Antigravity row; `agy` run outside the app still updates itself.
+
 If checks pass, the updater tries to swap automatically; if a swap is pending, the row can show **Swap to `<version>`**. New sessions use the new harness after the swap. If a check finds a problem or couldn't run, expand the held row and read the report before deciding:
 
 - **Run gate checks again** retries a staged offer.
