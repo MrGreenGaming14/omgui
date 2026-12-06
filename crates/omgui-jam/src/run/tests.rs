@@ -685,3 +685,23 @@ fn unhandled_program_failure_records_reason_and_end_time() {
     assert_eq!(run.failure.as_deref(), Some("check: timed out"));
     assert_eq!(run.ended, Some(11));
 }
+
+#[test]
+fn status_lines_parse_without_capturing_the_final_report() {
+    let status = |text: &str, progress| Some(Status { text: text.into(), progress });
+    for (line, expected) in [
+        (r#"{"status":"tests","step":2,"steps":5}"#, status("tests", Some((2, 5)))),
+        (r#"  {"status":" build\tlinux ","step":9,"steps":5}  "#, status("build linux", Some((5, 5)))),
+        (r#"{"status":"","step":1,"steps":3}"#, status("", Some((1, 3)))),
+        (r#"{"status":"waiting","step":1,"steps":0}"#, status("waiting", None)),
+        (r#"{"status":"waiting","step":-1,"steps":3}"#, status("waiting", None)),
+        (r#"{"status":"done","outcome":"pass"}"#, None),
+        (r#"{"step":1,"steps":3}"#, None),
+        (r#"{"status":7}"#, None),
+        ("status: tests", None),
+        (r#"{"status":"cut"#, None),
+    ] {
+        assert_eq!(Status::parse(line), expected, "{line}");
+    }
+    assert_eq!(Status::parse(&format!(r#"{{"status":"{}"}}"#, "x".repeat(500))).unwrap().text.len(), 200);
+}

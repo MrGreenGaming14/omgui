@@ -258,6 +258,28 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
 }
 
 #[test]
+fn running_agent_nodes_show_their_board_status_until_they_finish() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Run integration checks");
+    test.app.services.boards.create(&root, "lead", "ask").unwrap();
+    let mut run = demo_run(&mut test, &root);
+    test.app.services.boards.status(&root, "demo-fix", Some("Rerunning stop-bit tests"), None).unwrap();
+    test.command("jam.runs");
+    click(&mut test, WIDE, "Outline");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    capture(&test, WIDE, "29-graph-live-status-outline");
+    click(&mut test, WIDE, "fix");
+    assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
+    click(&mut test, WIDE, "Canvas");
+    capture(&test, WIDE, "30-graph-live-status-canvas");
+    finish(&mut run, "fix@2", "done", "Stop-bit tests pass.", &[]);
+    save(&mut test, &root, &run);
+    let mut ui = tile(&test.app, WIDE);
+    assert!(ui.find("Rerunning stop-bit tests").is_err());
+    assert!(ui.find("done  Stop-bit tests pass.").is_ok());
+}
+
+#[test]
 fn graph_shows_model_selectors_on_canvas_outline_and_status() {
     let mut test = TestApp::test("omp");
     let root = test.session("Review node models");

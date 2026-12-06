@@ -10,7 +10,7 @@ use omgui_ui_kit::{motion, style::{self, ButtonKind as B, Surface}, widgets as w
 use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use omgui_ui_kit::theme::{AlphaRole, ColorRole as C, RadiusRole, SpaceRole as S, TextRole as T, TokenSet, for_theme, sp, tokens};
 
-use super::{editor::Edit, graph::{Msg, Zoom, message}, runs::{self, RunUi}};
+use super::{editor::Edit, graph::{Msg, Zoom, message}, runs::{self, Live, RunUi}};
 
 pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
 
@@ -18,10 +18,10 @@ pub(crate) type Positions = BTreeMap<String, (f32, f32)>;
 const ZOOM_STEP: f32 = 1.1;
 const WHEEL_PIXELS: f32 = 40.0;
 
-pub(crate) fn view<'a>(run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
+pub(crate) fn view<'a>(run: &'a Run, ui: &'a RunUi, live: HashMap<String, Live>) -> Element<'a, Msg> {
     responsive(move |size| {
         let metrics = Metrics::new(&tokens());
-        let mut scene = Scene::default();
+        let mut scene = Scene { live: live.clone(), ..Scene::default() };
         let graph = ui.editor.graph(run.loaded.top());
         scene.scope(run, ui, graph, "", Point::ORIGIN, &metrics, None);
         let selected = ui.editor.selected_id(graph);
@@ -51,7 +51,7 @@ impl Metrics {
 }
 
 #[derive(Default)]
-struct Scene<'a> { nodes: Vec<BoxNode<'a>>, links: Vec<Line<'a>> }
+struct Scene<'a> { nodes: Vec<BoxNode<'a>>, links: Vec<Line<'a>>, live: HashMap<String, Live> }
 
 struct BoxNode<'a> {
     node: &'a Node,
@@ -59,6 +59,8 @@ struct BoxNode<'a> {
     title: String,
     caption: std::borrow::Cow<'a, str>,
     model: Option<&'a str>,
+    /// `(step, steps)` of a running program's status line.
+    progress: Option<(u32, u32)>,
     visit: Option<String>,
     state: NodeState,
     kind: Draft,
@@ -98,11 +100,12 @@ impl<'a> Scene<'a> {
             let title = if let Some(p) = progress.filter(|p| p.workers != 0) { format!("{icon} {}[×{}]", node.id, p.workers) }
                 else { format!("{icon} {}{}", node.id, if matches!(&node.kind, NodeKind::Graph { .. }) { " ▸" } else { "" }) };
             let visit = data.zip(runs::limit(graph, &node.id)).map(|(d, max)| format!("visit {}/{max}", d.visit));
-            let caption = runs::caption(run, node, data, progress);
+            let caption = runs::live_caption(runs::caption(run, node, data, progress), data, &self.live);
+            let steps = data.filter(|data| data.state == NodeState::Running).and_then(|data| self.live.get(&data.path)).and_then(|live| live.progress);
             let index = self.nodes.len();
             indices.insert(node.id.as_str(), index);
             let invalid = top && ui.errors.iter().any(|error| error.node.as_deref() == Some(node.id.as_str()));
-            self.nodes.push(BoxNode { node, id, title, caption, model: runs::model_label(run, node, data),
+            self.nodes.push(BoxNode { node, id, title, caption, model: runs::model_label(run, node, data), progress: steps,
                 visit, state, kind: draft, invalid, grouped: false, parent: None, top, rect });
         }
         let mut lanes = HashMap::<_, u32>::new();
@@ -421,6 +424,12 @@ fn draw_box(frame: &mut Frame, t: &TokenSet, rect: Rectangle, zoom: f32, b: &Box
     text_at(frame, t, &b.caption, T::Caption, caption_role, Point::new(left, y), caption_width, zoom, TextAlign::Left, dim);
     if let Some(model) = b.model {
         text_at(frame, t, model, T::Caption, C::Text3, Point::new(left, y + line), available, zoom, TextAlign::Left, dim);
+    }
+    if let Some((step, steps)) = b.progress {
+        let height = (2.0 * zoom).max(1.0);
+        let y = rect.y + rect.height - pad * 0.7 - height;
+        frame.fill_rectangle(Point::new(left, y), Size::new(available, height), t.color(C::Line).scale_alpha(dim));
+        frame.fill_rectangle(Point::new(left, y), Size::new(available * step as f32 / steps as f32, height), t.color(C::Accent).scale_alpha(dim));
     }
     match b.kind {
         Draft::New | Draft::Deleted => {

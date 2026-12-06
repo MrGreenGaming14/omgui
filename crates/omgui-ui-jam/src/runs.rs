@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{Space, column, container, row, rule, scrollable};
@@ -222,8 +223,61 @@ pub(crate) fn node_state(run: &Run, data: Option<&NodeRun>) -> NodeState {
         else { NodeState::Waiting }, |row| row.state)
 }
 
-pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, progress: Option<&Progress>) -> std::borrow::Cow<'a, str> {
-    use std::borrow::Cow;
+/// What a running node is doing now, keyed by node path in [`live`].
+#[derive(Clone)]
+pub(crate) struct Live {
+    pub text: String,
+    /// `(step, steps)` from a program's status line.
+    pub progress: Option<(u32, u32)>,
+}
+
+impl Live {
+    pub(crate) fn label(&self) -> String {
+        match self.progress {
+            Some((step, steps)) if self.text.is_empty() => format!("{step}/{steps}"),
+            Some((step, steps)) => format!("{step}/{steps}  {}", self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
+/// Running nodes' live status: a program's latest status line; an agent's board status, else its latest action.
+pub(crate) fn live(app: &App, board: &Board, run: &Run) -> HashMap<String, Live> {
+    run.nodes.iter().filter(|node| node.state == NodeState::Running).filter_map(|node| {
+        let live = if let Some(status) = omgui_ui_session::hooks::jam_program_status(app, &board.root, &run.id, &node.path) {
+            Live { text: status.text.clone(), progress: status.progress }
+        } else {
+            let session = node.session.as_deref()?;
+            let status = board.member(session).and_then(|member| member.status.clone()).filter(|text| !text.is_empty());
+            Live { text: status.or_else(|| activity(app, session))?, progress: None }
+        };
+        Some((node.path.clone(), live))
+    }).collect()
+}
+
+/// The latest tool call or assistant text line in a session's last turn.
+fn activity(app: &App, session: &str) -> Option<String> {
+    use omgui_core::{ElementKind, attr};
+    app.sessions().get(session)?.with_journal(|dom| {
+        let turn = dom.children_of_kind(dom.root()?.id, ElementKind::Turn).last()?;
+        dom.children(turn.id).filter_map(|node| match node.kind {
+            ElementKind::Call => Some(format!("▸ {}", node.str_attr(attr::TITLE).or_else(|| node.str_attr(attr::TOOL))?)),
+            ElementKind::Message if node.str_attr(attr::ROLE) == Some("assistant") && node.str_attr(attr::KIND).is_none_or(|kind| kind == "text") =>
+                node.text.lines().map(str::trim).rfind(|line| !line.is_empty()).map(str::to_owned),
+            _ => None,
+        }).last()
+    })
+}
+
+/// `caption`, replaced by the live status while the node runs.
+pub(crate) fn live_caption<'a>(caption: Cow<'a, str>, data: Option<&NodeRun>, live: &HashMap<String, Live>) -> Cow<'a, str> {
+    match data.filter(|data| data.state == NodeState::Running).and_then(|data| live.get(&data.path)) {
+        Some(live) => Cow::Owned(live.label()),
+        None => caption,
+    }
+}
+
+pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, progress: Option<&Progress>) -> Cow<'a, str> {
     if let Some(p) = progress.filter(|p| p.workers != 0) { return Cow::Owned(format!("{}/{} done", p.done, p.workers)); }
     if let Some(data) = data {
         if data.state == NodeState::Held { return Cow::Borrowed("approval needed"); }
@@ -270,12 +324,13 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
     let cwd = app.sessions().get(&board.root).and_then(|session| session.cwd_attr());
     let selected = ui.path.as_deref().and_then(|path| definition(run, graph, path).map(|(graph, node)| (path, graph, node)));
     let form = if editing { ui.editor.pane(app, graph, saved) } else { None };
-    let detail = form.or_else(|| selected.map(|(graph_path, graph, node)| detail::node(board, run, ui, cwd, graph_path, graph, node)));
+    let live = live(app, board, run);
+    let detail = form.or_else(|| selected.map(|selected| detail::node(board, run, ui, cwd, selected, &live)));
     let selected_held = ui.path.as_deref().and_then(|path| ui.progress(run, path).0).map(|node| node.path.as_str());
     let held = run.nodes.iter().filter(|node| active(&run.status) && node.state == NodeState::Held && Some(node.path.as_str()) != selected_held);
     let surface = match mode {
-        Mode::Canvas => canvas::view(run, ui),
-        Mode::Outline => scrollable(outline(run, graph, ui)).style(style::scrollbar).height(Fill).into(),
+        Mode::Outline => scrollable(outline(run, graph, ui, &live)).style(style::scrollbar).height(Fill).into(),
+        Mode::Canvas => canvas::view(run, ui, live),
     };
     let tools = tools(run, ui, mode, editing);
     let body: Element<'_, Msg> = if narrow {
@@ -422,13 +477,13 @@ pub(crate) fn time(at: i64) -> String {
 }
 pub(crate) fn user(by: &str) -> &str { if by == omgui_jam::USER { "you" } else { by } }
 
-fn outline<'a>(run: &'a Run, graph: &'a Graph, ui: &'a RunUi) -> Element<'a, Msg> {
+fn outline<'a>(run: &'a Run, graph: &'a Graph, ui: &'a RunUi, live: &HashMap<String, Live>) -> Element<'a, Msg> {
     let mut list = Vec::new();
-    outline_scope(&mut list, run, ui, graph, "", 0);
+    outline_scope(&mut list, run, ui, graph, "", 0, live);
     column(list).width(Fill).into()
 }
 
-fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a RunUi, graph: &'a Graph, scope: &str, depth: usize) {
+fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a RunUi, graph: &'a Graph, scope: &str, depth: usize, live: &HashMap<String, Live>) {
     let mut seen = HashSet::new();
     let rows = run.nodes.iter().filter(|row| row.instance == scope);
     let order = rows.clone().map(|row| row.node.as_str()).chain(graph.nodes.iter().map(|node| node.id.as_str()));
@@ -441,11 +496,11 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             else if matches!(&node.kind, NodeKind::Graph { .. }) { format!("▸ {id}") }
             else { id.to_owned() };
         push_outline(list, depth, name, &path, node_state(run, data),
-            caption(run, node, data, progress).into_owned(), model_label(run, node, data), ui);
+            live_caption(caption(run, node, data, progress), data, live).into_owned(), model_label(run, node, data), ui);
         if node.for_each.is_some() {
             for worker in rows.clone().filter(|row| row.node == id && row.item.is_some()) {
-                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state,
-                    worker.item.clone().unwrap_or_default(), model_label(run, node, Some(worker)), ui);
+                let caption = live_caption(Cow::Owned(worker.item.clone().unwrap_or_default()), Some(worker), live).into_owned();
+                push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state, caption, model_label(run, node, Some(worker)), ui);
             }
         }
         if let NodeKind::Graph { graph: name, .. } = &node.kind {
@@ -454,7 +509,7 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             list.push(container(toggle).padding(Padding::ZERO.left(sp(S::M) * (depth + 1) as f32)).into());
             if expanded {
                 let scope = data.map_or(path.as_str(), |row| row.path.as_str());
-                outline_scope(list, run, ui, run.loaded.graph(name), scope, depth + 1);
+                outline_scope(list, run, ui, run.loaded.graph(name), scope, depth + 1, live);
             }
         }
     }

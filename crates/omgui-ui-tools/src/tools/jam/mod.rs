@@ -158,6 +158,7 @@ Use exit = { \"0\" = \"pass\", \"*\" = \"fail\" } to map exit codes to declared 
 Set timeout_ms to override the run's default program timeout. A timeout reports failed. \
 Programs run in the lead session's working directory with JAM_RUN, JAM_NODE, JAM_ITEM, JAM_ARG_<NAME>, and JAM_OUT_<NODE>_SUMMARY / JAM_OUT_<NODE>_ITEMS (upper-snake names, items joined by newlines). \
 A JSON object on the last non-empty stdout line can override the exit mapping with a declared outcome, plus an optional summary string and items array of strings. \
+While it runs, a program can print status lines such as {\"status\": \"tests\", \"step\": 2, \"steps\": 5} (no outcome key); the graph shows the latest one and a progress bar on its node. \
 Unless the board is on Full access, new program commands wait for the user's approval before they run.";
 
 pub fn first_prompt(app: &App, parent: &str) -> Option<String> {
