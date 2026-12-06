@@ -67,7 +67,7 @@ pub(crate) fn node<'a>(
     let visit = data.zip(runs::limit(graph, &node.id)).map(|(d, limit)| format!("visit {}/{limit}", d.visit));
     let title = row![w::label(name, T::Mono, Tone::Normal), w::label(kind, T::Caption, Tone::Muted), Space::new().width(Fill),
         editor::button("×", B::Ghost, Some(Edit::Close))].spacing(sp(S::S)).align_y(Alignment::Center);
-    let sub = live_caption(caption(run, node, data, progress), data, live);
+    let sub = live_caption(runs::live_entry(data, progress, live), || caption(run, node, data, progress));
     let meta = row![state_label(state_, if state_ == NodeState::Held { "approval needed" } else { state(state_) }),
         (state_ != NodeState::Held && !sub.is_empty()).then(|| w::label(sub, T::Caption, Tone::Muted)),
         visit.map(|visit| w::label(visit, T::Caption, Tone::Muted))].spacing(sp(S::S)).wrap();

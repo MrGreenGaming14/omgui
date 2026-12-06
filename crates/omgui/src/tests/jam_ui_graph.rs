@@ -280,6 +280,62 @@ fn running_agent_nodes_show_their_board_status_until_they_finish() {
 }
 
 #[test]
+fn fanout_outline_and_details_keep_worker_status_on_exact_rows() {
+    let mut test = TestApp::test("omp");
+    let root = test.session("Review fan-out workers");
+    let boards = test.app.services.boards.clone();
+    boards.create(&root, "lead", "ask").unwrap();
+    let loaded = graph::load_source(r#"
+[[node]]
+id = "plan"
+prompt = "List work"
+outcomes = ["ready"]
+[[node]]
+id = "worker"
+prompt = "Implement {{item}}"
+for_each = "plan.items"
+outcomes = ["done"]
+"#, &Roots::default(), Default::default()).unwrap();
+    let mut run = Run::new("fanout-status", loaded, 4);
+    run.start();
+    finish(&mut run, "plan", "ready", "", &["registers", "receiver", "transmitter"]);
+    finish(&mut run, "worker[0]", "done", "", &[]);
+    let workers = [("worker[1]", "Reading receiver traces"), ("worker[2]", "Checking transmitter timing")];
+    for (path, status) in workers {
+        run.started(path, path, None, None);
+        boards.join(&root, path, path).unwrap();
+        boards.set_member_node(&root, path, &run.id, path).unwrap();
+        boards.status(&root, path, Some(status), None).unwrap();
+    }
+    save(&mut test, &root, &run);
+
+    // The narrow tile shows either Outline or details, never both. Clicking
+    // the caption also checks that it belongs to the row that opens the detail.
+    click(&mut test, NARROW, "1/3 done");
+    {
+        let mut ui = tile(&test.app, NARROW);
+        assert!(ui.find("‹ Outline").is_ok());
+        assert!(ui.find("worker[×3]").is_ok());
+        assert!(ui.find("1/3 done").is_ok(), "aggregate detail caption");
+        for (_, status) in workers { assert!(ui.find(status).is_err(), "worker status leaked into aggregate detail: {status}"); }
+    }
+    click(&mut test, NARROW, "‹ Outline");
+    for (path, status) in workers {
+        click(&mut test, NARROW, status);
+        {
+            let mut ui = tile(&test.app, NARROW);
+            assert!(ui.find("‹ Outline").is_ok());
+            assert!(ui.find(path).is_ok());
+            assert!(ui.find(status).is_ok(), "worker detail caption: {path}");
+            for (_, other) in workers {
+                if other != status { assert!(ui.find(other).is_err(), "wrong worker status in detail: {path}"); }
+            }
+        }
+        click(&mut test, NARROW, "‹ Outline");
+    }
+}
+
+#[test]
 fn graph_shows_model_selectors_on_canvas_outline_and_status() {
     let mut test = TestApp::test("omp");
     let root = test.session("Review node models");

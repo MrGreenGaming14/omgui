@@ -269,12 +269,14 @@ fn activity(app: &App, session: &str) -> Option<String> {
     })
 }
 
-/// `caption`, replaced by the live status while the node runs.
-pub(crate) fn live_caption<'a>(caption: Cow<'a, str>, data: Option<&NodeRun>, live: &HashMap<String, Live>) -> Cow<'a, str> {
-    match data.filter(|data| data.state == NodeState::Running).and_then(|data| live.get(&data.path)) {
-        Some(live) => Cow::Owned(live.label()),
-        None => caption,
-    }
+/// Live status belongs to an exact running row, not to its fan-out aggregate.
+pub(crate) fn live_entry<'a>(data: Option<&NodeRun>, progress: Option<&Progress>, live: &'a HashMap<String, Live>) -> Option<&'a Live> {
+    if progress.is_some_and(|p| p.workers != 0) { return None; }
+    data.filter(|data| data.state == NodeState::Running).and_then(|data| live.get(&data.path))
+}
+
+pub(crate) fn live_caption<'a>(live: Option<&Live>, fallback: impl FnOnce() -> Cow<'a, str>) -> Cow<'a, str> {
+    live.map_or_else(fallback, |live| Cow::Owned(live.label()))
 }
 
 pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, progress: Option<&Progress>) -> Cow<'a, str> {
@@ -496,10 +498,10 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             else if matches!(&node.kind, NodeKind::Graph { .. }) { format!("▸ {id}") }
             else { id.to_owned() };
         push_outline(list, depth, name, &path, node_state(run, data),
-            live_caption(caption(run, node, data, progress), data, live).into_owned(), model_label(run, node, data), ui);
+            live_caption(live_entry(data, progress, live), || caption(run, node, data, progress)).into_owned(), model_label(run, node, data), ui);
         if node.for_each.is_some() {
             for worker in rows.clone().filter(|row| row.node == id && row.item.is_some()) {
-                let caption = live_caption(Cow::Owned(worker.item.clone().unwrap_or_default()), Some(worker), live).into_owned();
+                let caption = live_entry(Some(worker), None, live).map_or_else(|| worker.item.clone().unwrap_or_default(), Live::label);
                 push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state, caption, model_label(run, node, Some(worker)), ui);
             }
         }
