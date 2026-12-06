@@ -217,12 +217,12 @@ fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
     let worker = child(&mut test, &root, "worker");
     let seen = test.harness.seen();
     let config = seen.configs.iter().find(|config| config.session_id == worker).unwrap();
-    assert_eq!(config.cwd, checkout.canonicalize().unwrap());
+    assert_eq!(config.cwd, omgui_util::fs::canonicalize(&checkout).unwrap());
     assert_eq!(config.delegation_source_cwd.as_deref(), Some(repo.as_path()));
     assert_eq!(test.app.sessions().get(&root).unwrap().cwd().unwrap(), repo);
     // A Git checkout of another repository is refused rather than started in.
     test.until("stray node fails", |app| record(app, &root).nodes.iter().any(|node| node.path == "stray" && node.state == NodeState::Failed));
-    let other = other.canonicalize().unwrap();
+    let other = omgui_util::fs::canonicalize(&other).unwrap();
     assert!(test.harness.seen().configs.iter().all(|config| !config.cwd.starts_with(&other)));
 }
 
