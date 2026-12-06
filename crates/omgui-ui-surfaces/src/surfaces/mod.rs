@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use iced::widget::{Button, button, column, container, row, rule, scrollable, space, svg::Svg, text};
 use iced::{Center, Element, Fill, Padding, Subscription, Task, Theme};
-use omgui_contracts::harness::SessionConfig;
-use omgui_contracts::surface::{SurfaceMode, SurfaceUri};
-use omgui_contracts::tools::ToolSpec;
+use omgui_contracts_harness::SessionConfig;
+use omgui_contracts_base::surface::{SurfaceMode, SurfaceUri};
+use omgui_contracts_base::tools::ToolSpec;
 use omgui_surfaces::browser::SERVER_NAME as BROWSER;
 use omgui_surfaces::vnc::SERVER_NAME as VM;
 use omgui_surfaces::docs::{DocPalette, SERVER_NAME as DOCUMENTS, raster::Color};
@@ -78,7 +78,7 @@ pub enum Pick { Up, Enter(PathBuf), Choose(PathBuf), Path(String), Submit }
 pub struct OpenTab { server: String, label: String, pub owner: Option<String>, pub path: Option<PathBuf>, stamp: Option<crate::editor::Stamp>, pub state: tab::State }
 #[derive(Default)]
 #[cfg_attr(not(feature = "remote-video"), allow(dead_code))]
-struct Video { enabled: bool, encoder: Option<omgui_contracts::surface::StreamInfo>, hardware: Vec<String> }
+struct Video { enabled: bool, encoder: Option<omgui_contracts_base::surface::StreamInfo>, hardware: Vec<String> }
 
 #[derive(Default)]
 pub struct State {
@@ -472,7 +472,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Endpoint(Shared(endpoint)) => s.endpoint = Some(endpoint),
         #[cfg(feature = "remote-video")]
         Msg::Encoders(encoders) => {
-            use omgui_contracts::surface::Encoding;
+            use omgui_contracts_base::surface::Encoding;
             s.video.encoder = encoders.choose(&[Encoding::H264]).map(|info| omgui_surfaces::proto::video::stream_info(&info));
             let works = encoders.encoders().iter().filter(|probe| probe.works() && probe.info.accel.is_hardware());
             s.video.hardware = works.map(|probe| probe.info.name.trim_start_matches("ffmpeg ").to_owned()).collect();

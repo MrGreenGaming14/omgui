@@ -1,4 +1,4 @@
-use omgui_contracts::harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, ModelSelection, ModelSwitch, Prompt, SessionConfig};
 use omgui_core::{DomWriter, ElementKind as K, MemorySink, NodeId, answer, attr};
 use omgui_harness::acp::DIALECT;
 use omgui_harness::kit::{Dialect, EngineAdapter, Probe};
@@ -160,7 +160,7 @@ fn set_params(fake: &FakeProcess) -> Vec<serde_json::Value> {
     fake.received().iter().filter(|f| f["method"] == "session/set_config_option").map(|f| f["params"].clone()).collect()
 }
 
-async fn start_with(script: &str, model: Option<&str>, effort: Option<&str>) -> (omgui_util::error::Result<Box<dyn omgui_contracts::harness::HarnessSession>>, FakeProcess, Arc<WatchSink>) {
+async fn start_with(script: &str, model: Option<&str>, effort: Option<&str>) -> (omgui_util::error::Result<Box<dyn omgui_contracts_harness::HarnessSession>>, FakeProcess, Arc<WatchSink>) {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), script).unwrap();
     let adapter = EngineAdapter::new(const { &Dialect { harness: "test-acp", probe: Probe::Handshake, ..DIALECT } }, fake.executable());
@@ -239,7 +239,7 @@ async fn a_configured_effort_without_an_effort_option_is_skipped() {
 
 #[tokio::test]
 async fn http_mcp_servers_the_agent_cannot_take_are_left_out() {
-    use omgui_contracts::harness::{McpServerSpec, McpTransport};
+    use omgui_contracts_account::{McpServerSpec, McpTransport};
     let script = r#"< initialize init
 > {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentCapabilities":{}}}
 < session/new new

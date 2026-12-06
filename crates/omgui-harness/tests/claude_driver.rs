@@ -1,6 +1,7 @@
 use futures::FutureExt;
-use omgui_contracts::harness::{Adapter, Answer, DeliveryError, Feature, HarnessSession, McpServerSpec, McpTransport, ModelSelection, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
-use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_contracts_harness::{Adapter, Answer, DeliveryError, Feature, HarnessSession, ModelSelection, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, Node, SessionMode, answer, attr};
 use omgui_harness::claude::{ClaudeAdapter, HOST_SERVER};
 use omgui_harness::testing::WatchSink;
@@ -1035,7 +1036,7 @@ async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previo
     let image = files.dir.path().join("steer.png");
     std::fs::write(&image, b"\x89PNG\r\n\x1a\nsteer").unwrap();
     let mut input = prompt(steer_text);
-    input.attachments.push(omgui_contracts::harness::Attachment { path: image.clone(), mime: Some("image/png".into()) });
+    input.attachments.push(omgui_contracts_harness::Attachment { path: image.clone(), mime: Some("image/png".into()) });
     input.editor_files.images.insert(1, image.clone());
     session.send(input).await.unwrap();
     sink.until("second command settled", |dom| find(dom, ElementKind::Turn).len() == 2 && status_of(dom, ElementKind::Turn).as_deref() == Some("done")).await;
@@ -1044,7 +1045,7 @@ async fn claude_steer_detaches_only_the_foreground_agent_and_survives_the_previo
     let steer = find(&dom, ElementKind::Message).into_iter().find(|message| message.text == steer_text).unwrap();
     assert_eq!(steer.str_attr(attr::STATUS), Some("done"));
     assert!(dom.children(turns[1].id).any(|node| node.id == steer.id));
-    let editor = omgui_contracts::harness::DraftAttachments::from_message(steer).unwrap();
+    let editor = omgui_contracts_harness::DraftAttachments::from_message(steer).unwrap();
     assert_eq!(editor.images.get(&1), Some(&image));
     assert!(dom.children(turns[1].id).any(|node| node.text == "Steer answered."));
     assert_eq!(turns.len(), 2);
@@ -1170,7 +1171,7 @@ async fn shell_tail_streams_live_text_and_drains_the_last_line() {
 
 #[tokio::test]
 async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_confirmed() {
-    use omgui_contracts::harness::Feature;
+    use omgui_contracts_harness::Feature;
 
     let files = Files::new();
     let sink = Arc::<WatchSink>::default();
@@ -1237,7 +1238,7 @@ async fn workflow_members_open_read_only_transcripts_and_coordinator_stop_is_con
 
 #[tokio::test]
 async fn effort_and_fast_mode_update_on_the_same_claude_process() {
-    use omgui_contracts::harness::{Feature, SessionOption};
+    use omgui_contracts_harness::{Feature, SessionOption};
 
     assert!(claude().capabilities().has(Feature::FastMode));
     assert!(!claude().capabilities().has(Feature::SessionOptions));

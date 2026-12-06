@@ -6,7 +6,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, container, row, rule, scrollable, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::agent_run::{RunDetails, transcript_ref};
+use omgui_contracts_base::agent_run::{RunDetails, transcript_ref};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
 use omgui_ui_core::app::{App, Message};
@@ -353,7 +353,7 @@ mod tests {
     fn details_without_output_wrap_and_follow_the_parent_session() {
         use iced_test::selector::Candidate;
         use omgui_bus::SessionId;
-        use omgui_contracts::agent_run::RunDetails;
+        use omgui_contracts_base::agent_run::RunDetails;
 
         let mut state = State::default();
         let dom = Dom::new();
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn finished_details_show_final_metrics_but_not_live_activity_or_transcript_path() {
         use omgui_bus::SessionId;
-        use omgui_contracts::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
+        use omgui_contracts_base::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool};
         use omgui_core::Draft;
 
         let path = "/private/native/child.jsonl";

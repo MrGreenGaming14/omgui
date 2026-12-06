@@ -2,7 +2,7 @@
 //! bound receipt authorizes local truncation. The journal remains authoritative
 //! for the draft until the editor has successfully handed it off.
 use crate::library::Live;
-use omgui_contracts::harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
+use omgui_contracts_harness::{OMP_REWIND_TODOS_ATTR, OmpRewindTodo, RewindBinding, RewindReceipt, omp_root_todos};
 use omgui_core::{Dom, Draft, ElementKind, Node, NodeId, Op, PatchSink, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -23,7 +23,7 @@ enum Record {
     EditorDraft(EditorDraft),
 }
 
-pub use omgui_contracts::harness::DraftAttachments;
+pub use omgui_contracts_harness::DraftAttachments;
 
 #[derive(Serialize, Deserialize)]
 struct EditorDraft {

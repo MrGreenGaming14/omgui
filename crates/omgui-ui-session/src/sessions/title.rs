@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use omgui_bus::SessionWriter;
-use omgui_contracts::harness::HarnessSession;
+use omgui_contracts_harness::HarnessSession;
 use omgui_core::Value;
 
 /// A rename in flight: the harness it was sent to and the offline-title marker it settles.

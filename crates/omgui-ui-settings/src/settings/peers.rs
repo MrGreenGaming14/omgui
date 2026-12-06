@@ -7,7 +7,7 @@ use std::sync::Arc;
 use iced::widget::{button, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, Prompt};
+use omgui_contracts_harness::{Answer, Prompt};
 use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RemoteView};
 use omgui_settings::app::{Relay, TailscaleMode, TailscaleSettings};
 use omgui_trust::{GrantId, Resource};

@@ -14,7 +14,7 @@ use iced::widget::{column, container, operation, sensor, space, stack};
 use iced::{Element, Fill, Padding, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_core::{Node, current_todos};
-use omgui_contracts::harness::Prompt;
+use omgui_contracts_harness::Prompt;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;

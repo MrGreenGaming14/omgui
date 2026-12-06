@@ -5,7 +5,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{BtwRecord, BtwTurn, HarnessSession};
+use omgui_contracts_harness::{BtwRecord, BtwTurn, HarnessSession};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};

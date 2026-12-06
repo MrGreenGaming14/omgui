@@ -1,7 +1,7 @@
 use crate::vnc::keysym::{self, ALT_L, CONTROL_L, SHIFT_L, SUPER_L};
 use omgui_util::error::{Errc, Error, Result, fail};
 use crate::vnc::proto::Msg;
-use omgui_contracts::surface::{Input, Modifiers, MouseButton};
+use omgui_contracts_base::surface::{Input, Modifiers, MouseButton};
 
 const WHEEL_UP: u8 = 1 << 3;
 const WHEEL_DOWN: u8 = 1 << 4;

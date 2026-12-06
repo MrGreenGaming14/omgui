@@ -2,7 +2,8 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 use iced::{Element, Event, Fill, Point, Size, advanced::{input_method, widget::Id}, keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}}, mouse, widget::{column, container}};
 use iced_test::Simulator;
-use omgui_contracts::harness::{AccessLevel, Capabilities};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::Capabilities;
 use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, ResolvedInvocation, Run, RunStatus}};
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_ui_core::app::{App, Message};

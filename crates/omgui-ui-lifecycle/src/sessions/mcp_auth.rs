@@ -5,7 +5,7 @@ use std::time::Duration;
 use iced::widget::{column, container, row, scrollable};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Feature, HarnessSession, SessionState};
+use omgui_contracts_harness::{Feature, HarnessSession, SessionState};
 use omgui_util::error::Result;
 
 use omgui_ui_core::app::{App, Message};

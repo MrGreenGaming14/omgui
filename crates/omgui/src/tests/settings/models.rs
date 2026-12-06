@@ -1,7 +1,7 @@
 //! Full-app tests of `omgui_ui_settings::settings::models`.
 
 use omgui_ui_session::sessions::StateAccess as _;
-use omgui_contracts::harness::HarnessModel;
+use omgui_contracts_harness::HarnessModel;
 use omgui_settings::models::selector::{Catalog, ModelInfo, ModelRef, RoleAssignment};
 use omgui_ui_core::app::Message;
 use crate::app::Lifecycle as _;

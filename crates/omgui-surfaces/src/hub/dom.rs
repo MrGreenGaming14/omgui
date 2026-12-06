@@ -1,6 +1,6 @@
 use crate::hub::Origin;
 use omgui_core::{Draft, ElementKind, NodeId, SurfaceStatus, Value, attr};
-use omgui_contracts::surface::SurfaceInfo;
+use omgui_contracts_base::surface::SurfaceInfo;
 
 pub fn opened(parent: NodeId, info: &SurfaceInfo, origin: &Origin) -> Draft {
     let mut attrs = vec![

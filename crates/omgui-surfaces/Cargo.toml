@@ -10,7 +10,9 @@ remote-video = ["dep:crc32fast", "dep:prost", "dep:rusty_h264"]
 
 [dependencies]
 omgui-util.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-account.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-mcp = { path = "../omgui-mcp" }
 async-trait.workspace = true

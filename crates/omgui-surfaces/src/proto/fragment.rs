@@ -1,5 +1,5 @@
 use bytes::{Bytes, BytesMut};
-use omgui_contracts::surface::Frame;
+use omgui_contracts_base::surface::Frame;
 use prost::Message;
 use prost::encoding::encoded_len_varint;
 use std::collections::VecDeque;
@@ -143,7 +143,7 @@ fn join(parts: Vec<Option<Bytes>>) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omgui_contracts::surface::{Encoding, Rect};
+    use omgui_contracts_base::surface::{Encoding, Rect};
 
     fn frame(seq: u64, encoding: Encoding, keyframe: bool, len: usize) -> Frame {
         let region = Rect { x: 0, y: 0, width: 64, height: 32 };

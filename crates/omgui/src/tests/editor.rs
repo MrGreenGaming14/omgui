@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use iced::widget::text_editor::Edit;
-use omgui_contracts::harness::UrlOpener;
+use omgui_contracts_account::UrlOpener;
 use omgui_util::error::{Errc, Result, fail};
 
 use std::path::{Path, PathBuf};

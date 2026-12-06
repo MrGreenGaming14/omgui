@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use omgui_contracts::tools::{CallCtx, ToolSpec, call};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec, call};
 use omgui_remote::{
     AgentSocket, Approval, Audit, AuditRecord, Endpoint, Host, Prompt, PromptQueue, RemoteService,
     RemoteServiceConfig, tools,

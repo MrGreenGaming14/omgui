@@ -1,7 +1,7 @@
 //! Whether a side question (`/btw`) can go to the active session.
 
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Feature;
+use omgui_contracts_harness::Feature;
 
 use omgui_ui_core::app::App;
 use crate::sessions::StateAccess as _;

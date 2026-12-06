@@ -10,7 +10,7 @@ use omgui_ui_core::watch::{PtrKey, watch};
 use iced::widget::{column, container, row, scrollable, space};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{HarnessSession, McpAppPermission};
+use omgui_contracts_harness::{HarnessSession, McpAppPermission};
 use omgui_core::NodeId;
 use omgui_surfaces::browser::mcp_app::{BrowserApp, ToolRequest};
 use serde_json::Value;
