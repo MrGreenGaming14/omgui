@@ -1,5 +1,5 @@
 use omgui_bus::{Listing, SessionWriter};
-use omgui_contracts::session::{title, turn_prompt};
+use omgui_contracts_base::session::{title, turn_prompt};
 use omgui_core::{Dom, ElementKind, NodeId, attr};
 use omgui_session::library::Library;
 use omgui_trust::SessionFacts;

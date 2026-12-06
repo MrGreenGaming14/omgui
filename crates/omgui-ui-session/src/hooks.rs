@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, HarnessSession, NoticeSender, Prompt, SessionConfig};
-use omgui_contracts::tools::ToolSpec;
+use omgui_contracts_harness::{Answer, HarnessSession, NoticeSender, Prompt, SessionConfig};
+use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{Dom, JobStatus, NodeId};
 use omgui_p2p::{RemoteSession, RemoteView};
 use omgui_session::rewind::DraftAttachments;

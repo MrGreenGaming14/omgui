@@ -4,10 +4,10 @@ use crate::mode_error;
 use crate::pixels::png_size;
 use async_trait::async_trait;
 use bytes::Bytes;
-use omgui_contracts::surface::{
+use omgui_contracts_base::surface::{
     Document, Encoding, Frame, Input, InputEvent, MouseButton, Rect, Surface, SurfaceInfo, SurfaceMode, SurfaceUri,
 };
-use omgui_contracts::tools::{OutputBlock, ToolOutput};
+use omgui_contracts_base::tools::{OutputBlock, ToolOutput};
 use omgui_mcp::Manager;
 use omgui_mcp::model::{Resource, ResourceContents};
 use omgui_util::LockExt;

@@ -1,8 +1,8 @@
 //! Local-only MCP Apps over an opaque sandbox iframe in a fresh browser profile.
 use super::{BrowserConfig, BrowserServer, Tab, cdp};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use omgui_contracts::harness::McpApp;
-use omgui_contracts::surface::Surface;
+use omgui_contracts_harness::McpApp;
+use omgui_contracts_base::surface::Surface;
 use omgui_util::error::{Errc, Error, OrCode, Result, fail};
 use serde::Deserialize;
 use serde_json::{Value, json};

@@ -74,21 +74,21 @@ Transcript `*.golden` files and `omgui-view/api.txt` use LF on every platform. R
 
 `omgui-workspace-hack` is exempt from every rule below: every crate depends on it, and it appears in the `cargo tree` checks.
 
-- Contracts depend on nothing in the workspace except `omgui-core`
+- Contracts (`omgui-contracts-base`, `omgui-contracts-account`, `omgui-contracts-harness`) depend on nothing in the workspace except `omgui-core`, `omgui-util` and each other: `omgui-contracts-harness` uses the other two
 - A library depends on contracts. When it needs something another library owns, it declares a trait for it (a port) and `omgui` passes the implementation in. Example: `omgui-projects` declares the access check it needs and `omgui` backs it with `omgui-trust`
 - A UI crate takes `omgui_view` view models in and gives `omgui_view` intents out. It never spawns a harness, opens a socket or reads the journal. Its direct `omgui-*` dependencies are limited to:
 
   | Crate | Allowed direct `omgui-*` dependencies |
   | --- | --- |
-  | `omgui-view` | `omgui-util`, `omgui-core`, `omgui-contracts` |
+  | `omgui-view` | `omgui-util`, `omgui-core`, `omgui-contracts-*` |
   | `omgui-ui-kit` | `omgui-view` (theme types), `omgui-util` |
   | `omgui-ui-settings`, `omgui-ui-shell`, `omgui-ui-terminal`, `omgui-ui-surface` | `omgui-view`, `omgui-ui-kit`, `omgui-util` |
   | `omgui-ui-panel` | the above and `omgui-core` (the agents pane and session tree read the DOM) |
   | `omgui-ui-session` | the above and `omgui-core` (DOM transcript and decision rendering) and `omgui-ui-panel` |
 
-  No UI crate depends directly on `omgui-settings`, `omgui-contracts`, `omgui-surfaces` or any domain, adapter or runtime crate; it imports foundation values only through `omgui_view::…`. Check with `cargo tree -e normal --depth 1 -p <crate>`
+  No UI crate depends directly on `omgui-settings`, `omgui-contracts-*`, `omgui-surfaces` or any domain, adapter or runtime crate; it imports foundation values only through `omgui_view::…`. Check with `cargo tree -e normal --depth 1 -p <crate>`
 - Only `omgui`, `omgui-session`, `omgui-share` and `omgui-node` depend on several libraries
-- `omgui-settings` depends only on `omgui-util`, `omgui-core` and `omgui-contracts`; it never depends on `omgui-models`, `omgui-projects`, `omgui-updater`, `omgui-harness` or a UI crate
+- `omgui-settings` depends only on `omgui-util`, `omgui-core` and `omgui-contracts-account`; it never depends on `omgui-models`, `omgui-projects`, `omgui-updater`, `omgui-harness` or a UI crate
 
 ### Presentation API and its version
 

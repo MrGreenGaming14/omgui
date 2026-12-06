@@ -9,7 +9,8 @@ publish.workspace = true
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-util.workspace = true
 iced.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-account.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }

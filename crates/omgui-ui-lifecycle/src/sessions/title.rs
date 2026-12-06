@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 
 use iced::Task;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::HarnessSession;
+use omgui_contracts_harness::HarnessSession;
 use omgui_core::{Dom, Draft, Value, attr};
 use omgui_util::error::{Errc, Error, Result};
 

@@ -3,7 +3,7 @@
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Row, container, tooltip};
 use iced::{Element, Fill};
-use omgui_contracts::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
+use omgui_contracts_base::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
 use omgui_core::{Dom, ElementKind, Node, NodeId, attr};
 use omgui_ui_core::app::Message;
 use omgui_ui_kit::style::{self as kit, Tone};

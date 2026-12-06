@@ -201,7 +201,7 @@ for i, (k, t) in enumerate([("ui", "UI flow"), ("ctl", "control / calls"), ("dat
     A(f'<line x1="1272" y1="{yy}" x2="1302" y2="{yy}" stroke="{FLOW[k]}" stroke-width="2"/>'
       f'<text x="1310" y="{yy + 4}" font-size="10.5" fill="#333">{t}</text>')
 A('<text x="1262" y="270" font-size="10" fill="#777">Foundation used by every crate (omitted):</text>'
-  '<text x="1262" y="284" font-size="10" fill="#777">omgui-contracts · omgui-core · omgui-util</text>')
+  '<text x="1262" y="284" font-size="10" fill="#777">omgui-contracts-* · omgui-core · omgui-util</text>')
 A("</svg>")
 
 out = pathlib.Path(__file__).with_suffix(".svg")

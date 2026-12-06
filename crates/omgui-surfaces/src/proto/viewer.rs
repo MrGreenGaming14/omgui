@@ -1,5 +1,5 @@
 use bytes::{Bytes, BytesMut};
-use omgui_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, StreamInfo, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts_base::surface::{Document, Encoding, Frame, Input, InputEvent, StreamInfo, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;

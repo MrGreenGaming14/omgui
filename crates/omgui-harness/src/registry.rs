@@ -1,4 +1,5 @@
-use omgui_contracts::harness::{Adapter, HarnessAccount, HarnessTraits};
+use omgui_contracts_harness::Adapter;
+use omgui_contracts_account::{HarnessAccount, HarnessTraits};
 use std::path::PathBuf;
 use std::sync::Arc;
 

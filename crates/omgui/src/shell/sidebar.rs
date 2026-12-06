@@ -3,7 +3,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 
 use iced::widget::{Column, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Task};
-use omgui_contracts::session::SessionSummary;
+use omgui_contracts_base::session::SessionSummary;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, painted};

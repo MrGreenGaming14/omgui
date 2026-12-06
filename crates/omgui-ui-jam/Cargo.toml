@@ -6,7 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-omgui-contracts = { path = "../omgui-contracts" }
+omgui-contracts-base = { path = "../omgui-contracts-base" }
 omgui-core = { path = "../omgui-core" }
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }

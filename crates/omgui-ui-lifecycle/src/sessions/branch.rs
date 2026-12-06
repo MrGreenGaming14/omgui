@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{Adapter, Feature, GoalOp, HarnessSession, SessionConfig};
-use omgui_contracts::session::SessionSummary;
+use omgui_contracts_harness::{Adapter, Feature, GoalOp, HarnessSession, SessionConfig};
+use omgui_contracts_base::session::SessionSummary;
 use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
 use omgui_session::Compaction;
 use omgui_session::library::Library;

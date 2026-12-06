@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_mcp::{CancellationToken, detached};
 use serde::{Deserialize, Serialize};
 use omgui_net::NetdSlot;

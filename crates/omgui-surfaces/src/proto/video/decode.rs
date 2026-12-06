@@ -1,7 +1,7 @@
 use super::video_error;
 use crate::pixels::{self, RgbaImage};
 use omgui_util::error::Result;
-use omgui_contracts::surface::{Encoding, Frame, Rect};
+use omgui_contracts_base::surface::{Encoding, Frame, Rect};
 
 #[derive(Default)]
 pub struct VideoDecoder(rusty_h264::Decoder);

@@ -8,8 +8,9 @@ use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
-use omgui_contracts::tools::{CallCtx, ToolSpec};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -1370,7 +1371,7 @@ fn option_command(option: SessionOption) -> Command {
 
 #[cfg(test)]
 mod tests {
-    use omgui_contracts::harness::{CacheWarming, InterruptMode, QueueMode};
+    use omgui_contracts_harness::{CacheWarming, InterruptMode, QueueMode};
     use super::*;
 
     fn overlays(args: &[OsString]) -> Vec<String> {
@@ -1431,7 +1432,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = |name: &str, read_only, destructive| ToolSpec {
             name: name.into(), description: String::new(), input_schema: json!({}), read_only, destructive,
-            run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts::tools::ToolOutput::text("")) })),
+            run: std::sync::Arc::new(|_, _| Box::pin(async { Ok(omgui_contracts_base::tools::ToolOutput::text("")) })),
         };
         let session = SessionConfig {
             session_id: "s1".into(),

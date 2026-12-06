@@ -1,10 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use omgui_contracts::harness::{
-    AccessLevel, Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported,
-};
-use omgui_contracts::tools::{ToolOutput, ToolRun, ToolSpec};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, QueueKind, SessionConfig, SessionState, SubagentTranscript, unsupported};
+use omgui_contracts_base::tools::{ToolOutput, ToolRun, ToolSpec};
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, PatchSink, Role, SessionMode, TurnStatus, Value, answer, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;

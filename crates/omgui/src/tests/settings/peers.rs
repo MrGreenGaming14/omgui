@@ -84,7 +84,7 @@ fn peers_view(app: &App) -> iced_test::Simulator<'_, Message> {
 
 #[test]
 fn tailscale_browser_button_opens_the_exact_login_url() {
-    use omgui_contracts::harness::UrlOpener;
+    use omgui_contracts_account::UrlOpener;
     use omgui_p2p::BuiltinTailscaleState;
     use std::sync::Mutex;
 

@@ -99,7 +99,7 @@ impl OneShot {
     /// The input is untrusted text, but omp expands `@path` mentions in the prompt
     /// (reading local files, and aborting on `@local://…` in 18.x). A zero-width
     /// space after each `@` keeps the input literal; it is taken out of the reply.
-    pub fn summarize(&self) -> omgui_contracts::Summarize {
+    pub fn summarize(&self) -> omgui_contracts_base::Summarize {
         let this = self.clone();
         Arc::new(move |instructions: String, input: String| -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
             let this = this.clone();

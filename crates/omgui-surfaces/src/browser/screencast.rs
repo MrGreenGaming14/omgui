@@ -9,7 +9,7 @@ use chromiumoxide::cdp::browser_protocol::page::{
 };
 use chromiumoxide::listeners::EventStream;
 use futures::StreamExt;
-use omgui_contracts::surface::{Encoding, Frame, Rect};
+use omgui_contracts_base::surface::{Encoding, Frame, Rect};
 use omgui_util::LockExt;
 use omgui_util::error::Result;
 use omgui_util::time::now_us;

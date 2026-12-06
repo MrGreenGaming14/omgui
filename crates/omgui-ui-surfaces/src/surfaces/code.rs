@@ -9,7 +9,7 @@ use omgui_ui_kit::widgets::{plain, width_responsive};
 use iced::widget::text_editor::{Action, Content};
 use iced::widget::{button, column, container, row, rule, scrollable, text_editor};
 use iced::{Element, Fill, Task};
-use omgui_contracts::surface::{Document, SurfaceUri};
+use omgui_contracts_base::surface::{Document, SurfaceUri};
 use omgui_surfaces::SurfaceHub;
 use omgui_surfaces::docs::{Format, source};
 use std::path::PathBuf;

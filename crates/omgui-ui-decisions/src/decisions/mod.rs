@@ -11,7 +11,7 @@ use iced::alignment::Vertical;
 use iced::widget::{column, container, markdown, pick_list, row, scrollable, space, text_editor, text_input, toggler};
 use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::Answer;
+use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 

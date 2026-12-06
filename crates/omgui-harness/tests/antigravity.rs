@@ -1,4 +1,6 @@
-use omgui_contracts::harness::{AccessLevel, Adapter, AvailabilityStatus, SessionConfig, SignInMethod, SignInState};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
+use omgui_contracts_account::{SignInMethod, SignInState};
 use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
 use omgui_harness::antigravity::{self, HARNESS};
 use omgui_harness::kit::EngineAdapter;

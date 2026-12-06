@@ -2,7 +2,7 @@ pub mod cli;
 pub mod configdoc;
 pub mod process;
 
-use omgui_contracts::harness::UrlOpener;
+use omgui_contracts_account::UrlOpener;
 use omgui_util::error::{Context, Errc, Result, fail};
 use std::path::Path;
 
