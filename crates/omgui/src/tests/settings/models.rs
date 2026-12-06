@@ -8,6 +8,24 @@ use crate::app::Lifecycle as _;
 use omgui_ui_settings::settings::models::*;
 
 #[test]
+fn inner_close_dismisses_the_model_picker() {
+    let mut test = crate::app::tests::TestApp::model_test();
+    drop(test.app.update(Message::from(Msg::Show(Page::Model))));
+    let request = test.app.models().catalog_request();
+    test.send(Message::from(Msg::Catalog(request, Ok(Catalog::default()))));
+    assert!(test.app.shell.screen.is_some());
+
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), view_screen(&test.app));
+    let title = ui.find("Model for this session").unwrap().bounds();
+    let search = ui.find(iced_test::selector::id("omgui-model-picker-search")).unwrap().bounds();
+    ui.point_at(iced::Point::new(search.x + search.width - 12.0, title.center_y()));
+    ui.simulate(iced_test::simulator::click());
+    for message in ui.into_messages() { test.send(message); }
+
+    assert!(test.app.shell.screen.is_none(), "the inner Close button dismisses the picker");
+}
+
+#[test]
 fn refreshing_models_discards_late_provider_results_for_delegation() {
     let mut test = crate::app::tests::TestApp::test("omp");
     test.prompt("Start the provider session");
