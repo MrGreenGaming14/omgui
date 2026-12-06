@@ -44,8 +44,8 @@ pub fn sync_config(app: &mut App) {
     chat::set_prompt_predictions(app, config.prompt_predictions, config.prediction_alternatives);
 }
 
-pub fn boot() -> (App, Task<Message>) {
-    let (services, warnings) = Services::load().unwrap_or_else(|error| panic!("{error}"));
+pub fn boot(dirs: omgui_ui_core::services::Dirs, warnings: Vec<String>) -> (App, Task<Message>) {
+    let (services, warnings) = Services::load(dirs, warnings).unwrap_or_else(|error| panic!("{error}"));
     let (mut app, task) = build(services);
     if !warnings.is_empty() {
         let mut notices = warnings;

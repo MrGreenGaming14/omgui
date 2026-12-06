@@ -150,6 +150,7 @@ pub enum Msg {
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
+    CloseReady { close: Arc<omgui_session::library::Closing>, delete: bool, released: Option<(usize, Option<String>)> },
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(TurnRows),
     ConfigLocated(Result<PathBuf, String>),
@@ -253,12 +254,15 @@ impl Queue {
     pub fn is_empty(&self) -> bool { self.steering.is_empty() && self.follow_up.is_empty() }
 }
 
+pub type Retirement = iced::futures::future::Shared<iced::futures::future::BoxFuture<'static, Result<(), Error>>>;
+
 pub struct Session {
     pub source: Source,
     pub writer: Option<Arc<SessionWriter>>,
     pub feed_generation: u64,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
+    pub retiring: Option<Retirement>,
     pub mcp_auth: mcp_auth::State,
     pub events: Option<Events>,
     pub queue: Queue,
@@ -318,7 +322,7 @@ impl Session {
         let feed_generation = NEXT_FEED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let summary = SessionSummary::from_dom(&dom);
         Self {
-            attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, events: None, queue: Queue::default(), dictation: None,
+            attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, retiring: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
             pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
