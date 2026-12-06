@@ -53,6 +53,7 @@ pub(crate) fn cache_key(product: &Product) -> String {
     let source = match &product.feed {
         Feed::GitHub { owner, repo } => format!("github:{owner}/{repo}"),
         Feed::Npm { package } => format!("npm:{package}"),
+        Feed::Manifest { url } => format!("manifest:{url}"),
     };
     format!("{}|{source}|{policy}|{}", product.id, product.asset.as_deref().unwrap_or(""))
 }
@@ -61,6 +62,7 @@ pub(crate) async fn fetch(client: &reqwest::Client, config: &UpdaterConfig, prod
     match &product.feed {
         Feed::GitHub { owner, repo } => github(client, config, product, owner, repo, cached).await,
         Feed::Npm { package } => npm(client, config, product, package, cached).await,
+        Feed::Manifest { url } => manifest(client, product, url, cached).await,
     }
 }
 
@@ -154,7 +156,7 @@ async fn github(client: &reqwest::Client, config: &UpdaterConfig, product: &Prod
 async fn gh_artifact(client: &reqwest::Client, name: &str, assets: &[GhAsset]) -> Result<Option<Artifact>> {
     let find = |name: &str| assets.iter().find(|a| a.name == name);
     let Some(asset) = find(name) else { return Ok(None) };
-    let checksum = match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).and_then(sha256_hex) {
+    let checksum = match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).and_then(|d| hex_digest(d, 64)) {
         Some(hex) => Some(hex),
         None => match find(&format!("{name}.sha256")) {
             Some(sidecar) => {
@@ -163,30 +165,33 @@ async fn gh_artifact(client: &reqwest::Client, name: &str, assets: &[GhAsset]) -
                 if !response.status().is_success() {
                     return Err(reject(url, response.status(), &response.headers().clone()));
                 }
-                response.text().await.map_err(http(url))?.split_whitespace().next().and_then(sha256_hex)
+                response.text().await.map_err(http(url))?.split_whitespace().next().and_then(|d| hex_digest(d, 64))
             }
             None => None,
         },
-    };
-    let lower = name.to_ascii_lowercase();
-    let format = match () {
-        _ if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") => ArchiveFormat::TarGz,
-        _ if lower.ends_with(".zip") => ArchiveFormat::Zip,
-        _ => ArchiveFormat::Raw,
     };
     Ok(Some(Artifact {
         name: name.to_owned(),
         url: asset.browser_download_url.clone(),
         size: asset.size,
         checksum: checksum.map(Checksum::Sha256),
-        format,
+        format: archive_format(name),
         signature_url: find(&format!("{name}.sig")).map(|a| a.browser_download_url.clone()),
         attestation_url: find(&format!("{name}{}", crate::stage::ATTESTATION_SUFFIX)).map(|a| a.browser_download_url.clone()),
     }))
 }
 
-fn sha256_hex(s: &str) -> Option<String> {
-    (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
+fn archive_format(name: &str) -> ArchiveFormat {
+    let lower = name.to_ascii_lowercase();
+    match () {
+        _ if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") => ArchiveFormat::TarGz,
+        _ if lower.ends_with(".zip") => ArchiveFormat::Zip,
+        _ => ArchiveFormat::Raw,
+    }
+}
+
+fn hex_digest(s: &str, len: usize) -> Option<String> {
+    (s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
 }
 
 #[derive(Deserialize)]
@@ -241,4 +246,24 @@ fn sha512_hex(integrity: &str) -> Option<String> {
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64.split('?').next().unwrap_or(b64)).ok()?;
         (bytes.len() == 64).then(|| hex::encode(bytes))
     })
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: Version,
+    url: String,
+    sha512: String,
+}
+
+async fn manifest(client: &reqwest::Client, product: &Product, url: &str, cached: Option<&CachedFeed>) -> Result<Fetched> {
+    let request = client.get(url).header(ACCEPT, "application/json");
+    let Some((manifest, etag, _)) = conditional::<Manifest>(request, url, cached).await? else { return Ok(None) };
+    let artifact_url = reqwest::Url::parse(&manifest.url).map_err(|e| Error::new(Errc::Protocol, format!("{url}: invalid artifact URL: {e}")))?;
+    let name = artifact_url.path_segments().and_then(|mut parts| parts.next_back()).filter(|name| !name.is_empty())
+        .ok_or_else(|| Error::new(Errc::Protocol, format!("{url}: missing artifact filename")))?;
+    let checksum = hex_digest(&manifest.sha512, 128).map(Checksum::Sha512);
+    let artifact = Artifact { name: name.to_owned(), url: manifest.url, size: None, checksum, format: archive_format(name), signature_url: None, attestation_url: None };
+    let release = Release { product: product.id.clone(), version: manifest.version, notes: String::new(), published_at: None, artifact: Some(artifact) };
+    let feed = CachedFeed { etag, releases: vec![release] };
+    Ok((cached != Some(&feed)).then_some((feed, None)))
 }

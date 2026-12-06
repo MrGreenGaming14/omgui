@@ -11,7 +11,7 @@ use omgui_updater::{Feed, Gates, Installed, Product, SwapOutcome, TurnGate, Upda
 use omgui_util::error::{Errc, Error};
 use semver::Version;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -182,6 +182,51 @@ fn catalog_maps_installations_to_harness_ids() {
     assert_eq!(id("claude"), Some(omgui_harness::claude::HARNESS));
     assert_eq!(id("omp"), Some(omgui_harness::omp::HARNESS));
     assert_eq!(id("app"), None);
+    assert_eq!(id("agy"), Some(omgui_harness::antigravity::HARNESS));
+}
+
+#[tokio::test]
+async fn manifest_updates_stage_and_activate_the_platform_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let manifest_url = format!("{}/manifest.json", site.base);
+    let version = v("1.5.25");
+    let bytes = b"Antigravity fixture";
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o755);
+    header.set_size(bytes.len() as u64);
+    tar.append_data(&mut header, "antigravity", bytes.as_slice()).unwrap();
+    let archive = tar.into_inner().unwrap().finish().unwrap();
+
+    for (name, executable, payload) in [("cli_linux_x64.tar.gz", Some("antigravity"), archive.as_slice()), ("cli_windows_x64.exe", None, bytes.as_slice())] {
+        let mut agy = omgui_updater::default_products(v("1.0.0")).into_iter().find(|p| p.id == "agy").unwrap();
+        if executable.is_none() == cfg!(windows) {
+            assert_eq!(agy.executable.as_deref(), executable);
+        }
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+        assert!(matches!(&agy.feed, Feed::Manifest { url } if url.ends_with(&format!("_{arch}.json"))));
+        agy.executable = executable.map(str::to_owned);
+        agy.installed = Installed::Running(v("1.5.24"));
+        agy.feed = Feed::Manifest { url: manifest_url.clone() };
+        let path = format!("/files/{name}");
+        let url = format!("{}{path}?download=1", site.base);
+        let sha512 = hex::encode(Sha512::digest(payload));
+        {
+            let mut files = site.files.lock().unwrap();
+            files.insert(path, payload.to_vec());
+            files.insert("/manifest.json".into(), serde_json::to_vec(&json!({"version": version, "url": url, "sha512": sha512.to_ascii_uppercase()})).unwrap());
+        }
+        let updater = Updater::open(UpdaterConfig::new(dir.path().join(name), vec![agy])).unwrap();
+        assert_eq!(updater.check("agy").await.unwrap().map(|r| r.version), Some(version.clone()));
+        assert_eq!(updater.stage("agy").await.unwrap(), version);
+        assert!(updater.gate("agy").await.unwrap().is_clean());
+        assert_eq!(updater.swap("agy", &TurnGate::default()).await.unwrap(), SwapOutcome::Swapped { from: None, to: version.clone() });
+        let lease = updater.launch("agy").await.unwrap();
+        let path = lease.executable().unwrap();
+        assert_eq!(path.file_name().unwrap().to_str().unwrap(), executable.unwrap_or(name));
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
 }
 
 #[tokio::test]
