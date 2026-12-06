@@ -130,6 +130,12 @@ pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>,
 pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
     recovery: omgui_util::error::Result<Option<journal::Recovery>>, reason: Option<String>, expected: bool,
 ) -> Task<Message> {
+    if matches!(&recovery, Ok(Some(journal::Recovery::Completed { .. })))
+        && let Some(harness) = app.sessions().get(id.as_str()).and_then(|open| open.live_harness())
+    {
+        // Do not hold the writer lock while the adapter locks its projection cache.
+        harness.rewind_applied(&live.writer.with_dom(Dom::clone));
+    }
     match recovery {
         Ok(Some(journal::Recovery::Completed { operation, draft })) if draft.is_empty()
             && journal::draft_attachments(live, operation).is_ok_and(|attachments| attachments.files.is_empty()) => {

@@ -6,6 +6,7 @@ pub mod mapper;
 pub mod native;
 pub mod rpc;
 mod session;
+mod todo;
 
 pub use native::OmpNative;
 pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};

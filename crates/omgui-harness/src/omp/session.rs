@@ -4,10 +4,11 @@ use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{HARNESS, MEMORY_OFF};
+use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -302,7 +303,7 @@ pub struct OmpAdapter {
 
 enum LaunchSource<'a> {
     New,
-    Reopen(&'a str),
+    Reopen { file: &'a str, dom: &'a Dom },
     PrepareRewind { file: &'a str, native_id: &'a str },
 }
 
@@ -314,7 +315,7 @@ impl OmpAdapter {
     async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
         let (resume, expected_id) = match source {
             LaunchSource::New => (None, None),
-            LaunchSource::Reopen(file) => (Some(file), None),
+            LaunchSource::Reopen { file, .. } => (Some(file), None),
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
         let mut options = self.config.spawn_options(&config, resume)?;
@@ -435,6 +436,31 @@ impl OmpAdapter {
             client.shutdown(self.config.shutdown_grace).await;
             return fail(Errc::Conflict, "omp opened a different native session; the rewind was not sent");
         }
+        let live_voice = audio::probe(&client).await;
+        let reopened = match source {
+            LaunchSource::Reopen { file, dom } => {
+                let rows = if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
+                    match OmpSession::verify_navigation(&client, entry, None).await {
+                        Ok(tree) => branch_todos(&tree).map(Some),
+                        Err(NavigationError::Unchanged(error) | NavigationError::Unknown(error)) => Err(error),
+                    }
+                } else if let Some(rows) = state.extra.get("todoPhases").and_then(todo::phases) {
+                    Ok(Some(rows))
+                } else {
+                    let path = config.cwd.join(state.session_file.as_deref().unwrap_or(file));
+                    Ok(tokio::fs::read_to_string(path).await.ok().and_then(|text| native::todo_snapshot(&text)))
+                };
+                match rows {
+                    Ok(rows) => Some((dom, rows)),
+                    Err(error) => {
+                        client.kill();
+                        client.shutdown(self.config.shutdown_grace).await;
+                        return Err(error);
+                    }
+                }
+            }
+            _ => None,
+        };
         let w = DomWriter::new(&*sink);
         if !state.session_id.is_empty() {
             w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
@@ -447,7 +473,14 @@ impl OmpAdapter {
         }
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let queue = state.queued_messages;
-        let mapper = Mutex::new(Mapper::new(root).titled(titled || config.named));
+        let mut mapper = Mapper::new(root).titled(titled || config.named);
+        if let Some((dom, rows)) = reopened {
+            mapper.todos = CurrentTodos::adopt(dom);
+            if let Some(rows) = rows {
+                mapper.todos.replace(&w, root, rows)?;
+            }
+        }
+        let mapper = Mutex::new(mapper);
         let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events) });
         if let Some(queue) = queue {
             shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
@@ -463,7 +496,6 @@ impl OmpAdapter {
                 }
             }
         });
-        let live_voice = audio::probe(&client).await;
         Ok(OmpSession { client, shared, session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice, _policy_file: policy_file })
     }
 }
@@ -513,15 +545,7 @@ impl Adapter for OmpAdapter {
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
         crate::kit::ledger::cancel_stale(dom, &DomWriter::new(&*sink))?;
-        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
-        if let Some(entry) = dom.root().and_then(|r| r.str_attr(X_REWIND_ENTRY)).filter(|s| !s.is_empty()) {
-            if let Err(error) = session.verify_navigation(entry, None).await {
-                session.client.kill();
-                session.shutdown().await?;
-                return Err(match error { NavigationError::Unchanged(error) | NavigationError::Unknown(error) => error });
-            }
-        }
-        Ok(Box::new(session))
+        Ok(Box::new(self.launch(config, LaunchSource::Reopen { file: &file, dom }, sink, root, titled).await?))
     }
 
     async fn resume_for_rewind(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
@@ -534,7 +558,7 @@ impl Adapter for OmpAdapter {
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (root, file, titled) = session_file(dom)?;
-        let session = self.launch(config, LaunchSource::Reopen(&file), sink, root, titled).await?;
+        let session = self.launch(config, LaunchSource::Reopen { file: &file, dom }, sink, root, titled).await?;
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
@@ -599,7 +623,7 @@ fn nullable_id(value: Option<&Json>) -> Option<Option<&str>> {
     }
 }
 
-fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
+fn branch_entries<'a>(tree: &'a [Json], leaf_id: &str) -> Option<Vec<&'a Json>> {
     fn path_to<'a>(nodes: &'a [Json], target: &str, out: &mut Vec<&'a Json>) -> bool {
         for node in nodes {
             let entry = &node["entry"];
@@ -612,8 +636,18 @@ fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
         false
     }
     let mut path = Vec::new();
-    path_to(tree, leaf_id, &mut path);
-    path.into_iter().filter_map(|e| {
+    path_to(tree, leaf_id, &mut path).then_some(path)
+}
+
+fn branch_todos(data: &Json) -> Result<Vec<OmpRewindTodo>> {
+    let invalid = || Error::new(Errc::Protocol, "omp did not provide its active todo branch");
+    let Some(leaf) = nullable_id(data.get("leafId")).ok_or_else(invalid)? else { return Ok(Vec::new()) };
+    let entries = data["tree"].as_array().and_then(|tree| branch_entries(tree, leaf)).ok_or_else(invalid)?;
+    Ok(entries.into_iter().rev().filter_map(Json::as_object).find_map(todo::entry_snapshot).unwrap_or_default())
+}
+
+fn branch_user_messages(tree: &[Json], leaf_id: &str) -> Vec<(String, String)> {
+    branch_entries(tree, leaf_id).into_iter().flatten().filter_map(|e| {
         if e["type"].as_str() != Some("message") || e["message"]["role"].as_str() != Some("user") { return None }
         let id = e["id"].as_str()?.to_owned();
         let content = &e["message"]["content"];
@@ -786,13 +820,13 @@ impl OmpSession {
         }
     }
 
-    async fn read_rewind_tree(&self) -> Result<Json> {
-        tokio::time::timeout(Duration::from_secs(10), self.request(Command::GetTree)).await
-            .map_err(|_| Error::new(Errc::Timeout, "omp did not provide its active tree"))?
+    async fn read_rewind_tree(client: &RpcClient) -> Result<Json> {
+        Ok(tokio::time::timeout(Duration::from_secs(10), client.request(Command::GetTree)).await
+            .map_err(|_| Error::new(Errc::Timeout, "omp did not provide its active tree"))??)
     }
 
     async fn rewind_entry(&self, entry: Option<&str>, user_index: usize, text: &str) -> Result<(String, Json)> {
-        let data = self.read_rewind_tree().await?;
+        let data = Self::read_rewind_tree(&self.client).await?;
         let leaf = data["leafId"].as_str().ok_or_else(|| Error::new(Errc::NotFound, "no active leaf"))?;
         let messages = branch_user_messages(data["tree"].as_array().map_or(&[], Vec::as_slice), leaf);
         let (id, _) = messages.get(user_index).filter(|(id, native_text)| {
@@ -803,12 +837,12 @@ impl OmpSession {
 
     // OMP v19 rewinds a native user message to its parent. The NavigateTree response
     // has no entry identity, so verify the active leaf with GetTree before confirming.
-    async fn verify_navigation(&self, entry: &str, before: Option<Json>) -> Result<(), NavigationError> {
+    async fn verify_navigation(client: &RpcClient, entry: &str, before: Option<Json>) -> Result<Json, NavigationError> {
         use NavigationError::{Unchanged, Unknown};
         let restoring = before.is_none();
         let before = match before {
             Some(before) => before,
-            None => self.read_rewind_tree().await.map_err(Unchanged)?,
+            None => Self::read_rewind_tree(client).await.map_err(Unchanged)?,
         };
         let old_leaf = nullable_id(before.get("leafId")).ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report its active leaf")))?;
         let target = before["tree"].as_array().and_then(|tree| tree_entry(tree, entry))
@@ -817,9 +851,9 @@ impl OmpSession {
         let parent = nullable_id(target.get("parentId"))
             .ok_or_else(|| Unchanged(Error::new(Errc::Protocol, "omp did not report the selected entry's parent")))?;
         if restoring && old_leaf == parent {
-            return Ok(());
+            return Ok(before);
         }
-        let request = self.client.request::<Json>(Command::NavigateTree { entry_id: entry.to_owned() });
+        let request = client.request::<Json>(Command::NavigateTree { entry_id: entry.to_owned() });
         let response = match tokio::time::timeout(Duration::from_secs(10), request).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) if matches!(error.code(), Some("entry_not_found" | "session_busy")) => return Err(Unchanged(error.into())),
@@ -829,13 +863,13 @@ impl OmpSession {
         let Some(cancelled) = response["cancelled"].as_bool() else {
             return Err(Unknown(Error::new(Errc::Protocol, "omp did not confirm the requested rewind")));
         };
-        let after = self.read_rewind_tree().await.map_err(Unknown)?;
+        let after = Self::read_rewind_tree(client).await.map_err(Unknown)?;
         let leaf = nullable_id(after.get("leafId"));
         if cancelled && leaf == Some(old_leaf) {
             return Err(Unchanged(Error::new(Errc::Cancelled, "omp cancelled the requested rewind")));
         }
         if !cancelled && response["aborted"] != true && leaf == Some(parent) {
-            return Ok(());
+            return Ok(after);
         }
         Err(Unknown(Error::new(Errc::Protocol, "omp did not verify the selected rewind point as its active leaf")))
     }
@@ -1141,21 +1175,37 @@ impl HarnessSession for OmpSession {
             Ok(entry) => entry,
             Err(error) => return RewindOutcome::Unchanged(error),
         };
-        match self.verify_navigation(&entry_id, Some(before)).await {
-            Ok(()) => {}
+        let after = match Self::verify_navigation(&self.client, &entry_id, Some(before)).await {
+            Ok(tree) => tree,
             Err(NavigationError::Unchanged(error)) => return RewindOutcome::Unchanged(error),
             Err(NavigationError::Unknown(error)) => return self.unknown_rewind(error),
+        };
+        let mut root_attrs = vec![(X_REWIND_ENTRY.to_owned(), Some(entry_id))];
+        let rows = match branch_todos(&after) {
+            Ok(rows) => rows,
+            Err(error) => return self.unknown_rewind(error),
+        };
+        if !todo::matches_projection(source, &rows) {
+            let encoded = match serde_json::to_string(&rows) {
+                Ok(encoded) => encoded,
+                Err(error) => return self.unknown_rewind(error.into()),
+            };
+            root_attrs.push((OMP_REWIND_TODOS_ATTR.to_owned(), Some(encoded)));
         }
         let receipt = RewindReceipt {
             binding: binding.clone(),
             editor_text: text.to_owned(),
-            root_attrs: vec![(X_REWIND_ENTRY.to_owned(), Some(entry_id))],
+            root_attrs,
         };
         if let Err(error) = record(&receipt) {
             return self.unknown_rewind(error);
         }
         self.shared.mapper.locked().reset_after_rewind();
         RewindOutcome::Confirmed(receipt)
+    }
+
+    fn rewind_applied(&self, dom: &Dom) {
+        self.shared.mapper.locked().todos = CurrentTodos::adopt(dom);
     }
 
     async fn stats(&self) -> Result<SessionStats> {

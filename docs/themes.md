@@ -353,7 +353,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `popup.width` | `520` | Width of popups like the command palette and model picker |
 | `content.width` | `760` | Maximum width of forms and content pages |
 | `label.column` | `160` | Width of the label column in forms |
-| `composer.inset` | `190` | Space kept clear below the transcript for the floating composer, until the composer is measured |
+| `composer.inset` | `190` | Space kept clear below the transcript until the floating composer, including any todo panel, is measured |
 | `main.width` | `1440` | Initial width of the main window |
 | `main.height` | `900` | Initial height of the main window |
 | `window.width` | `900` | Width of the settings and config overlays |
@@ -366,6 +366,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `min.height` | `280` | Minimum window height |
 | `bar.height` | `52` | Height of the top bar and custom bars |
 | `scrollbar.width` | `6` | Width of the transcript and tab-strip scrollbars, 2–24 |
+| `todos.height` | `128` | Maximum height of the expanded todo list, excluding its header |
 
 ## Style recipes
 
@@ -761,7 +762,7 @@ Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`.
 
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
-Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`.
+Layout: `layout.composer.width`, `layout.nav.width`, `layout.list.width`, `layout.popup.width`, `layout.content.width`, `layout.label.column`, `layout.composer.inset`, `layout.main.width`, `layout.main.height`, `layout.window.width`, `layout.window.height`, `layout.dialog.width`, `layout.detach.width`, `layout.detach.height`, `layout.tall.height`, `layout.min.width`, `layout.min.height`, `layout.bar.height`, `layout.scrollbar.width`, `layout.todos.height`.
 Window: `window.opacity`, `window.backdrop`, `window.caption.bg`, `window.caption.fg`, `window.border`, `window.plain`.
 
 Ground (aliases `ground.*` accepted per key): `window.ground.image`, `window.ground.fit`, `window.ground.align`, `window.ground.opacity`, `window.ground.tint`, `window.ground.attach`, `window.ground.min_contrast`, `window.ground.gradient.angle`, `window.ground.gradient.stops`, `window.ground.pattern.kind`, `window.ground.pattern.color`, `window.ground.pattern.spacing`, `window.ground.pattern.size`, `window.ground.pattern.seed`.
