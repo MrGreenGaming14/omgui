@@ -620,7 +620,8 @@ fn details_body<'a>(id: &'static str, plugin: &'a Plugin, details: &'a harness::
         lines.push(match capability {
             Capability::Native(kind) => {
                 let action = super::plugins::action_for(id, plugin, kind);
-                let press = if kind == ActionKind::Install { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
+                // Codex has no scopes, so its Install goes straight to the preview.
+                let press = if kind == ActionKind::Install && action.scope.is_none() { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
                 row![ghost(kind.label(), None).on_press_maybe(enabled.then_some(m(press)))].into()
             }
             Capability::Handoff(kind, instruction) => row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs)).into(),
