@@ -20,3 +20,6 @@ pub use sink::{MemorySink, PatchSink};
 pub use todo::{current_todos, is_harness_root_todo, latest_todos};
 pub use value::{IntoAttrs, Value, ValueType};
 pub use writer::DomWriter;
+
+const _: () = ();
+const _: () = ();
