@@ -421,21 +421,23 @@ impl OmpAdapter {
             }
             client.request::<rpc::SessionState>(Command::GetState).await.map_err(|error| ("get_state", error))
         };
-        let state = match tokio::time::timeout(crate::kit::rpc::STARTUP_TIMEOUT, setup).await {
-            Ok(Ok(state)) => state,
-            Ok(Err((stage, error))) => {
-                client.shutdown(self.config.shutdown_grace).await;
-                return Err(crate::kit::rpc::startup_error(HARNESS, stage, error));
+        let startup = match tokio::time::timeout(crate::kit::rpc::STARTUP_TIMEOUT, setup).await {
+            Ok(Ok(state)) if expected_id.is_some_and(|id| state.session_id != id) => {
+                Err(Error::new(Errc::Conflict, "omp opened a different native session; the rewind was not sent"))
             }
-            Err(_) => {
+            Ok(Ok(state)) => Ok(state),
+            Ok(Err((stage, error))) => Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
+            Err(_) => Err(crate::kit::rpc::startup_error(HARNESS, "startup", RpcError::StartTimeout(crate::kit::rpc::STARTUP_TIMEOUT))),
+        };
+        let state = match startup {
+            Ok(state) => state,
+            Err(error) => {
+                // No session reader will take over the queue; let stdout drain during graceful shutdown.
+                drop(events);
                 client.shutdown(self.config.shutdown_grace).await;
-                return Err(crate::kit::rpc::startup_error(HARNESS, "startup", RpcError::StartTimeout(crate::kit::rpc::STARTUP_TIMEOUT)));
+                return Err(error);
             }
         };
-        if expected_id.is_some_and(|id| state.session_id != id) {
-            client.shutdown(self.config.shutdown_grace).await;
-            return fail(Errc::Conflict, "omp opened a different native session; the rewind was not sent");
-        }
         let live_voice = audio::probe(&client).await;
         let reopened = match source {
             LaunchSource::Reopen { file, dom } => {
@@ -453,6 +455,7 @@ impl OmpAdapter {
                 match rows {
                     Ok(rows) => Some((dom, rows)),
                     Err(error) => {
+                        drop(events);
                         client.kill();
                         client.shutdown(self.config.shutdown_grace).await;
                         return Err(error);

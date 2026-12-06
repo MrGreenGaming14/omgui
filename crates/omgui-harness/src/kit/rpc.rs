@@ -334,40 +334,38 @@ impl<F: Framing> StdioRpc<F> {
         let (kill, kill_rx) = oneshot::channel();
         let reader = core.clone();
         tokio::spawn(async move {
-            let mut stdout = BufReader::new(stdout);
-            let mut line = Vec::with_capacity(4096);
-            let mut kill_rx = kill_rx;
-            let status = loop {
-                tokio::select! {
-                    read = stdout.read_until(b'\n', &mut line) => match read {
-                        Ok(0) | Err(_) => {
-                            break tokio::select! {
-                                status = child.wait() => status,
-                                _ = &mut kill_rx => {
-                                    child.stop();
-                                    child.wait().await
-                                }
-                            };
-                        }
-                        Ok(_) => {
-                            reader.dispatch(&line, &inbound).await;
-                            line.clear();
-                        }
-                    },
-                    status = child.wait() => {
-                        let _ = tokio::time::timeout(Duration::from_millis(150), async {
-                            while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
-                                reader.dispatch(&line, &inbound).await;
-                                line.clear();
-                            }
-                        }).await;
-                        break status;
-                    }
-                    _ = &mut kill_rx => {
-                        child.stop();
-                        break child.wait().await;
-                    }
+            let status = tokio::select! {
+                biased;
+                _ = kill_rx => {
+                    child.stop();
+                    child.wait().await
                 }
+                // Keep forced shutdown selectable while dispatch waits for a bounded receiver,
+                // including while draining the last frames after a normal exit.
+                status = async {
+                    let mut stdout = BufReader::new(stdout);
+                    let mut line = Vec::with_capacity(4096);
+                    loop {
+                        tokio::select! {
+                            read = stdout.read_until(b'\n', &mut line) => match read {
+                                Ok(0) | Err(_) => break child.wait().await,
+                                Ok(_) => {
+                                    reader.dispatch(&line, &inbound).await;
+                                    line.clear();
+                                }
+                            },
+                            status = child.wait() => {
+                                let _ = tokio::time::timeout(Duration::from_millis(150), async {
+                                    while stdout.read_until(b'\n', &mut line).await.is_ok_and(|count| count > 0) {
+                                        reader.dispatch(&line, &inbound).await;
+                                        line.clear();
+                                    }
+                                }).await;
+                                break status;
+                            }
+                        }
+                    }
+                } => status,
             }.ok();
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
             let stderr = reader.framing.exit_stderr(stderr.joined().trim().to_owned());
@@ -468,6 +466,9 @@ mod tests {
         fn notification(&self, _: &str, _: Json) -> Json { unreachable!() }
         fn response(&self, _: Json, _: &str, _: Result<Json>) -> Json { unreachable!() }
         fn classify(&self, msg: Json) -> Option<Incoming> {
+            if msg.is_number() {
+                return Some(Incoming::Notification { method: "test".to_owned(), params: msg });
+            }
             Some(Incoming::Response { id: id_key(&msg["id"]), result: Ok(msg["result"].clone()) })
         }
     }
@@ -519,5 +520,45 @@ mod tests {
         rpc.core.dispatch(br#"{"id":"current","result":"ok"}"#, &inbound).await;
         assert_eq!(request.await.unwrap().unwrap(), "ok");
         assert!(rpc.core.state.locked().pending.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
+        use std::os::unix::process::ExitStatusExt;
+
+        struct Notifications {
+            events: mpsc::Sender<Json>,
+            dispatching: watch::Sender<u64>,
+        }
+
+        #[async_trait]
+        impl Inbound for Notifications {
+            async fn on_notification(&self, _: &str, params: Json) {
+                self.dispatching.send_replace(params.as_u64().unwrap());
+                let _ = self.events.send(params).await;
+            }
+
+            async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+        }
+
+        let (events, mut received) = mpsc::channel(1);
+        let (dispatching, mut observed) = watch::channel(0);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf '%s\\n' 1 2 3 4; exec sleep 10"]);
+        let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(Notifications { events, dispatching })).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            // Resuming consumption after backpressure delivers both notifications in order.
+            drop(observed.wait_for(|&last| last == 2).await.unwrap());
+            assert_eq!(received.recv().await, Some(json!(1)));
+            assert_eq!(received.recv().await, Some(json!(2)));
+
+            // The fourth dispatch now waits behind the third. Do not drain the receiver.
+            drop(observed.wait_for(|&last| last == 4).await.unwrap());
+            let status = rpc.shutdown(Duration::from_millis(20)).await.unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGKILL));
+            assert_eq!(received.try_recv().unwrap(), json!(3));
+        }).await.expect("forced shutdown should reap the child without draining notifications");
     }
 }
