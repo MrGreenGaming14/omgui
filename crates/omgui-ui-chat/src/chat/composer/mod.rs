@@ -1013,8 +1013,8 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             state.file_picker = None;
             match result {
                 Ok(Some(path)) => {
-                    let _ = attach_file(app, &key, path);
-                    Task::none()
+                    let editor = attach_file(app, &key, path);
+                    if app.shell.picker.is_none() { focus_attachment(app, &key, editor) } else { Task::none() }
                 }
                 Ok(None) => Task::none(),
                 Err(error) => {
