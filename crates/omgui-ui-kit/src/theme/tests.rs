@@ -902,6 +902,7 @@ fn every_new_key_parses_and_applies() {
     assert_eq!(t.color(ColorRole::ShimmerPeak), t.color(ColorRole::Accent));
     assert_eq!(t.color(ColorRole::ShimmerMid), t.color(ColorRole::Accent).scale_alpha(t.alpha(AlphaRole::Muted)));
     assert_eq!(t.color(ColorRole::Loader), t.color(ColorRole::Accent));
+    assert_eq!(t.color(ColorRole::Done), t.color(ColorRole::Ok));
 }
 
 #[test]

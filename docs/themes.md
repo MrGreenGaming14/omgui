@@ -141,7 +141,7 @@ Custom icons must be single-colour: the theme's tint replaces their colours, and
 
 ## Motion
 
-The working indicator and spinner. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
+Spinners (the working indicator, running sessions and projects in the sidebar, running buttons and tool actions) and the working-indicator shimmer. The **Reduce motion** preference overrides every key here (see [The Appearance tile](#the-appearance-tile)).
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
@@ -203,6 +203,7 @@ Set under `[color]`. Every role, with its built-in value:
 | `shimmer.peak` | `#7fb7a4` | `#2f7a66` | Sweep highlight of the shimmer; follows `accent` until set |
 | `shimmer.mid` | `#7fb7a48c` | `#2f7a668c` | The band between them; follows `shimmer.peak` at `alpha.muted` until set |
 | `loader` | `#7fb7a4` | `#2f7a66` | Spinner colour; follows `accent` until set |
+| `done` | `#6fbf73` | `#2f8f5b` | Mark beside a sidebar session (and its project) whose work finished while you were elsewhere; follows `ok` until set |
 
 ### Syntax colours
 
@@ -221,7 +222,7 @@ Code highlighting, in chat code blocks and the editor tile, uses the `syntax.*` 
 | `syntax.number` | `warn` | `#f0b866` |
 
 
-Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` the spinner. Until set, they follow another role, like the syntax colours above.
+Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` every spinner. `done` colours the finished mark. Until set, they follow another role, like the syntax colours above. A `custom` icon set restyles their glyphs with `loader-circle.svg` and `circle-check.svg`.
 ## Text sizes
 
 Set under `[text]`, in logical pixels. Each is multiplied by `scale.text`.
@@ -630,6 +631,7 @@ mention = "#c49bff"         # nebula violet
 "shimmer.peak" = "accent"
 "shimmer.mid" = "accent@0.5"
 loader = "accent"
+done = "ok"
 
 # Window and ground
 [window]
@@ -748,7 +750,7 @@ Every key a theme can set, as a full dotted path. Recipes are listed at the comp
 
 Top level: `name`, `base`, `extends`.
 
-Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`.
+Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`, `color.done`.
 
 Text sizes: `text.title`, `text.heading`, `text.body`, `text.label`, `text.caption`, `text.mono`.
 

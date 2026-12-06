@@ -10,7 +10,7 @@ use omgui_tile_api::{Event, Node};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{action, badge, check, collapsible, editor, field, label, mono_block, pick, plain, row_button, tip};
+use omgui_ui_kit::widgets::{action, badge, check, collapsible, editor, field, label, mono_block, pick, plain, row_button, spinner, tip};
 use serde_json::{Map, Value};
 
 /// Widget-local state of one tile instance.
@@ -277,8 +277,7 @@ fn render<'a>(cx: Cx<'a>, node: &'a Node) -> Element<'a, Input> {
         }
         "spinner" => {
             let l = p.get("label").and_then(Value::as_str);
-            let icon = tinted(Icon::LoaderCircle, T::Body, Tone::Accent);
-            let r = row![icon].push(l.map(|l| label(l, T::Label, Tone::Muted))).spacing(sp(Sp::S)).align_y(Alignment::Center);
+            let r = row![spinner(T::Body)].push(l.map(|l| label(l, T::Label, Tone::Muted))).spacing(sp(Sp::S)).align_y(Alignment::Center);
             match l { Some(l) => tip(r, l, tooltip::Position::Bottom), None => r.into() }
         }
         "empty" => {

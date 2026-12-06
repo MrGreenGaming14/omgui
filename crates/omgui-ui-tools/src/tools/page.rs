@@ -16,7 +16,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, tab_scroll};
+use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, spinner, tab_scroll};
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
@@ -635,7 +635,7 @@ fn plugin_action(app: &App) -> Option<Element<'_, Message>> {
     let action = &app.tools().plugins.action;
     if let Some(outcome) = &action.outcome { return Some(plugin_result(outcome)) }
     if let Some(command) = &action.running {
-        let head = row![tinted(Icon::LoaderCircle, T::Caption, Tone::Muted), plain("Running…", T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+        let head = row![spinner(T::Caption), plain("Running…", T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
         return Some(card([head.into(), code(command.as_str(), T::Caption).into()]));
     }
     if app.tools().plugins.pending.is_some() { return plugin_scope(app) }

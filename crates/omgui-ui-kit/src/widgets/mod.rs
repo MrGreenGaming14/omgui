@@ -1,9 +1,11 @@
 mod form;
 mod popover;
+mod spinner;
 mod virtual_list;
 
 pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
 pub use popover::popover;
+pub use spinner::{Spinner, spinner};
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::icons::tinted;
