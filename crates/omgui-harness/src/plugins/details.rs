@@ -21,13 +21,28 @@ fn inspect(plugin: &Plugin) -> Details {
     let mut components: BTreeMap<ComponentKind, BTreeSet<String>> = BTreeMap::new();
     let mut problems = Vec::new();
 
-    match object(root, ".claude-plugin/plugin.json") {
-        Ok(Some(manifest)) => {
-            for (label, value) in [("License", text(&manifest, "license")), ("Repository", repository(&manifest)), ("Keywords", keywords(&manifest))] {
-                if let Some(value) = value { details.facts.push((label, value)) }
+    // Claude-format and Codex-format bundles each carry their own manifest; read whichever exist.
+    for relative in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
+        match object(root, relative) {
+            Ok(Some(manifest)) => {
+                for (label, value) in [("License", text(&manifest, "license")), ("Repository", repository(&manifest)), ("Keywords", keywords(&manifest))] {
+                    if let Some(value) = value && !details.facts.iter().any(|(known, _)| *known == label) { details.facts.push((label, value)) }
+                }
+                for name in named(&manifest, "lspServers") {
+                    components.entry(ComponentKind::Lsp).or_default().insert(name);
+                }
             }
-            for name in named(&manifest, "lspServers") {
-                components.entry(ComponentKind::Lsp).or_default().insert(name);
+            Ok(None) => {}
+            Err(problem) => problems.push(problem),
+        }
+    }
+    // Codex connector plugins name hosted apps the plugin signs in to and calls.
+    match object(root, ".app.json") {
+        Ok(Some(apps)) => {
+            let apps = named(&apps, "apps");
+            if !apps.is_empty() {
+                details.warnings.push(format!("Connects to hosted apps: {}. Codex asks you to sign in to them.", listed(&apps)));
+                details.facts.push(("Hosted apps", apps.join(", ")));
             }
         }
         Ok(None) => {}
@@ -233,6 +248,18 @@ mod tests {
         assert!(components.iter().any(|component| component.kind == ComponentKind::McpServer && component.name == "remote"));
         assert_eq!(components.iter().filter(|component| component.kind == ComponentKind::Extension).map(|component| component.name.as_str()).collect::<Vec<_>>(), ["dist/index.js", "tools"]);
         assert!(details.warnings.iter().any(|warning| warning == "Loads executable extensions."));
+    }
+
+    #[tokio::test]
+    async fn reads_a_codex_connector_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(".codex-plugin/plugin.json"), r#"{"name":"github","license":"MIT","repository":"https://github.com/openai/plugins","apps":"./.app.json"}"#);
+        write(&dir.path().join(".app.json"), r#"{"apps":{"github":{"id":"connector_1","required":true}}}"#);
+        let plugin = Plugin { id: "github@remote".into(), name: "github".into(), local: Some(dir.path().to_owned()), ..Plugin::default() };
+        let details = details("codex", &plugin).await;
+        assert_eq!(details.components, Ok(Vec::new()), "an inspected connector bundle is known, not unknown");
+        assert_eq!(details.facts, vec![("License", "MIT".to_owned()), ("Repository", "https://github.com/openai/plugins".to_owned()), ("Hosted apps", "github".to_owned())]);
+        assert_eq!(details.warnings, ["Connects to hosted apps: github. Codex asks you to sign in to them."]);
     }
 
     #[tokio::test]
