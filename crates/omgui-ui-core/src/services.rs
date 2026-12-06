@@ -166,7 +166,9 @@ impl Harnesses {
     }
 }
 
-fn env(node: &str, omp_dir: &Path) -> HarnessEnv { HarnessEnv { node: node.to_owned(), omp_dir: omp_dir.to_owned() } }
+fn env(node: &str, omp_dir: &Path) -> HarnessEnv {
+    HarnessEnv { node: node.to_owned(), omp_dir: omp_dir.to_owned(), agy_rate_dir: omgui_harness::antigravity::default_dir() }
+}
 
 pub fn models_parts(launch: OmpLaunch, harnesses: &Harnesses) -> omgui_models::service::Parts {
     let rpc = Arc::new(OmpService::new(launch.clone()));

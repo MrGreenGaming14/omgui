@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
+mod rate;
+pub use rate::{RateGuard, default_dir};
+
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 pub(crate) const AUTH_REQUIRED: &str = "-32000";

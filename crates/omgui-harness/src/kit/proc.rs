@@ -4,6 +4,7 @@ use omgui_util::exec::{NoWindow, StderrTail, retry_busy};
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 #[cfg(windows)]
@@ -34,7 +35,12 @@ pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
     retry_busy(|| cmd.spawn())
 }
 
-pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
+pub fn spawn_piped(cmd: Command) -> Result<Piped, RpcError> {
+    spawn_piped_with(cmd, Arc::new(|_| {}))
+}
+
+/// Like `spawn_piped`, and also hands every stderr line to `on_stderr` as it arrives.
+pub fn spawn_piped_with(mut cmd: Command, on_stderr: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Piped, RpcError> {
     let program = cmd.as_std().get_program().to_string_lossy().into_owned();
     let error = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => RpcError::NotFound(program.clone()),
@@ -67,7 +73,7 @@ pub fn spawn_piped(mut cmd: Command) -> Result<Piped, RpcError> {
     let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
         return Err(RpcError::Protocol("child pipes were not created".to_owned()));
     };
-    Ok(Piped { child, stdin, stdout, stderr: StderrTail::spawn(stderr, STDERR_LINES) })
+    Ok(Piped { child, stdin, stdout, stderr: StderrTail::spawn_with(stderr, STDERR_LINES, move |line| on_stderr(line)) })
 }
 
 pub struct RpcChild {

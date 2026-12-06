@@ -326,7 +326,12 @@ pub struct StdioRpc<F: Framing> {
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
+        Self::spawn_with_stderr(cmd, framing, inbound, Arc::new(|_| {}))
+    }
+
+    /// Like `spawn`, and also hands every stderr line to `on_stderr` while the child runs.
+    pub fn spawn_with_stderr(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, on_stderr: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self> {
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped_with(cmd, on_stderr)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(line) = lines.recv().await {
