@@ -887,13 +887,18 @@ fn insert(app: &mut App, key: &Key, word: &str, prepare: impl FnOnce(&mut State)
 
 pub fn is_image(path: &Path) -> bool { omgui_util::text::mime_of(path).is_some_and(omgui_contracts::harness::is_inline_image) }
 
+fn clipboard_image(result: Result<arboard::ImageData<'static>, arboard::Error>) -> Result<Option<arboard::ImageData<'static>>, String> {
+    match result {
+        Ok(image) => Ok(Some(image)),
+        Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => Ok(None),
+        Err(arboard::Error::Unknown { description }) if description == "incorrect type received from clipboard" => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, String> {
     let Ok(mut clipboard) = arboard::Clipboard::new() else { return Ok(None) };
-    let image = match clipboard.get_image() {
-        Ok(image) => image,
-        Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
+    let Some(image) = clipboard_image(clipboard.get_image())? else { return Ok(None) };
     let (w, h) = (u32::try_from(image.width).map_err(|e| e.to_string())?, u32::try_from(image.height).map_err(|e| e.to_string())?);
     let pixels = image::RgbaImage::from_raw(w, h, image.bytes.into_owned()).ok_or("the clipboard image has the wrong size")?;
     std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -1417,6 +1422,16 @@ fn edit_kind(edit: &Edit) -> EditKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_image_ignores_only_the_known_wrong_type_unknown_error() {
+        let wrong_type = arboard::Error::Unknown { description: "incorrect type received from clipboard".into() };
+        assert!(matches!(clipboard_image(Err(wrong_type)), Ok(None)));
+
+        let read_error = arboard::Error::Unknown { description: "failed to read clipboard image data".into() };
+        let message = read_error.to_string();
+        assert_eq!(clipboard_image(Err(read_error)).unwrap_err(), message);
+    }
 
     #[test]
     fn the_model_argument_completes_only_its_own_token() {
