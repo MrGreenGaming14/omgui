@@ -149,6 +149,7 @@ In TOML, use a [[node]] table per step with a unique id and a list of outcomes. 
 Agent nodes default to read-only. Set access to \"ask\" for prompted tools, \"edits\" to allow edits but ask before shell commands, or \"full\" to allow all native tools. \
 Ask first allows at most ask, Auto agents allows at most edits, and Full access allows at most full. Requests above either the jam's mode or the lead's access are denied. \
 Set isolation = \"worktree\" for a separate Git checkout; this does not sandbox commands. \
+To start an agent node in an existing checkout of the lead's repository instead, set cwd to its path (absolute or relative to the lead's folder; templates allowed, e.g. \".claude/worktrees/{{args.issue}}\"). \
 Optional fields for any node: after (list of node IDs that must finish first), for_each (\"node.items\" to start one worker per item), and channel (a private board channel). \
 Use [[edge]] tables with from, on (an outcome of the source), and to; set max_visits on loop edges. \
 Agent nodes call jam_done with their outcome and summary (plus items if needed for fan-out). \

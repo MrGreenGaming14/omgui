@@ -5,7 +5,7 @@ fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
     Node {
         id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None,
         kind: NodeKind::Agent(AgentNode {
-            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None,
+            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None,
         }),
     }
 }
@@ -88,6 +88,22 @@ fn fan_out_joins_all_workers_and_takes_worst_outcome_in_item_order() {
     assert_eq!(paths(&actions), ["review"]);
     assert!(matches!(&actions[..], [Action::Start(start)] if start.prompt == "first\nsecond | a\nb"));
     assert_eq!(finish(&mut run, "review", "reviewed", "", &[]), finished("reviewed"));
+}
+
+#[test]
+fn fan_out_workers_start_in_their_items_checkout() {
+    let mut imp = agent("impl", "fix {{item}}", &["ok"]);
+    imp.for_each = Some("plan.items".into());
+    let NodeKind::Agent(agent_node) = &mut imp.kind else { unreachable!() };
+    agent_node.cwd = Some(".claude/worktrees/issue-{{item}}".into());
+    let mut run = run(graph("top", vec![agent("plan", "", &["ready"]), imp], vec![edge("plan", "ready", "impl")]), vec![], 4);
+    assert!(matches!(&run.start()[..], [Action::Start(start)] if start.cwd.is_none()));
+    let actions = finish(&mut run, "plan", "ready", "", &["12", "34"]);
+    let cwds: Vec<_> = actions.iter().map(|action| match action {
+        Action::Start(start) => start.cwd.as_deref(),
+        other => panic!("unexpected action: {other:?}"),
+    }).collect();
+    assert_eq!(cwds, [Some(".claude/worktrees/issue-12"), Some(".claude/worktrees/issue-34")]);
 }
 
 #[test]

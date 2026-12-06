@@ -123,6 +123,24 @@ fn unsupported_isolation() {
 }
 
 #[test]
+fn agent_cwd_round_trips_and_checks_its_template() {
+    let file = Path::new("example.toml");
+    let graph = parse(file, &format!("args = {{ issue = 'required' }}\n{NODE}cwd = '.claude/worktrees/{{{{args.issue}}}}'\n")).unwrap();
+    let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+    assert_eq!(agent.cwd.as_deref(), Some(".claude/worktrees/{{args.issue}}"));
+    assert_eq!(parse(file, &to_toml(&graph)).unwrap(), graph);
+    parse_error(&format!("{NODE}cwd = 'wt/{{{{args.ghost}}}}'\n"), 5, "unknown argument \"ghost\"");
+}
+
+#[test]
+fn cwd_rejected_where_it_cannot_apply() {
+    parse_error(&format!("{NODE}cwd = ' '\n"), 5, "cwd must not be empty");
+    parse_error(&format!("{NODE}isolation = 'worktree'\ncwd = 'wt'\n"), 6, "cwd cannot be used with isolation");
+    parse_error("[[node]]\nid = 'a'\nrun = 'true'\ncwd = 'wt'\n", 4, "cwd cannot be used with run");
+    parse_error(&format!("{INSTANCE}cwd = 'wt'\n"), 4, "cwd cannot be used with graph");
+}
+
+#[test]
 fn agent_model_selectors_and_effort_round_trip() {
     let mut jams = Jams::new();
     jams.roots.roles = Some(vec!["slow".into()]);
