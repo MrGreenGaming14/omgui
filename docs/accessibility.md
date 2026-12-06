@@ -98,7 +98,7 @@ Issues #78, #82, #83. The keymap lives in `omgui_ui_palette::Keymap::defaults`; 
 | Ctrl/Cmd+B | Toggle the right panel |
 | Ctrl/Cmd+L | Focus the composer (closes a screen first) |
 | Ctrl/Cmd+Shift+F | Focus the session search |
-| Tab, Shift+Tab | Next, previous text field |
+| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, and tile tabs |
 | Esc | Close the palette, dismiss the focused prompt card, close a screen, else interrupt the turn |
 | 1…9, Enter | Pick and confirm on the focused prompt card |
 | Enter, Shift+Enter, Ctrl/Cmd+Z / Shift+Z | Composer: send, new line, undo, redo |
@@ -111,7 +111,7 @@ Icon-only buttons carry their label as a tooltip next to the code: the panel tog
 
 ### What iced 0.14 can't do
 
-- Only `text_input` and `text_editor` are focusable. Buttons, pickers, list rows and cards can't take the keyboard focus, so Tab cycles text fields only and there is no focus ring on buttons. Every button action has a palette command or shortcut instead.
+- Native iced buttons don't participate in focus traversal. The app implements focus and Enter/Space activation for New session and tile tabs. Other button actions still rely on shortcuts or palette commands rather than a universal button focus ring.
 - No accessibility tree: labels, roles, the selected tab and the waiting state can't reach a screen reader. Widget ids are stable (`omgui-composer-editor`, `omgui-sidebar-search`, `omgui-palette-search`, `omgui-palette-list`) so AccessKit nodes can key off them later.
 - Tooltips show on hover only; they are not announced and don't show on keyboard focus.
 - The terminal (`iced_term` canvas) and pixel surfaces (canvas) take keys only when clicked and expose nothing.
