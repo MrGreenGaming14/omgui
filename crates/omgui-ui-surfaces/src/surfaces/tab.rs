@@ -1,3 +1,6 @@
+mod frames;
+mod hover;
+
 use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
 use super::code::{self, Code, Origin};
 use super::deck::{self, Deck};
@@ -14,7 +17,7 @@ use omgui_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, Mod
 use omgui_surfaces::{docs::{Fonts, Format, open_pages, source}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{broadcast, mpsc};
+pub use frames::LatestJpeg;
 
 const ZOOM: (f32, f32, f32) = (0.25, 4.0, 1.25);
 const CLOSED: &str = "The surface closed";
@@ -22,6 +25,7 @@ const CLOSED: &str = "The surface closed";
 #[derive(Clone, Debug)]
 pub enum Message {
     Frame(Arc<Frame>),
+    LatestJpeg(LatestJpeg),
     Lagged,
     StreamEnded,
     Panel(Size),
@@ -57,7 +61,7 @@ pub struct LocalCursor { pub at: Point, pub on_surface: Option<Point>, pub press
 
 pub struct PixelMode {
     started: Instant,
-    input: mpsc::UnboundedSender<InputEvent>,
+    input: hover::Sender,
     next_seq: u64,
     pub(crate) focused: bool,
     modifiers: Modifiers,
@@ -124,10 +128,10 @@ impl State {
         let mut notice = None;
         let (mode, work) = match info.mode {
             SurfaceMode::Pixel => {
-                let (input, inputs) = mpsc::unbounded_channel();
+                let (input, inputs) = hover::channel();
                 let mut work = vec![Task::stream(deliver_input(surface.clone(), inputs))];
                 match surface.frames() {
-                    Ok(frames) => work.extend([Task::stream(frame_stream(frames)), keyframe(&surface), negotiate(&surface, ACCEPTED)]),
+                    Ok(frames) => work.extend([Task::stream(frames::stream(frames)), keyframe(&surface), negotiate(&surface, ACCEPTED)]),
                     Err(e) => notice = Some(e.msg),
                 }
                 let mode = PixelMode {
@@ -183,6 +187,9 @@ impl State {
             (Message::StreamEnded, _) => self.notice = Some(CLOSED.to_owned()),
             (Message::Failed(message), _) => self.notice = Some(message),
             (Message::Frame(frame), Mode::Pixel(pixel)) => return pixel.on_frame(&frame, &self.surface, &mut self.notice),
+            (Message::LatestJpeg(pending), Mode::Pixel(pixel)) => {
+                if let Some(frame) = pending.take() { return pixel.on_frame(&frame, &self.surface, &mut self.notice) }
+            }
             (Message::Lagged, Mode::Pixel(pixel)) => {
                 if pixel.last_encoding.is_some_and(Encoding::is_video) {
                     pixel.awaiting_keyframe = true;
@@ -305,7 +312,8 @@ impl PixelMode {
         let (seq, sent_us) = (self.next_seq, u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX));
         self.next_seq += 1;
         if measured { self.meter.input_sent(seq, sent_us) }
-        let _ = self.input.send(InputEvent { seq, sent_us, input });
+        let hover = self.buttons_held == 0 && matches!(input, Input::MouseMove { .. });
+        self.input.send(InputEvent { seq, sent_us, input }, hover);
     }
 
     fn on_panel(&mut self, size: Size) {
@@ -458,18 +466,7 @@ fn keyframe(surface: &Arc<dyn Surface>) -> Task<Message> {
     call(async move { surface.request_keyframe().await })
 }
 
-fn frame_stream(frames: broadcast::Receiver<Arc<Frame>>) -> impl Stream<Item = Message> {
-    futures::stream::unfold(Some(frames), |frames| async move {
-        let mut frames = frames?;
-        match frames.recv().await {
-            Ok(frame) => Some((Message::Frame(frame), Some(frames))),
-            Err(broadcast::error::RecvError::Lagged(_)) => Some((Message::Lagged, Some(frames))),
-            Err(broadcast::error::RecvError::Closed) => Some((Message::StreamEnded, None)),
-        }
-    })
-}
-
-fn deliver_input(surface: Arc<dyn Surface>, inputs: mpsc::UnboundedReceiver<InputEvent>) -> impl Stream<Item = Message> {
+fn deliver_input(surface: Arc<dyn Surface>, inputs: hover::Receiver) -> impl Stream<Item = Message> {
     futures::stream::unfold((surface, inputs), |(surface, mut inputs)| async move {
         loop {
             let event = inputs.recv().await?;
