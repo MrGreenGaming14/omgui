@@ -15,7 +15,7 @@ impl Jams {
         let project = dir.path().join("project/.omp/jams");
         let global = dir.path().join("global/jams");
         for path in [&project, &global] { std::fs::create_dir_all(path).unwrap(); }
-        Self { dir, roots: Roots { project: Some(project), global, agents: Vec::new() } }
+        Self { dir, roots: Roots { project: Some(project), global, ..Roots::default() } }
     }
 
     fn put(&self, name: &str, text: &str) -> PathBuf {
@@ -103,8 +103,57 @@ fn unsupported_access() {
 }
 
 #[test]
+fn canonical_agent_access_levels_load_and_round_trip() {
+    let jams = Jams::new();
+    for level in AccessLevel::ALL {
+        let access = level.as_str();
+        let source = format!("{NODE}access = '{access}'\n");
+        let path = jams.put("agent", &source);
+        let loaded = jams.load("agent").unwrap();
+        let graph = loaded.top();
+        let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+        assert_eq!(agent.access.as_deref(), Some(access));
+        assert_eq!(parse(&path, &to_toml(graph)).unwrap(), *graph);
+    }
+}
+
+#[test]
 fn unsupported_isolation() {
     parse_error(&format!("{NODE}isolation = 'separate'\n"), 5, "unsupported isolation");
+}
+
+#[test]
+fn agent_model_selectors_and_effort_round_trip() {
+    let mut jams = Jams::new();
+    jams.roots.roles = Some(vec!["slow".into()]);
+    for selector in ["@slow", "@slow:high", "anthropic/sonnet:high"] {
+        let path = jams.put("agent", &format!("{NODE}model = '{selector}'\neffort = 'high'\n"));
+        let loaded = jams.load("agent").unwrap();
+        let graph = loaded.top();
+        let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+        assert_eq!(agent.model.as_deref(), Some(selector));
+        assert_eq!(agent.effort.as_deref(), Some("high"));
+        assert_eq!(parse(&path, &to_toml(graph)).unwrap(), *graph);
+    }
+}
+
+#[test]
+fn invalid_agent_settings_point_at_the_field_and_node() {
+    let mut jams = Jams::new();
+    jams.roots.roles = Some(vec!["slow".into(), "review".into()]);
+    let path = jams.put("agent", &format!("{NODE}model = '@slow:unknown'\neffort = 'turbo'\n"));
+    let errors = jams.load("agent").unwrap_err();
+    assert!(errors.iter().all(|e| e.node.as_deref() == Some("a")));
+    location(errors.clone(), &path, 5, "invalid model selector");
+    location(errors, &path, 6, "unknown effort");
+
+    jams.put("agent", &format!("{NODE}model = '@missing:high'\n"));
+    let errors = jams.load("agent").unwrap_err();
+    assert_eq!(errors[0].node.as_deref(), Some("a"));
+    location(errors, &path, 5, "unknown model role @missing; available roles: slow, review");
+
+    jams.roots.roles = None;
+    assert!(jams.load("agent").is_ok());
 }
 
 #[test]
@@ -183,7 +232,7 @@ fn transitive_inclusion() {
 
 #[test]
 fn depth_is_checked_even_when_child_was_already_loaded() {
-    let jams = Jams::new();
+    let mut jams = Jams::new();
     // Visit n3 directly before encountering it at depth 4, where n4 is too deep.
     jams.put("root", "[[node]]\nid = 'direct'\ngraph = 'n3'\n[[node]]\nid = 'deep'\ngraph = 'n1'\n");
     let nested = |next| format!("[interface]\noutcomes = ['ok']\n[[node]]\nid = 'next'\ngraph = '{next}'\n");
@@ -192,6 +241,11 @@ fn depth_is_checked_even_when_child_was_already_loaded() {
     let file = jams.put("n3", &nested("n4"));
     jams.put("n4", "[interface]\noutcomes = ['ok']\n");
     location(jams.load("root").unwrap_err(), &file, 5, "exceeds nesting depth 4");
+
+    jams.roots.max_depth = 5;
+    assert!(jams.load("root").is_ok());
+    jams.roots.max_depth = 2;
+    location(jams.load("root").unwrap_err(), &jams.roots.global.join("n1.toml"), 5, "exceeds nesting depth 2");
 }
 
 #[test]
@@ -426,6 +480,26 @@ fn configs_are_sorted_by_file_stem_and_project_shadows_global() {
         ConfigInfo { name: "alpha".into(), description: "Project A".into(), path, global: false },
         ConfigInfo { name: "zed".into(), description: "Global Z".into(), path: jams.roots.global.join("zed.toml"), global: true },
     ]);
+}
+
+#[test]
+fn extra_graph_directories_shadow_each_other_and_the_global_folder_in_order() {
+    let mut jams = Jams::new();
+    jams.put("build", NODE);
+    jams.put("global-only", NODE);
+    for name in ["first", "second"] {
+        let dir = jams.dir.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("build.toml"), format!("description = '{name}'\n{NODE}")).unwrap();
+        jams.roots.extra.push(dir);
+    }
+    std::fs::write(jams.roots.extra[1].join("second-only.toml"), NODE).unwrap();
+    let listed = list_configs(&jams.roots);
+    assert_eq!(listed.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["build", "global-only", "second-only"]);
+    assert_eq!(listed[0].path, jams.roots.extra[0].join("build.toml"));
+    assert_eq!(jams.load("build").unwrap().top().description, "first");
+    jams.roots.extra.reverse();
+    assert_eq!(jams.load("build").unwrap().top().description, "second");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod composer;
 pub mod transcript;
+mod todos;
 
 use omgui_ui_session::sessions::StateAccess as _;
 use std::cell::Cell;
@@ -9,9 +10,10 @@ use std::path::PathBuf;
 
 use iced::advanced::input_method;
 use iced::keyboard::key::Named;
-use iced::widget::{column, container, operation, space, stack};
+use iced::widget::{column, container, operation, sensor, space, stack};
 use iced::{Element, Fill, Padding, Subscription, Task};
 use omgui_bus::SessionId;
+use omgui_core::{Node, current_todos};
 use omgui_contracts::harness::Prompt;
 
 use omgui_ui_core::app::{App, Message};
@@ -28,9 +30,12 @@ pub type Key = Option<SessionId>;
 pub enum Msg {
     Transcript(Key, transcript::Message),
     Composer(Key, composer::Message),
+    ToggleTodos(Key),
     Audio(audio::Msg),
     Shimmer(i64),
     Composing(bool),
+    /// A conversation's floating composer overlay was measured; its transcript keeps that height clear at the bottom.
+    ComposerHeight(Key, f32),
 }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
@@ -42,6 +47,9 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 struct Conv {
     transcript: transcript::State,
     composer: composer::State,
+    todos_open: bool,
+    /// Measured height of the floating composer and todo panel; `None` until they first lay out.
+    composer_height: Option<f32>,
 }
 
 #[derive(Default)]
@@ -84,6 +92,12 @@ pub fn boot(app: &mut App) { app.chat_mut().convs.entry(None).or_default(); }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::Composer(key, msg) => composer::update(app, key, msg),
+        Msg::ToggleTodos(key) => {
+            if let Some(conv) = app.chat_mut().convs.get_mut(&key) {
+                conv.todos_open = !conv.todos_open;
+            }
+            Task::none()
+        }
         Msg::Audio(msg) => audio::update(app, msg),
         Msg::Transcript(key, msg) => match msg {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
@@ -131,6 +145,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             Task::none()
         }
+        Msg::ComposerHeight(key, height) => {
+            if let Some(conv) = app.chat_mut().convs.get_mut(&key) { conv.composer_height = Some(height) }
+            Task::none()
+        }
     }
 }
 
@@ -145,12 +163,22 @@ pub fn subscription(app: &App) -> Subscription<Message> {
 
 pub fn view_composer<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
     let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
-    composer_opt(app, key, conv, sessions::can_send(app, key)).unwrap_or_else(|| space().into())
+    let input = sessions::can_send(app, key);
+    let tasks = composer_todos(app, key, input.is_ok());
+    composer_opt(app, key, conv, input, &tasks).unwrap_or_else(|| space().into())
 }
 
-fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>) -> Option<Element<'a, Message>> {
+fn composer_todos<'a>(app: &'a App, key: Option<&SessionId>, available: bool) -> Vec<&'a Node> {
+    if !available { return Vec::new() }
+    key.and_then(|id| app.sessions().get(id.as_str())).map_or_else(Vec::new, |session| current_todos(&session.dom))
+}
+
+fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>, tasks: &[&'a Node]) -> Option<Element<'a, Message>> {
     match input {
-        Ok(()) => Some(composer::view(app, key, &conv.composer)),
+        Ok(()) => {
+            let panel = todos::view(tasks, conv.todos_open, || Msg::ToggleTodos(key.cloned()).into());
+            Some(column![column![panel], composer::view(app, key, &conv.composer)].spacing(if tasks.is_empty() { 0.0 } else { sp(SpaceRole::Xs) }).into())
+        }
         Err(reason) if reason.is_empty() => None,
         Err(reason) => Some(container(label(reason, TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
     }
@@ -159,16 +187,21 @@ fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input
 pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) -> Element<'a, Message> {
     let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
     let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions().get(id.as_str()))) else { return space().into() };
-    transcript(app, conv, id, session, inset)
+    let tiles = &app.shell.tiles;
+    let composer_shown = app.shell.windows.is_detached("composer") || tiles.find("composer").is_some_and(|(pane, index)| {
+        tiles.grid.maximized().is_none_or(|m| m == pane) && tiles.grid.get(pane).is_some_and(|tabs| tabs.active == index)
+    });
+    let tasks = composer_todos(app, key, composer_shown && sessions::can_send(app, key).is_ok());
+    transcript(app, conv, id, session, inset, &tasks)
 }
 
-fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32) -> Element<'a, Message> {
+fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32, tasks: &[&Node]) -> Element<'a, Message> {
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
     let apps = sessions::mcp_app_results(session);
     // File links resolve on this machine, so only local sessions get a root.
     let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
-    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);
@@ -184,17 +217,22 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
     let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
     let input = sessions::can_send(app, key);
     let floating = input.is_ok();
-    let composer = composer_opt(app, key, conv, input);
+    let tasks = composer_todos(app, key, floating);
+    let composer = composer_opt(app, key, conv, input, &tasks);
     let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
     let Some(session) = app.sessions().get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
-    let inset = if floating { width(LayoutRole::ComposerInset) } else { 0.0 };
-    let transcript = transcript(app, conv, id, session, inset);
+    // Until the overlay reports its height, fall back to the theme's estimate.
+    let inset = if floating { conv.composer_height.unwrap_or_else(|| width(LayoutRole::ComposerInset)) } else { 0.0 };
+    let transcript = transcript(app, conv, id, session, inset, &tasks);
     match (composer, floating) {
         (None, _) => transcript,
         (Some(line), false) => column![container(transcript).height(Fill), line].into(),
         (Some(composer), true) => {
             let composer = container(container(composer).width(Fill).max_width(width(LayoutRole::ComposerWidth)));
             let composer = composer.center_x(Fill).padding(Padding::from([sp(SpaceRole::M), sp(SpaceRole::Xl)]).top(sp(SpaceRole::Xl))).style(style::composer_fade);
+            let owned = id.clone();
+            let measured = move |size: iced::Size| Message::from(Msg::ComposerHeight(Some(owned.clone()), size.height));
+            let composer = sensor(composer).key(id.clone()).on_show(measured.clone()).on_resize(measured);
             let overlay = container(composer).align_bottom(Fill).padding(Padding::ZERO.right(omgui_ui_kit::widgets::scrollbar_width()));
             stack![container(transcript).height(Fill), overlay].into()
         }

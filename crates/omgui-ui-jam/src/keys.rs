@@ -26,10 +26,6 @@ pub fn key(app: &mut App, event: &Event) -> Option<Task<Message>> {
     let Event::KeyPressed { key, modifiers, .. } = event else { return None; };
     if app.shell.palette.is_open() || app.shell.picker.is_some() || app.shell.tiles.menu.is_some() || app.shell.windows.overlay.is_some() || app.shell.screen.is_some() { return None; }
     let page = current(app).map(|ui| ui.pages[tile.index()]);
-    if modifiers.difference(Modifiers::CTRL).is_empty() && modifiers.control() {
-        let tab = match key.as_ref() { Key::Character("1") => Some(Page::Board), Key::Character("2") => Some(Page::Graph), _ => None };
-        if let Some(tab) = tab { return Some(header::update(app, tile, header::Msg::Page(tab))); }
-    }
     if key.as_ref() == Key::Named(Named::Escape) && !modifiers.control() && !modifiers.alt() && !modifiers.logo() {
         if header::escape(app, tile) { return Some(Task::none()); }
         return Some(match page {
@@ -37,6 +33,11 @@ pub fn key(app: &mut App, event: &Event) -> Option<Task<Message>> {
             Some(Page::Graph) => graph::update(app, graph::Msg::Escape),
             None => Task::none(),
         });
+    }
+    if current(app).is_some_and(|ui| header::editing_settings(ui, tile)) { return None; }
+    if modifiers.difference(Modifiers::CTRL).is_empty() && modifiers.control() {
+        let tab = match key.as_ref() { Key::Character("1") => Some(Page::Board), Key::Character("2") => Some(Page::Graph), _ => None };
+        if let Some(tab) = tab { return Some(header::update(app, tile, header::Msg::Page(tab))); }
     }
     match page? {
         Page::Board => {

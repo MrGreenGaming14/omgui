@@ -191,6 +191,7 @@ fn view_tile(app: &App, tile: Tile) -> Element<'_, Message> {
     let Some(root) = active_root(app) else { return empty::no_jam(app); };
     let Some(ui) = app.jam().jams.get(&root) else { return empty::notice("Loading Jam…"); };
     if let Some(error) = &ui.error { return empty::notice(error); }
+    if let Some(settings) = header::settings_view(ui, tile) { return settings; }
     responsive(move |size| {
         let body = match ui.pages[tile.index()] {
             Page::Board => board::view(app, size.width),

@@ -78,7 +78,7 @@ schema! {
         DecisionStatus { Waiting => "waiting", Answered => "answered", Expired => "expired", Cancelled => "cancelled" }
         JobKind { Shell => "shell", Subagent => "subagent" }
         JobStatus { Running => "running", Done => "done", Error => "error", Cancelled => "cancelled" }
-        TodoState { Pending => "pending", InProgress => "in_progress", Done => "done", Cancelled => "cancelled" }
+        TodoState { Pending => "pending", InProgress => "in_progress", Blocked => "blocked", Done => "done", Cancelled => "cancelled" }
         SurfaceMode { Pixel => "pixel", Document => "document" }
         SurfaceStatus { Open => "open", Closed => "closed" }
         SessionMode { Normal => "normal", Plan => "plan" }
@@ -106,6 +106,7 @@ schema! {
         READ = "read", MENTIONS = "mentions", MEMBERS = "members", EDITED = "edited", RECORD = "record", LAYOUT = "layout",
         APPROVED = "approved",
         PERMISSIONS = "permissions",
+        JAM_SETTINGS = "jam_settings",
         RUN = "run", ORIGIN = "origin",
     }
     Session = "session" under [] {
@@ -143,7 +144,7 @@ schema! {
         opt CURRENT_TOOL: Str, opt CANCELLABLE: Bool, opt CONTEXT_TOKENS: Int, opt CONTEXT_WINDOW: Int,
         opt RUN_DETAILS: Str,
     }
-    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str }
+    Todo = "todo" under [Turn, Session] { opt STATE: Str(TodoState), opt ID: Str, opt PHASE: Str, opt TODO_SERIES: Str, opt ORIGIN: Str }
     Surface = "surface" under [Turn, Call, Session] {
         req URI: Str, req MODE: Str(SurfaceMode), opt NAME: Str, opt WIDTH: Int, opt HEIGHT: Int,
         opt SERVER: Str, opt STATUS: Str(SurfaceStatus),
@@ -157,7 +158,7 @@ schema! {
         opt POINTERS: List, opt MODEL: Str, opt CREATED: Int,
     }
     Ext = "ext" under *, open = true { req HARNESS: Str, opt TYPE: Str }
-    Board = "board" under [] { req ID: Str, req CREATED: Int, opt APPROVED: List, opt PERMISSIONS: Str }
+    Board = "board" under [] { req ID: Str, req CREATED: Int, opt APPROVED: List, opt PERMISSIONS: Str, opt JAM_SETTINGS: Str }
     Member = "member" under [Board] { req SESSION: Str, req NAME: Str, opt STATUS: Str, opt STATE: Str, opt READ: List, opt CREATED: Int, opt NODE: Str, opt RUN: Str }
     Channel = "channel" under [Board] { req NAME: Str, opt MEMBERS: List, opt BY: Str, opt CREATED: Int, opt ORIGIN: Str }
     Post = "post" under [Channel] { req ID: Str, req TITLE: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }

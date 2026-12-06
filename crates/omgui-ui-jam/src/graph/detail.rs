@@ -4,7 +4,7 @@ use iced::widget::{Column, Space, column, container, row, rule};
 use iced::{Alignment, Element, Fill};
 use omgui_jam::board::Board;
 use omgui_jam::graph::{Graph, Node, NodeKind, ProgramNode};
-use omgui_jam::run::{NodeRun, NodeState, Run};
+use omgui_jam::run::{NodeRun, NodeState, Run, Source};
 use omgui_ui_kit::style::{self, ButtonKind as B, Surface, Tone};
 use omgui_ui_kit::text::{format_clock, format_duration};
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as S, TextRole as T, sp};
@@ -112,12 +112,25 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
         NodeKind::Agent(agent) if ui.definition => {
             if let Some(name) = &agent.agent { panel = panel.push(field("Agent", mono(name))); }
             if let Some(model) = &agent.model { panel = panel.push(field("Model", mono(model))); }
+            if let Some(effort) = &agent.effort { panel = panel.push(field("Thinking", mono(effort))); }
             panel = panel.push(field("Outcomes", mono(node.outcomes.join(", "))));
             if let Some(source) = &node.for_each { panel = panel.push(field("For each", mono(source))); }
             if !node.after.is_empty() { panel = panel.push(field("After", mono(node.after.join(", ")))); }
             return panel.push(block("Prompt", &agent.prompt)).into();
         }
         NodeKind::Agent(agent) => {
+            let model = match run.effective_model(agent, data) {
+                Some((model, Source::Node)) => format!("{model} (set on node)"),
+                Some((model, Source::Agent)) => format!("{model} (from agent {})", agent.agent.as_deref().unwrap_or_default()),
+                Some((model, Source::Jam)) => format!("{model} (from jam settings)"),
+                Some((model, Source::Launched)) => format!("{model} (used at launch)"),
+                None => "omp default".to_owned(),
+            };
+            panel = panel.push(field("Model", mono(model)));
+            if let Some((effort, _)) = run.effective_effort(agent, data) {
+                panel = panel.push(field("Thinking", mono(effort)));
+            }
+            panel = panel.push(field("Requested access", mono(editor::requested_access(agent.access.as_deref()))));
             let outcome = data.and_then(|row| row.outcome.as_deref());
             let outcome = outcome.map_or_else(|| format!("Not reported; may report {}", node.outcomes.join(" or ")), str::to_owned);
             let summary = summary.map(std::borrow::Cow::Borrowed).or_else(|| matching.clone().rev().find_map(|row| {
@@ -139,7 +152,7 @@ pub(crate) fn node<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Optio
             panel = panel.push(field("Command", mono(command)));
             if let Some(cwd) = invocation.map(|e| e.cwd.as_str()).or(cwd) { panel = panel.push(field("Directory", mono(cwd))); }
             panel = panel.push(field("Exit → outcome", exit_mapping(node, invocation.map_or(&program.exit, |exec| &exec.exit))));
-            if ui.definition { return panel.push(field("Timeout", w::label(duration(program.timeout_ms.unwrap_or(600_000)), T::Caption, Tone::Normal))).into(); }
+            if ui.definition { return panel.push(field("Timeout", w::label(duration(run.program_timeout_ms(program)), T::Caption, Tone::Normal))).into(); }
             if let Some(d) = data {
                 if let Some(approval) = &d.approval {
                     panel = panel.push(field("Approval", w::label(format!("{}{}", approval.replace("by user", "by you"), d.approval_at.map(time).unwrap_or_default()), T::Caption, Tone::Normal)));
@@ -171,7 +184,7 @@ fn approval<'a>(run: &'a Run, ui: &'a RunUi, data: &'a NodeRun, node: &'a Node, 
         |exec| editor::command(exec.argv.as_deref(), exec.shell.as_deref())), |exec| exec.command.as_str().into());
     let cwd = pending.map(|exec| exec.cwd.as_str()).or(cwd);
     let env = pending.map(|exec| exec.env.as_slice()).or_else(|| legacy.map(|exec| exec.env.as_slice()));
-    let time_limit = pending.map(|exec| exec.timeout_ms).or_else(|| legacy.map(|exec| exec.timeout_ms)).unwrap_or(600_000);
+    let time_limit = pending.map(|exec| exec.timeout_ms).or_else(|| legacy.map(|exec| exec.timeout_ms)).unwrap_or_else(|| run.program_timeout_ms(program));
     let mapping = pending.map(|exec| &exec.exit).unwrap_or(&program.exit);
     let approve = Msg::Approve(run.id.clone(), data.path.clone(), true);
     let deny = Msg::Approve(run.id.clone(), data.path.clone(), false);

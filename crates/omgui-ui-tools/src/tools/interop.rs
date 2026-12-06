@@ -17,6 +17,7 @@ use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
+use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::{LockExt, time::now_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -299,11 +300,14 @@ pub struct TaskId { id: String }
 
 pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     use AccessLevel::{Ask, Edits, Full, ReadOnly};
-    let root = dom.root();
-    if let Some(access) = root.and_then(|root| root.str_attr(attr::DELEGATED_ACCESS)) {
-        return AccessLevel::parse(access).unwrap_or(ReadOnly);
+    let Some(root) = dom.root() else { return ReadOnly; };
+    if root.attr(attr::MODE).is_some() && root.str_attr(attr::MODE) != Some("normal") { return ReadOnly; }
+    if root.attr(attr::DELEGATED_ACCESS).is_some() {
+        return root.str_attr(attr::DELEGATED_ACCESS).and_then(|access| AccessLevel::parse(access).ok()).unwrap_or(ReadOnly);
     }
-    if root.and_then(|root| root.str_attr(attr::MODE)) == Some("plan") { return ReadOnly; }
+    // A fork has a parent session but is not a delegation. Incomplete delegation
+    // lineage, on the other hand, must not fall back to the user's broader mode.
+    if root.attr(attr::PARENT_CALL).is_some() || (root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none()) { return ReadOnly; }
     // Only OMP uses the app's approval setting. Other source modes are harness-owned.
     match (harness, mode) {
         ("omp", Some("yolo")) => Full,
@@ -424,12 +428,38 @@ pub(super) fn start_run_node(
     app: &mut App, root: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings,
     prompt: impl FnOnce(&mut App, &str) -> Result<String, &'static str>,
 ) -> Result<(String, Task<Message>), &'static str> {
-    if args.harness != "omp" || args.access.as_deref() != Some("read-only") { return Err("target_access_unsupported"); }
+    if args.harness != "omp" { return Err("target_access_unsupported"); }
     if !policy.inject("omp") { return Err("target_disabled"); }
-    if app.sessions().get(root).is_some_and(|session| session.writer.is_none()) { return Err("parent_not_active"); }
+    if app.sessions().get(root).is_some_and(|session| !session.is_local() || session.writer.is_none()) {
+        return Err("parent_not_active");
+    }
+    let board = app.services.boards.load(root).map_err(|_| "board_unavailable")?;
+    let board_cap = match board.permissions.as_deref() {
+        None | Some("ask") => AccessLevel::Ask,
+        Some("tools") => AccessLevel::Edits,
+        Some("full") => AccessLevel::Full,
+        Some(_) => return Err("unknown_board_permissions"),
+    };
     let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, AccessLevel::ReadOnly, |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, board_cap, |app, id, _| prompt(app, id))?;
     Ok((id, task))
+}
+
+fn run_source_access(app: &App, id: &str, dom: &Dom, root: &Node) -> AccessLevel {
+    let harness = root.str_attr(attr::HARNESS).unwrap_or_default();
+    let configured = omgui_ui_session::harness::configured_access(app, harness);
+    let configured = source_access(configured.map(|preference| preference.mode.as_str()), harness, dom);
+    // Disk-only leads use the current explicit app preference and their saved session restrictions.
+    // A live lead must also have launched with that much authority; a pending upgrade isn't enough.
+    let Some(live) = app.sessions().get(id).and_then(sessions::Session::live_harness) else {
+        return configured;
+    };
+    if live.harness() != harness { return AccessLevel::ReadOnly; }
+    let callers = app.tools().interop.callers.locked();
+    let Some(caller) = callers.get(id).filter(|caller| caller.harness.as_deref() == Some(harness)) else {
+        return AccessLevel::ReadOnly;
+    };
+    configured.min(source_access(caller.approval_mode.as_deref(), harness, dom))
 }
 
 pub(super) fn append_jam_prompt(prompt: &mut String, board: Option<String>) {
@@ -470,20 +500,28 @@ impl ParentJournal {
 
 fn start_job(
     app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate,
-    policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel,
+    policy: &omgui_settings::app::InteropSettings, access_cap: AccessLevel,
     make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
 ) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
     if !policy.target(&args.harness) { return Err("target_disabled"); }
     let adapter = app.services.harnesses.runnable(&args.harness).ok_or("target_unavailable")?;
-    let requested = args.access.as_deref().map(AccessLevel::parse).transpose().map_err(|_| "unknown_access_level")?;
-    let access = caller_access.for_child(requested, adapter.delegation_access()).map_err(|error|
-        if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
-    validate(args)?;
-    let (call, container, cwd, project) = writer.read(|dom| -> Result<_, &'static str> {
+    let requested = match args.access.as_deref() {
+        Some(value) => {
+            let level = AccessLevel::parse(value).map_err(|_| "unknown_access_level")?;
+            if graph && level.as_str() != value { return Err("unknown_access_level"); }
+            Some(level)
+        }
+        None => graph.then_some(AccessLevel::ReadOnly),
+    };
+    let (access, call, container, cwd, project) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
+        let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root)) } else { access_cap };
+        let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
+            if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
+        validate(args)?;
         let call = if graph { None } else { Some(call_node(dom, args).ok_or("parent_call_pending")?) };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
-        Ok((call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
+        Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions().starting.is_some() { return Err("session_starting"); }
@@ -618,13 +656,9 @@ pub fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool {
 }
 
 pub fn validate(args: &Delegate) -> Result<(), &'static str> {
-    let safe_selector = |value: &str| {
-        !value.is_empty() && value.len() <= 256 && value.as_bytes()[0].is_ascii_alphanumeric()
-            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._:+-".contains(&b))
-    };
     if args.task.trim().is_empty() || args.task.len() > 128 * 1024 { return Err("invalid_task"); }
-    if args.model.as_deref().is_some_and(|model| !safe_selector(model)) { return Err("invalid_model"); }
-    if args.effort.as_deref().is_some_and(|effort| !matches!(effort, "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto")) {
+    if args.model.as_deref().is_some_and(|model| Selector::parse_launch(model).is_err()) { return Err("invalid_model"); }
+    if args.effort.as_deref().is_some_and(|effort| effort == "inherit" || !THINKING_LEVELS.contains(&effort)) {
         return Err("invalid_effort");
     }
     if args.role.as_deref().is_some_and(|role| role.trim().is_empty() || role.len() > 128 || role.chars().any(char::is_control)) {

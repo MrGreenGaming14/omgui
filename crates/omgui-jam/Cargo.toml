@@ -8,7 +8,9 @@ publish.workspace = true
 [dependencies]
 omgui-util.workspace = true
 omgui-core.workspace = true
+omgui-contracts.workspace = true
 omgui-bus = { path = "../omgui-bus" }
+omgui-settings = { path = "../omgui-settings" }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }

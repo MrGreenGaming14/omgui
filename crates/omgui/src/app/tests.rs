@@ -489,6 +489,151 @@ fn prompt_round_trip_renders_the_reply() {
 }
 
 #[test]
+fn current_todos_render_above_composer_without_replacing_history() {
+    use iced::mouse::{Event as MouseEvent, ScrollDelta};
+    use omgui_core::{DomWriter, ElementKind as K, TodoState as S, Value, attr};
+    use omgui_ui_profiles::screens::appearance::Msg as AppearanceMsg;
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), Size::new(960.0, 660.0), shell::view(app))
+    }
+
+    fn capture(ui: &mut iced_test::Simulator<'_, Message>, name: &str) {
+        if let Some(dir) = std::env::var_os("OMGUI_TODOS_PNG") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(ui.snapshot(&iced::Theme::Dark).unwrap().matches_image(dir.join(name)).unwrap());
+        }
+    }
+
+    let mut test = TestApp::test("omp");
+    test.session("Can you prepare a release?");
+    let session = test.app.sessions().active().unwrap();
+    let writer = session.writer.clone().unwrap();
+    let root = session.dom.root().unwrap().id;
+    let turn = sessions::turns(&session.dom).next().unwrap().id;
+    let w = DomWriter::new(writer.as_ref());
+    w.insert(turn, K::Todo, [(attr::STATE, S::Done.as_str())], "Previous turn checklist").unwrap();
+    w.insert(root, K::Todo, [(attr::STATE, S::InProgress.as_str())], "Review the plan document").unwrap();
+    w.insert(root, K::Todo, [(attr::ORIGIN, "extension"), (attr::ID, "42")], "External checklist").unwrap();
+    let mut entries = Vec::new();
+    for (phase, state, text) in [
+        ("Preparation", S::Done, "Check the release notes"),
+        ("Release", S::InProgress, "Verify the build"),
+        ("Release", S::Blocked, "Wait for approval"),
+        ("Preparation", S::Pending, "Update the support matrix"),
+        ("Release", S::Pending, "Publish the package"),
+        ("Release", S::Pending, "Notify maintainers"),
+    ] {
+        entries.push(w.insert(root, K::Todo, [(attr::ORIGIN, Value::from("harness")), (attr::STATE, state.into()), (attr::PHASE, phase.into())], text).unwrap());
+    }
+    test.until("the todo patches arrive", |app| app.sessions().active().unwrap().dom.contains(entries[5]));
+
+    let (collapsed_top, editor_bottom, messages) = {
+        let mut ui = render(&test.app);
+        assert!(ui.find("Verify the build").is_ok(), "collapsed strip summarizes the active item");
+        assert!(ui.find("1/6 done").is_ok());
+        assert!(ui.find("Wait for approval").is_err(), "no duplicate inline harness row");
+        assert!(ui.find("Check the release notes").is_err(), "completed harness todos are also absent inline");
+        assert!(ui.find("Review the plan document").is_ok());
+        assert!(ui.find("Previous turn checklist").is_ok());
+        assert!(ui.find("External checklist").is_ok());
+        let collapsed_top = ui.find("Todos").unwrap().bounds().y;
+        let editor_bottom = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds().y;
+        capture(&mut ui, "todo-collapsed.png");
+        ui.click("Todos").unwrap();
+        (collapsed_top, editor_bottom, ui.into_messages().collect::<Vec<_>>())
+    };
+    for message in messages { test.send(message); }
+
+    let expanded_top = {
+        let mut ui = render(&test.app);
+        let prep = ui.find("Preparation").unwrap().bounds();
+        let prep_item = ui.find("Update the support matrix").unwrap().bounds();
+        let release = ui.find("Release").unwrap().bounds();
+        let todos = ui.find("Todos").unwrap().bounds();
+        capture(&mut ui, "todo-expanded.png");
+        assert!(prep.y < prep_item.y && prep_item.y < release.y, "phase groups follow first occurrence and gather interleaved rows");
+        assert!(ui.find("Blocked").is_ok(), "blocked has its own visible status");
+        let transcript = ui.find("External checklist").unwrap().bounds();
+        assert!(transcript.y + transcript.height <= todos.y, "the panel cannot cover the transcript: {transcript:?}, {todos:?}");
+        assert!((1.0..=130.0).contains(&(collapsed_top - todos.y)), "a long list expands within a bounded scroll area");
+        let editor = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds();
+        assert!((editor.y - editor_bottom).abs() < 1.0, "expanding tasks keeps the composer anchored");
+        assert!(ui.find("Notify maintainers").unwrap().visible_bounds().is_none(), "the long list starts clipped");
+        ui.point_at(prep_item.center());
+        ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y: -256.0 } })]);
+        assert!(ui.find("Notify maintainers").unwrap().visible_bounds().is_some(), "the final task scrolls into view");
+        todos.y
+    };
+
+    test.send(Message::from(AppearanceMsg::Scale("layout.todos.height".into(), 64.0)));
+    {
+        let mut ui = render(&test.app);
+        let themed_top = ui.find("Todos").unwrap().bounds().y;
+        assert!((themed_top - expanded_top - 64.0).abs() < 1.0, "lowering the list cap from 128 to 64 shifts the header down by 64 pixels");
+        let editor = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds();
+        assert!((editor.y - editor_bottom).abs() < 1.0, "the theme override keeps the composer anchored");
+    }
+    test.send(Message::from(AppearanceMsg::Reset("layout.todos.height".into())));
+
+    w.set(entries[1], attr::STATE, S::Done).unwrap();
+    test.until("the build completes", |app| app.sessions().active().unwrap().dom.get(entries[1]).unwrap().str_attr(attr::STATE) == Some("done"));
+    assert!(render(&test.app).find("2/6 done").is_ok(), "the open strip updates after a state patch");
+
+    // Make the transcript scroll and force the overlay to replace a too-small theme estimate.
+    test.send(Message::from(AppearanceMsg::Scale("layout.composer.inset".into(), 1.0)));
+    let mut history = turn;
+    for i in 0..24 {
+        history = w.insert(turn, K::Todo, [(attr::STATE, S::Done.as_str())], format!("Earlier release task {i}")).unwrap();
+    }
+    test.until("the transcript history arrives", |app| app.sessions().active().unwrap().dom.contains(history));
+    let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now()));
+    let messages = {
+        let mut ui = render(&test.app);
+        ui.simulate([redraw.clone(), redraw]);
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in messages { test.send(message); }
+    {
+        let mut ui = render(&test.app);
+        let header = ui.find("Todos").unwrap().bounds();
+        ui.point_at(iced::Point::new(header.center().x, header.y - 40.0));
+        ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y: -4096.0 } })]);
+        let line = ui.find("External checklist").unwrap().visible_bounds().expect("the final transcript row is visible at the end");
+        let gap = header.y - (line.y + line.height);
+        assert!((0.0..48.0).contains(&gap), "the measured inset keeps the final line just above the expanded panel: {gap}px");
+    }
+    test.send(Message::from(AppearanceMsg::Reset("layout.composer.inset".into())));
+
+    let split = Layout { main: split_row(0.6, stack(&["chat"]), stack(&["composer", "diff"])), ..Layout::default() };
+    let inline = std::mem::replace(&mut test.app.shell.tiles, omgui_ui_core::shell::tiles::Tiles::from_layout(&split));
+    let messages = {
+        let mut ui = render(&test.app);
+        assert!(ui.find("2/6 done").is_ok(), "the separate composer shows current todos");
+        ui.click("Todos").unwrap();
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in messages { test.send(message); }
+    assert!(render(&test.app).find("Check the release notes").is_err(), "the separate composer also suppresses the transcript duplicate");
+    let (pane, index) = test.app.shell.tiles.find("diff").unwrap();
+    test.send(tile_message(omgui_ui_core::shell::tiles::Msg::Select(pane, index)));
+    {
+        let mut ui = render(&test.app);
+        assert!(ui.find("2/6 done").is_err(), "the composer is no longer visible");
+        assert!(ui.find("Check the release notes").is_ok(), "hiding the split composer restores the inline history");
+    }
+    test.app.shell.tiles = inline;
+
+    test.app.sessions_mut().active_mut().unwrap().source = sessions::Source::Copy { title: None };
+    let mut ui = render(&test.app);
+    assert!(ui.find("1/6 done").is_err() && ui.find("2/6 done").is_err());
+    assert!(ui.find("Check the release notes").is_ok(), "without a composer, the same conversation shows its todo rows again");
+    assert!(ui.find("Wait for approval").is_ok());
+    assert!(ui.find("Review the plan document").is_ok());
+}
+
+#[test]
 fn composer_attachment_picker_routes_rendered_clicks() {
     fn render(app: &App) -> iced_test::Simulator<'_, Message> {
         iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), shell::view(app))

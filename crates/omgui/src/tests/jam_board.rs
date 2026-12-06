@@ -150,6 +150,27 @@ fn jammin_attaches_the_board_and_second_send_keeps_it() {
 }
 
 #[test]
+fn session_settings_limit_unread_lead_notices_and_set_the_default_timeout_in_instructions() {
+    let mut test = omp_app();
+    let root = test.session("jammin");
+    let boards = test.app.services.boards.clone();
+    boards.set_settings(&root, &omgui_settings::app::JamOverrides {
+        digest_items: Some(2), program_timeout_secs: Some(17), ..Default::default()
+    }).unwrap();
+    for title in ["First note", "Second note", "Third note", "Fourth note"] {
+        boards.post(&root, USER, None, title, "Detail").unwrap();
+    }
+    test.prompt("jammin");
+    let harness = test.harness.clone();
+    test.until("the next prompt reached the same session", |_| harness.seen().prompts.len() >= 2);
+    let seen = test.harness.seen();
+    assert!(seen.prompts[1].contains("default program timeout for new runs is 17 seconds"));
+    let digest = seen.prompts[1].split_once("Jam board: 4 unread").unwrap().1;
+    assert_eq!(digest.lines().filter(|line| line.starts_with("- ")).count(), 2);
+    assert!(digest.ends_with("+2 more"));
+}
+
+#[test]
 fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread() {
     let mut test = omp_app();
     let outsider = test.session("No jam for this session");

@@ -38,6 +38,10 @@ pub struct Plugin {
     pub source: Option<Source>,
     pub installed: Installed,
     pub local: Option<PathBuf>,
+    /// Codex's `installPolicy` for a catalog row; anything but `AVAILABLE` makes Install unavailable.
+    pub install_policy: Option<String>,
+    /// Codex's `authPolicy`: `ON_INSTALL` means the plugin may ask for a sign-in.
+    pub auth_policy: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -362,6 +366,8 @@ fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &mut [
             source: entry.source,
             installed: Installed::No,
             local: entry.local,
+            install_policy: None,
+            auth_policy: None,
         });
     }
 }
@@ -495,10 +501,40 @@ async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::t
     }
 }
 
+/// Codex can print a `WARNING: …` line on stdout first: skip whole leading lines until the JSON
+/// starts, then parse every remaining line as one document, so trailing junk is an error.
+#[cfg(feature = "codex")]
+pub(super) fn codex_json(stdout: &[u8]) -> Result<serde_json::Value, String> {
+    let text = String::from_utf8_lossy(stdout);
+    let Some(start) = text.lines().position(|line| line.starts_with('{')) else {
+        return Err("no JSON document".into());
+    };
+    let payload = text.lines().skip(start).collect::<Vec<_>>().join("\n");
+    serde_json::from_str(&payload).map_err(|err| err.to_string())
+}
+
+/// Codex's `installed` rows, every one of them well formed: a non-empty string `pluginId` and a
+/// boolean `installed`. One malformed row rejects the snapshot; it is never skipped.
+#[cfg(feature = "codex")]
+pub(super) fn codex_installed_rows(list: &serde_json::Value) -> Result<&[serde_json::Value], String> {
+    let Some(rows) = list.get("installed").and_then(serde_json::Value::as_array) else {
+        return Err("Unrecognized Codex plugin list output.".into());
+    };
+    let valid = rows.iter().all(|row| {
+        row.get("pluginId").and_then(serde_json::Value::as_str).is_some_and(|id| !id.trim().is_empty())
+            && row.get("installed").is_some_and(serde_json::Value::is_boolean)
+    });
+    if !valid {
+        return Err("Unrecognized Codex plugin list output.".into());
+    }
+    Ok(rows)
+}
+
 /// Keeps the requested half; a missing field is an error, not an empty list.
 #[cfg(feature = "codex")]
 fn parse_codex(stdout: &[u8], available: bool) -> Result<Listing, String> {
-    let list: CodexList = serde_json::from_slice(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
+    let list: CodexList = serde_json::from_value(codex_json(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?)
+        .map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
     let (field, rows) = if available { ("available", list.available) } else { ("installed", list.installed) };
     let rows = rows.ok_or_else(|| format!("Invalid Codex plugin inventory: missing `{field}`."))?;
     Ok(Listing {
@@ -509,7 +545,19 @@ fn parse_codex(stdout: &[u8], available: bool) -> Result<Listing, String> {
                 None => (Source::Other(format!("marketplace {}", row.marketplace_name)), None),
             };
             let installed = if row.installed.unwrap_or(!available) { Installed::Yes { enabled: row.enabled } } else { Installed::No };
-            Plugin { id: row.plugin_id, name: row.name, catalog: Some(row.marketplace_name), version: row.version, installed, source: Some(source), local, ..Plugin::default() }
+            Plugin {
+                id: row.plugin_id,
+                name: row.name,
+                catalog: Some(row.marketplace_name),
+                version: row.version,
+                scope: Some("user".into()),
+                installed,
+                source: Some(source),
+                local,
+                install_policy: row.install_policy,
+                auth_policy: row.auth_policy,
+                ..Plugin::default()
+            }
         }).collect(),
         notices: Vec::new(),
     })
@@ -536,6 +584,10 @@ struct CodexRow {
     enabled: Option<bool>,
     #[serde(default)]
     source: Option<CodexSource>,
+    #[serde(default)]
+    install_policy: Option<String>,
+    #[serde(default)]
+    auth_policy: Option<String>,
 }
 
 #[cfg(feature = "codex")]
@@ -605,5 +657,32 @@ esac
     fn codex_output_without_the_requested_list_is_an_error_not_an_empty_list() {
         assert_eq!(parse_codex(br#"{"available":[]}"#, false).unwrap_err(), "Invalid Codex plugin inventory: missing `installed`.");
         assert!(parse_codex(br#"{"installed":[]}"#, false).unwrap().rows.is_empty(), "the other half may be absent");
+    }
+
+    #[test]
+    fn codex_rows_keep_their_policies_and_user_scope() {
+        let listing = parse_codex(
+            br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0","installed":true,"enabled":true,"installPolicy":"AVAILABLE","authPolicy":"ON_INSTALL"}],"available":[]}"#,
+            false,
+        )
+        .unwrap();
+        let row = &listing.rows[0];
+        assert_eq!((row.install_policy.as_deref(), row.auth_policy.as_deref()), (Some("AVAILABLE"), Some("ON_INSTALL")));
+        assert_eq!(row.scope.as_deref(), Some("user"));
+        let bare = parse_codex(br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team"}],"available":[]}"#, false).unwrap();
+        assert_eq!((bare.rows[0].install_policy.as_deref(), bare.rows[0].auth_policy.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn codex_inventory_skips_leading_warning_lines_and_rejects_trailing_junk() {
+        let listing = parse_codex(
+            b"WARNING: ignoring PATH aliases\n{\"installed\":[{\"pluginId\":\"review@team\",\"name\":\"review\",\"marketplaceName\":\"team\"}],\"available\":[]}",
+            false,
+        )
+        .unwrap();
+        assert_eq!(listing.rows[0].id, "review@team");
+        assert_eq!(codex_json(b"only noise\n").unwrap_err(), "no JSON document");
+        assert!(parse_codex(b"{\"installed\":[]}\njunk", false).is_err());
+        assert!(parse_codex(b"{\"installed\":[]}\n{\"installed\":[]}", false).is_err());
     }
 }

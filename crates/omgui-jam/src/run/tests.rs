@@ -5,7 +5,7 @@ fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
     Node {
         id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None,
         kind: NodeKind::Agent(AgentNode {
-            agent: None, prompt: prompt.into(), harness: None, model: None, access: None, isolation: None,
+            agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None,
         }),
     }
 }
@@ -34,6 +34,19 @@ fn paths(actions: &[Action]) -> Vec<&str> {
         Action::Start(start) => start.path.as_str(),
         other => panic!("unexpected action: {other:?}"),
     }).collect()
+}
+
+#[test]
+fn default_concurrency_limits_graphs_without_an_explicit_limit() {
+    for (explicit, expected) in [(None, &["a"][..]), (Some(2), &["a", "b"][..])] {
+        let mut top = graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"]), agent("c", "", &["ok"])], Vec::new());
+        top.concurrency = explicit;
+        let mut run = run(top, Vec::new(), 2);
+        run.defaults.concurrency = Some(1);
+        let mut run = Run::from_record(&run.to_record()).unwrap();
+        assert_eq!(paths(&run.start()), expected);
+        assert_eq!(paths(&finish(&mut run, "a", "ok", "", &[])), if explicit.is_some() { ["c"] } else { ["b"] });
+    }
 }
 
 fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str]) -> Vec<Action> {
@@ -115,7 +128,7 @@ fn asks_once_then_follows_the_failed_edge() {
     fallback.after = strings(&["worker"]);
     let mut run = run(graph("top", vec![agent("worker", "", &["ok"]), fallback], vec![edge("worker", "failed", "fallback")]), vec![], 1);
     assert_eq!(paths(&run.start()), ["worker"]);
-    run.started("worker", "s");
+    run.started("worker", "s", None, None);
     assert_eq!(run.ended("worker"), [Action::Ask { path: "worker".into(), session: "s".into() }]);
     assert_eq!(paths(&run.ended("worker")), ["fallback"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
@@ -144,7 +157,7 @@ fn pause_holds_queue_resume_refills_and_cancel_stops_asked_agents() {
     assert_eq!(run.status, RunStatus::Paused);
     assert!(finish(&mut run, "a", "ok", "", &[]).is_empty());
     assert_eq!(paths(&run.control(Control::Resume, "user")), ["b"]);
-    run.started("b", "sb");
+    run.started("b", "sb", None, None);
     assert!(matches!(&run.ended("b")[..], [Action::Ask { .. }]));
     assert_eq!(run.control(Control::Cancel, "user"), [
         Action::Stop { path: "b".into(), session: "sb".into() }, Action::Finished(RunStatus::Cancelled),
@@ -193,8 +206,8 @@ fn instances_share_no_state_scope_channels_and_transport_interface_outputs() {
 fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     let mut run = run(graph("top", ["a", "b", "c", "d"].into_iter().map(|id| agent(id, id, &["ok"])).collect(), vec![]), vec![], 2);
     assert_eq!(paths(&run.start()), ["a", "b"]);
-    run.started("a", "old-a");
-    run.started("b", "old-b");
+    run.started("a", "old-a", None, None);
+    run.started("b", "old-b", None, None);
     assert_eq!(paths(&finish(&mut run, "a", "ok", "kept", &[])), ["c"]);
     assert!(matches!(&run.ended("b")[..], [Action::Ask { .. }]));
     let mut recovered = Run::from_record(&run.to_record()).unwrap();
@@ -204,7 +217,7 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     assert_eq!(recovered.path_of("old-a"), Some("a"));
     assert_eq!(recovered.path_of("old-b"), None);
     assert_eq!(recovered.nodes[0].summary.as_deref(), Some("kept"));
-    recovered.started("b", "new-b");
+    recovered.started("b", "new-b", None, None);
     assert_eq!(recovered.ended("b"), [Action::Ask { path: "b".into(), session: "new-b".into() }]);
     assert_eq!(paths(&recovered.ended("b")), ["d"]);
     assert_eq!(recovered.nodes[1].state, NodeState::Failed);
@@ -231,7 +244,7 @@ fn interface_exit_stops_live_siblings_and_discards_queued_child_work() {
     let top = graph("top", vec![instance("uart"), agent("outside", "", &["done"])], vec![]);
     let mut run = run(top, vec![child], 3);
     assert_eq!(paths(&run.start()), ["outside", "uart/exit", "uart/live"]);
-    run.started("uart/live", "child-session");
+    run.started("uart/live", "child-session", None, None);
     assert_eq!(finish(&mut run, "uart/exit", "approved", "", &[]), [
         Action::Stop { path: "uart/live".into(), session: "child-session".into() },
     ]);
@@ -243,7 +256,7 @@ fn interface_exit_stops_live_siblings_and_discards_queued_child_work() {
 fn restart_of_paused_run_waits_for_resume() {
     let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["a"]);
-    run.started("a", "old");
+    run.started("a", "old", None, None);
     run.control(Control::Pause, "lead");
     let mut recovered = Run::from_record(&run.to_record()).unwrap();
     assert!(recovered.restarted().is_empty());
@@ -289,9 +302,9 @@ fn edits_remap_live_rows_and_preserve_bounded_edge_visits() {
         agent("plan", "", &["ready"]), agent("impl", "original", &["ok"]), review, agent("extra", "", &["ok"]),
     ], vec![edge("plan", "ready", "impl"), retry]), vec![], 3);
     run.start();
-    run.started("extra", "stop-me");
+    run.started("extra", "stop-me", None, None);
     assert_eq!(paths(&finish(&mut run, "plan", "ready", "", &[])), ["impl"]);
-    run.started("impl", "keep-me");
+    run.started("impl", "keep-me", None, None);
     let loaded = revised(&run, |g| {
         g.nodes.reverse();
         g.nodes.retain(|node| node.id != "extra");
@@ -464,8 +477,8 @@ fn reconfigure_stops_removed_instance_and_refills_under_new_limit() {
     let top = graph("top", vec![instance("first"), instance("second")], vec![]);
     let mut run = run(top, vec![child], 3);
     assert_eq!(paths(&run.start()), ["first/worker", "second/worker"]);
-    run.started("first/worker", "first-session");
-    run.started("second/worker", "second-session");
+    run.started("first/worker", "first-session", None, None);
+    run.started("second/worker", "second-session", None, None);
     let loaded = revised(&run, |g| {
         g.nodes.remove(0);
         g.nodes.push(agent("fresh", "", &["ok"]));

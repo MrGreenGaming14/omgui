@@ -620,7 +620,8 @@ fn details_body<'a>(id: &'static str, plugin: &'a Plugin, details: &'a harness::
         lines.push(match capability {
             Capability::Native(kind) => {
                 let action = super::plugins::action_for(id, plugin, kind);
-                let press = if kind == ActionKind::Install { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
+                // Codex has no scopes, so its Install goes straight to the preview.
+                let press = if kind == ActionKind::Install && action.scope.is_none() { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
                 row![ghost(kind.label(), None).on_press_maybe(enabled.then_some(m(press)))].into()
             }
             Capability::Handoff(kind, instruction) => row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs)).into(),
@@ -683,8 +684,12 @@ fn plugin_scope(app: &App) -> Option<Element<'_, Message>> {
         let active = pending.scope == scope;
         button(plain(scope.label(), T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active })).on_press(m(Msg::PluginsScopePick(scope))).into()
     }).collect();
-    let buttons = row![primary("Preview", plugins.action.running.is_none().then_some(Msg::PluginsScopeSubmit)), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S));
-    Some(card([head.into(), row(choices).spacing(sp(Sp::Xs) / 2.0).into(), buttons.into()]))
+    let mut rows: Vec<Element<'_, Message>> = vec![head.into(), row(choices).spacing(sp(Sp::Xs) / 2.0).into()];
+    if planned.harness == super::plugins::CLAUDE && pending.scope == super::plugins::Scope::Project {
+        rows.push(note_row("Claude Code records project plugins in .claude/settings.json, which is usually committed."));
+    }
+    rows.push(row![primary("Preview", plugins.action.running.is_none().then_some(Msg::PluginsScopeSubmit)), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S)).into());
+    Some(card(rows))
 }
 
 fn plugin_result(outcome: &harness::Outcome) -> Element<'_, Message> {

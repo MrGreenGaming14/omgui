@@ -59,7 +59,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
     let parent_root = writer.with_dom(|dom| dom.root().unwrap().id);
     writer.commit(Draft::set(parent_root, attr::PROJECT, "original-project")).unwrap();
-    let args = json!({"harness":"omp","model":"test-model","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
+    let args = json!({"harness":"omp","model":"@slow","role":"reviewer","task":"Check the supplied text","title":"Review","request_id":"review-1","mode":"async"});
     let call = call(&writer, &args);
     let args: Delegate = serde_json::from_value(args).unwrap();
     let (capabilities, mut recv) = request(parent.as_str(), Operation::Capabilities);
@@ -73,6 +73,12 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let (message, mut recv) = request(parent.as_str(), Operation::Delegate(escalate));
     test.send(message);
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("access_escalation_denied"))));
+    for model in ["-x", " @slow", "with space"] {
+        let invalid = Delegate { model: Some(model.into()), ..args.clone() };
+        let (message, mut recv) = request(parent.as_str(), Operation::Delegate(invalid));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("invalid_model"))));
+    }
     assert!(target.seen().configs.is_empty());
     let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
     test.send(message);
@@ -90,6 +96,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert_eq!(seen.configs.len(), 1);
     assert_eq!(seen.configs[0].cwd, test.app.sessions().get(parent.as_str()).unwrap().cwd().unwrap());
     assert_eq!(seen.configs[0].project.as_deref(), Some("original-project"));
+    assert_eq!(seen.configs[0].model.as_deref(), Some("@slow"));
     assert!(seen.configs[0].mcp_servers.is_empty());
     let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer",
@@ -100,7 +107,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     test.send(Message::from(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
-        assert!(ui.find("omp · test-model").is_ok(), "the parent shows the delegated tab and target");
+        assert!(ui.find("omp · @slow").is_ok(), "the parent shows the delegated tab and target");
     }
     assert!(!omgui_ui_session::sessions::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
     test.send(Message::from(omgui_ui_panels::panels::subagents::Msg::Select(Some(child.clone()))));
@@ -808,6 +815,35 @@ fn targets(test: &mut crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
     test.send(message);
     let Reply::Capabilities(capabilities) = recv.try_recv().unwrap() else { panic!("expected capabilities") };
     capabilities["targets"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn capabilities_and_delegate_respect_the_callers_access_and_exact_adapter_support() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.send(Message::from(omgui_ui_session::harness::Msg::Access("write".into())));
+    let parent = test.session("Lead the check");
+    let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly, AccessLevel::Edits, AccessLevel::Full]);
+    add_omp(&mut test.app, target.clone());
+    let available = targets(&mut test, &parent);
+    let omp = available.iter().find(|target| target["harness"] == "omp").unwrap();
+    assert_eq!(omp["access"], json!(["read-only", "edits"]));
+
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"task":"Check the working tree","harness":"omp","access":"edits"});
+    let node = call(&writer, &args);
+    let args: Delegate = serde_json::from_value(args).unwrap();
+    for (access, code) in [("full", "access_escalation_denied"), ("unknown", "unknown_access_level")] {
+        let (message, mut recv) = request(&parent, Operation::Delegate(Delegate { access: Some(access.into()), ..args.clone() }));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err(error)) if error == code));
+    }
+    assert!(!writer.with_dom(|dom| dom.children_of_kind(node, ElementKind::Job).next().is_some()));
+
+    let (message, mut recv) = request(&parent, Operation::Delegate(args));
+    test.send(message);
+    assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Ok(..))));
+    assert_eq!(target.seen().configs[0].delegated_access, Some(AccessLevel::Edits));
 }
 
 #[test]
