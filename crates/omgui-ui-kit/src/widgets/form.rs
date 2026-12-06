@@ -1,4 +1,4 @@
-use super::{label, plain, section_header};
+use super::{button_icon, label, plain, section_header, surface_foreground_overridden};
 use crate::icons::{Icon, tinted};
 use crate::style::{self, ButtonKind, Surface, Tone};
 use crate::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
@@ -42,19 +42,23 @@ pub fn list_editor<'a, T, M: Clone + 'a>(
     on_add: M,
 ) -> Element<'a, M> {
     let t = tokens();
-    let remove = |i| button(tinted(Icon::X, TextRole::Caption, Tone::Muted)).style(style::button(ButtonKind::Ghost)).on_press(on_remove(i));
+    let remove = |i| form_icon(Icon::X, TextRole::Caption, Tone::Muted, ButtonKind::Ghost).on_press(on_remove(i));
     let rows = items.iter().enumerate().map(|(i, it)| {
         let moves = on_move.map(|on| reorder(i, items.len(), on));
         row![label(show(it), TextRole::Body, Tone::Normal).width(Fill)].push(moves).push(remove(i)).align_y(Alignment::Center).into()
     });
     let input = text_input("", draft).on_input(on_draft).on_submit(on_add.clone()).font(t.font(TextRole::Body)).style(style::input).padding(style::input_padding(t.space(SpaceRole::S)));
-    let add = button(tinted(Icon::Plus, TextRole::Body, Tone::Normal)).style(style::button(ButtonKind::Secondary)).on_press(on_add);
+    let add = form_icon(Icon::Plus, TextRole::Body, Tone::Normal, ButtonKind::Secondary).on_press(on_add);
     column(rows).push(row![input, add].spacing(t.space(SpaceRole::S))).spacing(t.space(SpaceRole::Xs)).into()
 }
 
 pub fn reorder<'a, M: Clone + 'a>(index: usize, len: usize, on_move: &dyn Fn(usize, usize) -> M) -> Element<'a, M> {
-    let arrow = |icon, to: Option<usize>| button(tinted(icon, TextRole::Caption, Tone::Muted)).style(style::button(ButtonKind::Ghost)).on_press_maybe(to.map(|to| on_move(index, to)));
+    let arrow = |icon, to: Option<usize>| form_icon(icon, TextRole::Caption, Tone::Muted, ButtonKind::Ghost).on_press_maybe(to.map(|to| on_move(index, to)));
     row![arrow(Icon::ChevronUp, index.checked_sub(1)), arrow(Icon::ChevronDown, (index + 1 < len).then_some(index + 1))].into()
+}
+
+fn form_icon<'a, M: 'a>(icon: Icon, role: TextRole, tone: Tone, kind: ButtonKind) -> button::Button<'a, M> {
+    button(button_icon(icon, role, tone, kind)).style(style::button(kind)).padding(style::button_padding(kind, button::DEFAULT_PADDING))
 }
 
 pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) { if from < items.len() && to < items.len() { let item = items.remove(from); items.insert(to, item); } }
@@ -105,7 +109,10 @@ pub fn section<'a, M: 'a>(icon: Option<Icon>, title: impl text::IntoFragment<'a>
 }
 
 pub fn errors<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Element<'a, M> {
-    let lines = column(lines.into_iter().map(|l| label(l, TextRole::Label, Tone::Danger).into())).spacing(sp(SpaceRole::Xs));
+    let inherits = surface_foreground_overridden(Surface::ErrorBox);
+    let lines = column(lines.into_iter().map(|l| {
+        if inherits { plain(l, TextRole::Label) } else { label(l, TextRole::Label, Tone::Danger) }.into()
+    })).spacing(sp(SpaceRole::Xs));
     container(lines).padding(style::surface_padding(Surface::ErrorBox, sp(SpaceRole::S))).width(Fill).style(style::container(Surface::ErrorBox)).into()
 }
 

@@ -1,9 +1,15 @@
 mod builtin;
+pub mod contrast;
+pub mod inspector;
+mod recipe;
+#[cfg(test)]
+mod recipe_tests;
 #[cfg(test)]
 mod tests;
 mod tokens;
 mod user;
 
+pub use recipe::{Corners, Interaction, Rail};
 pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, family, font_name, hex_string, override_value, set_override};
 pub use user::{SIZING_KINDS, UserTheme, delete_theme, export_theme, save_as_theme, scan_themes, theme_chain, theme_children, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
 
@@ -58,7 +64,10 @@ omgui_util::str_enum! {
 }
 
 omgui_util::str_enum! {
-    pub StyleState { Base => "base", Hover => "hover", Pressed => "pressed", Selected => "selected", Disabled => "disabled", Focused => "focused" }
+    pub StyleState {
+        Base => "base", Hover => "hover", Pressed => "pressed", Selected => "selected",
+        Disabled => "disabled", Focused => "focused", SelectedHover => "selected_hover"
+    }
 }
 
 const _: () = assert!(ColorRole::COUNT <= 64, "explicit colour bits live in a u64");

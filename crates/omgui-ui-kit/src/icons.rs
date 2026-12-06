@@ -1,15 +1,19 @@
 use crate::style::Tone;
 use crate::theme::{ColorRole, IconSpec, TextRole, for_theme};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::{renderer, svg as render_svg};
 use iced::widget::svg::{self, Handle, Svg};
-use iced::{Color, Length, Theme};
+use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use std::borrow::Cow;
 use std::cell::RefCell;
 
 macro_rules! icons {
-    ($($name:ident = $file:literal),+ $(,)?) => {
+    ($($name:ident = $file:literal $(=> $fallback:literal)?),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),+ }
-        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../omgui/icons/", $file, ".svg"))),+];
+        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../omgui/icons/", icons!(@asset $file $(=> $fallback)?), ".svg"))),+];
+        const FALLBACKS: &[Option<&str>] = &[$(icons!(@fallback $file $(=> $fallback)?)),+];
         impl Icon {
             pub const NAMES: &'static [&'static str] = &[$($file),+];
             pub fn parse(name: &str) -> Option<Self> {
@@ -20,6 +24,10 @@ macro_rules! icons {
             }
         }
     };
+    (@asset $file:literal => $fallback:literal) => { $fallback };
+    (@asset $file:literal) => { $file };
+    (@fallback $file:literal => $fallback:literal) => { Some($fallback) };
+    (@fallback $file:literal) => { None };
 }
 
 icons! {
@@ -37,7 +45,7 @@ icons! {
     Clock = "clock", Timer = "timer", RefreshCw = "refresh-cw", RotateCcw = "rotate-ccw",
     GitBranch = "git-branch", GitPullRequest = "git-pull-request", GitCommit = "git-commit-horizontal",
     Circle = "circle", House = "house", ArrowLeft = "arrow-left", Ellipsis = "ellipsis", FileCode = "file-code",
-    Pencil = "pencil",
+    Pencil = "pencil", Chat = "chat" => "sparkles",
 }
 
 /// Icon handles for one theme generation. Rebuilt only when `generation()`
@@ -75,13 +83,11 @@ fn rewrite_stroke(svg: &[u8], width: f32) -> Vec<u8> {
 /// set has that file, otherwise the built-in Lucide SVG, with `stroke` applied.
 fn icon_bytes(spec: &IconSpec, i: usize) -> Cow<'static, [u8]> {
     let name = Icon::NAMES[i];
-    let mut bytes = match &spec.dir {
-        Some(dir) => match std::fs::read(dir.join(format!("{name}.svg"))) {
-            Ok(b) => Cow::Owned(b),
-            Err(_) => Cow::Borrowed(SVGS[i]),
-        },
-        None => Cow::Borrowed(SVGS[i]),
-    };
+    let custom = spec.dir.as_ref().and_then(|dir| {
+        let read = |name| std::fs::read(dir.join(format!("{name}.svg"))).ok();
+        read(name).or_else(|| FALLBACKS[i].and_then(read))
+    });
+    let mut bytes = custom.map_or(Cow::Borrowed(SVGS[i]), Cow::Owned);
     if let Some(stroke) = spec.stroke {
         if stroke != 2.0 {
             bytes = Cow::Owned(rewrite_stroke(&bytes, stroke));
@@ -175,6 +181,44 @@ fn sized<'a>(icon: Icon, size: f32) -> Svg<'a, Theme> {
     Svg::new(handles()[icon as usize].clone()).width(Length::Fixed(size)).height(Length::Fixed(size))
 }
 
+/// Symbolic icon using the enclosing widget's resolved foreground.
+pub(crate) fn inherited<'a, M: 'a>(icon: Icon, role: TextRole) -> Element<'a, M> {
+    Element::new(InheritedIcon {
+        handle: handles()[icon as usize].clone(),
+        size: scaled(crate::theme::tokens().text(role)),
+    })
+}
+
+// Accessibility: decorative icon; the enclosing control provides the label.
+struct InheritedIcon {
+    handle: Handle,
+    size: f32,
+}
+
+impl<M> Widget<M, Theme, Renderer> for InheritedIcon {
+    fn size(&self) -> Size<Length> { Size::new(Length::Fixed(self.size), Length::Fixed(self.size)) }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::atomic(limits, self.size, self.size)
+    }
+
+    fn draw(&self, _: &Tree, renderer: &mut Renderer, _: &Theme, style: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+        use render_svg::Renderer as _;
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else { return };
+        let measured = renderer.measure_svg(&self.handle);
+        if measured.width == 0 || measured.height == 0 { return; }
+        let size = ContentFit::Contain.fit(Size::new(measured.width as f32, measured.height as f32), bounds.size());
+        let centered = Point::new(bounds.center_x() - size.width / 2.0, bounds.center_y() - size.height / 2.0);
+        renderer.draw_svg(render_svg::Svg {
+            handle: self.handle.clone(),
+            color: Some(style.text_color),
+            rotation: iced::Radians(0.0),
+            opacity: 1.0,
+        }, Rectangle::new(centered, size), clip);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +308,22 @@ mod tests {
         );
         assert!(icon_notices().is_empty(), "notices are drained");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn custom_chat_does_not_replace_the_model_picker_glyph() {
+        let dir = temp_dir();
+        let spec = IconSpec { dir: Some(dir.clone()), ..IconSpec::default() };
+        assert_eq!(icon_bytes(&spec, Icon::Chat as usize), icon_bytes(&spec, Icon::Sparkles as usize));
+        fs::write(dir.join("sparkles.svg"), "<svg/>").unwrap();
+        let sparkles = icon_bytes(&spec, Icon::Sparkles as usize);
+        let fallback = icon_bytes(&spec, Icon::Chat as usize);
+        let custom_chat = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0h12v8H4l-4 4z\"/></svg>";
+        fs::write(dir.join("chat.svg"), custom_chat).unwrap();
+        assert_eq!(fallback, sparkles);
+        assert_eq!(icon_bytes(&spec, Icon::Chat as usize).as_ref(), custom_chat);
+        assert_eq!(icon_bytes(&spec, Icon::Sparkles as usize), sparkles);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
