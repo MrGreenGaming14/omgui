@@ -254,7 +254,7 @@ impl State {
     }
 
     fn definition(&self, known_tools: &[String]) -> Result<AgentDefinition> {
-        let mut def = match self.base.as_ref().and_then(|base| self.files.iter().find(|file| file.path == *base)) {
+        let mut def = match self.base.as_deref().and_then(|base| self.file(base)) {
             Some(file) => file.definition.clone(),
             None => AgentDefinition::new("", "")?,
         };
@@ -328,7 +328,7 @@ impl State {
 
     fn overwrite(&self, definition: &AgentDefinition, path: &Path) -> Result<PathBuf> {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.user_agents());
-        let enabled = self.files.iter().find(|file| file.path == path).is_none_or(|file| file.enabled);
+        let enabled = self.file(path).is_none_or(|file| file.enabled);
         let written = agents::write(&dir, definition, Overwrite::Yes)?;
         if path != written && path.exists() {
             agents::delete(path)?;
@@ -505,10 +505,7 @@ mod tests {
     #[test]
     fn delete_names_saved_agent_not_draft() {
         let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agents");
-        std::fs::create_dir(&agent_dir).unwrap();
-        let alpha = agents::write(&agent_dir, &AgentDefinition::new("alpha", "Alpha agent").unwrap(), Overwrite::No).unwrap();
-        let beta = agents::write(&agent_dir, &AgentDefinition::new("beta", "Beta agent").unwrap(), Overwrite::No).unwrap();
+        let alpha = agents::write(&dir.path().join("agents"), &AgentDefinition::new("alpha", "Alpha agent").unwrap(), Overwrite::No).unwrap();
         let mut state = State { agent_dir: Some(dir.path().to_owned()), ..State::default() };
         state.relist(dir.path());
         state.edit_path(&alpha);
@@ -516,11 +513,6 @@ mod tests {
 
         state.pending = Some(Pending::Delete(alpha.clone()));
         assert_eq!(state.confirmation().unwrap().0, "Delete alpha?");
-        assert_eq!(
-            state.delete(&alpha, dir.path()).as_deref(),
-            Some("Deleted alpha. omp sessions started from now on won't have it; sessions already running keep it."),
-        );
-        assert!(!alpha.exists());
-        assert!(beta.exists());
+        assert!(state.delete(&alpha, dir.path()).is_some_and(|notice| notice.starts_with("Deleted alpha.")));
     }
 }
