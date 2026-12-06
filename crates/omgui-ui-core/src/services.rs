@@ -53,6 +53,9 @@ impl Dirs {
     pub fn new(data: PathBuf) -> Self {
         Self { sessions: data.join("sessions"), boards: data.join("boards"), jams: data.join("jams"), omp: data.join("omp"), data }
     }
+
+    /// The app-owned private folder a delegated child's harness keeps its state in (`SessionConfig::private_dir`).
+    pub fn delegated_harness(&self, session: &str) -> PathBuf { self.data.join("delegated-harness").join(session) }
 }
 
 pub struct Harness {
