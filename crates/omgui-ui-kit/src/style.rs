@@ -1,4 +1,4 @@
-use crate::theme::{AlphaRole, ColorRole as C, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
+use crate::theme::{AlphaRole, ColorRole as C, Interaction, Look, RadiusRole, SpaceRole as Sp, StyleSpec, StyleState, TextRole as T, StyleKey, TokenSet, builtin_tokens, for_theme, tokens};
 use iced::{Background, Border, Color, Padding, Theme, border};
 use iced::widget::{self as w, checkbox, pick_list, scrollable, svg, text_editor, text_input};
 use iced::widget::markdown as md;
@@ -27,6 +27,8 @@ pub enum ButtonKind {
     Ghost,
     Row { selected: bool },
     Tab { active: bool },
+    NewSession,
+    TileTab { active: bool },
     Flat,
     Danger,
 }
@@ -40,6 +42,8 @@ impl ButtonKind {
             Self::Ghost => "ghost",
             Self::Row { .. } => "row",
             Self::Tab { .. } => "tab",
+            Self::NewSession => "new_session",
+            Self::TileTab { .. } => return StyleKey { component: "tile", part: "tab" },
             Self::Flat => "flat",
             Self::Danger => "danger",
         };
@@ -75,24 +79,36 @@ impl Tone {
     pub fn color(self, theme: &Theme) -> Color { for_theme(theme).color(self.role()) }
 }
 
+/// Native iced buttons report pointer interaction only. A focusable button
+/// sets `focused` separately before resolving its look.
+pub fn button_state(kind: ButtonKind, status: w::button::Status) -> Interaction {
+    use w::button::Status;
+    Interaction {
+        selected: matches!(kind, ButtonKind::Row { selected: true } | ButtonKind::Tab { active: true } | ButtonKind::TileTab { active: true }),
+        hovered: matches!(status, Status::Hovered | Status::Pressed),
+        pressed: status == Status::Pressed,
+        disabled: status == Status::Disabled,
+        ..Interaction::default()
+    }
+}
+
+pub fn button_look(theme: &Theme, kind: ButtonKind, status: w::button::Status) -> Look {
+    for_theme(theme).look_with(kind.key(), button_state(kind, status))
+}
+
 pub fn button(k: ButtonKind) -> impl Fn(&Theme, w::button::Status) -> w::button::Style {
     move |theme, status| {
         let t = for_theme(theme);
-        let state = match (k, status) {
-            (ButtonKind::Row { selected: true } | ButtonKind::Tab { active: true }, _) => StyleState::Selected,
-            (_, w::button::Status::Hovered) => StyleState::Hover,
-            (_, w::button::Status::Pressed) => StyleState::Pressed,
-            (_, w::button::Status::Disabled) => StyleState::Disabled,
-            (_, w::button::Status::Active) => StyleState::Base,
-        };
-        let look = t.look(k.key(), state);
+        let look = t.look_with(k.key(), button_state(k, status));
         let text_color = look.fg.unwrap_or(t.color(C::Text));
         w::button::Style { background: look.bg.map(Background::Color), text_color, border: look.border, shadow: look.shadow, ..w::button::Style::default() }
     }
 }
 
-/// `default` with the `button.<kind>` recipe's `padding_x` / `padding_y` applied.
-pub fn button_padding(k: ButtonKind, default: impl Into<Padding>) -> Padding { tokens().look(k.key(), StyleState::Base).padding(default.into()) }
+/// Apply persistent recipe padding without shifting layout on hover, press, or focus.
+pub fn button_padding(k: ButtonKind, default: impl Into<Padding>) -> Padding {
+    tokens().look_with(k.key(), button_state(k, w::button::Status::Active)).padding(default.into())
+}
 
 pub fn container(s: Surface) -> impl Fn(&Theme) -> w::container::Style { move |theme| surface(&for_theme(theme), s) }
 
@@ -126,10 +142,10 @@ const SCROLL_RAIL: StyleKey = StyleKey { component: "scrollbar", part: "rail" };
 const RAIL: StyleKey = StyleKey { component: "slider", part: "rail" };
 const HANDLE: StyleKey = StyleKey { component: "slider", part: "handle" };
 
-fn bare_look(t: &TokenSet, key: StyleKey, state: StyleState) -> Look {
-    let mut look = t.look(key, state);
-    let spec = t.spec_of(key, state);
-    let base = builtin_tokens(t.variant).spec_of(key, state);
+fn bare_look(t: &TokenSet, key: StyleKey, state: Interaction) -> Look {
+    let mut look = t.look_with(key, state);
+    let spec = t.spec_with(key, state);
+    let base = builtin_tokens(t.variant).spec_with(key, state);
     if spec.bg == base.bg { look.bg = None; }
     if (spec.border, spec.border_width) == (base.border, base.border_width) {
         look.border.width = 0.0;
@@ -151,12 +167,13 @@ pub fn pick_padding(default: impl Into<Padding>) -> Padding { tokens().look(PICK
 pub fn input_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(INPUT_BARE, StyleState::Base).padding(default.into()) }
 pub fn editor_bare_padding(default: impl Into<Padding>) -> Padding { tokens().look(EDITOR_BARE, StyleState::Base).padding(default.into()) }
 
-fn input_state(status: text_input::Status) -> StyleState {
+fn input_state(status: text_input::Status) -> Interaction {
+    use text_input::Status;
     match status {
-        text_input::Status::Focused { .. } => StyleState::Focused,
-        text_input::Status::Hovered => StyleState::Hover,
-        text_input::Status::Disabled => StyleState::Disabled,
-        text_input::Status::Active => StyleState::Base,
+        Status::Focused { is_hovered } => Interaction { hovered: is_hovered, focused: true, ..Interaction::default() },
+        Status::Hovered => StyleState::Hover.into(),
+        Status::Disabled => StyleState::Disabled.into(),
+        Status::Active => Interaction::default(),
     }
 }
 
@@ -173,15 +190,15 @@ fn input_style(t: &TokenSet, look: Look) -> text_input::Style {
 
 pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let t = for_theme(theme);
-    input_style(&t, t.look(INPUT, input_state(status)))
+    input_style(&t, t.look_with(INPUT, input_state(status)))
 }
 
 /// Inputs that historically used iced's default style keep it until a recipe field changes.
 pub fn input_iced(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let t = for_theme(theme);
     let state = input_state(status);
-    let spec = t.spec_of(INPUT, state);
-    let base = builtin_tokens(t.variant).spec_of(INPUT, state);
+    let spec = t.spec_with(INPUT, state);
+    let base = builtin_tokens(t.variant).spec_with(INPUT, state);
     let mut style = text_input::default(theme, status);
     if spec.bg != base.bg && let Some(bg) = spec.bg { style.background = t.paint(bg).into(); }
     if spec.fg != base.fg && let Some(fg) = spec.fg { style.value = t.paint(fg); }
@@ -207,17 +224,18 @@ pub fn editor_flat(theme: &Theme, status: text_editor::Status) -> text_editor::S
     editor_from(&for_theme(theme), EDITOR_BARE, editor_state(status))
 }
 
-fn editor_state(status: text_editor::Status) -> StyleState {
+fn editor_state(status: text_editor::Status) -> Interaction {
+    use text_editor::Status;
     match status {
-        text_editor::Status::Focused { .. } => StyleState::Focused,
-        text_editor::Status::Disabled => StyleState::Disabled,
-        text_editor::Status::Hovered => StyleState::Hover,
-        text_editor::Status::Active => StyleState::Base,
+        Status::Focused { is_hovered } => Interaction { hovered: is_hovered, focused: true, ..Interaction::default() },
+        Status::Hovered => StyleState::Hover.into(),
+        Status::Disabled => StyleState::Disabled.into(),
+        Status::Active => Interaction::default(),
     }
 }
 
-fn editor_from(t: &TokenSet, key: StyleKey, state: StyleState) -> text_editor::Style {
-    let look = if key == EDITOR_BARE { bare_look(t, key, state) } else { t.look(key, state) };
+fn editor_from(t: &TokenSet, key: StyleKey, state: Interaction) -> text_editor::Style {
+    let look = if key == EDITOR_BARE { bare_look(t, key, state) } else { t.look_with(key, state) };
     text_editor::Style {
         background: look.bg.unwrap_or(Color::TRANSPARENT).into(),
         border: look.border,
@@ -230,22 +248,14 @@ fn editor_from(t: &TokenSet, key: StyleKey, state: StyleState) -> text_editor::S
 /// Checkboxes from the `check.box` recipe (checked = `selected`); disabled ones fade by `alpha.disabled`.
 pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     let t = for_theme(theme);
-    let (on, status, a) = match status {
-        checkbox::Status::Active { is_checked } => (is_checked, StyleState::Base, 1.0),
-        checkbox::Status::Hovered { is_checked } => (is_checked, StyleState::Hover, 1.0),
-        checkbox::Status::Disabled { is_checked } => (is_checked, StyleState::Disabled, t.alpha(AlphaRole::Disabled)),
+    use checkbox::Status;
+    let state = match status {
+        Status::Active { is_checked } => Interaction { selected: is_checked, ..Interaction::default() },
+        Status::Hovered { is_checked } => Interaction { selected: is_checked, hovered: true, ..Interaction::default() },
+        Status::Disabled { is_checked } => Interaction { selected: is_checked, disabled: true, ..Interaction::default() },
     };
-    let state = if on { StyleState::Selected } else { StyleState::Base };
-    let mut look = t.look(CHECK, state);
-    if let Some(spec) = t.styles.get(&CHECK).and_then(|states| states.0[status as usize]).filter(|_| status != StyleState::Base) {
-        // Checked boxes previously kept the selected border on hover. Preserve it unless a theme overrides hover.
-        let default = builtin_tokens(t.variant);
-        let builtin = default.styles.get(&CHECK).and_then(|states| states.0[status as usize]).unwrap_or_default();
-        let base = if on { builtin } else { StyleSpec::default() };
-        if spec.bg != base.bg && let Some(bg) = spec.bg { look.bg = Some(t.paint(bg)); }
-        if spec.fg != base.fg && let Some(fg) = spec.fg { look.fg = Some(t.paint(fg)); }
-        look.border = border_changes(&t, spec, base, look.border);
-    }
+    let a = if state.disabled { t.alpha(AlphaRole::Disabled) } else { 1.0 };
+    let look = t.look_with(CHECK, state);
     checkbox::Style {
         background: look.bg.unwrap_or(Color::TRANSPARENT).scale_alpha(a).into(),
         icon_color: look.fg.unwrap_or(t.color(C::OnAccent)),
@@ -257,11 +267,11 @@ pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
 pub fn pick(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let t = for_theme(theme);
     let state = match status {
-        pick_list::Status::Opened { .. } => StyleState::Focused,
-        pick_list::Status::Hovered => StyleState::Hover,
-        pick_list::Status::Active => StyleState::Base,
+        pick_list::Status::Opened { is_hovered } => Interaction { hovered: is_hovered, focused: true, ..Interaction::default() },
+        pick_list::Status::Hovered => StyleState::Hover.into(),
+        pick_list::Status::Active => Interaction::default(),
     };
-    let look = t.look(PICK, state);
+    let look = t.look_with(PICK, state);
     pick_list::Style {
         text_color: look.fg.unwrap_or(t.color(C::Text)),
         placeholder_color: t.color(C::Text3),
@@ -440,7 +450,7 @@ mod tests {
     #[test]
     fn composer_keeps_bare_defaults_but_inherits_field_overrides() {
         let mut t = (*builtin_tokens(Variant::Dark)).clone();
-        let composer = |t: &TokenSet| editor_from(t, EDITOR_BARE, StyleState::Focused);
+        let composer = |t: &TokenSet| editor_from(t, EDITOR_BARE, StyleState::Focused.into());
         let plain = composer(&t);
         assert_eq!(plain.background, Color::TRANSPARENT.into());
         assert_eq!(plain.border, Border::default());
@@ -451,5 +461,30 @@ mod tests {
         t.apply("style.editor.field.base.bg", TokenValue::Ref("ok".into())).unwrap();
         assert_eq!(composer(&t).background, t.color(C::Ok).into());
         assert_eq!(t.look(INPUT, StyleState::Base).bg, Some(t.color(C::Danger)));
+    }
+
+    #[test]
+    fn hovered_focused_input_keeps_the_focus_ring_and_hover_fill() {
+        let mut t = (*builtin_tokens(Variant::Dark)).clone();
+        t.apply("style.input.field.hover.bg", TokenValue::Ref("hover".into())).unwrap();
+        let theme = t.theme();
+        let (hover, idle, accent) = (t.color(C::Hover), t.color(C::Side), t.color(C::Accent));
+        set_active(t);
+        let hovered = input(&theme, text_input::Status::Focused { is_hovered: true });
+        assert_eq!(hovered.background, hover.into());
+        assert_eq!(hovered.border.color, accent);
+        let from_keyboard = input(&theme, text_input::Status::Focused { is_hovered: false });
+        assert_eq!(from_keyboard.background, idle.into());
+        assert_eq!(from_keyboard.border.color, accent);
+    }
+
+    #[test]
+    fn selected_button_uses_selected_padding() {
+        let mut t = (*builtin_tokens(Variant::Dark)).clone();
+        t.apply("style.button.row.base.padding_x", TokenValue::Number(5.0)).unwrap();
+        t.apply("style.button.row.selected.padding_x", TokenValue::Number(15.0)).unwrap();
+        set_active(t);
+        assert_eq!(button_padding(ButtonKind::Row { selected: true }, Padding::ZERO).left, 15.0);
+        assert_eq!(button_padding(ButtonKind::Row { selected: false }, Padding::ZERO).left, 5.0);
     }
 }
