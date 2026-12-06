@@ -1,5 +1,6 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::harness::StateAccess as _;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use iced::Task;
@@ -452,6 +453,10 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     }
 }
 
+fn missing_resume_folder(folder: &Path) -> Option<String> {
+    (!folder.is_dir()).then(|| format!("Can't resume this session: its folder is unavailable ({})", folder.display()))
+}
+
 pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Message> {
     if let Some(reason) = app.sessions().get(id.as_str()).and_then(Session::rewind_block) {
         return refuse(app, Some(&id), reason.to_owned(), prompt);
@@ -464,6 +469,11 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     }
     let (sessions, services) = app.state_with_services::<super::State>();
     let Some(session) = sessions.get_mut(id.as_str()) else { return Task::none() };
+    if let Some(reason) = session.cwd_attr().map(Path::new).and_then(missing_resume_folder) {
+        unsend(app, &id);
+        if let Some(delivery) = take_draft_delivery(app, &id) { return super::rewind::reject_before_send(delivery, app, &id, reason); }
+        return refuse(app, Some(&id), reason, prompt);
+    }
     let harness = session.harness_id().map(str::to_owned);
     let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| services.harnesses.runnable(h))) else {
         let delegated = session.is_delegated();
@@ -1049,10 +1059,13 @@ fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, 
                 _ if error.msg.contains("not found") => "This session's harness history is gone; continuing in a new session".to_owned(),
                 _ => return super::undelivered(app, &id, prompt, error.msg),
             };
+            let folder = app.sessions().get(id.as_str()).and_then(Session::cwd);
+            if let Some(reason) = folder.as_deref().and_then(missing_resume_folder) {
+                return refuse(app, Some(&id), reason, Some(prompt));
+            }
             app.notify(continued);
-            let cwd = &app.shell.workspace.cwd;
-            let folder = app.sessions().get(id.as_str()).and_then(Session::cwd).filter(|folder| folder.is_dir() && folder != cwd);
-            let moved = folder.map_or_else(Task::none, |folder| shell::workspace::set_folder(app, folder));
+            let moved = folder.filter(|folder| *folder != app.shell.workspace.cwd)
+                .map_or_else(Task::none, |folder| shell::workspace::set_folder(app, folder));
             Task::batch([moved, start(app, Some(prompt))])
         }
     }
