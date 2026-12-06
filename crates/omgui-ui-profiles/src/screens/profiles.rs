@@ -279,7 +279,7 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     if let Some((renaming, draft)) = &app.profile_ui().renaming
         && renaming == slug
     {
-        let input = field("Name", draft, |value| own(Msg::RenameDraft(value))).id("profile-rename");
+        let input = field("Name", draft, |value| own(Msg::RenameDraft(value))).id("profile-rename").on_submit(own(Msg::Rename));
         let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename)));
         let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelRename)));
         return row![title.width(Fill), input, save, cancel].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into();
