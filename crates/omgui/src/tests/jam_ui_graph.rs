@@ -15,6 +15,12 @@ const WIDE: Size = Size::new(1180.0, 720.0);
 const NARROW: Size = Size::new(360.0, 760.0);
 const CLOCK: i64 = 1_800_000_000_000;
 
+// Keep the review cwd short and absolute without depending on the test runner's cwd.
+#[cfg(windows)]
+const REVIEW_CWD: &str = r"C:\home\you\soc";
+#[cfg(not(windows))]
+const REVIEW_CWD: &str = "/home/you/soc";
+
 fn tile(app: &App, size: Size) -> Simulator<'_, Message> {
     let tile = crate::shell::tiles::view_kind(app, "jam");
     let chip = omgui_ui_jam::chip(app).unwrap_or_else(|| Element::from(iced::widget::Space::new()));
@@ -108,7 +114,7 @@ fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str
 fn fixture_invocation(run: &Run, id: &str) -> ResolvedInvocation {
     let graph = run.loaded.top();
     let NodeKind::Program(program) = &graph.nodes.iter().find(|node| node.id == id).unwrap().kind else { panic!("{id} is not a program") };
-    ResolvedInvocation::resolve(program.argv.as_deref(), program.shell.as_deref(), Path::new("/home/you/soc"), &[], graph.folder())
+    ResolvedInvocation::resolve(program.argv.as_deref(), program.shell.as_deref(), Path::new(REVIEW_CWD), &[], graph.folder())
 }
 
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
@@ -181,7 +187,7 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     let mut narrow = tile(&test.app, NARROW);
     assert!(narrow.find("Run this command?").is_ok());
     assert!(narrow.find("Review").is_err());
-    assert!(narrow.find("/home/you/soc").is_ok());
+    assert!(narrow.find(REVIEW_CWD).is_ok());
     drop(narrow);
     click(&mut test, NARROW, "‹ Outline");
     capture(&test, WIDE, "10-graph-wide");
@@ -192,7 +198,10 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     assert!(tile(&test.app, WIDE).find("Exit → outcome").is_ok());
     click(&mut test, WIDE, "Review");
     capture(&test, WIDE, "13-graph-held-approval");
-    assert!(tile(&test.app, WIDE).find("Approve and run").is_ok());
+    let mut wide = tile(&test.app, WIDE);
+    assert!(wide.find("Approve and run").is_ok());
+    assert!(wide.find(REVIEW_CWD).is_ok());
+    drop(wide);
     let clock = omgui_ui_kit::text::format_clock(CLOCK + 60_000).unwrap();
     let (minute, _) = clock.split_whitespace().next_back().unwrap().rsplit_once(':').unwrap();
     assert!(tile(&test.app, WIDE).find(format!("@lead in a live edit at {minute}").as_str()).is_ok());
