@@ -43,6 +43,20 @@ fn profiles_tile_creates_from_current_and_switches() {
 }
 
 #[test]
+fn profiles_command_reveals_tab_from_general_settings() {
+    use omgui_ui_core::shell::{self, windows::{self, Overlay, SettingsTab}};
+
+    let mut test = TestApp::test("fake");
+    test.send(Message::Shell(shell::Msg::Window(windows::Msg::OpenSettings(SettingsTab::General))));
+    assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)));
+
+    test.command("profiles.open");
+
+    assert_eq!(test.app.shell.windows.overlay, None);
+    assert!(test.app.shell.tiles.rendered("profiles"));
+}
+
+#[test]
 fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette() {
     let mut test = crate::app::tests::TestApp::test("fake");
     for slug in ["new", "import", "export"] {

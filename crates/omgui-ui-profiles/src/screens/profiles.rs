@@ -93,7 +93,10 @@ fn button_rows(app: &App) -> Vec<(String, String)> {
     app.profiles().profile.buttons.iter().filter(|button| seen.insert(button.id.clone())).map(|button| (button.id.clone(), format!("Button: {}", button.label))).collect()
 }
 
-pub fn open(app: &mut App) -> Task<Message> { shell::open_tab(app, "profiles") }
+pub fn open(app: &mut App) -> Task<Message> {
+    app.shell.windows.overlay = None;
+    shell::open_tab(app, "profiles")
+}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
