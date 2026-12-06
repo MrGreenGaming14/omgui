@@ -244,10 +244,14 @@ fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
     git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=", "commit", "--no-gpg-sign", "-m", "initial"], None).unwrap();
     let checkout = repo.join(".claude/worktrees/issue-7");
     git(&repo, &["worktree", "add", "-q", "-b", "issue-7", "--"], Some(&checkout)).unwrap();
+    std::fs::create_dir(repo.join(".claude/worktrees/issue-8")).unwrap();
     test.app.shell.workspace.cwd = repo.clone();
     let root = lead(&mut test, Some("yolo"), "tools");
     let node = |id: &str, cwd: &str| format!("[[node]]\nid = '{id}'\nprompt = 'Fix it.'\noutcomes = ['ok']\naccess = 'edits'\ncwd = '{cwd}'\n\n");
-    apply(&mut test, &root, &format!("{}{}{}", node("worker", ".claude/worktrees/issue-7"), node("local", "."), node("stray", "../other")));
+    let rejected = [("stray", "../other"), ("stale", ".claude/worktrees/issue-8"), ("metadata", ".git")];
+    let source = [("worker", ".claude/worktrees/issue-7"), ("local", ".")].into_iter()
+        .chain(rejected).map(|(id, cwd)| node(id, cwd)).collect::<String>();
+    apply(&mut test, &root, &source);
     let worker = child(&mut test, &root, "worker");
     let local = child(&mut test, &root, "local");
     let seen = test.harness.seen();
@@ -257,10 +261,22 @@ fn agent_node_cwd_starts_in_an_existing_checkout_of_the_lead_repository() {
     let config = seen.configs.iter().find(|config| config.session_id == local).unwrap();
     assert_eq!(config.cwd, omgui_util::fs::canonicalize(&repo).unwrap());
     assert_eq!(test.app.sessions().get(&root).unwrap().cwd().unwrap(), repo);
-    // A Git checkout of another repository is refused rather than started in.
-    test.until("stray node fails", |app| record(app, &root).nodes.iter().any(|node| node.path == "stray" && node.state == NodeState::Failed));
-    let other = omgui_util::fs::canonicalize(&other).unwrap();
-    assert!(test.harness.seen().configs.iter().all(|config| !config.cwd.starts_with(&other)));
+    test.until("rejected nodes fail or reach a live harness", |app| {
+        let run = record(app, &root);
+        rejected.iter().all(|(id, _)| {
+            let node = run.nodes.iter().find(|node| node.path == *id).unwrap();
+            node.state == NodeState::Failed || node.session.as_deref()
+                .is_some_and(|id| app.sessions().get(id).is_some_and(|session| session.live_harness().is_some()))
+        })
+    });
+    let run = record(&test.app, &root);
+    for (id, cwd) in rejected {
+        let node = run.nodes.iter().find(|node| node.path == id).unwrap();
+        assert_eq!(node.state, NodeState::Failed, "{id} started in {cwd}");
+    }
+    assert!(test.harness.seen().configs.iter().all(|config| {
+        [&root, &worker, &local].contains(&&config.session_id)
+    }), "a rejected node reached the harness adapter");
 }
 
 #[test]

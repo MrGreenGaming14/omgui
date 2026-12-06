@@ -781,13 +781,17 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
     Ok(())
 }
 
-/// `dir`, resolved against `source`, when it is an existing checkout of `source`'s Git repository.
+/// `dir`, resolved against `source`, when it is the root of an existing checkout of `source`'s Git repository.
 pub fn repository_checkout(source: &Path, dir: &str) -> Result<PathBuf, String> {
     if dir.trim().is_empty() { return Err("cwd must not be empty".into()); }
     let path = omgui_util::fs::canonicalize(source.join(dir)).map_err(|error| format!("cwd {dir}: {error}"))?;
     if !path.is_dir() { return Err(format!("cwd {dir} is not a directory")); }
-    let common = |cwd: &Path| git(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)
+    let git_path = |cwd: &Path, args: &[&str]| git(cwd, args, None)
         .and_then(|dir| omgui_util::fs::canonicalize(dir.trim_end_matches(['\r', '\n'])).map_err(|error| error.to_string()));
+    if !git_path(&path, &["rev-parse", "--show-toplevel"]).is_ok_and(|root| root == path) {
+        return Err(format!("cwd {dir} is not a Git checkout"));
+    }
+    let common = |cwd: &Path| git_path(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     let checkout = common(&path).map_err(|_| format!("cwd {dir} is not a Git checkout"))?;
     if checkout != common(source)? { return Err(format!("cwd {dir} is not a checkout of the lead's repository")); }
     Ok(path)
