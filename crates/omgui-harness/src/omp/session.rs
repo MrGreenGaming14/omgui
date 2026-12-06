@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -484,22 +484,26 @@ impl OmpAdapter {
             }
         }
         let mapper = Mutex::new(mapper);
-        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events) });
+        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events), shell: tokio::sync::RwLock::new(()) });
         if let Some(queue) = queue {
             shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
         }
         let reader = shared.clone();
-        tokio::spawn(async move {
-            while let Some(incoming) = events.recv().await {
+        let reader = tokio::spawn(async move {
+            let reason = loop {
+                let Some(incoming) = events.recv().await else { break "omp stopped sending events".to_owned() };
                 if let Incoming::Exited { status, stderr } = &incoming {
-                    return reader.fail(format!("omp exited ({status:?}): {stderr}"));
+                    break format!("omp exited ({status:?}): {stderr}");
                 }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
-                    return reader.fail(error.to_string());
+                    if let Some(client) = reader.client.upgrade() { client.kill(); }
+                    break error.to_string();
                 }
-            }
+            };
+            drop(events);
+            reader.finish(reason).await
         });
-        Ok(OmpSession { client, shared, session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), bash_running: AtomicUsize::new(0), live_voice, _policy_file: policy_file })
+        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, _policy_file: policy_file })
     }
 }
 
@@ -675,6 +679,7 @@ struct Shared {
     failure: Mutex<Option<String>>,
     client: WeakRpcClient,
     events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
+    shell: tokio::sync::RwLock<()>,
 }
 
 impl Shared {
@@ -717,7 +722,9 @@ impl Shared {
         let replies = self.update(|mapper, w| mapper.apply(input, w))?;
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
-                client.respond_ui(&response)?;
+                if let Err(error) = client.respond_ui(&response) && error.errc() != Errc::Closed {
+                    return Err(error.into());
+                }
             }
         }
         self.rename_if_due();
@@ -757,11 +764,19 @@ impl Shared {
         }
     }
 
-    fn fail(&self, message: String) {
-        let _ = self.update(|mapper, w| mapper.cancel_subagents(w));
-        self.events.locked().take();
+    async fn finish(&self, message: String) -> Result<()> {
+        // Pending Bash replies have already been resolved by the RPC reader; let them
+        // publish their result before announcing that the session is closed.
+        let _shell = self.shell.write().await;
+        let mut mapper = self.mapper.locked();
+        let settled = mapper.settle(&DomWriter::new(&*self.sink));
+        if let Err(error) = &settled {
+            tracing::warn!(%error, "could not settle the omp journal");
+        }
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
+        self.events.locked().take();
+        settled
     }
 
     fn closed(&self) -> Error {
@@ -779,11 +794,25 @@ pub struct OmpSession {
     session_id: String,
     changes: tokio::sync::Mutex<()>,
     shared: Arc<Shared>,
+    reader: tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<()>>>>,
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
-    bash_running: AtomicUsize,
     live_voice: bool,
     _policy_file: Option<tempfile::NamedTempFile>,
+}
+
+struct ShellJob<'a> {
+    writer: DomWriter<'a>,
+    node: NodeId,
+    pending: bool,
+}
+
+impl Drop for ShellJob<'_> {
+    fn drop(&mut self) {
+        if self.pending && let Err(error) = self.writer.close(self.node, JobStatus::Cancelled) {
+            tracing::warn!(%error, "could not cancel the omp shell job");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -946,7 +975,7 @@ impl HarnessSession for OmpSession {
 
     async fn interrupt(&self) -> Result<()> {
         self.open()?;
-        if self.bash_running.load(Ordering::Relaxed) > 0 {
+        if self.shared.shell.try_write().is_err() {
             self.request::<Json>(Command::AbortBash).await?;
         }
         if self.state() == SessionState::Idle {
@@ -1070,18 +1099,17 @@ impl HarnessSession for OmpSession {
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
+        let _shell = self.shared.shell.read().await;
         self.open()?;
         if exclude_from_context && self.client.ready().supports_bash_exclude_from_context != Some(true) {
             return Err(unsupported(HARNESS, "excluding bash output from context"));
         }
-        let job = {
-            let session = self.shared.mapper.locked().session();
-            DomWriter::new(&*self.shared.sink).insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?
-        };
-        self.bash_running.fetch_add(1, Ordering::Relaxed);
-        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
-        self.bash_running.fetch_sub(1, Ordering::Relaxed);
         let w = DomWriter::new(&*self.shared.sink);
+        let session = self.shared.mapper.locked().session();
+        let job = w.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
+        let mut guard = ShellJob { writer: w, node: job, pending: true };
+        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
+        guard.pending = false;
         match outcome {
             Ok(result) => {
                 let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
@@ -1091,10 +1119,11 @@ impl HarnessSession for OmpSession {
                 if let Some(code) = result.exit_code {
                     w.set(job, "exit_code", i64::from(code))?;
                 }
-                w.set(job, attr::STATUS, status)
+                w.close(job, status)
             }
             Err(error) => {
-                let _ = w.set(job, attr::STATUS, JobStatus::Error);
+                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
+                w.close(job, status)?;
                 Err(error)
             }
         }
@@ -1280,10 +1309,12 @@ impl HarnessSession for OmpSession {
 
     async fn shutdown(&self) -> Result<()> {
         self.client.shutdown(self.shutdown_grace).await;
-        let _ = self.shared.update(|mapper, w| mapper.cancel_subagents(w));
-        self.shared.events.locked().take();
-        self.shared.state.send_replace(SessionState::Closed);
-        Ok(())
+        // RPC exit is signalled before the mapper consumes the tail of the event stream.
+        let mut reader = self.reader.lock().await;
+        let Some(running) = reader.as_mut() else { return Ok(()) };
+        let result = running.await;
+        *reader = None;
+        result.map_err(|error| Error::new(Errc::Internal, format!("omp event reader failed: {error}")))?
     }
 }
 
