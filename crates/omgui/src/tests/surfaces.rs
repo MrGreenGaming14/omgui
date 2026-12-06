@@ -12,6 +12,23 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_surfaces::surfaces::*;
 
 #[test]
+fn new_project_sessions_exclude_disabled_surface_tools() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+    (config.fonts, config.browser) = (omgui_surfaces::docs::Fonts::none(), None);
+    test.app.surfaces_mut().hub = Some(SurfaceHub::new(config));
+    let tools = omgui_settings::app::ProjectTools { disabled_tools: ["surface_list".into()].into(), ..Default::default() };
+    test.app.services.config.edit(|config| config.projects.insert("demo".into(), tools.into())).unwrap();
+    use omgui_ui_settings::settings::projects::{Msg as ProjectMsg, own};
+    test.send(own(ProjectMsg::Activate("demo".into())));
+    test.send(Message::Run("session.new".into()));
+    test.until("the session started", |app| app.sessions().active.is_some());
+    let config = test.harness.seen().configs.remove(0);
+    assert!(!config.host_tools.iter().any(|tool| tool.name == "surface_list"));
+    assert!(config.host_tools.iter().any(|tool| tool.name == "surface_open_file"));
+}
+
+#[test]
 fn surfaces_record_into_owner_and_filter_panel_tabs_by_session() {
     let mut test = crate::app::tests::TestApp::test("fake");
     let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
