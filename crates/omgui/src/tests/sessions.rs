@@ -50,6 +50,28 @@ fn project_rename_blocks_a_fork_from_a_different_workspace() {
 }
 
 #[test]
+fn files_lists_a_directory_created_during_a_completed_turn() {
+    use omgui_contracts::harness::Answer;
+    use omgui_ui_core::shell;
+    use omgui_ui_panels::panels::files;
+
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let project = test.dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    test.send(Message::Shell(shell::Msg::FolderChosen(Some(project.clone()))));
+    test.prompt("ask");
+    test.until("the turn is waiting", |app| app.sessions().active().is_some_and(|s| s.dom.iter().any(|n| n.is_waiting_decision())));
+    let session = test.app.sessions().active.clone().unwrap();
+    let decision = test.app.sessions().active().unwrap().dom.iter().find(|n| n.is_waiting_decision()).unwrap().id;
+    std::fs::create_dir(project.join("created-by-turn")).unwrap();
+    let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+    let complete = omgui_ui_decisions::decisions::answer(&mut test.app, session, decision, answer);
+    test.run(complete);
+    test.until("the turn settles", |app| app.sessions().active().is_some_and(|s| !s.busy()));
+    assert!(files::paths(&test.app).iter().any(|path| path == "created-by-turn"));
+}
+
+#[test]
 fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
     use omgui_contracts::harness::{Prompt, RewindBinding, RewindReceipt};
     use omgui_session::rewind as journal;

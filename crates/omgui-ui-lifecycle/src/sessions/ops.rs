@@ -903,7 +903,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
         session.sent = false;
         let done = omgui_ui_session::sessions::turn_status(&session.dom).is_none();
         if app.sessions().is_active(id.as_str()) {
-            tasks.push(omgui_ui_session::hooks::diff_refresh(app));
+            tasks.extend([omgui_ui_session::hooks::files_refresh(app), omgui_ui_session::hooks::diff_refresh(app)]);
         } else if done {
             app.shell.sidebar.done.insert(id.as_str().to_owned());
         }
