@@ -31,6 +31,29 @@ For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to
 
 For packaging changes, [CI](../.github/workflows/ci-platform.yml) stages Windows and Linux x64 archives with `OMGUI_RELEASE_PROFILE=ci`. On pull request merges into `main` and stable dispatches, its package jobs build the release profile at the release version instead, and [`nightly.yml`](../.github/workflows/nightly.yml) publishes them once the run passes. See the [release runbook](release-runbook.md) for the distinction between local staging and publishing.
 
+## Drive an isolated desktop copy
+
+On Linux, a second launch with the same app data directory asks the running app to show its main window (or requests attention on Wayland). For parallel UI checks, give each copy its own data directory, project and virtual display. From the repository root, with a built `omgui` and Xvfb installed:
+
+```sh
+scratch=$(mktemp -d)
+mkdir -p "$scratch/home" "$scratch/data/omgui" "$scratch/project"
+port=43145  # Choose a different free TCP/UDP port for each copy.
+cat > "$scratch/data/omgui/config.toml" <<EOF
+version = 1
+[network]
+port = $port
+[network.discovery]
+mdns = false
+EOF
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+  HOME="$scratch/home" XDG_DATA_HOME="$scratch/data" \
+  XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache" \
+  dbus-run-session -- xvfb-run -a "$PWD/target/debug/omgui" "$scratch/project"
+```
+
+Keep the original desktop's data and project out of the test copy. Close the copy before removing its scratch directory. On Windows the launch guard is also scoped to the data directory; use a separate desktop or VM when sending automated mouse and keyboard input.
+
 ## Project license and third-party notices
 
 The checkout has no repository-wide license file, and [GitHub repository metadata](https://api.github.com/repos/MrGreenGaming14/omp-gui) lists `license: null`. The [Lucide notice](../crates/omgui/LICENSE-lucide) and [OMP notice](../crates/omgui/LICENSE-omp) cover third-party material; they are not a license for the project as a whole. Public visibility and release downloads don't establish permission to reuse, modify, or redistribute the project. Preserve third-party notices and ask the project owner to clarify licensing before relying on any permission not expressly granted.
