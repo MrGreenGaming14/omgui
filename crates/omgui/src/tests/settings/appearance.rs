@@ -146,6 +146,78 @@ fn export_writes_a_full_theme() {
 }
 
 #[test]
+fn exported_geometry_still_works_without_the_parent_theme() {
+    use omgui_settings::app::ThemeRef;
+    use theme::{StyleKey, StyleState};
+
+    let mut test = TestApp::test("fake");
+    let dir = omgui_ui_core::shell::themes_dir(&test.app);
+    std::fs::create_dir_all(&dir).unwrap();
+    let parent = dir.join("cut.toml");
+    std::fs::write(&parent, "base = 'dark'\n[style.button.new_session.base]\ncut.bottom_right = 12\n[style.sidebar.list.base]\nrail.color = 'accent'\nrail.width = 2\nrail.gap = 8\n").unwrap();
+    let rescan = omgui_ui_core::shell::rescan_themes(&mut test.app);
+    test.run(rescan);
+    send(&mut test, Msg::SetTheme(ThemeRef("cut".into())));
+    send(&mut test, Msg::SaveName("Portable".into()));
+    test.command("appearance.export");
+    let id = test.app.shell.notice.as_deref().unwrap().strip_prefix("Exported theme as ").unwrap().to_owned();
+    std::fs::remove_file(parent).unwrap();
+    let rescan = omgui_ui_core::shell::rescan_themes(&mut test.app);
+    test.run(rescan);
+    send(&mut test, Msg::SetTheme(ThemeRef(id)));
+    let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    let look = |component, part| set.look(StyleKey { component, part }, StyleState::Base);
+    assert_eq!(look("button", "new_session").cut.bottom_right, 12.0);
+    let rail = look("sidebar", "list").rail.expect("export preserves the rail");
+    assert_eq!((rail.width, rail.gap, rail.color), (2.0, 8.0, set.color(ColorRole::Accent)));
+}
+
+#[test]
+fn picker_reserves_the_popup_and_row_padding_from_the_active_profile() {
+    use omgui_ui_core::shell::picker::{Choice, menu};
+    let mut test = TestApp::test("fake");
+    let title_left = || {
+        let options = vec![Choice { label: "Local model".into(), detail: None, current: false, on: None }];
+        let mut ui = iced_test::Simulator::new(menu(options, false, 280.0));
+        ui.find("Local model").unwrap().bounds().x
+    };
+    let padding = |test: &mut TestApp, key: &str, px| send(test, Msg::Num(key.into(), format!("{px}")));
+    padding(&mut test, "style.container.popup.base.padding_x", 2);
+    padding(&mut test, "style.button.row.base.padding_x", 4);
+    let before = title_left();
+    padding(&mut test, "style.container.popup.base.padding_x", 8);
+    assert_eq!(title_left() - before, 6.0);
+    padding(&mut test, "style.button.row.base.padding_x", 12);
+    assert_eq!(title_left() - before, 14.0);
+}
+
+#[test]
+fn gallery_actions_do_not_create_a_session_or_edit_the_profile() {
+    use iced::{Settings, Size};
+    use iced_test::Simulator;
+    use omgui_ui_profiles::screens::appearance::view;
+    use omgui_ui_session::sessions::StateAccess as _;
+
+    let mut test = TestApp::test("fake");
+    let profile = test.app.shell.appearance.clone();
+    let initial = test.app.sessions().active.clone();
+    let size = Size::new(920.0, 980.0);
+    let click = |test: &mut TestApp, label: &str| {
+        let mut ui = Simulator::with_size(Settings::default(), size, view(&test.app));
+        ui.click(label).unwrap();
+        for message in ui.into_messages() { test.send(message); }
+    };
+    click(&mut test, "Appearance gallery");
+    click(&mut test, "New session");
+    click(&mut test, "Narrow");
+    let mut ui = Simulator::with_size(Settings::default(), size, view(&test.app));
+    assert!(ui.find("Untitled sample").is_ok(), "sample selection survives the compact layout");
+    assert_eq!(test.app.sessions().active, initial);
+    assert_eq!(test.app.shell.appearance, profile);
+}
+
+#[test]
 fn deleting_active_theme_switches_to_system_and_removes_file() {
     let mut test = crate::app::tests::TestApp::test("fake");
     send(&mut test, Msg::SaveName("My Theme".to_owned()));
