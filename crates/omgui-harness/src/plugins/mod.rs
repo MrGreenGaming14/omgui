@@ -1,10 +1,15 @@
+mod actions;
 #[cfg(feature = "claude")]
 mod claude;
+mod details;
 #[cfg(feature = "omp")]
 mod omp;
 
+pub use actions::{capabilities, preview, run};
+pub use details::details;
+
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(any(feature = "claude", feature = "omp"))]
 #[derive(Clone, Debug, Default)]
@@ -19,13 +24,184 @@ pub struct Listing {
     pub notices: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plugin {
     pub id: String,
     pub name: String,
     pub catalog: Option<String>,
     pub version: Option<String>,
     pub scope: Option<String>,
+    pub description: Option<String>,
+    pub publisher: Option<String>,
+    pub category: Option<String>,
+    pub homepage: Option<String>,
+    pub source: Option<Source>,
+    pub installed: Installed,
+    pub local: Option<PathBuf>,
+    /// Codex's `installPolicy` for a catalog row; anything but `AVAILABLE` makes Install unavailable.
+    pub install_policy: Option<String>,
+    /// Codex's `authPolicy`: `ON_INSTALL` means the plugin may ask for a sign-in.
+    pub auth_policy: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Installed {
+    #[default]
+    No,
+    Yes { enabled: Option<bool> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Path(PathBuf),
+    Git { url: String, reference: Option<String>, subdir: Option<String> },
+    Npm(String),
+    Other(String),
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Path(path) => write!(formatter, "{}", path.display()),
+            Self::Git { url, reference, subdir } => {
+                write!(formatter, "git {url}")?;
+                let details: Vec<String> = [
+                    reference.as_ref().map(|value| format!("ref {value}")),
+                    subdir.as_ref().map(|value| format!("path {value}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if details.is_empty() { Ok(()) } else { write!(formatter, " ({})", details.join(", ")) }
+            }
+            Self::Npm(package) => write!(formatter, "npm {package}"),
+            Self::Other(text) => formatter.write_str(text),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ComponentKind { Skill, Command, Agent, McpServer, Hook, Lsp, Extension }
+
+pub const COMPONENT_KINDS: [ComponentKind; 7] = [
+    ComponentKind::Skill,
+    ComponentKind::Command,
+    ComponentKind::Agent,
+    ComponentKind::McpServer,
+    ComponentKind::Hook,
+    ComponentKind::Lsp,
+    ComponentKind::Extension,
+];
+
+impl ComponentKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Skill => "Skills",
+            Self::Command => "Commands",
+            Self::Agent => "Agents",
+            Self::McpServer => "MCP servers",
+            Self::Hook => "Hooks",
+            Self::Lsp => "LSP servers",
+            Self::Extension => "Extensions",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Component {
+    pub kind: ComponentKind,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    pub components: Result<Vec<Component>, String>,
+    pub facts: Vec<(&'static str, String)>,
+    pub warnings: Vec<String>,
+}
+
+impl Default for Details {
+    fn default() -> Self {
+        Self { components: Err(String::new()), facts: Vec::new(), warnings: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActionKind { AddMarketplace, Install, Update, Remove, Enable, Disable }
+
+impl ActionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AddMarketplace => "Add marketplace",
+            Self::Install => "Install",
+            Self::Update => "Update",
+            Self::Remove => "Remove",
+            Self::Enable => "Enable",
+            Self::Disable => "Disable",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Capability {
+    Native(ActionKind),
+    Handoff(ActionKind, String),
+    Unavailable(ActionKind, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    pub harness: String,
+    pub kind: ActionKind,
+    pub target: String,
+    pub scope: Option<String>,
+}
+
+/// A planned native action. Fields stay private so only `preview` can build one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    action: Action,
+    program: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    effects: Vec<String>,
+    warnings: Vec<String>,
+    reload: Option<String>,
+}
+
+impl Preview {
+    pub fn action(&self) -> &Action { &self.action }
+    pub fn cwd(&self) -> &Path { &self.cwd }
+    pub fn effects(&self) -> &[String] { &self.effects }
+    pub fn warnings(&self) -> &[String] { &self.warnings }
+    pub fn reload(&self) -> Option<&str> { self.reload.as_deref() }
+
+    /// The program and argv as one shell-quoted line.
+    pub fn command(&self) -> String {
+        std::iter::once(self.program.display().to_string()).chain(self.args.iter().cloned())
+            .map(|word| if shell_safe(&word) { word } else { omgui_util::exec::shell_quote(&word) })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub(super) fn program(&self) -> &Path { &self.program }
+    pub(super) fn args(&self) -> &[String] { &self.args }
+    pub(super) fn reload_value(&self) -> Option<&str> { self.reload.as_deref() }
+}
+
+fn shell_safe(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"@%_+=:,./-".contains(&byte))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub action: Action,
+    pub ok: bool,
+    pub summary: String,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub reload: Option<String>,
 }
 
 impl Listing {
@@ -46,8 +222,30 @@ impl Plugin {
     fn qualified(id: String, version: Option<String>, scope: Option<String>) -> Self {
         let (name, catalog) = id.rsplit_once('@').filter(|(name, catalog)| !name.is_empty() && !catalog.is_empty())
             .map_or_else(|| (id.clone(), None), |(name, catalog)| (name.to_owned(), Some(catalog.to_owned())));
-        Self { id, name, catalog, version, scope }
+        Self { id, name, catalog, version, scope, ..Self::default() }
     }
+
+    fn installed_at(&mut self, local: Option<PathBuf>) {
+        self.installed = Installed::Yes { enabled: None };
+        self.local = local;
+    }
+}
+
+/// A directory that canonically exists, so a later read stays inside it.
+fn proven_dir(path: &Path) -> Option<PathBuf> {
+    let path = omgui_util::fs::canonicalize(path).ok()?;
+    path.is_dir().then_some(path)
+}
+
+/// A catalog's relative plugin source inside its checkout; absolute, `..` and symlinked paths never become local.
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn resolve_local(root: Option<&Path>, source: &Path) -> Option<PathBuf> {
+    let root = root?;
+    if source.is_absolute()
+        || !source.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        return None;
+    }
+    omgui_util::fs::confine(root, source).ok().filter(|path| path.is_dir())
 }
 
 pub async fn installed(id: &str, program: &Path, cwd: &Path) -> Listing {
@@ -91,7 +289,6 @@ async fn metadata(cwd: &Path, read: fn(&Path, &Path) -> Inventory, available: bo
     .unwrap_or_else(|err| Listing::noticed(err.to_string()))
 }
 
-#[cfg(any(feature = "claude", feature = "omp"))]
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util::error::Result<Option<T>> {
     use omgui_util::error::{Context, Errc, fail};
     use std::{fs::OpenOptions, io::{ErrorKind, Read}};
@@ -121,24 +318,135 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> omgui_util::error::
 }
 
 #[cfg(any(feature = "claude", feature = "omp"))]
-fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &[Plugin]) {
-    #[derive(Deserialize)]
-    struct Manifest { plugins: Vec<serde_json::Value> }
-    #[derive(Deserialize)]
-    struct Entry { name: String, version: Option<String> }
-    match read_json::<Manifest>(path) {
-        Ok(Some(manifest)) => {
-            let mut invalid = 0;
-            for entry in manifest.plugins {
-                let Ok(Entry { name, version }) = serde_json::from_value::<Entry>(entry) else { invalid += 1; continue };
-                if name.is_empty() { invalid += 1; continue }
-                if installed.iter().any(|p| p.name == name && p.catalog.as_deref() == Some(catalog_name)) { continue }
-                out.rows.push(Plugin { id: format!("{name}@{catalog_name}"), name, catalog: Some(catalog_name.into()), version, scope: None });
-            }
-            if invalid != 0 { out.notices.push(format!("Skipped {invalid} invalid entries in catalog {catalog_name}.")); }
+struct CatalogPlugin {
+    name: String,
+    version: Option<String>,
+    description: Option<String>,
+    publisher: Option<String>,
+    category: Option<String>,
+    homepage: Option<String>,
+    source: Option<Source>,
+    local: Option<PathBuf>,
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &mut [Plugin], root: Option<&Path>) {
+    let entries = match read_json::<serde_json::Value>(path) {
+        Ok(Some(manifest)) => catalog_plugins(&manifest, root),
+        Ok(None) => return out.notices.push(format!("No cached catalog for {catalog_name}. Refresh it in the harness.")),
+        Err(err) => return out.notices.push(format!("Could not read catalog {catalog_name}: {err}")),
+    };
+    let (entries, invalid) = entries;
+    if invalid != 0 { out.notices.push(format!("Skipped {invalid} invalid entries in catalog {catalog_name}.")); }
+    for entry in entries {
+        let mut matched = false;
+        for row in installed.iter_mut().filter(|row| row.name == entry.name && row.catalog.as_deref() == Some(catalog_name)) {
+            matched = true;
+            row.description = row.description.take().or_else(|| entry.description.clone());
+            row.publisher = row.publisher.take().or_else(|| entry.publisher.clone());
+            row.category = row.category.take().or_else(|| entry.category.clone());
+            row.homepage = row.homepage.take().or_else(|| entry.homepage.clone());
+            row.version = row.version.take().or_else(|| entry.version.clone());
+            row.source = row.source.take().or_else(|| entry.source.clone());
+            row.local = row.local.take().or_else(|| entry.local.clone());
         }
-        Ok(None) => out.notices.push(format!("No cached catalog for {catalog_name}. Refresh it in the harness.")),
-        Err(err) => out.notices.push(format!("Could not read catalog {catalog_name}: {err}")),
+        if matched { continue }
+        let id = format!("{}@{catalog_name}", entry.name);
+        if out.rows.iter().any(|row| row.id == id) { continue }
+        out.rows.push(Plugin {
+            id,
+            name: entry.name,
+            catalog: Some(catalog_name.into()),
+            version: entry.version,
+            scope: None,
+            description: entry.description,
+            publisher: entry.publisher,
+            category: entry.category,
+            homepage: entry.homepage,
+            source: entry.source,
+            installed: Installed::No,
+            local: entry.local,
+            install_policy: None,
+            auth_policy: None,
+        });
+    }
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn catalog_plugins(manifest: &serde_json::Value, root: Option<&Path>) -> (Vec<CatalogPlugin>, usize) {
+    use serde_json::Value;
+    let mut entries = Vec::new();
+    let mut invalid = 0;
+    for entry in manifest.get("plugins").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+        if !entry.is_object() || entry.get("version").is_some_and(|version| !version.is_string() && !version.is_null()) {
+            invalid += 1;
+            continue;
+        }
+        let Some(name) = string(entry, "name") else { invalid += 1; continue };
+        let (source, local) = match entry.get("source") {
+            Some(value) => match parse_source(value) {
+                Some(source) => {
+                    let local = match &source {
+                        Source::Path(path) => resolve_local(root, path),
+                        _ => None,
+                    };
+                    (Some(source), local)
+                }
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        entries.push(CatalogPlugin {
+            name,
+            version: string(entry, "version"),
+            description: string(entry, "description"),
+            publisher: entry.get("author").and_then(|author| author.as_str().map(str::to_owned).or_else(|| string(author, "name"))),
+            category: string(entry, "category"),
+            homepage: string(entry, "homepage"),
+            source,
+            local,
+        });
+    }
+    (entries, invalid)
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn string(value: &serde_json::Value, key: &str) -> Option<String> {
+    value.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn field<'a>(fields: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'a str> {
+    fields.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+}
+
+#[cfg(any(feature = "claude", feature = "omp"))]
+fn parse_source(value: &serde_json::Value) -> Option<Source> {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if !text.trim().is_empty() => Some(Source::Path(PathBuf::from(text.trim()))),
+        Value::Object(fields) => {
+            let kind = fields.get("source").and_then(Value::as_str).unwrap_or_default();
+            match kind {
+                "git-subdir" | "git" | "github" => {
+                    let url = field(fields, "url").map(str::to_owned)
+                        .or_else(|| field(fields, "repo").map(|repo| format!("https://github.com/{repo}")))?;
+                    Some(Source::Git {
+                        url,
+                        reference: field(fields, "ref").or_else(|| field(fields, "sha")).or_else(|| field(fields, "commit")).map(str::to_owned),
+                        subdir: field(fields, "path").map(str::to_owned),
+                    })
+                }
+                "npm" => {
+                    let package = field(fields, "package").or_else(|| field(fields, "name"))?;
+                    Some(Source::Npm(package.to_owned()))
+                }
+                "command" => Some(Source::Other("command".into())),
+                "" => None,
+                other => Some(Source::Other(other.to_owned())),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -193,14 +501,64 @@ async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::t
     }
 }
 
+/// Codex can print a `WARNING: …` line on stdout first: skip whole leading lines until the JSON
+/// starts, then parse every remaining line as one document, so trailing junk is an error.
+#[cfg(feature = "codex")]
+pub(super) fn codex_json(stdout: &[u8]) -> Result<serde_json::Value, String> {
+    let text = String::from_utf8_lossy(stdout);
+    let Some(start) = text.lines().position(|line| line.starts_with('{')) else {
+        return Err("no JSON document".into());
+    };
+    let payload = text.lines().skip(start).collect::<Vec<_>>().join("\n");
+    serde_json::from_str(&payload).map_err(|err| err.to_string())
+}
+
+/// Codex's `installed` rows, every one of them well formed: a non-empty string `pluginId` and a
+/// boolean `installed`. One malformed row rejects the snapshot; it is never skipped.
+#[cfg(feature = "codex")]
+pub(super) fn codex_installed_rows(list: &serde_json::Value) -> Result<&[serde_json::Value], String> {
+    let Some(rows) = list.get("installed").and_then(serde_json::Value::as_array) else {
+        return Err("Unrecognized Codex plugin list output.".into());
+    };
+    let valid = rows.iter().all(|row| {
+        row.get("pluginId").and_then(serde_json::Value::as_str).is_some_and(|id| !id.trim().is_empty())
+            && row.get("installed").is_some_and(serde_json::Value::is_boolean)
+    });
+    if !valid {
+        return Err("Unrecognized Codex plugin list output.".into());
+    }
+    Ok(rows)
+}
+
 /// Keeps the requested half; a missing field is an error, not an empty list.
 #[cfg(feature = "codex")]
 fn parse_codex(stdout: &[u8], available: bool) -> Result<Listing, String> {
-    let list: CodexList = serde_json::from_slice(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
+    let list: CodexList = serde_json::from_value(codex_json(stdout).map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?)
+        .map_err(|err| format!("Invalid Codex plugin inventory: {err}"))?;
     let (field, rows) = if available { ("available", list.available) } else { ("installed", list.installed) };
     let rows = rows.ok_or_else(|| format!("Invalid Codex plugin inventory: missing `{field}`."))?;
     Ok(Listing {
-        rows: rows.into_iter().map(|row| Plugin { id: row.plugin_id, name: row.name, catalog: Some(row.marketplace_name), version: row.version, scope: None }).collect(),
+        rows: rows.into_iter().map(|row| {
+            let local_source = row.source.as_ref().filter(|source| source.source.as_deref() == Some("local"));
+            let (source, local) = match local_source.and_then(|source| source.path.as_deref()) {
+                Some(path) => (Source::Path(path.to_owned()), proven_dir(path)),
+                None => (Source::Other(format!("marketplace {}", row.marketplace_name)), None),
+            };
+            let installed = if row.installed.unwrap_or(!available) { Installed::Yes { enabled: row.enabled } } else { Installed::No };
+            Plugin {
+                id: row.plugin_id,
+                name: row.name,
+                catalog: Some(row.marketplace_name),
+                version: row.version,
+                scope: Some("user".into()),
+                installed,
+                source: Some(source),
+                local,
+                install_policy: row.install_policy,
+                auth_policy: row.auth_policy,
+                ..Plugin::default()
+            }
+        }).collect(),
         notices: Vec::new(),
     })
 }
@@ -215,7 +573,31 @@ struct CodexList {
 #[cfg(feature = "codex")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CodexRow { plugin_id: String, name: String, marketplace_name: String, version: Option<String> }
+struct CodexRow {
+    plugin_id: String,
+    name: String,
+    marketplace_name: String,
+    version: Option<String>,
+    #[serde(default)]
+    installed: Option<bool>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    source: Option<CodexSource>,
+    #[serde(default)]
+    install_policy: Option<String>,
+    #[serde(default)]
+    auth_policy: Option<String>,
+}
+
+#[cfg(feature = "codex")]
+#[derive(Deserialize)]
+struct CodexSource {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
 
 #[cfg(all(test, feature = "codex"))]
 mod tests {
@@ -275,5 +657,32 @@ esac
     fn codex_output_without_the_requested_list_is_an_error_not_an_empty_list() {
         assert_eq!(parse_codex(br#"{"available":[]}"#, false).unwrap_err(), "Invalid Codex plugin inventory: missing `installed`.");
         assert!(parse_codex(br#"{"installed":[]}"#, false).unwrap().rows.is_empty(), "the other half may be absent");
+    }
+
+    #[test]
+    fn codex_rows_keep_their_policies_and_user_scope() {
+        let listing = parse_codex(
+            br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team","version":"1.0","installed":true,"enabled":true,"installPolicy":"AVAILABLE","authPolicy":"ON_INSTALL"}],"available":[]}"#,
+            false,
+        )
+        .unwrap();
+        let row = &listing.rows[0];
+        assert_eq!((row.install_policy.as_deref(), row.auth_policy.as_deref()), (Some("AVAILABLE"), Some("ON_INSTALL")));
+        assert_eq!(row.scope.as_deref(), Some("user"));
+        let bare = parse_codex(br#"{"installed":[{"pluginId":"review@team","name":"review","marketplaceName":"team"}],"available":[]}"#, false).unwrap();
+        assert_eq!((bare.rows[0].install_policy.as_deref(), bare.rows[0].auth_policy.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn codex_inventory_skips_leading_warning_lines_and_rejects_trailing_junk() {
+        let listing = parse_codex(
+            b"WARNING: ignoring PATH aliases\n{\"installed\":[{\"pluginId\":\"review@team\",\"name\":\"review\",\"marketplaceName\":\"team\"}],\"available\":[]}",
+            false,
+        )
+        .unwrap();
+        assert_eq!(listing.rows[0].id, "review@team");
+        assert_eq!(codex_json(b"only noise\n").unwrap_err(), "no JSON document");
+        assert!(parse_codex(b"{\"installed\":[]}\njunk", false).is_err());
+        assert!(parse_codex(b"{\"installed\":[]}\n{\"installed\":[]}", false).is_err());
     }
 }

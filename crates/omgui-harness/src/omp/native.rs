@@ -1,7 +1,9 @@
 use super::HARNESS;
 use super::mapper::{message_model, usage};
+use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
-use omgui_core::{CallStatus, Dom, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
+use omgui_contracts::harness::OmpRewindTodo;
+use omgui_core::{CallStatus, Dom, DomWriter, Draft, ElementKind as K, JobStatus, MessageKind, MessageStatus, Node, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, TurnStatus, Value, attr};
 use omgui_util::error::{Errc, Error, Result};
 use omgui_util::time;
 use serde_json::{Map, Value as Json, json};
@@ -67,12 +69,33 @@ impl Line {
     }
 }
 
-pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
-    let lines = text.lines().filter(|raw| !raw.trim().is_empty()).filter_map(|raw| match serde_json::from_str::<Json>(raw) {
+fn lines(text: &str) -> impl Iterator<Item = Line> + '_ {
+    text.lines().filter(|raw| !raw.trim().is_empty()).filter_map(|raw| match serde_json::from_str::<Json>(raw) {
         Ok(Json::Object(json)) => Some((raw, json)),
         _ => None,
-    });
-    let mut lines = lines.enumerate().map(|(index, (raw, json))| Line { line: index as i64, raw: raw.to_owned(), json, changed: false, ts: 0 });
+    }).enumerate().map(|(index, (raw, json))| Line { line: index as i64, raw: raw.to_owned(), json, changed: false, ts: 0 })
+}
+
+pub(super) fn todo_snapshot(text: &str) -> Option<Vec<OmpRewindTodo>> {
+    let mut lines = lines(text);
+    let mut header = lines.next()?;
+    if header.str("type") == Some("title") {
+        header = lines.next()?;
+    }
+    if header.str("type") != Some("session") || header.str("id").is_none() {
+        return None;
+    }
+    let mut entries: Vec<_> = lines.collect();
+    migrate(&mut header, &mut entries);
+    Some(latest_todos(&entries, &active_path(&entries)))
+}
+
+fn latest_todos(entries: &[Line], path: &[usize]) -> Vec<OmpRewindTodo> {
+    path.iter().rev().find_map(|&index| todo::entry_snapshot(&entries[index].json)).unwrap_or_default()
+}
+
+pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result<()> {
+    let mut lines = lines(text);
     let no_header = || Error::new(Errc::Parse, "the file has no session header");
     let mut first = lines.next().ok_or_else(no_header)?;
     let mut title_slot = None;
@@ -114,6 +137,8 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
         importer.entry(&entries[index])?;
     }
     importer.close_turn()?;
+    let ts = path.last().map_or(header.ts, |&i| entries[i].ts);
+    CurrentTodos::default().replace(&DomWriter::new(sink).at(ts), session, latest_todos(&entries, &path))?;
     let on_path: HashSet<usize> = path.into_iter().collect();
     for (_, entry) in entries.iter().enumerate().filter(|(index, _)| !on_path.contains(index)) {
         importer.insert(session, K::Ext, ext_attrs("branch", entry), entry.raw.as_str(), entry.ts)?;

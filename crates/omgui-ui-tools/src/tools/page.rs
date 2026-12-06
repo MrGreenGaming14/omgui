@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
 use omgui_contracts::harness::McpTransport;
-use omgui_harness::plugins::{Listing, Plugin};
+use omgui_harness::plugins::{self as harness, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
 use omgui_mcp::import::Outcome;
 use omgui_mcp::{ServerSpec, Status};
 use omgui_remote::{AuditRecord, PromptView};
@@ -20,6 +20,8 @@ use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_edito
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
+/// The details error that means the bundle is not on this computer yet.
+const UNKNOWN: &str = "Unknown until installed";
 fn bold() -> iced::Font { Font { weight: font::Weight::Bold, ..tokens().font(T::Label) } }
 type Errors = BTreeMap<&'static str, String>;
 const NAME: Field = Field { key: "name", label: "Name", placeholder: "my-server" };
@@ -158,7 +160,7 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
         let pick = pick_list(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p))).placeholder("Choose a project");
         pick.text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
     });
-    let search = (t.section != Section::Plugins).then(|| text_input("Filter tools, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill));
+    let search = text_input("Filter tools, plugins, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
     let header = column![tabs, row![search, projects].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::S));
     let body = match t.section {
         Section::Builtin => {
@@ -360,12 +362,82 @@ fn peers_view<'a>(t: &'a State, builtin: Vec<String>, servers: Vec<(&'a Server, 
     column![header, card(items)].spacing(sp(Sp::S)).into()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HarnessChoice(Option<String>, String);
+impl std::fmt::Display for HarnessChoice { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.1) } }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StateChoice(super::plugins::StateFilter);
+impl std::fmt::Display for StateChoice { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0.label()) } }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogChoice(Option<String>, String);
+impl std::fmt::Display for CatalogChoice { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.1) } }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ComponentChoice(Option<ComponentKind>);
+impl std::fmt::Display for ComponentChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0.map_or("Any component", ComponentKind::label)) }
+}
+
+fn filter_pick<'a, C: Clone + PartialEq + std::fmt::Display + 'static>(options: Vec<C>, selected: Option<C>, on: impl Fn(C) -> Msg + 'a) -> Element<'a, Message> {
+    pick_list(options, selected, move |choice| m(on(choice))).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::pick).into()
+}
+
+fn plugin_filters(app: &App) -> Element<'_, Message> {
+    let t = &app.tools();
+    let filters = &t.plugins.filters;
+    let harnesses: Vec<HarnessChoice> = std::iter::once(HarnessChoice(None, "All harnesses".to_owned()))
+        .chain(super::plugins::HARNESSES.into_iter().map(|id| HarnessChoice(Some(id.to_owned()), app.services.harnesses.label(id).to_owned()))).collect();
+    let harness = harnesses.iter().find(|choice| choice.0 == filters.harness).cloned();
+    let states: Vec<StateChoice> = [super::plugins::StateFilter::Any, super::plugins::StateFilter::Installed, super::plugins::StateFilter::Missing].into_iter().map(StateChoice).collect();
+    let catalogs: Vec<CatalogChoice> = std::iter::once(CatalogChoice(None, "All catalogs".to_owned()))
+        .chain(t.plugins.catalog_names().into_iter().map(|name| CatalogChoice(Some(name.clone()), name))).collect();
+    let catalog = catalogs.iter().find(|choice| choice.0 == filters.catalog).cloned();
+    let components: Vec<ComponentChoice> = std::iter::once(ComponentChoice(None)).chain(COMPONENT_KINDS.into_iter().map(|kind| ComponentChoice(Some(kind)))).collect();
+    let component = components.iter().find(|choice| choice.0 == filters.component).cloned();
+    row![
+        filter_pick(harnesses, harness, |choice: HarnessChoice| Msg::PluginsHarness(choice.0)),
+        filter_pick(states, Some(StateChoice(filters.state)), |choice: StateChoice| Msg::PluginsState(choice.0)),
+        filter_pick(catalogs, catalog, |choice: CatalogChoice| Msg::PluginsCatalog(choice.0)),
+        filter_pick(components, component, |choice: ComponentChoice| Msg::PluginsComponent(choice.0)),
+    ].spacing(sp(Sp::Xs)).into()
+}
+
 fn plugins_view(app: &App, wide: bool) -> Element<'_, Message> {
+    let t = &app.tools();
+    let plugins = &t.plugins;
     let cwd = app.shell.workspace.cwd.display().to_string();
     let refresh = ghost("Refresh", None).on_press(m(Msg::PluginsRefresh));
     let header = row![label("Plugins", T::Caption, Tone::Muted), clipped(label(cwd, T::Caption, Tone::Faint).font(tokens().font(T::Mono)).wrapping(text::Wrapping::None)), space().width(Fill), refresh].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-    let cards = super::plugins::HARNESSES.iter().map(|id| plugin_harness(app, id)).collect();
-    column![header, grid(cards, wide)].spacing(sp(Sp::S)).into()
+    let narrowing = plugins.narrowing(&t.query);
+    let missing = narrowing.then(|| {
+        let missing: Vec<String> = super::plugins::HARNESSES.into_iter()
+            .filter(|id| plugins.shown_catalogs(id).is_none() && !plugins.fetching(id))
+            .map(|id| app.services.harnesses.label(id).to_owned()).collect();
+        (!missing.is_empty()).then(|| note_row(format!("Catalogs not loaded: {}", missing.join(", "))))
+    }).flatten();
+    let uninspected = (plugins.filters.component.is_some() && narrowing)
+        .then(|| label(format!("{} plugins not inspected", plugin_uninspected(t)), T::Caption, Tone::Muted));
+    let cards = super::plugins::HARNESSES.into_iter()
+        .filter(|id| plugins.filters.harness.as_deref().is_none_or(|harness| harness == *id))
+        .map(|id| plugin_harness(app, id)).collect();
+    column![header, plugin_filters(app), missing, uninspected, grid(cards, wide), plugin_action(app)].spacing(sp(Sp::S)).into()
+}
+
+fn plugin_uninspected(t: &State) -> usize {
+    let Some(kind) = t.plugins.filters.component else { return 0 };
+    let mut count = 0;
+    for id in super::plugins::HARNESSES {
+        if t.plugins.filters.harness.as_deref().is_some_and(|harness| harness != id) { continue; }
+        let candidate = |plugin: &Plugin, hay: &str| t.plugins.filters.row(plugin) && hay.contains(&t.query) && t.plugins.has_component(id, plugin, kind).is_none();
+        if let Some((listing, search)) = t.plugins.installed_search(id) {
+            count += listing.rows.iter().zip(search.iter()).filter(|(plugin, hay)| candidate(plugin, hay)).count();
+        }
+        if let Some(catalogs) = t.plugins.shown_catalogs(id) {
+            for group in &catalogs.groups {
+                count += group.rows.iter().zip(group.search.iter()).filter(|(plugin, hay)| candidate(plugin, hay)).count();
+            }
+        }
+    }
+    count
 }
 
 fn plugin_harness<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
@@ -376,37 +448,97 @@ fn plugin_harness<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
     let head = row![label(name, T::Label, Tone::Normal).wrapping(text::Wrapping::None), space().width(Fill), status].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let mut body: Vec<Element<'a, Message>> = match slot {
         Some(slot) if slot.loading => vec![note_row("Reading plugins…")],
-        Some(slot) => match &slot.installed {
-            Some(listing) => vec![plugin_listing("Installed", listing, "No plugins installed")],
-            None => vec![note_row("Plugins have not been read yet")],
-        },
+        Some(slot) => vec![plugin_installed(app, id, slot)],
         None => vec![note_row("Plugins have not been read yet")],
     };
     body.push(plugin_catalogs(app, id));
+    body.extend(plugin_marketplace(app, id));
     card(std::iter::once(head.into()).chain(body))
 }
 
+fn omp_empty(app: &App) -> Option<&'static str> {
+    let catalogs = app.tools().plugins.shown_catalogs("omp")?;
+    catalogs.notices.iter().any(|notice| notice == super::plugins::NO_MARKETPLACES)
+        .then_some("omp has no central plugin store. Add a marketplace you trust to browse its plugins.")
+}
+
+fn plugin_marketplace<'a>(app: &'a App, id: &'static str) -> Option<Element<'a, Message>> {
+    if id != "omp" { return None }
+    let form = &app.tools().plugins.marketplace;
+    if form.open {
+        let input = text_input("owner/repo, git URL, .json URL or local path", &form.source).on_input(|source| m(Msg::PluginsMarketplaceSource(source))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
+        let mut rows: Vec<Element<'a, Message>> = vec![plain("Add marketplace", T::Label).into(), input.into()];
+        if let Some(error) = &form.error { rows.push(label(error.as_str(), T::Caption, Tone::Danger).into()); }
+        let preview = app.tools().plugins.action.running.is_none().then_some(Msg::PluginsMarketplaceSubmit);
+        rows.push(row![primary("Preview", preview), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S)).into());
+        return Some(card(rows));
+    }
+    omp_empty(app).map(|note| note_row(note).into())
+}
+
+fn plugin_installed<'a>(app: &'a App, id: &'static str, slot: &'a super::plugins::Slot) -> Element<'a, Message> {
+    let t = &app.tools();
+    let Some(listing) = &slot.installed else { return note_row("Plugins have not been read yet") };
+    let narrowing = t.plugins.narrowing(&t.query);
+    let rows: Vec<Element<'a, Message>> = listing.rows.iter().zip(slot.search.iter())
+        .filter(|(plugin, hay)| t.plugins.visible(id, plugin, hay.as_str(), &t.query))
+        .map(|(plugin, _)| plugin_row(app, id, plugin)).collect();
+    let count = narrowing.then_some(rows.len()).or_else(|| (!listing.rows.is_empty() || listing.notices.is_empty()).then_some(listing.rows.len()));
+    let header = header_row("Installed", count);
+    let mut items: Vec<Element<'a, Message>> = vec![header];
+    items.extend(rows);
+    items.extend(listing.notices.iter().map(|notice| note_row(notice.clone())));
+    if listing.rows.is_empty() && listing.notices.is_empty() { items.push(note_row("No plugins installed")); }
+    card(items)
+}
+
+/// Harness-level actions from the harness adapter, shown even before its catalogs load.
+fn harness_capabilities<'a>(app: &'a App, id: &'static str) -> Vec<Element<'a, Message>> {
+    let enabled = app.tools().plugins.action.running.is_none();
+    harness::capabilities(id, None).into_iter().map(|capability| match capability {
+        Capability::Native(ActionKind::AddMarketplace) => container(ghost("Add marketplace", Some(Icon::Plus)).on_press_maybe(enabled.then(|| m(Msg::PluginsMarketplaceOpen)))).padding(row_pad()).width(Fill).into(),
+        Capability::Native(kind) => container(label(kind.label(), T::Caption, Tone::Muted)).padding(row_pad()).width(Fill).into(),
+        Capability::Handoff(kind, instruction) => container(row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill).into(),
+        Capability::Unavailable(kind, reason) => container(label(format!("{} unavailable: {reason}", kind.label()), T::Caption, Tone::Faint).wrapping(text::Wrapping::WordOrGlyph)).padding(row_pad()).width(Fill).into(),
+    }).collect()
+}
+
 fn plugin_catalogs<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
-    let plugins = &app.tools().plugins;
+    let t = &app.tools();
+    let plugins = &t.plugins;
     if plugins.fetching(id) {
-        let rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Reading catalogs…")];
+        let mut rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Reading catalogs…")];
+        rows.extend(harness_capabilities(app, id));
         return card(rows);
     }
     let Some(catalogs) = plugins.shown_catalogs(id) else {
         let action: Element<'a, Message> = container(ghost("Show catalogs", None).on_press(m(Msg::PluginsLoadCatalogs(id)))).padding(row_pad()).width(Fill).into();
-        let rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Catalogs load on request."), action];
+        let mut rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Catalogs load on request."), action];
+        rows.extend(harness_capabilities(app, id));
         return card(rows);
     };
+    let narrowing = plugins.narrowing(&t.query);
     let mut rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", Some(catalogs.total()))];
+    rows.extend(harness_capabilities(app, id));
     for group in &catalogs.groups {
-        let open = plugins.shown(id, &group.name);
-        let chevron = tinted(if open.is_some() { Icon::ChevronDown } else { Icon::ChevronRight }, T::Caption, Tone::Muted);
-        let count = match group.rows.len() { 1 => "1 plugin".to_owned(), count => format!("{count} plugins") };
+        let matched = if narrowing {
+            group.rows.iter().zip(group.search.iter()).filter(|(plugin, hay)| plugins.visible(id, plugin, hay.as_str(), &t.query)).count()
+        } else { group.rows.len() };
+        if narrowing && matched == 0 { continue }
+        let open = narrowing || plugins.shown(id, &group.name).is_some();
+        let chevron = tinted(if open { Icon::ChevronDown } else { Icon::ChevronRight }, T::Caption, Tone::Muted);
+        let count = match matched { 1 => "1 plugin".to_owned(), count => format!("{count} plugins") };
         let line = row![chevron, plain(group.name.as_str(), T::Label).wrapping(text::Wrapping::None), label(count, T::Caption, Tone::Faint)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
         rows.push(row_button(line.into(), Some(m(Msg::PluginsToggleCatalog(id, group.name.clone())))));
-        let Some(shown) = open.map(|shown| shown.min(group.rows.len())) else { continue };
-        rows.extend(group.rows[..shown].iter().map(plugin_row));
-        let left = group.rows.len() - shown;
+        if !open { continue }
+        let shown = plugins.shown(id, &group.name).unwrap_or(super::plugins::PAGE).min(matched);
+        if narrowing {
+            let page = group.rows.iter().zip(group.search.iter()).filter(|(plugin, hay)| plugins.visible(id, plugin, hay.as_str(), &t.query)).take(shown);
+            rows.extend(page.map(|(plugin, _)| plugin_row(app, id, plugin)));
+        } else {
+            rows.extend(group.rows[..shown].iter().map(|plugin| plugin_row(app, id, plugin)));
+        }
+        let left = matched - shown;
         if left > 0 {
             let more = ghost(format!("Show {} more ({left} left)", super::plugins::PAGE.min(left)), None).on_press(m(Msg::PluginsMoreCatalog(id, group.name.clone())));
             rows.push(container(more).padding(row_pad()).width(Fill).into());
@@ -417,28 +549,167 @@ fn plugin_catalogs<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
     card(rows)
 }
 
-fn plugin_header(title: &'static str, count: Option<usize>) -> Element<'static, Message> {
+fn plugin_header(title: &'static str, count: Option<usize>) -> Element<'static, Message> { header_row(title, count) }
+
+fn header_row(title: &'static str, count: Option<usize>) -> Element<'static, Message> {
     let count = count.map(|count| label(count.to_string(), T::Caption, Tone::Faint));
     container(row![label(title, T::Caption, Tone::Muted), count].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill).into()
 }
 
-fn plugin_listing<'a>(title: &'static str, listing: &'a Listing, empty: &'static str) -> Element<'a, Message> {
-    let count = (!listing.rows.is_empty() || listing.notices.is_empty()).then(|| label(listing.rows.len().to_string(), T::Caption, Tone::Faint));
-    let header = container(row![label(title, T::Caption, Tone::Muted), count].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill);
-    let mut rows: Vec<Element<'a, Message>> = vec![header.into()];
-    rows.extend(listing.rows.iter().map(plugin_row));
-    rows.extend(listing.notices.iter().map(|notice| note_row(notice.clone())));
-    if listing.rows.is_empty() && listing.notices.is_empty() { rows.push(note_row(empty)); }
-    card(rows)
+fn plugin_row<'a>(app: &'a App, id: &'static str, plugin: &'a Plugin) -> Element<'a, Message> {
+    let t = &app.tools();
+    let key = t.plugins.detail_key(id, plugin);
+    let expanded = t.plugins.opened.as_ref() == Some(&key);
+    let facts = [(plugin.catalog.as_deref(), "catalog"), (plugin.version.as_deref(), "version"), (plugin.scope.as_deref(), "scope")]
+        .into_iter().filter_map(|(value, key)| value.map(|value| format!("{key} {value}"))).collect::<Vec<_>>().join(" · ");
+    let identity = clipped(code(plugin.id.as_str(), T::Caption).wrapping(text::Wrapping::None));
+    let chevron = tinted(if expanded { Icon::ChevronUp } else { Icon::ChevronDown }, T::Caption, Tone::Muted);
+    let line = row![plain(plugin.name.as_str(), T::Label).wrapping(text::Wrapping::None), identity, space().width(Fill), chevron].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let facts = (!facts.is_empty()).then(|| label(facts, T::Caption, Tone::Faint));
+    let toggle = Msg::PluginsDetails(id, plugin.id.clone(), plugin.scope.clone());
+    let details = expanded.then(|| plugin_details(app, id, plugin, &key));
+    column![row_button(column![line, facts].spacing(sp(Sp::Xs) / 2.0).into(), Some(m(toggle))), details].into()
 }
 
-fn plugin_row(p: &Plugin) -> Element<'_, Message> {
-    let facts = [(p.catalog.as_deref(), "catalog"), (p.version.as_deref(), "version"), (p.scope.as_deref(), "scope")]
-        .into_iter().filter_map(|(value, key)| value.map(|value| format!("{key} {value}"))).collect::<Vec<_>>().join(" · ");
-    let identity = clipped(code(p.id.as_str(), T::Caption).wrapping(text::Wrapping::None));
-    let line = row![plain(p.name.as_str(), T::Label).wrapping(text::Wrapping::None), identity].spacing(sp(Sp::S)).align_y(Alignment::Center);
-    let facts = (!facts.is_empty()).then(|| label(facts, T::Caption, Tone::Faint));
-    container(column![line, facts].spacing(sp(Sp::Xs) / 2.0)).padding(row_pad()).width(Fill).into()
+fn plugin_details<'a>(app: &'a App, id: &'static str, plugin: &'a Plugin, key: &super::plugins::DetailKey) -> Element<'a, Message> {
+    let content: Element<'a, Message> = match app.tools().plugins.detail(key) {
+        Some(super::plugins::DetailState::Ready(details)) => details_body(id, plugin, details, app.tools().plugins.action.running.is_none()),
+        _ => note_row("Reading details…"),
+    };
+    container(content).padding(Padding::ZERO.right(sp(Sp::M)).bottom(sp(Sp::Xs)).left(sp(Sp::M))).width(Fill).into()
+}
+
+fn detail_row(key: &'static str, value: String) -> Element<'static, Message> {
+    row![label(key, T::Caption, Tone::Muted).width(width(LayoutRole::LabelColumn) * 0.5), label(value, T::Caption, Tone::Normal).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::S)).into()
+}
+
+fn installed_label(plugin: &Plugin) -> String {
+    match plugin.installed {
+        harness::Installed::No => "no".to_owned(),
+        harness::Installed::Yes { enabled: Some(true) } => "installed, enabled".to_owned(),
+        harness::Installed::Yes { enabled: Some(false) } => "installed, disabled".to_owned(),
+        harness::Installed::Yes { enabled: None } => "installed".to_owned(),
+    }
+}
+
+fn details_body<'a>(id: &'static str, plugin: &'a Plugin, details: &'a harness::Details, enabled: bool) -> Element<'a, Message> {
+    let mut lines: Vec<Element<'a, Message>> = vec![
+        detail_row("Plugin", format!("{} · {}", plugin.name, plugin.id)),
+        detail_row("Publisher", plugin.publisher.clone().unwrap_or_else(|| "unknown".to_owned())),
+        detail_row("Description", plugin.description.clone().unwrap_or_else(|| "no description".to_owned())),
+        detail_row("Catalog", plugin.catalog.clone().unwrap_or_else(|| "none".to_owned())),
+        detail_row("Source", plugin.source.as_ref().map_or_else(|| "unknown".to_owned(), |source| source.to_string())),
+        detail_row("Version", plugin.version.clone().unwrap_or_else(|| "unknown".to_owned())),
+        detail_row("Scope", plugin.scope.clone().unwrap_or_else(|| "default".to_owned())),
+        detail_row("Installed", installed_label(plugin)),
+        detail_row("Homepage", plugin.homepage.clone().unwrap_or_else(|| "none".to_owned())),
+    ];
+    lines.extend(details.facts.iter().map(|(key, value)| detail_row(*key, value.clone())));
+    match &details.components {
+        Ok(components) if components.is_empty() => lines.push(note_row("No components found")),
+        Ok(components) => {
+            for kind in COMPONENT_KINDS {
+                let names: Vec<&str> = components.iter().filter(|component| component.kind == kind).map(|component| component.name.as_str()).collect();
+                if !names.is_empty() { lines.push(detail_row(kind.label(), names.join(", "))); }
+            }
+        }
+        Err(reason) => lines.push(label(reason.as_str(), T::Caption, Tone::Warn).into()),
+    }
+    lines.extend(details.warnings.iter().map(|warning| label(warning.as_str(), T::Caption, Tone::Warn).into()));
+    for capability in harness::capabilities(id, Some(plugin)) {
+        lines.push(match capability {
+            Capability::Native(kind) => {
+                let action = super::plugins::action_for(id, plugin, kind);
+                // Codex has no scopes, so its Install goes straight to the preview.
+                let press = if kind == ActionKind::Install && action.scope.is_none() { Msg::PluginsScope(action) } else { Msg::PluginsPreview(action) };
+                row![ghost(kind.label(), None).on_press_maybe(enabled.then_some(m(press)))].into()
+            }
+            Capability::Handoff(kind, instruction) => row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs)).into(),
+            Capability::Unavailable(kind, reason) => label(format!("{} unavailable: {reason}", kind.label()), T::Caption, Tone::Faint).into(),
+        });
+    }
+    column(lines).spacing(sp(Sp::Xs)).into()
+}
+
+fn plugin_action(app: &App) -> Option<Element<'_, Message>> {
+    let action = &app.tools().plugins.action;
+    if let Some(outcome) = &action.outcome { return Some(plugin_result(outcome)) }
+    if let Some(command) = &action.running {
+        let head = row![tinted(Icon::LoaderCircle, T::Caption, Tone::Muted), plain("Running…", T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+        return Some(card([head.into(), code(command.as_str(), T::Caption).into()]));
+    }
+    if app.tools().plugins.pending.is_some() { return plugin_scope(app) }
+    if action.preview.is_none() {
+        if let Some(error) = &action.error {
+            return Some(card([label(error.as_str(), T::Caption, Tone::Danger).into(), ghost("Cancel", None).on_press(m(Msg::PluginsCancel)).into()]));
+        }
+    }
+    let preview = action.preview.as_ref()?;
+    let planned = preview.action();
+    let effects = preview.effects().iter().map(|effect| label(effect.as_str(), T::Caption, Tone::Muted).into());
+    let warnings = preview.warnings().iter().map(|warning| label(warning.as_str(), T::Caption, Tone::Warn).into());
+    let buttons = row![primary("Confirm", Some(Msg::PluginsConfirm(action.id))), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S));
+    let rows: Vec<Element<'_, Message>> = vec![
+        row![plain("Preview", T::Label).font(bold()), label(app.services.harnesses.label(&planned.harness), T::Caption, Tone::Muted), label(planned.kind.label(), T::Caption, Tone::Faint)].spacing(sp(Sp::S)).into(),
+        detail_row("Command", preview.command()),
+        detail_row("Workspace", preview.cwd().display().to_string()),
+    ];
+    let mut rows = rows;
+    rows.extend(effects);
+    rows.extend(warnings);
+    let disclosed = match &action.origin {
+        Some(origin) => app.tools().plugins.origin_details(origin),
+        None => app.tools().plugins.details_of(planned),
+    };
+    if let Some(details) = disclosed {
+        rows.extend(details.warnings.iter().map(|warning| label(warning.as_str(), T::Caption, Tone::Warn).into()));
+        if details.components.as_ref().is_err_and(|reason| reason.starts_with(UNKNOWN)) {
+            rows.push(label("Components unknown until installed.", T::Caption, Tone::Warn).into());
+        }
+    }
+    rows.push(buttons.into());
+    Some(card(rows))
+}
+
+/// The scope choice an Install shows before anything is previewed.
+fn plugin_scope(app: &App) -> Option<Element<'_, Message>> {
+    let plugins = &app.tools().plugins;
+    let pending = plugins.pending.as_ref()?;
+    let planned = &pending.action;
+    let head = row![
+        plain(format!("Install {}", planned.target), T::Label).font(bold()),
+        label(app.services.harnesses.label(&planned.harness), T::Caption, Tone::Muted),
+    ].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let choices: Vec<Element<'_, Message>> = super::plugins::Scope::ALL.into_iter().map(|scope| {
+        let active = pending.scope == scope;
+        button(plain(scope.label(), T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Tab { active })).on_press(m(Msg::PluginsScopePick(scope))).into()
+    }).collect();
+    let mut rows: Vec<Element<'_, Message>> = vec![head.into(), row(choices).spacing(sp(Sp::Xs) / 2.0).into()];
+    if planned.harness == super::plugins::CLAUDE && pending.scope == super::plugins::Scope::Project {
+        rows.push(note_row("Claude Code records project plugins in .claude/settings.json, which is usually committed."));
+    }
+    rows.push(row![primary("Preview", plugins.action.running.is_none().then_some(Msg::PluginsScopeSubmit)), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S)).into());
+    Some(card(rows))
+}
+
+fn plugin_result(outcome: &harness::Outcome) -> Element<'_, Message> {
+    let (icon, mark, tone) = if outcome.ok { (Icon::Check, "✓", Tone::Ok) } else { (Icon::X, "✗", Tone::Danger) };
+    let mut rows: Vec<Element<'_, Message>> = vec![
+        row![tinted(icon, T::Caption, tone), label(mark, T::Label, tone), label(outcome.summary.as_str(), T::Label, tone)].spacing(sp(Sp::S)).align_y(Alignment::Center).into(),
+    ];
+    if let Some(code) = outcome.code { rows.push(label(format!("Exit {code}"), T::Caption, if outcome.ok { Tone::Muted } else { Tone::Danger }).into()); }
+    if !outcome.stderr.is_empty() {
+        let stderr = scrollable(container(code(outcome.stderr.as_str(), T::Caption)).padding(sp(Sp::Xs))).style(style::scrollbar).height(Shrink);
+        rows.push(container(stderr).max_height(width(LayoutRole::MinHeight)).width(Fill).into());
+    }
+    if outcome.ok {
+        if let Some(reload) = &outcome.reload {
+            let line = row![tinted(Icon::RefreshCw, T::Caption, Tone::Ok), label("Next step:", T::Label, Tone::Ok), label(reload.as_str(), T::Label, Tone::Ok)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+            rows.push(line.into());
+        }
+    }
+    rows.push(container(ghost("Done", None).on_press(m(Msg::PluginsDone))).padding(row_pad()).width(Fill).into());
+    card(rows)
 }
 
 fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {

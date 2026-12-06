@@ -80,6 +80,7 @@ fn core_hooks() -> Hooks {
         activate_project: shell::workspace::activate_project,
         clear_project: shell::workspace::clear_project,
         forget_project: shell::workspace::forget_project,
+        rename_project: shell::workspace::rename_project,
         button_controls: |app, place| shell::button_bars::controls(app, place).collect(),
         open_remote: terminal::open_remote,
         close_overlay: script::close_overlay,
@@ -90,6 +91,17 @@ fn core_hooks() -> Hooks {
 fn session_hooks() -> omgui_ui_session::hooks::Hooks {
     omgui_ui_session::hooks::Hooks {
         lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
+        jam_root: tools::jam::root_of,
+        jam_control: tools::jam::runner::user_control,
+        jam_graph_apply: |app, root, run, toml, paused| tools::jam::runner::apply_graph(app, root, run, toml, paused).map(|(_, task)| task),
+        jam_graph_validate: tools::jam::runner::validate_graph,
+        jam_start_config: tools::jam::runner::start_config,
+        jam_start_source: tools::jam::runner::start_source,
+        jam_configs: tools::jam::runner::configs,
+        jam_save_config: tools::jam::runner::save_config,
+        jam_approve: tools::jam::exec::approve,
+        jam_permissions: tools::jam::set_permissions,
+        jam_chip: omgui_ui_jam::chip,
         changed_chat: &[chat::changed],
         changed_decisions: &[decisions::changed],
         changed_appended: &[panels::subagents::changed],
@@ -97,7 +109,7 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         changed: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
         contribute: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
         host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
-        before_send: &[settings::updates::before_send],
+        before_send: &[tools::jam::before_send, settings::updates::before_send],
         contribute_delegated: tools::contribute_delegated,
         finish_delegation: tools::finish_delegation,
         release_delegation_results: tools::release_delegation_results,
@@ -118,12 +130,19 @@ fn session_hooks() -> omgui_ui_session::hooks::Hooks {
         tool_specs: surfaces::tool_specs,
         sandbox_tool: sandbox::tool_info,
         delegation_models: settings::models::delegation_models,
+        delegation_model_roles: tools::jam::runner::configured_model_roles,
         remote_service: |app| tools::StateAccess::tools(app).remote_service(),
         transition_failed: script::transition_failed,
         in_transition: script::in_transition,
         session_starting: script::session_starting,
         current_session_attempt: script::current_session_attempt,
-        session_started: |app, id, commit| script::session_started(app, id, commit),
+        session_started: |app, id, commit| {
+            let started = id.clone();
+            script::session_started(app, id, move |app| {
+                let (task, result) = commit(app);
+                (Task::batch([task, tools::jam::runner::launch_settled(app, &started, result.is_ok())]), result)
+            })
+        },
         session_cancelled: script::session_cancelled,
         context_changed: script::context_changed,
         installation: settings::updates::installation,
@@ -211,6 +230,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(panels::subagents::State::default());
     app.insert_state(panels::tree::State::default());
     app.insert_state(decisions::State::default());
+    app.insert_state(omgui_ui_jam::State::default());
     app.insert_state(harness);
     app.insert_state(settings::models::State::default());
     app.insert_state(settings::agents::State::default());
@@ -239,6 +259,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
         tools::boot(&mut app),
+        tools::jam::runner::boot(&mut app),
         surfaces::boot(&mut app),
         settings::models::boot(&mut app),
         settings::projects::boot(&mut app),
@@ -295,6 +316,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         panels::agents::subscription(app),
         panels::subagents::subscription(app),
         decisions::subscription(app),
+        omgui_ui_jam::subscription(app),
         settings::models::subscription(app),
         settings::peers::subscription(app),
         settings::updates::subscription(app),
@@ -329,9 +351,9 @@ const SHIFT: Modifiers = Modifiers::SHIFT;
 const CTRL: Modifiers = Modifiers::CTRL;
 const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
 
-fn tile_menu(app: &mut App, axis: Option<pane_grid::Axis>) -> Task<Message> {
+fn tile_menu(app: &mut App, side: Option<pane_grid::Direction>) -> Task<Message> {
     let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Menu(pane, axis))
+    tiles::update(app, omgui_ui_core::shell::tiles::Msg::Menu(pane, side))
 }
 
 fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
@@ -348,8 +370,10 @@ pub const COMMANDS: &[Command] = &[
         let active = stack.active;
         tiles::update(app, omgui_ui_core::shell::tiles::Msg::Close(pane, active))
     }),
-    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Vertical))),
-    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Axis::Horizontal))),
+    Command::new("tile.split.left", "Split pane left", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Left))).keys(&[(N(Named::ArrowLeft), PRIMARY)]),
+    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Right))).keys(&[(N(Named::ArrowRight), PRIMARY)]),
+    Command::new("tile.split.up", "Split pane up", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Up))).keys(&[(N(Named::ArrowUp), PRIMARY)]),
+    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Down))).keys(&[(N(Named::ArrowDown), PRIMARY)]),
     Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
     Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
         let Some(pane) = app.shell.tiles.focus else { return Task::none() };
@@ -369,7 +393,7 @@ pub const COMMANDS: &[Command] = &[
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, omgui_ui_core::shell::Msg::Palette(omgui_ui_core::shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new(omgui_ui_core::shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
+        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);

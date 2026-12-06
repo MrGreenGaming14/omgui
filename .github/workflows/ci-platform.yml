@@ -5,6 +5,8 @@ name: ci-platform
 # precheck ───────────────┐
 # build (× variant) ──────┴─ test (× shard)
 # package
+# With release-version set, package builds the release profile at that version
+# for ci.yml's publish job.
 on:
   workflow_call:
     inputs:
@@ -26,6 +28,12 @@ on:
         description: JSON array of test shard numbers, e.g. [1, 2]
         type: string
         required: true
+      release-version:
+        description: >-
+          Workspace version of the release this run publishes, or empty for
+          none. Set, package builds the release profile instead of ci.
+        type: string
+        default: ""
 
 jobs:
   precheck:
@@ -128,19 +136,23 @@ jobs:
           path: target/sccache-stats.json
           retention-days: 14
 
-  # Release payload, in parallel with build. Thanks to the workspace-hack
-  # crate, `-p omgui -p omgui-sandbox-stub` resolves the same third-party
-  # features as `--workspace`, so package restores build (lib)'s `ci` entry
-  # read-only instead of keeping its own (#666). It must not save: an entry
-  # without the dev-dependency crates would shadow lib's fuller one.
+  # Release payload, in parallel with build. Without a release, thanks to the
+  # workspace-hack crate, `-p omgui -p omgui-sandbox-stub` resolves the same
+  # third-party features as `--workspace`, so package restores build (lib)'s
+  # `ci` entry read-only instead of keeping its own (#666). It must not save
+  # there: an entry without the dev-dependency crates would shadow lib's fuller
+  # one. A release builds the optimized `release` profile, whose artifacts no
+  # other job shares, so it keeps its own `release` entry and main saves it.
   package:
     runs-on: ${{ inputs.runner }}
+    env:
+      RELEASE_VERSION: ${{ inputs.release-version }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/rust
         with:
-          cache-key: ci
-          save-cache: 'false'
+          cache-key: ${{ inputs.release-version != '' && 'release' || 'ci' }}
+          save-cache: ${{ inputs.release-version != '' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       # stage-release.sh builds the production omgui-netd.
@@ -148,10 +160,26 @@ jobs:
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
+      # After the rust action, so the version is not part of the cache key.
+      - name: Set release workspace version
+        if: inputs.release-version != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v v="$RELEASE_VERSION" '
+            /^\[workspace\.package\]/ {s=1; print; next}
+            /^\[/ {s=0}
+            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
+            {print}
+          ' Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
+          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
+          cargo update --workspace
       - name: Stage and validate app release archive
         shell: bash
         env:
-          OMGUI_RELEASE_PROFILE: ci
+          OMGUI_RELEASE_PROFILE: ${{ inputs.release-version != '' && 'release' || 'ci' }}
         run: bash scripts/stage-release.sh
       - name: Upload staged app release archive (${{ inputs.os }}-x64)
         uses: actions/upload-artifact@v4

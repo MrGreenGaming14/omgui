@@ -10,6 +10,7 @@ omgui-util.workspace = true
 omgui-core.workspace = true
 omgui-contracts.workspace = true
 omgui-session = { path = "../omgui-session" }
+omgui-settings = { path = "../omgui-settings" }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

@@ -29,7 +29,7 @@ For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to
 
 [CI's platform workflow](../.github/workflows/ci-platform.yml) archives separate workspace library and binary/integration suites using the `ci` profile and lockfile, then runs them on two Linux shards and three Windows shards. Its default-off `remote-video` suite runs only on Linux under Xvfb, selecting `omgui-surfaces`, `omgui-ui-surfaces`, and `omgui` tests matching `surface` with `--features omgui/remote-video`. The top-level workflow also runs the UI-literal policy (`LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh`). Use those workflow definitions for the exact CI setup, rather than assuming a local targeted run covers every job.
 
-For packaging changes, [CI](../.github/workflows/ci-platform.yml) stages Windows and Linux x64 archives with `OMGUI_RELEASE_PROFILE=ci`; the separate [nightly workflow](../.github/workflows/nightly.yml) stages versioned prereleases for those platforms. See the [release runbook](release-runbook.md) for the distinction between local staging and publishing.
+For packaging changes, [CI](../.github/workflows/ci-platform.yml) stages Windows and Linux x64 archives with `OMGUI_RELEASE_PROFILE=ci`. On pull request merges into `main` and stable dispatches, its package jobs build the release profile at the release version instead, and [`nightly.yml`](../.github/workflows/nightly.yml) publishes them once the run passes. See the [release runbook](release-runbook.md) for the distinction between local staging and publishing.
 
 ## Project license and third-party notices
 
