@@ -13,6 +13,7 @@ use omgui_settings::models::settings::{self, HarnessModel, ModelSettings, Valida
 use omgui_settings::models::workflows::{Workflow, WorkflowFiles, WorkflowSnapshot};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, OrCode, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -270,7 +271,8 @@ impl Backend {
                 if harness.sign_in_state().await != expected {
                     return fail(Errc::InvalidArgument, "The active sign in changed. Check the account again");
                 }
-                let process = command.command();
+                let mut process = command.command();
+                track_tokio(&mut process, Owner::Job(format!("{} sign-out", key.harness)))?;
                 if let Err(error) = omgui_util::exec::run_checked(process).await {
                     return fail(Errc::Io, format!("`{}` failed: {error}", command_line(&command)));
                 }

@@ -38,10 +38,14 @@ pub enum Target { Local(PathBuf), Remote(String) }
 impl Target {
     fn title(&self) -> String {
         match self {
-            Target::Local(cwd) => cwd.file_name().map_or_else(|| cwd.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            Target::Local(cwd) => local_title(cwd),
             Target::Remote(host) => host.clone(),
         }
     }
+}
+
+fn local_title(cwd: &Path) -> String {
+    cwd.file_name().map_or_else(|| cwd.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +207,7 @@ fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
     let (input, pending) = mpsc::unbounded_channel();
     let (sender, events) = std::sync::mpsc::channel();
     let term = Term::new(Config { scrolling_history: 10_000, ..Config::default() }, &dimensions(pane.grid), Listener(sender));
-    let opening = pty::open(target.clone(), pane.grid, service);
+    let opening = pty::open(id, target.clone(), pane.grid, service);
     pane.tabs.push(Tab {
         id, title: target.title(), target, status: Status::Connecting, term, parser: Processor::new(), events, size: pane.grid,
         cache: iced::widget::canvas::Cache::new(), drawn_with: Cell::new(None), input, pending: Some(pending), _reader: None,
@@ -218,6 +222,18 @@ fn open(app: &mut App, remote: bool, target: Target) -> Task<Message> {
 pub fn open_remote(app: &mut App, host: String) -> Task<Message> {
     let shown = crate::shell::open_tab(app, SHELL_TAB);
     Task::batch([shown, open(app, true, Target::Remote(host))])
+}
+
+pub(crate) fn interrupt(app: &mut App, id: u64) {
+    let state = &mut app.terminal;
+    let tab = state.local.tab_mut(id).or_else(|| state.remote.tab_mut(id));
+    let Some(tab) = tab.filter(|tab| tab.status == Status::Running) else {
+        app.notify("Can't interrupt: the terminal tab is no longer running.");
+        return;
+    };
+    if tab.input.send(Input::Bytes(Bytes::from_static(b"\x03"))).is_err() {
+        app.notify("Can't interrupt: the terminal input channel is closed.");
+    }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {

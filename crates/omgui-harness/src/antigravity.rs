@@ -4,6 +4,7 @@ use crate::kit::{Dialect, Inbound, Probe, RpcError, StdioRpc};
 use async_trait::async_trait;
 use omgui_contracts::harness::{Availability, CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState, unsupported};
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
 use std::path::PathBuf;
 use std::process::ExitStatus;
@@ -45,7 +46,8 @@ impl Antigravity {
     }
 
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
-        let command = CommandSpec::new(&self.program, ["acp"]).command();
+        let mut command = CommandSpec::new(&self.program, ["acp"]).command();
+        track_tokio(&mut command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;
         let query = async {
             rpc.request_as(rpc.next_id().into(), "initialize", acp::initialize_params(json!({}))).await?;

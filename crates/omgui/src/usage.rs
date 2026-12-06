@@ -4,6 +4,7 @@ use std::time::Duration;
 use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_util::time::{ago, now_ms};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::Value;
 use crate::app::{App, Message};
 use crate::kit::icons::Icon;
@@ -62,7 +63,9 @@ fn provider_name(id: &str) -> String {
 }
 async fn omp(program: PathBuf, args: Vec<String>) -> Result<String, String> {
     let what = args[..2].join(" ");
-    omgui_util::exec::run_checked(omgui_util::exec::command(&program, &args, &[], None)).await.map_err(|e| format!("omp {what} failed: {e}"))
+    let mut command = omgui_util::exec::command(&program, &args, &[], None);
+    track_tokio(&mut command, Owner::Job(format!("OMP {what}"))).map_err(|error| format!("omp {what} failed: {error}"))?;
+    omgui_util::exec::run_checked(command).await.map_err(|error| format!("omp {what} failed: {error}"))
 }
 fn until(ms: i64) -> String {
     let m = (ms / 60_000).max(0);

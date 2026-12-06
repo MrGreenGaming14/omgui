@@ -8,6 +8,7 @@ use omgui_contracts::harness::{
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -340,6 +341,8 @@ impl<M: Send + 'static> EngineAdapter<M> {
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
         let (writer, next, closing) = (OnceLock::new(), AtomicU64::new(1), AtomicBool::new(false));
         let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing });
+        let owner = if matches!(start, Start::Probe) { Owner::Job(format!("{} availability", dialect.harness)) } else { Owner::Session(config.session_id.clone()) };
+        track_tokio(&mut cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
         let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone()).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
         let _ = shared.writer.set(link.writer());
         let engine = Engine { shared, link: Arc::new(link) };

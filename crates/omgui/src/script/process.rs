@@ -1,3 +1,4 @@
+use omgui_util::workload::{Owner, track_tokio};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -29,6 +30,7 @@ async fn run_with_timeout(
     };
     command.current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    track_tokio(&mut command, Owner::Job("Button script".into())).map_err(|error| format!("`{script}` could not start: {error}"))?;
     let mut command = process_wrap::tokio::CommandWrap::from(command);
     omgui_util::exec::tree(&mut command);
     let mut child = command.spawn().map_err(|error| format!("`{script}` could not start: {error}"))?;

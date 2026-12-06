@@ -1,5 +1,6 @@
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,6 +10,12 @@ fn error(message: impl Into<String>) -> Error {
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
+    track(cmd, Owner::Job("Sandbox checkout".into()))?;
+    checkout_output(cmd)
+}
+
+// Cleanup must still be able to remove an abandoned checkout during shutdown.
+fn checkout_output(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd.output()?;
     if !out.status.success() {
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
@@ -52,7 +59,7 @@ const WORKTREE: Backend = Backend {
         let dst = std::env::temp_dir().join(name);
         output(git(repo).args(["worktree", "add", "--detach", "--"]).arg(&dst).arg("HEAD")).map(|_| dst)
     },
-    remove: |repo, _, checkout| output(git(repo).args(["worktree", "remove", "--force", "--"]).arg(checkout)).map(drop),
+    remove: |repo, _, checkout| checkout_output(git(repo).args(["worktree", "remove", "--force", "--"]).arg(checkout)).map(drop),
 };
 
 const CLONE: Backend = Backend {
@@ -70,12 +77,12 @@ const OVNFS: Backend = Backend {
     create: |repo, name| {
         let root = PathBuf::from(String::from_utf8_lossy(&output(Command::new("ovnfs").args(["new", "--name", name]).current_dir(repo))?).trim());
         if !root.is_dir() {
-            let _ = output(Command::new("ovnfs").args(["rm", name]).current_dir(repo));
+            let _ = checkout_output(Command::new("ovnfs").args(["rm", name]).current_dir(repo));
             return Err(error("ovnfs returned no checkout directory"));
         }
         Ok(root)
     },
-    remove: |repo, name, _| output(Command::new("ovnfs").args(["rm", name]).current_dir(repo)).map(drop),
+    remove: |repo, name, _| checkout_output(Command::new("ovnfs").args(["rm", name]).current_dir(repo)).map(drop),
 };
 
 fn backends() -> &'static [&'static Backend] {
@@ -203,8 +210,10 @@ fn overlay(source: &Path, checkout: &Path) -> Result<()> {
 pub fn apply_patch(workspace: &Path, patch: &[u8]) -> Result<()> {
     let root = toplevel(workspace)?;
     for check in [true, false] {
-        let mut child = git(&root).arg("apply").args(check.then_some("--check")).args(["--binary", "-"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut command = git(&root);
+        command.arg("apply").args(check.then_some("--check")).args(["--binary", "-"]);
+        track(&mut command, Owner::Job("Sandbox patch".into()))?;
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), patch)?;
         let out = child.wait_with_output()?;
         if !out.status.success() {

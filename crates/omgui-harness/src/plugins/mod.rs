@@ -119,11 +119,15 @@ fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &[Plug
 
 #[cfg(feature = "codex")]
 async fn codex(program: &Path, cwd: &Path) -> Inventory {
+    use omgui_util::workload::{Owner, track_tokio};
     use std::{io::ErrorKind, time::Duration};
     use tokio::process::Command;
 
     let mut cmd = Command::new(omgui_util::exec::resolve(program));
     cmd.args(["plugin", "list", "--available", "--json"]).current_dir(cwd);
+    if let Err(error) = track_tokio(&mut cmd, Owner::Job("Codex plugin discovery".into())) {
+        return Inventory::unavailable(format!("Could not run Codex plugin discovery: {error}"));
+    }
     let parsed = match tokio::time::timeout(Duration::from_secs(10), omgui_util::exec::output(&mut cmd)).await {
         Err(_) => Err("Codex plugin discovery timed out.".into()),
         Ok(Err(err)) if err.kind() == ErrorKind::NotFound => Err("Codex executable not found.".into()),

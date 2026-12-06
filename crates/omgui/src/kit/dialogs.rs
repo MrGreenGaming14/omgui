@@ -83,7 +83,10 @@ fn commands(start: PathBuf, picker: Picker<'_>) -> [(&'static str, Command); 2] 
 
 #[cfg(unix)]
 async fn pick(start: PathBuf, picker: Picker<'_>) -> Selection {
+    use omgui_util::workload::{Owner, track_tokio};
+
     for (program, mut command) in commands(start, picker) {
+        track_tokio(&mut command, Owner::Job("File picker".into())).map_err(|error| format!("The {program} dialog failed: {error}"))?;
         match command.output().await {
             Ok(output) => return selection(program, output),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

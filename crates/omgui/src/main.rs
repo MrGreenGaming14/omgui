@@ -4,15 +4,28 @@ use std::process::ExitCode;
 
 use iced::Font;
 use omgui::app::App;
+use omgui_util::workload;
 #[cfg(windows)]
 use omgui::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
-    let subcommand = std::env::args().nth(1);
-    if matches!(subcommand.as_deref(), Some("omp-bridge" | "mcp-bridge")) {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = omgui_surfaces::browser::bootstrap_chromium() {
+        eprintln!("cannot start Chromium: {error}");
+        return ExitCode::FAILURE;
+    }
+    let subcommand = std::env::args_os().nth(1);
+    let subcommand = subcommand.as_deref().and_then(std::ffi::OsStr::to_str);
+    #[cfg(target_os = "linux")]
+    if subcommand == Some("--pty-bootstrap") {
+        let error = terminal_bootstrap(std::env::args_os().skip(2));
+        eprintln!("cannot start shell: {error}");
+        return ExitCode::FAILURE;
+    }
+    if matches!(subcommand, Some("omp-bridge" | "mcp-bridge")) {
         return match tokio::runtime::Runtime::new() {
-            Ok(runtime) if subcommand.as_deref() == Some("mcp-bridge") => match runtime.block_on(omgui_mcp::run_loa_bridge()) {
+            Ok(runtime) if subcommand == Some("mcp-bridge") => match runtime.block_on(omgui_mcp::run_loa_bridge()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => { eprintln!("mcp-bridge: {error}"); ExitCode::FAILURE }
             },
@@ -40,12 +53,20 @@ fn main() -> ExitCode {
         }
     };
     log_to_file();
+    let protection = workload::init();
+    #[cfg(target_os = "linux")]
+    if let workload::Protection::Unavailable(reason) = protection {
+        tracing::warn!("workload protection unavailable: {reason}");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = protection;
     let result = iced::daemon(App::boot, App::update, App::view_window)
         .title(App::title)
         .theme(|app: &App, _| app.theme())
         .subscription(App::subscription)
         .default_font(Font::with_name("Noto Sans"))
         .run();
+    workload::shutdown();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -53,6 +74,29 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_bootstrap(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Error {
+    use std::io;
+    use std::os::unix::{net::UnixDatagram, process::CommandExt};
+    use std::path::Path;
+
+    let (Some(procs), Some(socket), Some(program), Some(argv0)) = (args.next(), args.next(), args.next(), args.next()) else {
+        return io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal bootstrap arguments");
+    };
+    let entry = (|| {
+        let handshake = UnixDatagram::unbound()?;
+        handshake.connect(socket)?;
+        let joined = workload::join_terminal(Path::new(&procs));
+        match &joined {
+            Ok(()) => handshake.send(b"+")?,
+            Err(error) => handshake.send(error.to_string().as_bytes())?,
+        };
+        joined
+    })();
+    if let Err(error) = entry { return error; }
+    std::process::Command::new(program).arg0(argv0).args(args).exec()
 }
 
 /// Starts the newer app build the updater swapped in, passing the arguments through. Returns

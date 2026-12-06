@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Padding, Task, Theme};
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track_tokio};
 use similar::{Algorithm, DiffOp, TextDiff};
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
@@ -141,7 +142,12 @@ pub fn refresh(app: &mut App) -> Task<Message> {
     let s = &mut app.diff;
     if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some("Reading changes…".into()), Vec::new(), Vec::new()) }
     let read = async move {
-        let output = tokio::process::Command::new("git").no_window().args(["diff", "--no-color", "--no-ext-diff", "HEAD"]).current_dir(&cwd).output().await.ok()?;
+        let mut command = tokio::process::Command::new("git");
+        command.no_window().args(["diff", "--no-color", "--no-ext-diff", "HEAD"]).current_dir(&cwd);
+        if let Err(error) = track_tokio(&mut command, Owner::Job("Working-tree diff".into())) {
+            return Some(Err(error.to_string()));
+        }
+        let output = command.output().await.ok()?;
         let patch = output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())?;
         Some(tokio::task::spawn_blocking(move || parse(&patch)).await.unwrap_or_else(|error| Err(error.to_string())))
     };

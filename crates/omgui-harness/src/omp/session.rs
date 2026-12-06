@@ -12,6 +12,7 @@ use omgui_contracts::tools::CallCtx;
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -154,6 +155,7 @@ impl OmpAdapter {
         if config.delegated_access.is_some() {
             let mut probe = crate::kit::proc::session_command(&config, &self.config.executable);
             probe.arg("--help").kill_on_drop(true);
+            track_tokio(&mut probe, Owner::Job("OMP delegation capability".into()))?;
             let supported = tokio::time::timeout(Duration::from_secs(5), probe.output()).await.ok().and_then(|output| output.ok())
                 .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).lines().any(|line| {
                     line.contains("--no-tools") && line.contains("load no MCP") && line.contains("extensions") && line.contains("custom tools")

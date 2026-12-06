@@ -14,6 +14,8 @@ use futures::StreamExt;
 use omgui_contracts::surface::SurfaceUri;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+#[cfg(target_os = "linux")]
+use omgui_util::workload::{self, Owner};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,6 +41,36 @@ impl VirtualDisplay {
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(target_os = "linux")]
 const DISPLAY_FPS: u32 = 60;
+
+#[cfg(target_os = "linux")]
+const CHROMIUM_CGROUP: &str = "_OMGUI_CHROMIUM_CGROUP";
+#[cfg(target_os = "linux")]
+const CHROMIUM_BINARY: &str = "_OMGUI_CHROMIUM_BINARY";
+
+/// Early entry point for the local Chromium launcher. Does nothing in the desktop process.
+#[cfg(target_os = "linux")]
+pub fn bootstrap_chromium() -> std::io::Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io;
+    use std::os::unix::{ffi::OsStringExt, process::CommandExt};
+
+    let Some(group) = std::env::var_os(CHROMIUM_CGROUP) else { return Ok(()) };
+    let binary = std::env::var_os(CHROMIUM_BINARY)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing Chromium bootstrap executable"))?;
+    let decode = |value: std::ffi::OsString| {
+        STANDARD.decode(value.into_encoded_bytes())
+            .map(std::ffi::OsString::from_vec)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+    };
+    let binary = decode(binary)?;
+    let group = decode(group)?;
+    workload::join_terminal(Path::new(&group))?;
+    Err(std::process::Command::new(binary)
+        .args(std::env::args_os().skip(1))
+        .env_remove(CHROMIUM_CGROUP)
+        .env_remove(CHROMIUM_BINARY)
+        .exec())
+}
 
 pub(crate) struct Instance {
     browser: tokio::sync::Mutex<Browser>,
@@ -92,7 +124,24 @@ impl Instance {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
             builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
         }
+        // Chromiumoxide owns the child and has no pre-exec hook. Let it start our
+        // binary with the exact Chrome arguments, then enter the cgroup and exec Chrome.
+        #[cfg(target_os = "linux")]
+        let enrollment = workload::enroll(Owner::Job(if app { "MCP app browser".into() } else { "Browser surface".into() }))?;
+        #[cfg(target_os = "linux")]
+        if let Some(group) = &enrollment {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+            // Match Chromiumoxide's path handling: Snap dispatches using the original basename.
+            let canonical = tokio::fs::canonicalize(&config.executable).await?;
+            let executable = if canonical.ends_with("snap") { std::path::absolute(&config.executable)? } else { canonical };
+            builder = builder.chrome_executable(std::env::current_exe()?)
+                .env(CHROMIUM_BINARY, STANDARD.encode(executable.as_os_str().as_encoded_bytes()))
+                .env(CHROMIUM_CGROUP, STANDARD.encode(group.cgroup_procs().as_os_str().as_encoded_bytes()));
+        }
         let (browser, mut handler) = Browser::launch(builder.build().or_code(Errc::InvalidArgument)?).await.map_err(cdp)?;
+        #[cfg(target_os = "linux")]
+        drop(enrollment);
         let handler = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(error) = event {

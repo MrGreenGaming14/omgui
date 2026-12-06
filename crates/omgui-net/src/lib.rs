@@ -5,6 +5,7 @@ pub mod pipe;
 use futures::future::BoxFuture;
 use omgui_trust::{NodeIdentity, PublicKey};
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use omgui_util::{LockExt, RwLockExt};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -202,6 +203,7 @@ impl NetdClient {
         let endpoint = pipe::new_endpoint();
         let mut cmd = omgui_util::exec::command(exe, &[], &[], None);
         cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        track_tokio(&mut cmd, Owner::Job("OMGUI network companion".into()))?;
         let mut cmd = process_wrap::tokio::CommandWrap::from(cmd);
         #[cfg(windows)]
         omgui_util::exec::job_tree(&mut cmd);

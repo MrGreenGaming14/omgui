@@ -1,4 +1,5 @@
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track};
 use super::encode::{
     AccessUnit, Accel, Codec, EncoderInfo, FPS, KEYFRAME_INTERVAL, ProbeResult, QP, VideoEncoder, check_picture,
     check_video_size, has_parameter_sets, has_picture, is_keyframe, start_codes,
@@ -196,6 +197,7 @@ fn start(binary: &Path, name: &str, codec: Codec, accel: Accel, (width, height):
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    track(&mut command, Owner::Job(format!("FFmpeg {name}"))).map_err(|error| video_error(format!("starting {name}: {error}")))?;
     let mut child = command.spawn().map_err(|error| video_error(format!("starting {name}: {error}")))?;
     let stdin = child.stdin.take().ok_or_else(|| video_error("ffmpeg has no stdin"))?;
     let mut stdout = child.stdout.take().ok_or_else(|| video_error("ffmpeg has no stdout"))?;

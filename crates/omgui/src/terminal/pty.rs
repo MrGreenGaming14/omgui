@@ -6,6 +6,7 @@ use bytes::{Bytes, BytesMut};
 use omgui_remote::{RemoteService, ShellRead, ShellReader, ShellWriter};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
+use omgui_util::workload::{self, Enrollment, Owner};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc;
 
@@ -82,9 +83,16 @@ impl Writer {
 
 pub struct PtyChannel { pub reader: Reader, pub writer: Writer }
 impl std::fmt::Debug for PtyChannel { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("PtyChannel") } }
-pub async fn open(target: Target, size: GridSize, remote: Arc<RemoteService>) -> Result<PtyChannel> {
+pub async fn open(id: u64, target: Target, size: GridSize, remote: Arc<RemoteService>) -> Result<PtyChannel> {
     let host = match target {
-        Target::Local(cwd) => return spawn(&cwd, size, CommandBuilder::new_default_prog()),
+        Target::Local(cwd) => {
+            let owner = Owner::Terminal { id, label: super::local_title(&cwd) };
+            let launch = move || spawn(&cwd, size, CommandBuilder::new_default_prog(), owner);
+            #[cfg(target_os = "linux")]
+            return tokio::task::spawn_blocking(launch).await?;
+            #[cfg(not(target_os = "linux"))]
+            return launch();
+        }
         Target::Remote(host) => host,
     };
     let shell = remote.open_shell(&host, size.cols, size.rows).await.map_err(|e| Error::new(e.code, format!("remote host {host}: {}", e.msg)))?;
@@ -104,14 +112,34 @@ type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 fn pty_size(s: GridSize) -> PtySize { PtySize { rows: s.rows, cols: s.cols, pixel_width: s.cell_width.saturating_mul(s.cols), pixel_height: s.cell_height.saturating_mul(s.rows) } }
 fn spawn_error(e: impl std::fmt::Display) -> Error { Error::new(Errc::Io, format!("cannot start shell: {e}")) }
 
-fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> Result<PtyChannel> {
+fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder, owner: Owner) -> Result<PtyChannel> {
     if !cwd.is_dir() { return Err(Error::new(Errc::NotFound, format!("working directory {} is not a directory", cwd.display()))) }
     let pair = native_pty_system().openpty(pty_size(size)).map_err(spawn_error)?;
     let (reader, writer) = (pair.master.try_clone_reader().map_err(spawn_error)?, pair.master.take_writer().map_err(spawn_error)?);
     command.cwd(cwd);
     for (k, v) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")] { command.env(k, v) }
+    let enrollment = workload::enroll(owner).map_err(spawn_error)?;
+    #[cfg(target_os = "linux")]
+    let handshake = enrollment.as_ref().map(|group| bootstrap_command(&mut command, group)).transpose().map_err(spawn_error)?;
     let mut child = pair.slave.spawn_command(command).map_err(spawn_error)?;
     drop(pair.slave);
+    #[cfg(target_os = "linux")]
+    if let Some((socket, directory)) = handshake {
+        let mut reply = [0; 1024];
+        let accepted = socket.recv(&mut reply);
+        drop(socket);
+        drop(directory);
+        let joined = match accepted {
+            Ok(n) if &reply[..n] == b"+" => Ok(()),
+            Ok(n) => Err(spawn_error(String::from_utf8_lossy(&reply[..n]))),
+            Err(error) => Err(spawn_error(format!("workload enrollment handshake: {error}"))),
+        };
+        if let Err(error) = joined {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
     let mut killer = child.clone_killer();
     let master: Master = Arc::new(Mutex::new(Some(pair.master)));
     #[cfg(windows)]
@@ -130,8 +158,40 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder) -> Result<PtyC
         let _ = tx.blocking_send(Ok(ShellRead::Closed { exit_status: exit_rx.recv().ok().flatten() }));
     };
     std::thread::Builder::new().name("omgui-pty".into()).spawn(read).inspect_err(|_| drop(killer.kill()))?;
-    let writer = LocalWriter { writer: Arc::new(Mutex::new(writer)), master, killer: Some(killer) };
+    let writer = LocalWriter { writer: Arc::new(Mutex::new(writer)), master, killer: Some(killer), _enrollment: enrollment };
     Ok(PtyChannel { reader: Reader::Local { queue: rx, pending: None }, writer: Writer::Local(writer) })
+}
+
+#[cfg(target_os = "linux")]
+fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, tempfile::TempDir)> {
+    use std::os::unix::net::UnixDatagram;
+    use std::time::Duration;
+
+    // The PTY closes inherited fds other than stdio, so use a private socket to
+    // confirm cgroup entry without consuming shell input or rendering status bytes.
+    let directory = tempfile::Builder::new().prefix("omgui-pty-").tempdir()?;
+    let socket_path = directory.path().canonicalize()?.join("entry");
+    let socket = UnixDatagram::bind(&socket_path)?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+
+    let mut shell_args = std::mem::take(command.get_argv_mut()).into_iter();
+    let (program, argv0) = match shell_args.next() {
+        Some(program) => (program.clone(), program),
+        None => {
+            let shell = command.get_shell();
+            let argv0 = format!("-{}", shell.rsplit('/').next().unwrap_or(&shell));
+            (shell.into(), argv0.into())
+        }
+    };
+    command.get_argv_mut().extend([
+        std::env::current_exe()?.into_os_string(),
+        "--pty-bootstrap".into(),
+        group.cgroup_procs().as_os_str().to_owned(),
+        socket_path.into_os_string(),
+        program,
+        argv0,
+    ].into_iter().chain(shell_args));
+    Ok((socket, directory))
 }
 
 fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ShellRead>>) {
@@ -149,7 +209,12 @@ fn read_loop(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<Result<ShellRea
     }
 }
 
-pub struct LocalWriter { writer: Arc<Mutex<Box<dyn Write + Send>>>, master: Master, killer: Option<Box<dyn ChildKiller + Send + Sync>> }
+pub struct LocalWriter {
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    master: Master,
+    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    _enrollment: Option<Enrollment>,
+}
 
 impl Drop for LocalWriter {
     fn drop(&mut self) {

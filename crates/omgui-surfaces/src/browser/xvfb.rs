@@ -1,5 +1,6 @@
 use crate::browser::display_error;
 use omgui_util::error::Result;
+use omgui_util::workload::{Owner, track_tokio};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,16 +18,18 @@ pub struct VirtualDisplay {
 
 impl VirtualDisplay {
     pub async fn start(xvfb: &Path, width: u32, height: u32) -> Result<Self> {
-        let mut child = Command::new(xvfb)
+        let mut command = Command::new(xvfb);
+        command
             .args(["-displayfd", "1", "-screen", "0"])
             .arg(format!("{width}x{height}x24"))
             .args(["-nolisten", "tcp", "-nocursor", "-noreset"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| display_error(format!("cannot run {}: {e}", xvfb.display())))?;
+            .kill_on_drop(true);
+        let failed = |e| display_error(format!("cannot run {}: {e}", xvfb.display()));
+        track_tokio(&mut command, Owner::Job("Browser display (Xvfb)".into())).map_err(failed)?;
+        let mut child = command.spawn().map_err(failed)?;
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(display_error("Xvfb pipes missing"));
         };

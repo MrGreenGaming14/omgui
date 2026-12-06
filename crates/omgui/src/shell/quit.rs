@@ -20,5 +20,7 @@ pub(crate) fn quit(app: &App) -> Task<Message> {
         let sessions = futures::future::join_all(harnesses.iter().map(|harness| tokio::time::timeout(GRACE, harness.shutdown())));
         let _ = tokio::join!(sessions, tokio::time::timeout(GRACE, mcp.shutdown()));
         netd.shutdown().await;
+        // Release managed processes (including paused terminals) before iced joins its runtime.
+        omgui_util::workload::shutdown();
     }).discard().chain(iced::exit())
 }

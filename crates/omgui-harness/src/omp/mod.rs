@@ -12,6 +12,7 @@ pub use session::{MemoryMode, OmpAdapter, OmpAdapterConfig};
 
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track_tokio};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -66,6 +67,7 @@ impl OneShot {
         cmd.arg("--model").arg(model).arg("--config").arg(overlay.path()).arg("--cwd").arg(&self.cwd);
         cmd.current_dir(&self.cwd);
         let shown = self.executable.display();
+        track_tokio(&mut cmd, Owner::Job("OMP one-shot".into())).with_context(|| format!("can't run {shown}"))?;
         let mut child = crate::kit::proc::spawn(&mut cmd).with_context(|| format!("can't run {shown}"))?;
         let mut stdin = child.stdin.take().ok_or_else(|| Error::new(Errc::Io, "no stdin pipe"))?;
         let feed = async move {
