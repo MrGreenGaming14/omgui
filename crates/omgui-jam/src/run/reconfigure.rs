@@ -1,6 +1,7 @@
 use super::{Action, Loaded, NodeKind, NodeState, Progress, Run, RunStatus, Trigger};
 use crate::graph::Edge;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 
 impl Run {
     /// Apply a checked graph without restarting retained visits.
@@ -34,12 +35,13 @@ impl Run {
                     self.finish_node(row, NodeState::Cancelled);
                     continue;
                 };
-                match &self.graph(group.scope).nodes[node].kind {
-                    NodeKind::Graph { graph, .. } => graph.clone(),
+                let model = &self.graph(group.scope).nodes[node];
+                match &model.kind {
+                    NodeKind::Graph { .. } => self.loaded.instance_key(&self.scopes[group.scope].graph, model).unwrap().to_owned(),
                     // If an instance changes kind, let its in-flight child finish.
                     NodeKind::Agent(_) | NodeKind::Program(_) => {
                         let name = self.scopes[scope].graph.clone();
-                        keep_graph(&mut self.loaded, &previous, &name);
+                        self.loaded.retain_graph(&previous, &name);
                         name
                     }
                 }
@@ -47,6 +49,9 @@ impl Run {
                 self.loaded.root.clone()
             };
             self.remap_scope(scope, name, &previous, groups, by);
+        }
+        for scope in self.scopes.iter().filter(|scope| scope.closed) {
+            self.loaded.retain_graph(&previous, &scope.graph);
         }
         self.queue.retain(|job| {
             let group = &self.groups[job.group];
@@ -70,7 +75,7 @@ impl Run {
         Ok(actions)
     }
 
-    fn remap_scope(&mut self, scope: usize, name: String, previous: &Loaded, groups: Vec<usize>, by: &str) {
+    fn remap_scope(&mut self, scope: usize, name: PathBuf, previous: &Loaded, groups: Vec<usize>, by: &str) {
         let old = previous.graph(&self.scopes[scope].graph);
         let new = self.loaded.graph(&name);
         let ids: HashMap<_, _> = new.nodes.iter().enumerate().map(|(i, node)| (node.id.as_str(), i)).collect();
@@ -139,12 +144,3 @@ impl Run {
 }
 
 fn edge_key(edge: &Edge) -> (&str, &str, &str) { (&edge.from, &edge.on, &edge.to) }
-
-fn keep_graph(loaded: &mut Loaded, previous: &Loaded, name: &str) {
-    if loaded.graphs.contains_key(name) { return }
-    let graph = previous.graph(name);
-    for node in &graph.nodes {
-        if let NodeKind::Graph { graph, .. } = &node.kind { keep_graph(loaded, previous, graph); }
-    }
-    loaded.graphs.insert(name.into(), graph.clone());
-}

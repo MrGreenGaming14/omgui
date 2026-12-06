@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use iced::widget::{Space, button, column, container, row, scrollable, text_input, tooltip};
 use iced::{Center, Element, Fill, FillPortion, Task};
@@ -10,7 +11,7 @@ use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::{style::{self, ButtonKind as B, Surface, Tone}, text::format_clock, theme::{ColorRole as C, LayoutRole as L, SpaceRole as S, TextRole as T, for_theme, sp, tokens, width}, widgets::{self as w, popover}};
 use omgui_ui_session::hooks;
 
-use super::{JamUi, Page, Tile, active_root, board, current, current_mut, refresh};
+use super::{JamUi, Page, StateAccess as _, Tile, active_root, board, current, current_mut, refresh};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -49,6 +50,7 @@ pub(super) enum Msg {
     Control(String, Control), SaveAs(String), SaveName(String), SaveWhere, Save, Dismiss, History(Option<String>),
     MarkAllRead, NewTile(Page), Permissions(&'static str),
     Settings, EditSettings(jams::Edit), SaveSettings,
+    Import, Imported { root: String, selection: Result<Option<PathBuf>, String> },
 }
 
 fn send(tile: Tile, msg: Msg) -> Message { Message::from(super::Msg::Header(tile, msg)) }
@@ -66,7 +68,41 @@ pub(super) fn mark_read(app: &mut App) -> Task<Message> {
     board::update(app, board::Msg::MarkAllRead)
 }
 
+fn set_menu(app: &mut App, root: &str, tile: Tile, menu: Option<Menu>) {
+    let configs = (menu == Some(Menu::Configs)).then(|| hooks::jam_configs(app, root));
+    let Some(ui) = app.jam_mut().jams.get_mut(root) else { return; };
+    let state = &mut ui.headers[tile.index()];
+    state.menu = menu;
+    if let Some(configs) = configs {
+        match configs {
+            Ok(configs) => { state.configs = configs; state.error = None; }
+            Err(error) => { state.configs.clear(); state.error = Some(error); }
+        }
+    }
+}
+
+fn imported(app: &mut App, tile: Tile, root: &str, selection: Result<Option<PathBuf>, String>) {
+    let result = match selection {
+        Ok(Some(zip)) => hooks::jam_import(app, root, &zip),
+        Ok(None) => return,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(name) if active_root(app).as_deref() == Some(root) => {
+            app.notify(format!("Imported jam {name} into the project's jams."));
+            set_menu(app, root, tile, Some(Menu::Configs));
+        }
+        result => if let Some(ui) = app.jam_mut().jams.get_mut(root) {
+            ui.headers[tile.index()].error = result.err();
+        },
+    }
+}
+
 pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
+    if let Msg::Imported { root, selection } = msg {
+        imported(app, tile, &root, selection);
+        return Task::none();
+    }
     let Some(root) = active_root(app) else { return Task::none(); };
     let i = tile.index();
     match msg {
@@ -74,16 +110,15 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
         Msg::Menu(menu) => {
             let Some(ui) = current(app) else { return Task::none(); };
             let menu = menu.filter(|menu| ui.headers[i].menu != Some(*menu));
-            let configs = (menu == Some(Menu::Configs)).then(|| hooks::jam_configs(app, &root));
-            let state = &mut current_mut(app).unwrap().headers[i];
-            state.menu = menu;
-            if let Some(configs) = configs {
-                match configs {
-                    Ok(configs) => { state.configs = configs; state.error = None; }
-                    Err(error) => { state.configs.clear(); state.error = Some(error); }
-                }
-            }
+            set_menu(app, &root, tile, menu);
         }
+        Msg::Import => {
+            if let Some(ui) = current_mut(app) { ui.headers[i].menu = None; }
+            let start = app.shell.workspace.cwd.clone();
+            return Task::perform(omgui_ui_kit::dialogs::open_file(start, "*.zip"),
+                move |selection| send(tile, Msg::Imported { root: root.clone(), selection }));
+        }
+        Msg::Imported { .. } => unreachable!(),
         Msg::Pick(start) => {
             refresh(app, root.clone());
             let ui = current_mut(app).unwrap();
@@ -129,12 +164,13 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
                     let name = name.clone();
                     hooks::jam_start_config(app, &root, &name, args, replace)
                 }
-                Start::Blank => hooks::jam_start_source(app, &root, &graph::to_toml(&super::editor::starter()), args, true, replace),
+                Start::Blank => hooks::jam_start_source(app, &root, &graph::to_toml(&super::editor::starter()), None, args, true, replace),
                 Start::Again(id) => {
                     let Some(run) = ui.records().find(|run| &run.id == id) else { return Task::none(); };
                     let source = graph::to_toml(run.loaded.top());
                     let args = run.loaded.args.clone();
-                    hooks::jam_start_source(app, &root, &source, args, false, replace)
+                    let path = run.loaded.top().path.clone();
+                    hooks::jam_start_source(app, &root, &source, Some(&path), args, false, replace)
                 }
             };
             let ui = current_mut(app).unwrap();
@@ -171,7 +207,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let Some(Prompt::Save { run, name, global }) = ui.headers[i].prompt.as_ref() else { return Task::none(); };
             let Some(run) = ui.records().find(|record| &record.id == run) else { return Task::none(); };
             if name.trim().is_empty() { return Task::none(); }
-            let result = hooks::jam_save_config(app, &root, name.trim(), &graph::to_toml(run.loaded.top()), *global);
+            let result = hooks::jam_save_config(app, &root, name.trim(), run.loaded.top(), *global);
             let state = &mut current_mut(app).unwrap().headers[i];
             state.error = result.err();
             if state.error.is_none() { state.prompt = None; }
@@ -285,7 +321,7 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
         items = items.push(match run {
             Some(run) => menu_row(tile, "Save current as…", Msg::SaveAs(run.id.clone())),
             None => w::text_button("Save current as…", B::Ghost, None),
-        });
+        }).push(menu_row(tile, "Import jam (.zip)…", Msg::Import));
         menu(items, (width(L::ListWidth) + sp(S::L) + sp(S::Xl)).min(popup_limit))
     });
     let more = (state.menu == Some(Menu::More)).then(|| {
@@ -338,7 +374,8 @@ pub(super) fn top<'a>(app: &'a App, ui: &'a JamUi, tile: Tile, available: f32) -
                 Some(column![controls, fields].spacing(sp(S::Xs)).into())
             }
         }
-        Prompt::Save { name, global, .. } => Some(row![text_input("Config name", name).on_input(move |value| send(tile, Msg::SaveName(value))).on_submit(send(tile, Msg::Save)).style(style::input),
+        Prompt::Save { name, global, .. } => Some(row![text_input("Config name", name).id("jam-save-config-name")
+            .on_input(move |value| send(tile, Msg::SaveName(value))).on_submit(send(tile, Msg::Save)).style(style::input),
             action(tile, if *global { "Global" } else { "Project" }, B::Secondary, Msg::SaveWhere), action(tile, "Back", B::Ghost, Msg::Dismiss),
             w::text_button("Save", B::Primary, (!name.trim().is_empty()).then(|| send(tile, Msg::Save)))].spacing(sp(S::S)).align_y(Center).into()),
         Prompt::Cancel(_) | Prompt::Settings(_) => None,

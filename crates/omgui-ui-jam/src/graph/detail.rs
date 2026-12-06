@@ -122,7 +122,7 @@ pub(crate) fn node<'a>(
             return panel.push(block("Prompt", &agent.prompt)).into();
         }
         NodeKind::Agent(agent) => {
-            let model = match run.effective_model(agent, data) {
+            let model = match run.effective_model(graph, agent, data) {
                 Some((model, Source::Node)) => format!("{model} (set on node)"),
                 Some((model, Source::Agent)) => format!("{model} (from agent {})", agent.agent.as_deref().unwrap_or_default()),
                 Some((model, Source::Jam)) => format!("{model} (from jam settings)"),
@@ -130,7 +130,7 @@ pub(crate) fn node<'a>(
                 None => "omp default".to_owned(),
             };
             panel = panel.push(field("Model", mono(model)));
-            if let Some((effort, _)) = run.effective_effort(agent, data) {
+            if let Some((effort, _)) = run.effective_effort(graph, agent, data) {
                 panel = panel.push(field("Thinking", mono(effort)));
             }
             panel = panel.push(field("Requested access", mono(editor::requested_access(agent.access.as_deref()))));
@@ -189,8 +189,9 @@ fn approval<'a>(run: &'a Run, ui: &'a RunUi, data: &'a NodeRun, node: &'a Node, 
     let env = pending.map(|exec| exec.env.as_slice()).or_else(|| legacy.map(|exec| exec.env.as_slice()));
     let time_limit = pending.map(|exec| exec.timeout_ms).or_else(|| legacy.map(|exec| exec.timeout_ms)).unwrap_or_else(|| run.program_timeout_ms(program));
     let mapping = pending.map(|exec| &exec.exit).unwrap_or(&program.exit);
-    let approve = Msg::Approve(run.id.clone(), data.path.clone(), true);
-    let deny = Msg::Approve(run.id.clone(), data.path.clone(), false);
+    let reviewed = pending.and_then(|exec| exec.reviewed_key()).map(str::to_owned);
+    let approve = Msg::Approve(run.id.clone(), data.path.clone(), true, reviewed);
+    let deny = Msg::Approve(run.id.clone(), data.path.clone(), false, None);
     let actions = row![w::text_button("Approve and run", B::Accent, Some(approve)),
         w::text_button("Deny", B::Secondary, Some(deny)), Space::new().width(Fill),
         w::text_button("Copy", B::Ghost, Some(Msg::Copy(command.to_string())))].align_y(Alignment::Center).spacing(sp(S::S));
