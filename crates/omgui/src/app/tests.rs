@@ -32,6 +32,12 @@ use omgui_ui_core::shell::windows::{Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// A message's Debug text, short enough for a panic message.
+fn describe(message: &Message) -> String {
+    let text = format!("{message:?}");
+    match text.char_indices().nth(200) { Some((end, _)) => format!("{}…", &text[..end]), None => text }
+}
+
 fn key_event(key: Key, modifiers: Modifiers) -> keyboard::Event {
     let physical_key = Physical::Unidentified(NativeCode::Unidentified);
     keyboard::Event::KeyPressed { modified_key: key.clone(), key, physical_key, location: keyboard::Location::Standard, modifiers, repeat: false, text: None }
@@ -68,6 +74,10 @@ impl TestApp {
 
 impl TestApp {
     fn open(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>) -> Self {
+        Self::open_with(runtime, harness, name, dir, opener, false)
+    }
+
+    fn open_with(runtime: Arc<Runtime>, harness: ScriptedAdapter, name: &str, dir: TempDir, opener: Arc<dyn UrlOpener>, boot: bool) -> Self {
         let dirs = Dirs::new(dir.path().join("omgui"));
         let config = omgui_settings::app::ConfigStore::in_dir(&dirs.data);
         let mut settings = config.load().expect("the default config");
@@ -77,6 +87,9 @@ impl TestApp {
         let mut harnesses = Harnesses::default();
         let id = harness.harness();
         harnesses.add_adapter(Arc::new(harness.clone()), id, true, None, Some(dir.path().join("omp-usage")));
+        // The updater probes omp at its configured path, else whatever `omp` is on PATH, and then runs the
+        // omp it found. Point it at the test's absent program so a test never runs the machine's real omp.
+        if let Some(omp) = harnesses.list.iter_mut().find(|h| h.id == omgui_harness::omp::HARNESS) { omp.configured = Some(dir.path().join("no-omp")) }
         let identity = NodeIdentity::from_secret_bytes(&[name.len() as u8; 32]);
         let node = NodeServices::open(identity, name.to_owned(), omgui_trust::KeySource::Memory { reason: "test".into() }, &dirs.data).expect("the node");
         let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
@@ -87,14 +100,44 @@ impl TestApp {
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
         let (app, startup) = build(services);
-        drop((startup, entered));
+        drop(entered);
         let mut test = Self { app, harness, dir, runtime, tracker: Tracker::new(), feed: mpsc::channel(256) };
-        let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
-        test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
+        if boot {
+            test.spawn(startup);
+        } else {
+            drop(startup);
+            let (rows, problems, empty) = omgui_ui_session::sessions::scan(&test.app.services.library);
+            test.send(Message::from(sessions::Msg::Stored { rows, problems, empty }));
+        }
         test
     }
 
-    pub(crate) fn reopen(self) -> Self {
+    /// Runs `task` in the background and feeds its messages to `until`, for tasks that may outlast `run`'s patience
+    /// (the whole app startup does on slow runners).
+    fn spawn(&mut self, task: Task<Message>) {
+        let Some(stream) = iced_runtime::task::into_stream(task) else { return };
+        let feed = self.feed.0.clone();
+        self.runtime.spawn(stream.for_each(move |action| {
+            let mut feed = feed.clone();
+            async move {
+                match action {
+                    RuntimeAction::Output(message) => { let _ = feed.try_send(message); }
+                    RuntimeAction::LoadFont { bytes, channel } => {
+                        iced_graphics::text::font_system().write().unwrap().load_font(bytes);
+                        let _ = channel.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn reopen(self) -> Self { self.reopen_with(false) }
+
+    /// Reopens and starts the whole app startup, which resumes unfinished jam runs; wait for its effects with `until`.
+    pub(crate) fn reopen_booted(self) -> Self { self.reopen_with(true) }
+
+    fn reopen_with(self, boot: bool) -> Self {
         let Self { app, harness, dir, runtime, tracker, .. } = self;
         let name = app.services.node.label.clone();
         {
@@ -104,20 +147,24 @@ impl TestApp {
         // The old runtime owns subscription tasks that can still hold journal handles.
         drop(runtime);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        Self::open(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser))
+        Self::open_with(Arc::new(runtime), harness, &name, dir, Arc::new(NoBrowser), boot)
     }
 
     pub(crate) fn send(&mut self, message: Message) {
+        let label = describe(&message);
         let task = {
             let _entered = self.runtime.enter();
             self.app.update(message)
         };
-        self.run(task);
+        self.run_from(label, task);
     }
 
-    pub(crate) fn run(&mut self, task: Task<Message>) {
-        let mut pending = vec![task];
-        while let Some(task) = pending.pop() {
+    pub(crate) fn run(&mut self, task: Task<Message>) { self.run_from("a task".to_owned(), task) }
+
+    /// Runs `task` and every task its messages produce; a stall names the message whose task it was.
+    fn run_from(&mut self, label: String, task: Task<Message>) {
+        let mut pending = vec![(label, task)];
+        while let Some((label, task)) = pending.pop() {
             let Some(stream) = iced_runtime::task::into_stream(task) else { continue };
             let outputs = self.runtime.block_on(async {
                 let outputs = stream.filter_map(|action| async move {
@@ -131,10 +178,11 @@ impl TestApp {
                         _ => None,
                     }
                 });
-                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await.expect("the task finished")
+                tokio::time::timeout(PATIENCE, outputs.collect::<Vec<_>>()).await
+                    .unwrap_or_else(|_| panic!("the task from {label} didn't finish within {PATIENCE:?}"))
             });
             let _entered = self.runtime.enter();
-            pending.extend(outputs.into_iter().map(|message| self.app.update(message)));
+            pending.extend(outputs.into_iter().map(|message| (describe(&message), self.app.update(message))));
         }
     }
 
