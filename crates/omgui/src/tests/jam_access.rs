@@ -26,7 +26,7 @@ fn lead(test: &mut TestApp, approval: Option<&str>, board: &str) -> String {
 fn apply(test: &mut TestApp, root: &str, source: &str) {
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, root, None, source, false).unwrap()
+        hooks::jam_graph_apply(&mut test.app, root, None, source, false, None).unwrap()
     };
     test.run(task);
 }

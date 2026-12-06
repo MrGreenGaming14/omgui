@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::SessionId;
@@ -10,8 +9,8 @@ use omgui_contracts::harness::Prompt;
 use omgui_core::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
-use omgui_jam::graph::{self, Graph, Loaded, LoadError, Roots};
-use omgui_jam::run::{Action, Control, Defaults, NodeState, Run, RunStatus, Start, approval_key_for};
+use omgui_jam::graph::{self, Graph, Loaded, LoadError, NodeKind, Roots};
+use omgui_jam::run::{Action, AgentSettings, Control, Defaults, NodeState, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{InteropSettings, JamSettings};
 use omgui_settings::models::agents::{self, AgentDefinition, AgentSource, ModelSpec};
@@ -39,10 +38,16 @@ pub struct DoneArgs {
 }
 
 pub(super) type Key = (String, String);
-type Agents = BTreeMap<String, AgentDefinition>;
+type Definitions = BTreeMap<String, AgentDefinition>;
+
+#[derive(Default)]
+struct Agents {
+    defaults: Definitions,
+    folders: BTreeMap<PathBuf, Definitions>,
+}
 
 struct Binding { key: Key, path: String, main: String, channel: Option<String>, terminal: bool }
-struct Active { run: Run, agents: Arc<Agents> }
+struct Active { run: Run, agents: Agents }
 struct Notice { ask: bool, text: String }
 struct Launch { session: String, task: Task<Message>, model: Option<String>, effort: Option<String> }
 
@@ -89,23 +94,23 @@ pub fn start_config(app: &mut App, root: &str, name: &str, args: BTreeMap<String
     let previous = board.live_run();
     if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let effective = effective_settings(app, root, &board)?;
-    let folder = graph::find(name, &effective.config_roots(app)?)
-        .filter(|file| file.extension().is_some_and(|ext| ext == graph::JAM_EXT))
-        .and_then(|file| file.parent().map(Path::to_path_buf));
-    let (roots, agents) = graph_roots(app, &effective, folder.as_deref())?;
+    let (roots, agents) = graph_roots(app, &effective)?;
     let loaded = graph::load(name, &roots, args).map_err(load_errors)?;
     let mut run = prepare_run(loaded, effective)?;
     run.config = Some(name.into());
     install_replacement(app, root, previous, run, agents, false)
 }
 
-pub fn start_source(app: &mut App, root: &str, source: &str, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
+pub fn start_source(app: &mut App, root: &str, source: &str, source_path: Option<&Path>, args: BTreeMap<String, String>, paused: bool, replace: bool) -> Result<Task<Message>, String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
     let previous = board.live_run();
     if let Some(entry) = previous.filter(|_| !replace) { return Err(live_error(entry)); }
     let effective = effective_settings(app, root, &board)?;
-    let (roots, agents) = graph_roots(app, &effective, None)?;
-    let loaded = graph::load_source(source, &roots, args).map_err(load_errors)?;
+    let (roots, agents) = graph_roots(app, &effective)?;
+    let loaded = match source_path {
+        Some(path) => graph::load_source_at(source, path, &roots, args),
+        None => graph::load_source(source, &roots, args),
+    }.map_err(load_errors)?;
     let run = prepare_run(loaded, effective)?;
     install_replacement(app, root, previous, run, agents, paused)
 }
@@ -129,11 +134,11 @@ fn install_replacement(app: &mut App, root: &str, previous: Option<&RunEntry>, m
         if let Some(active) = app.tools_mut().jam.runs.active.get_mut(&key) {
             active.run = old;
         } else {
-            app.tools_mut().jam.runs.active.insert(key.clone(), Active { run: old, agents: Arc::default() });
+            app.tools_mut().jam.runs.active.insert(key.clone(), Active { run: old, agents: Agents::default() });
         }
         stop = apply(app, &key, actions);
     }
-    record_agent_settings(&mut run, &agents);
+    let agents = agents.resolve(&mut run);
     let actions = start_prepared(&mut run, paused, USER);
     if let Err(error) = save(app, root, &run) {
         if previous.is_none() { return Err(error); }
@@ -145,15 +150,15 @@ fn install_replacement(app: &mut App, root: &str, previous: Option<&RunEntry>, m
 }
 
 /// Apply from the user-facing tile. Omitting the run ID creates a new run.
-pub fn apply_graph(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<(String, Task<Message>), String> {
-    apply_graph_inner(app, root, run, source, paused, USER).map(|(id, _, task)| (id, task))
+pub fn apply_graph(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool, reviewed: Option<&[String]>) -> Result<(String, Task<Message>), String> {
+    apply_graph_inner(app, root, run, source, paused, USER, reviewed).map(|(id, _, task)| (id, task))
 }
 
 pub(super) fn write_graph(app: &mut App, root: &str, run: Option<&str>, source: &str, paused: bool) -> Result<(String, Task<Message>), String> {
-    apply_graph_inner(app, root, run, source, paused, root).map(|(_, text, task)| (text, task))
+    apply_graph_inner(app, root, run, source, paused, root, None).map(|(_, text, task)| (text, task))
 }
 
-fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, paused: bool, author: &str) -> Result<(String, String, Task<Message>), String> {
+fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, paused: bool, author: &str, reviewed: Option<&[String]>) -> Result<(String, String, Task<Message>), String> {
     let board = app.services.boards.load(root).map_err(|e| e.to_string())?;
     let by = board.label(author);
     let live_entry = board.live_run();
@@ -172,17 +177,13 @@ fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, 
             None => Cow::Owned(Run::from_record(&entry.record)?),
         })
     }).transpose()?;
-    // An edit of a folder jam stays in its folder: scripts, bundled agents and sibling graphs keep resolving.
-    let folder = current.as_ref().and_then(|run| run.loaded.top().folder()).map(Path::to_path_buf);
-    let (roots, agents) = graph_roots(app, &effective, folder.as_deref())?;
+    let (roots, agents) = graph_roots(app, &effective)?;
     let (mut run, actions, mut changes, approvals) = if let Some(current) = current {
-        let args = current.loaded.args.clone();
-        let loaded = match &folder {
-            Some(_) => graph::load_source_at(source, &current.loaded.top().path, &roots, args),
-            None => graph::load_source(source, &roots, args),
-        }.map_err(load_errors)?;
+        // An edit retains the source path so scripts, bundled agents and sibling graphs keep resolving.
+        let loaded = graph::load_source_at(source, &current.loaded.top().path, &roots, current.loaded.args.clone())
+            .map_err(load_errors)?;
         let changes = node_changes(Some(current.loaded.top()), loaded.top());
-        let approvals = graph_approval_keys(app, root, author, Some(current.loaded.top()), loaded.top())?;
+        let approvals = graph_approval_keys(app, root, author, Some(current.loaded.top()), loaded.top(), reviewed)?;
         let mut run = current.into_owned();
         run.set_clock(now_ms());
         let actions = run.reconfigure_by(loaded, by)?;
@@ -192,14 +193,14 @@ fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, 
         (run, actions, changes, approvals)
     } else {
         let loaded = graph::load_source(source, &roots, BTreeMap::new()).map_err(load_errors)?;
-        let approvals = graph_approval_keys(app, root, author, None, loaded.top())?;
+        let approvals = graph_approval_keys(app, root, author, None, loaded.top(), reviewed)?;
         let mut run = prepare_run(loaded, effective)?;
         let actions = start_prepared(&mut run, paused, by);
         let changes = node_changes(None, run.loaded.top());
         key.1.clone_from(&run.id);
         (run, actions, changes, approvals)
     };
-    record_agent_settings(&mut run, &agents);
+    let agents = agents.resolve(&mut run);
     for command in approvals {
         app.services.boards.approve_command(root, &command).map_err(|e| e.to_string())?;
     }
@@ -213,13 +214,16 @@ fn apply_graph_inner(app: &mut App, root: &str, id: Option<&str>, source: &str, 
     Ok((id, text, task))
 }
 
-fn graph_approval_keys(app: &App, root: &str, author: &str, old: Option<&Graph>, new: &Graph) -> Result<Vec<String>, String> {
-    if author != USER { return Ok(Vec::new()); }
+fn graph_approval_keys(app: &App, root: &str, author: &str, old: Option<&Graph>, new: &Graph, reviewed: Option<&[String]>) -> Result<Vec<String>, String> {
+    if author != USER || reviewed.is_some_and(<[String]>::is_empty) { return Ok(Vec::new()); }
     let mut commands = graph::changed_literal_programs(old, new).peekable();
     if commands.peek().is_none() { return Ok(Vec::new()); }
     let cwd = root_cwd(app, root)?;
-    let cwd = cwd.to_string_lossy();
-    Ok(commands.map(|program| approval_key_for(program.argv.as_deref(), program.shell.as_deref(), &cwd, &[])).collect())
+    Ok(commands.filter_map(|program| {
+        let invocation = ResolvedInvocation::resolve(program.argv.as_deref(), program.shell.as_deref(), &cwd, &[], new.folder());
+        let key = invocation.approval_key();
+        reviewed.is_none_or(|keys| keys.iter().any(|reviewed| reviewed == key)).then(|| key.to_owned())
+    }).collect())
 }
 
 pub(super) struct Effective {
@@ -268,12 +272,12 @@ impl Effective {
     }
 }
 
-fn graph_roots(app: &App, effective: &Effective, folder: Option<&Path>) -> Result<(Roots, Agents), String> {
+fn graph_roots(app: &App, effective: &Effective) -> Result<(Roots, Agents), String> {
     let cwd = effective.cwd.as_deref().ok_or("The jam's root session has no working directory.")?;
     let agent_dir = agent_dir(app);
-    let agents = agent_definitions(&agent_dir, cwd, folder);
+    let agents = Agents::load(&agent_dir, Some(cwd));
     let mut roots = effective.config_roots(app)?;
-    roots.agents = agents.keys().cloned().collect();
+    roots.agents = agents.defaults.keys().cloned().collect();
     let (roles, complete) = model_roles(&agent_dir, Some(cwd));
     roots.roles = complete.then_some(roles);
     Ok((roots, agents))
@@ -333,15 +337,12 @@ pub fn import_config(app: &App, root: &str, zip: &Path) -> Result<String, String
 pub fn validate_graph(app: &App, root: &str, run: &Run, source: &str) -> Vec<LoadError> {
     let roots = app.services.boards.load(root).map_err(|e| e.to_string())
         .and_then(|board| effective_settings(app, root, &board))
-        .and_then(|effective| graph_roots(app, &effective, run.loaded.top().folder()).map(|(roots, _)| roots));
+        .and_then(|effective| graph_roots(app, &effective).map(|(roots, _)| roots));
     let roots = match roots {
         Ok(roots) => roots,
         Err(message) => return vec![LoadError { file: PathBuf::from("session graph"), line: 0, message, node: None, edge: None }],
     };
-    match run.loaded.top().folder() {
-        Some(_) => graph::load_source_at(source, &run.loaded.top().path, &roots, run.loaded.args.clone()),
-        None => graph::load_source(source, &roots, run.loaded.args.clone()),
-    }.err().unwrap_or_default()
+    graph::load_source_at(source, &run.loaded.top().path, &roots, run.loaded.args.clone()).err().unwrap_or_default()
 }
 
 fn load_errors(errors: Vec<LoadError>) -> String {
@@ -375,7 +376,7 @@ fn live(run: &Run) -> bool { matches!(run.status, RunStatus::Running | RunStatus
 
 fn install_run(app: &mut App, key: Key, run: Run, agents: Agents, actions: Vec<Action>) -> Task<Message> {
     if actions.is_empty() && !live(&run) { return Task::none(); }
-    app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents: Arc::new(agents) });
+    app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents });
     let effects = apply(app, &key, actions);
     Task::batch([effects, drive(app)])
 }
@@ -471,9 +472,8 @@ pub fn boot(app: &mut App) -> Task<Message> {
             let run = Run::from_record(&entry.record);
             let Some(mut run) = app.report("Can't restore jam run", run) else { continue };
             if !matches!(run.status, RunStatus::Running | RunStatus::Paused) { continue; }
-            let agents = Arc::new(root_cwd(app, &root)
-                .map(|cwd| agent_definitions(&agent_dir(app), &cwd, run.loaded.top().folder())).unwrap_or_default());
-            record_agent_settings(&mut run, &agents);
+            let cwd = root_cwd(app, &root).ok();
+            let agents = Agents::load(&agent_dir(app), cwd.as_deref()).resolve(&mut run);
             let key = (root.clone(), run.id.clone());
             app.tools_mut().jam.runs.active.insert(key.clone(), Active { run, agents });
             tasks.push(advance(app, &key, |run| {
@@ -502,38 +502,68 @@ fn agent_dir(app: &App) -> PathBuf {
         .unwrap_or_else(|| app.services.home.join(".omp/agent"))
 }
 
-/// The user's and project's agent definitions; a jam folder's `agents/*.md` take precedence.
-fn agent_definitions(agent_dir: &Path, cwd: &Path, folder: Option<&Path>) -> Agents {
-    let (files, _) = agents::list(agent_dir, Some(cwd));
-    let mut result = BTreeMap::new();
-    for file in files.into_iter().filter(|file| file.enabled) {
-        let Some(name) = file.path.file_stem().and_then(|name| name.to_str()) else { continue };
-        if file.source == AgentSource::Project || !result.contains_key(name) {
-            result.insert(name.to_owned(), file.definition);
+impl Agents {
+    fn load(agent_dir: &Path, cwd: Option<&Path>) -> Self {
+        let (files, _) = agents::list(agent_dir, cwd);
+        let mut defaults = BTreeMap::new();
+        for file in files.into_iter().filter(|file| file.enabled) {
+            let Some(name) = file.path.file_stem().and_then(|name| name.to_str()) else { continue };
+            if file.source == AgentSource::Project || !defaults.contains_key(name) {
+                defaults.insert(name.to_owned(), file.definition);
+            }
         }
+        Self { defaults, folders: BTreeMap::new() }
     }
-    let bundled = folder.and_then(|folder| std::fs::read_dir(folder.join("agents")).ok()).into_iter().flatten().flatten();
-    for path in bundled.map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md")) {
-        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
-        if let Ok(definition) = std::fs::read_to_string(&path).map_err(|_| ()).and_then(|text| agents::parse(&text).map_err(|_| ())) {
-            result.insert(name.to_owned(), definition);
+
+    fn resolve(mut self, run: &mut Run) -> Self {
+        // Several graphs can share one folder; load each referenced definition there once.
+        let mut names_by_folder = BTreeMap::<&Path, BTreeSet<&str>>::new();
+        for graph in run.loaded.graphs.values() {
+            let Some(folder) = graph.folder() else { continue };
+            let names = names_by_folder.entry(folder).or_default();
+            names.extend(graph.nodes.iter().filter_map(|node| match &node.kind {
+                NodeKind::Agent(agent) => agent.agent.as_deref(),
+                _ => None,
+            }));
         }
+        // Existing visits keep their start definition even if an edit changes the node's agent.
+        for (graph, name) in run.live_agent_scopes() {
+            if let Some(folder) = graph.folder() { names_by_folder.entry(folder).or_default().insert(name); }
+        }
+        self.folders = names_by_folder.into_iter().filter_map(|(folder, names)| {
+            let definitions = names.into_iter().filter_map(|name| {
+                Some((name.to_owned(), graph::bundled_agent(folder, name)?))
+            }).collect::<Definitions>();
+            (!definitions.is_empty()).then(|| (folder.to_owned(), definitions))
+        }).collect();
+        run.agent_models.clear();
+        run.agent_efforts.clear();
+        for (name, definition) in &self.defaults {
+            let AgentSettings { model, effort } = definition_settings(definition);
+            if let Some(model) = model { run.agent_models.insert(name.clone(), model); }
+            if let Some(effort) = effort { run.agent_efforts.insert(name.clone(), effort); }
+        }
+        run.folder_agent_settings = self.folders.iter().map(|(folder, definitions)| {
+            let settings = definitions.iter().map(|(name, definition)| (name.clone(), definition_settings(definition))).collect();
+            (folder.clone(), settings)
+        }).collect();
+        self
     }
-    result
+
+    fn get(&self, graph: &Graph, name: &str) -> Option<&AgentDefinition> {
+        graph.folder().and_then(|folder| self.folders.get(folder)?.get(name))
+            .or_else(|| self.defaults.get(name))
+    }
 }
 
-fn record_agent_settings(run: &mut Run, agents: &Agents) {
-    run.agent_models = agents.iter().filter_map(|(name, definition)| {
-        let model = match definition.model()? {
-            ModelSpec::One(model) => model,
-            ModelSpec::Chain(models) => models.into_iter().next()?,
-        };
-        Some((name.clone(), model))
-    }).collect();
-    run.agent_efforts = agents.iter().filter_map(|(name, definition)| {
-        let effort = definition.thinking_level().filter(|effort| *effort != "inherit")?;
-        Some((name.clone(), effort.to_owned()))
-    }).collect();
+fn definition_settings(definition: &AgentDefinition) -> AgentSettings {
+    let model = match definition.model() {
+        Some(ModelSpec::One(model)) => Some(model),
+        Some(ModelSpec::Chain(models)) => models.into_iter().next(),
+        None => None,
+    };
+    let effort = definition.thinking_level().filter(|effort| *effort != "inherit").map(str::to_owned);
+    AgentSettings { model, effort }
 }
 
 fn save(app: &App, root: &str, run: &Run) -> Result<(), String> {
@@ -678,10 +708,11 @@ pub(super) fn drive(app: &mut App) -> Task<Message> {
 
 fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> Result<Launch, &'static str> {
     let active = &app.tools().jam.runs.active[key];
-    let definition = start.agent.as_ref().map(|name| active.agents.get(name).ok_or("agent_definition_unavailable")).transpose()?;
+    let graph = active.run.agent_graph(&start.path).unwrap();
+    let definition = start.agent.as_deref().map(|name| active.agents.get(graph, name).ok_or("agent_definition_unavailable")).transpose()?;
     let outcomes = active.run.outcomes(&start.path).unwrap();
     let task = opening(start, definition, outcomes);
-    let (model, effort) = active.run.start_settings(start);
+    let (model, effort) = active.run.start_settings(graph, start);
     let isolation = match start.isolation.as_str() {
         "shared" => Isolation::Shared,
         "worktree" => Isolation::Worktree,

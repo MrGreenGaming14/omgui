@@ -1,9 +1,9 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 use iced::{Element, Event, Fill, Point, Size, advanced::{input_method, widget::Id}, keyboard::{self, Key, Modifiers, key::{Named, NativeCode, Physical}}, mouse, widget::{column, container}};
 use iced_test::Simulator;
 use omgui_contracts::harness::{AccessLevel, Capabilities};
-use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{graph::{self, NodeKind, Roots}, run::{Control, NodeState, ResolvedInvocation, Run, RunStatus}};
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::{style::{self, Surface}, theme::{SpaceRole as S, sp}};
@@ -105,6 +105,12 @@ fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str
     run.ended(path);
 }
 
+fn fixture_invocation(run: &Run, id: &str) -> ResolvedInvocation {
+    let graph = run.loaded.top();
+    let NodeKind::Program(program) = &graph.nodes.iter().find(|node| node.id == id).unwrap().kind else { panic!("{id} is not a program") };
+    ResolvedInvocation::resolve(program.argv.as_deref(), program.shell.as_deref(), Path::new("/home/you/soc"), &[], graph.folder())
+}
+
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     hooks::jam_save_config(&test.app, root, "uart_core", CHILD, true).unwrap();
     let loaded = graph::load_source(SOC, &Roots { global: test.app.services.dirs.jams.clone(), ..Roots::default() }, Default::default()).unwrap();
@@ -133,12 +139,12 @@ pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     finish(&mut run, "integrate", "done", "", &[]);
     run.set_clock(CLOCK + 60_000);
     run.reconfigure_by(loaded, "lead").unwrap();
-    run.hold("lint", "/home/you/soc");
+    run.hold("lint", &fixture_invocation(&run, "lint"));
     let output = "running 9 tests\ntest tx::send ... ok\ntest tx::flush ... ok\ntest rx::poll ... ok\ntest regs::reset ... ok\ntest regs::write ... ok\ntest rx::parity_even ... ok\ntest rx::parity_odd ... ok\ntest rx::stop_bit ... FAILED\ntest rx::framing ... FAILED\n2 tests failed";
     for visit in ["", "@2"] {
         let check = format!("check{visit}");
         run.program_approved(&check, "user");
-        run.program_dispatched(&check, "/home/you/soc");
+        run.program_dispatched(&check, &fixture_invocation(&run, "check"));
         run.set_clock(CLOCK + 60_000);
         run.exited(&check, Some(1), output);
         if visit.is_empty() { finish(&mut run, "fix", "done", "Fixed parity; stop-bit tests still fail.", &[]); }
@@ -219,8 +225,9 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     assert!(tile(&test.app, WIDE).find("1 problem block Apply").is_ok());
     let cwd = test.app.sessions().get(&root).unwrap().cwd_attr().unwrap();
     let mut draft = tile(&test.app, WIDE);
-    assert!(draft.find(format!("Applying approves make perf in {cwd}.").as_str()).is_ok());
-    assert!(draft.find(format!("Applying approves make lint RTL=uart STRICT=1 in {cwd}.").as_str()).is_err());
+    let resolved = |script| ResolvedInvocation::resolve(None, Some(script), Path::new(cwd), &[], None).display_command();
+    assert!(draft.find(format!("Applying approves {} in {cwd}.", resolved("make perf")).as_str()).is_ok());
+    assert!(draft.find(format!("Applying approves {} in {cwd}.", resolved("make lint RTL=uart STRICT=1")).as_str()).is_err());
     drop(draft);
     click(&mut test, WIDE, "pass");
     select_in_canvas(&mut test, "perf");
@@ -232,7 +239,7 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     click(&mut test, WIDE, "Keep running");
     let mut paused = run.clone();
     paused.release("lint");
-    paused.program_dispatched("lint", "/home/you/soc");
+    paused.program_dispatched("lint", &fixture_invocation(&paused, "lint"));
     paused.exited("lint", Some(0), "No warnings");
     paused.control(Control::Pause, "user");
     save(&mut test, &root, &paused);
@@ -334,7 +341,7 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(test.dir.path().join("no-omp")));
     test.app.services.boards.create(&root, "lead", "ask").unwrap();
     let source = "[[node]]\nid = 'first'\nprompt = 'Begin'\noutcomes = ['ok']\n";
-    let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false).unwrap();
+    let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false, None).unwrap();
     test.run(task);
     test.until("first agent started", |app| app.services.boards.load(&root).unwrap().live_run()
         .and_then(|entry| Run::from_record(&entry.record).ok())

@@ -1,13 +1,14 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
 use iced::Task;
 use omgui_jam::board::{CONTENT_MAX, TITLE_MAX};
-use omgui_jam::run::{Action, Exec, JAM_DIR, NodeState, Run, approval_key};
+use omgui_jam::run::{Action, Exec, NodeState, PendingExec, ResolvedInvocation, Run};
 use omgui_jam::USER;
 use omgui_ui_core::app::{App, FeatureMsg, Message};
+use omgui_util::exec::NoWindow as _;
 use process_wrap::tokio::CommandWrap;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::oneshot;
@@ -56,7 +57,7 @@ impl FeatureMsg for ResultMsg {
     }
 }
 
-pub fn approve(app: &mut App, root: &str, id: &str, path: &str, yes: bool) -> Task<Message> {
+pub fn approve(app: &mut App, root: &str, id: &str, path: &str, yes: bool, reviewed: Option<&str>) -> Task<Message> {
     let key = (root.to_owned(), id.to_owned());
     let Some(run) = runner::run(app, &key) else { return Task::none() };
     let Some(exec) = run.held_exec(path) else { return Task::none() };
@@ -64,19 +65,35 @@ pub fn approve(app: &mut App, root: &str, id: &str, path: &str, yes: bool) -> Ta
         let author = Author { main: exec.main.clone() };
         return finish(app, &key, path, author, |run| run.denied(path));
     }
-    let cwd = run.nodes.iter().find(|node| node.path == path).and_then(|node| node.pending.as_ref())
-        .map(|pending| pending.cwd.as_str());
-    let command = match cwd {
-        Some(cwd) => Ok(approval_key(exec, cwd)),
-        None => runner::root_cwd(app, root).map(|cwd| approval_key(exec, &cwd.to_string_lossy())),
+    let pending = run.nodes.iter().find(|node| node.path == path).and_then(|node| node.pending.as_ref());
+    let invocation = match working_directory(app, root, pending) {
+        Ok(cwd) => exec.resolve(&cwd),
+        Err(error) => {
+            app.notify(format!("Can't approve jam program: {error}"));
+            return Task::none();
+        }
     };
-    let result = command.and_then(|command| app.services.boards.approve_command(root, &command).map_err(|err| err.to_string()));
+    let pending_key = pending.and_then(PendingExec::reviewed_key);
+    if pending_key != Some(invocation.approval_key()) {
+        return hold(app, &key, path, &invocation);
+    }
+    if reviewed != pending_key {
+        return Task::none();
+    }
+    let result = app.services.boards.approve_command(root, invocation.approval_key());
     if app.report("Can't approve jam program", result).is_none() { return Task::none(); }
+    let mut released = None;
     let task = runner::advance(app, &key, |run| {
         run.program_approved(path, USER);
-        run.release(path)
+        released = run.release(path).pop();
+        Vec::new()
     });
-    Task::batch([task, runner::drive(app)])
+    let launch = match released {
+        Some(Action::Exec(exec)) => dispatch(app, &key, exec, invocation, USER),
+        None => Task::none(), // A paused run dispatches on resume.
+        Some(_) => unreachable!("releasing a program only emits a program launch"),
+    };
+    Task::batch([task, launch, runner::drive(app)])
 }
 
 pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
@@ -89,28 +106,43 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
     })();
     app.report("Can't enroll jam program", enrolled);
     let node = runner::run(app, key).and_then(|run| run.nodes.iter().find(|node| node.path == exec.path));
-    let cwd = node.and_then(|node| node.pending.as_ref().or(node.invocation.as_ref()))
-        .map_or_else(|| runner::root_cwd(app, &key.0), |invocation| Ok(invocation.cwd.clone().into()));
-    if let Ok(cwd) = &cwd {
-        let cwd = cwd.to_string_lossy();
-        let board = app.services.boards.load(&key.0);
-        let full = board.as_ref().is_ok_and(|board| board.permissions.as_deref() == Some("full"));
-        let trusted = full || board.is_ok_and(|board| board.approved.contains(&approval_key(&exec, &cwd)));
-        if !trusted {
-            let task = runner::advance(app, key, |run| {
-                run.hold(&exec.path, &cwd);
-                Vec::new()
-            });
-            app.notify(format!("Jam program {} needs approval. Open the Jam tile to review its command.", exec.path));
-            return task;
-        }
-        let approved = node.is_some_and(|node| node.approval.is_some());
-        let _ = runner::advance(app, key, |run| {
-            if !approved { run.program_approved(&exec.path, if full { "jam mode" } else { USER }); }
-            run.program_dispatched(&exec.path, &cwd);
-            Vec::new()
-        });
-    }
+    let previous = node.and_then(|node| node.pending.as_ref().or(node.invocation.as_ref()));
+    let cwd = match working_directory(app, &key.0, previous) {
+        Ok(cwd) => cwd,
+        Err(err) => return spawn(app, key, exec, Err(err)),
+    };
+    let invocation = exec.resolve(&cwd);
+    let board = app.services.boards.load(&key.0);
+    let full = board.as_ref().is_ok_and(|board| board.permissions.as_deref() == Some("full"));
+    let changed = previous.is_some_and(|previous| previous.reviewed_key() != Some(invocation.approval_key()));
+    let trusted = full || (!changed && board.is_ok_and(|board| board.approved.iter().any(|key| key == invocation.approval_key())));
+    if !trusted { return hold(app, key, &exec.path, &invocation); }
+    dispatch(app, key, exec, invocation, if full { "jam mode" } else { USER })
+}
+
+fn working_directory(app: &App, root: &str, previous: Option<&PendingExec>) -> Result<PathBuf, String> {
+    runner::root_cwd(app, root).or_else(|error| previous.map(|exec| PathBuf::from(&exec.cwd)).ok_or(error))
+}
+
+fn hold(app: &mut App, key: &Key, path: &str, invocation: &ResolvedInvocation) -> Task<Message> {
+    let task = runner::advance(app, key, |run| {
+        run.hold(path, invocation);
+        Vec::new()
+    });
+    app.notify(format!("Jam program {path} needs approval. Open the Jam tile to review its command."));
+    task
+}
+
+fn dispatch(app: &mut App, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Task<Message> {
+    let _ = runner::advance(app, key, |run| {
+        run.program_dispatched(&exec.path, &invocation);
+        run.program_approved(&exec.path, by);
+        Vec::new()
+    });
+    spawn(app, key, exec, Ok(invocation))
+}
+
+fn spawn(app: &mut App, key: &Key, exec: Exec, invocation: Result<ResolvedInvocation, String>) -> Task<Message> {
     let programs = &mut app.tools_mut().jam.exec;
     programs.generation += 1;
     let generation = programs.generation;
@@ -124,8 +156,8 @@ pub(super) fn start(app: &mut App, key: &Key, exec: Exec) -> Task<Message> {
             biased;
             _ = stopped => return None,
             result = async {
-                match cwd {
-                    Ok(cwd) => process(&cwd, &exec).await,
+                match invocation {
+                    Ok(invocation) => process(&invocation, &exec).await,
                     Err(err) => ProcessResult::failed(err),
                 }
             } => result,
@@ -176,34 +208,14 @@ impl Drop for Job {
     }
 }
 
-async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
-    let mut command = if let Some(argv) = &exec.argv {
-        let (program, args) = argv.split_first().expect("loaded program argv is nonempty");
-        let jam_dir = exec.env.iter().find(|(key, _)| key == JAM_DIR).map(|(_, dir)| Path::new(dir));
-        let bundled = jam_dir.filter(|_| Path::new(program).is_relative()).map(|dir| dir.join(program)).filter(|script| script.is_file());
-        if let Some(script) = bundled {
-            let (program, args) = script_command(script, args);
-            omgui_util::exec::command(&program, &args, &exec.env, Some(cwd))
-        } else {
-            let program = Path::new(program);
-            let resolved;
-            let program = if program.is_relative() && program.components().count() > 1 {
-                resolved = cwd.join(program);
-                &resolved
-            } else { program };
-            omgui_util::exec::command(program, args, &exec.env, Some(cwd))
-        }
-    } else {
-        let script = exec.shell.as_ref().expect("loaded program specifies argv or shell");
-        #[cfg(windows)]
-        {
-            let mut command = omgui_util::exec::command(Path::new("cmd"), &[], &exec.env, Some(cwd));
-            command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\""));
-            command
-        }
-        #[cfg(not(windows))]
-        omgui_util::exec::command(Path::new("sh"), &["-c".into(), script.clone()], &exec.env, Some(cwd))
+async fn process(invocation: &ResolvedInvocation, exec: &Exec) -> ProcessResult {
+    let Some(executable) = invocation.executable() else {
+        return ProcessResult::failed(format!("Could not find executable for {}", invocation.display_command()));
     };
+    let mut command = tokio::process::Command::new(executable);
+    command.no_window().args(invocation.args()).envs(exec.env.iter().map(|(k, v)| (k, v))).current_dir(invocation.cwd());
+    #[cfg(windows)]
+    if let Some(raw_arg) = invocation.raw_arg() { command.raw_arg(raw_arg); }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut command = CommandWrap::from(command);
     #[cfg(windows)]
@@ -234,35 +246,6 @@ async fn process(cwd: &Path, exec: &Exec) -> ProcessResult {
     stderr.push_str(&detail);
     ProcessResult { code: None, stdout, stderr }
 }
-
-/// A script from the jam folder: run directly when executable (Unix), else through its extension's interpreter.
-fn script_command(script: PathBuf, args: &[String]) -> (PathBuf, Vec<String>) {
-    let extension = script.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    let interpreter: &[&str] = match extension.as_deref() {
-        Some("py") if cfg!(windows) => &["python"],
-        Some("py") => &["python3"],
-        Some("sh") => &["sh"],
-        Some("ps1") => &["pwsh", "-NoProfile", "-File"],
-        Some("js" | "mjs") => &["node"],
-        _ => &[],
-    };
-    match interpreter {
-        [program, flags @ ..] if !executable(&script) => {
-            let script = script.to_string_lossy().into_owned();
-            (PathBuf::from(program), flags.iter().map(|flag| (*flag).to_owned()).chain([script]).chain(args.iter().cloned()).collect())
-        }
-        _ => (script, args.to_vec()),
-    }
-}
-
-#[cfg(unix)]
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn executable(_: &Path) -> bool { false }
 
 const TAIL_BYTES: usize = 16 * 1024;
 

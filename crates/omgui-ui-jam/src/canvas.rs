@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -102,7 +103,7 @@ impl<'a> Scene<'a> {
             let index = self.nodes.len();
             indices.insert(node.id.as_str(), index);
             let invalid = top && ui.errors.iter().any(|error| error.node.as_deref() == Some(node.id.as_str()));
-            self.nodes.push(BoxNode { node, id, title, caption, model: runs::model_label(run, node, data),
+            self.nodes.push(BoxNode { node, id, title, caption, model: runs::model_label(run, graph, node, data),
                 visit, state, kind: draft, invalid, grouped: false, parent: None, top, rect });
         }
         let mut lanes = HashMap::<_, u32>::new();
@@ -133,8 +134,8 @@ impl<'a> Scene<'a> {
             let current = &self.nodes[index];
             if !ui.expanded.contains(&current.id) { continue; }
             let NodeKind::Graph { graph: name, .. } = &node.kind else { continue };
-            let Some(child) = run.loaded.graphs.get(name) else { continue };
-            let scope = ui.progress(run, &current.id).0.map_or_else(|| current.id.clone(), |row| row.path.clone());
+            let scope = ui.progress(run, &current.id).0.map_or_else(|| Cow::Owned(current.id.clone()), |row| Cow::Borrowed(row.path.as_str()));
+            let Some(child) = run.scope_graph(&scope) else { continue };
             let x = current.rect.x - m.pad;
             let start = self.nodes.len();
             let child_origin = Point::new(x + m.pad, group_y + m.size.height + m.pad);

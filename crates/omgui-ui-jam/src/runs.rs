@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use iced::widget::{Space, column, container, row, rule, scrollable};
 use iced::{Alignment, Border, Element, Fill, FillPortion, Padding, Vector};
 use omgui_jam::board::{Board, RunEntry};
-use omgui_jam::graph::{Graph, LoadError, Node, NodeKind, layout};
-use omgui_jam::run::{NodeRun, NodeState, Run, RunStatus};
+use omgui_jam::graph::{Graph, LoadError, Node, NodeKind, changed_literal_programs, layout};
+use omgui_jam::run::{NodeRun, NodeState, ResolvedInvocation, Run, RunStatus};
 use omgui_ui_core::app::App;
 use omgui_ui_kit::style::{self, ButtonKind as B, Surface, Tone};
 use omgui_ui_kit::text::format_clock;
@@ -21,6 +22,7 @@ pub(crate) const MAX_SCALE: f32 = 3.0;
 #[derive(Default)]
 pub(crate) struct RunUi {
     pub editor: Editor,
+    pub program_review: Vec<(String, String)>,
     pub pan: Vector,
     pub scale: Option<f32>,
     pub positions: Positions,
@@ -53,23 +55,25 @@ impl RunUi {
         if old.is_none_or(|old| old.layout != entry.layout) {
             self.positions = entry.layout.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
         }
-        if previous.is_some_and(|old| old.loaded.top() != run.loaded.top()) { self.editor.graph_changed(); }
+        let top_changed = previous.is_none_or(|old| old.loaded.top() != run.loaded.top());
+        if previous.is_some() && top_changed { self.editor.graph_changed(); }
+        if top_changed { self.saved_automatic = layout(run.loaded.top()); }
+        if previous.is_none_or(|old| old.nodes != run.nodes) {
+            self.progress.clear();
+            for (row, node) in run.nodes.iter().enumerate() {
+                let key = qualify(&node.instance, &node.node);
+                let progress = self.progress.entry(key).or_insert(Progress { visit: node.visit, row, workers: 0, done: 0 });
+                if node.visit > progress.visit { *progress = Progress { visit: node.visit, row, workers: 0, done: 0 }; }
+                if node.visit != progress.visit { continue; }
+                progress.workers += usize::from(node.item.is_some());
+                progress.done += usize::from(matches!(node.state, NodeState::Done | NodeState::Failed | NodeState::Cancelled));
+                if priority(node.state) >= priority(run.nodes[progress.row].state) { progress.row = row; }
+            }
+        }
+        let graphs_changed = top_changed || previous.is_some_and(|old| old.loaded != run.loaded);
+        if graphs_changed { self.children.clear(); }
         if !active(&run.status) && self.editor.editing() { self.discard(run); }
-        if previous.is_none_or(|old| old.loaded.top() != run.loaded.top()) {
-            self.saved_automatic = layout(run.loaded.top());
-            self.arrange(run);
-        }
-        if previous.is_some_and(|old| old.nodes == run.nodes) { return; }
-        self.progress.clear();
-        for (row, node) in run.nodes.iter().enumerate() {
-            let key = qualify(&node.instance, &node.node);
-            let progress = self.progress.entry(key).or_insert(Progress { visit: node.visit, row, workers: 0, done: 0 });
-            if node.visit > progress.visit { *progress = Progress { visit: node.visit, row, workers: 0, done: 0 }; }
-            if node.visit != progress.visit { continue; }
-            progress.workers += usize::from(node.item.is_some());
-            progress.done += usize::from(matches!(node.state, NodeState::Done | NodeState::Failed | NodeState::Cancelled));
-            if priority(node.state) >= priority(run.nodes[progress.row].state) { progress.row = row; }
-        }
+        else if graphs_changed { self.arrange(run); }
     }
 
     pub fn arrange(&mut self, run: &Run) {
@@ -77,7 +81,8 @@ impl RunUi {
         else { self.automatic.clear(); }
         self.children.retain(|path, _| self.expanded.contains(path));
         for path in &self.expanded {
-            if let Some(graph) = instance_graph(run, path) {
+            let scope = self.progress(run, path).0.map_or(path.as_str(), |row| row.path.as_str());
+            if let Some(graph) = run.scope_graph(scope) {
                 self.children.entry(path.clone()).or_insert_with(|| layout(graph));
             }
         }
@@ -115,9 +120,25 @@ impl RunUi {
         self.editor.edit(run.loaded.top(), Edit::Close);
     }
 
+    pub fn review_programs(&mut self, saved: &Graph, cwd: Option<&Path>) {
+        self.program_review.clear();
+        let Some(cwd) = cwd else { return };
+        let graph = self.editor.graph(saved);
+        for program in changed_literal_programs(Some(saved), graph) {
+            let (argv, shell) = (program.argv.as_deref(), program.shell.as_deref());
+            if argv.is_none_or(<[String]>::is_empty) && shell.is_none_or(str::is_empty) { continue; }
+            let invocation = ResolvedInvocation::resolve(argv, shell, cwd, &[], graph.folder());
+            let key = invocation.approval_key();
+            if self.program_review.iter().any(|(previous, _)| previous == key) { continue; }
+            let line = format!("Applying approves {} in {}.", invocation.display_command(), invocation.cwd().display());
+            self.program_review.push((key.to_owned(), line));
+        }
+    }
+
     pub fn discard(&mut self, run: &Run) {
         self.path = None;
         self.editor.edit(run.loaded.top(), Edit::Discard);
+        self.program_review.clear();
         self.draft_positions.clear();
         self.apply_error = None;
         self.errors.clear();
@@ -198,18 +219,8 @@ pub(crate) fn qualify(scope: &str, id: &str) -> String {
 
 fn base_id(path: &str) -> &str { path.split(['[', '@']).next().unwrap_or(path) }
 
-pub(crate) fn instance_graph<'a>(run: &'a Run, path: &str) -> Option<&'a Graph> {
-    let mut graph = run.loaded.top();
-    for instance in path.split('/') {
-        let node = graph.nodes.iter().find(|node| node.id == base_id(instance))?;
-        let NodeKind::Graph { graph: name, .. } = &node.kind else { return None };
-        graph = run.loaded.graphs.get(name)?;
-    }
-    Some(graph)
-}
-
 pub(crate) fn definition<'a>(run: &'a Run, top: &'a Graph, path: &str) -> Option<(&'a Graph, &'a Node)> {
-    let (graph, name) = if let Some((scope, name)) = path.rsplit_once('/') { (instance_graph(run, scope)?, name) } else { (top, path) };
+    let (graph, name) = if let Some((scope, name)) = path.rsplit_once('/') { (run.scope_graph(scope)?, name) } else { (top, path) };
     Some((graph, graph.nodes.iter().find(|node| node.id == base_id(name))?))
 }
 
@@ -256,9 +267,9 @@ pub(crate) fn caption<'a>(run: &Run, node: &'a Node, data: Option<&'a NodeRun>, 
     }
 }
 
-pub(crate) fn model_label<'a>(run: &'a Run, node: &'a Node, data: Option<&'a NodeRun>) -> Option<&'a str> {
+pub(crate) fn model_label<'a>(run: &'a Run, graph: &Graph, node: &'a Node, data: Option<&'a NodeRun>) -> Option<&'a str> {
     let NodeKind::Agent(agent) = &node.kind else { return None };
-    Some(run.effective_model(agent, data).map_or("default", |(model, _)| model))
+    Some(run.effective_model(graph, agent, data).map_or("default", |(model, _)| model))
 }
 
 pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32) -> Element<'a, Msg> {
@@ -297,7 +308,7 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
         row![container(surface).width(FillPortion(17)), rule::vertical(1).style(style::rule), container(pane).width(FillPortion(8))].height(Fill).into()
     };
     let layout_error = ui.layout_error.as_deref().map(|error| banner(w::label(error, T::Caption, Tone::Danger), C::Danger));
-    container(column![run_banner(run), editing.then(|| draft_banner(board, run, ui, cwd)), layout_error, body].width(Fill).height(Fill))
+    container(column![run_banner(run), editing.then(|| draft_banner(board, run, ui)), layout_error, body].width(Fill).height(Fill))
         .style(style::container(Surface::Ground)).into()
 }
 
@@ -344,7 +355,7 @@ fn run_banner(run: &Run) -> Option<Element<'_, Msg>> {
     Some(banner(row![w::label(text, T::Caption, Tone::Normal).width(Fill), show.map(show_button)].align_y(Alignment::Center), role))
 }
 
-fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&'a str>) -> Element<'a, Msg> {
+fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi) -> Element<'a, Msg> {
     let saved = run.loaded.top();
     let graph = ui.editor.graph(saved);
     let mut problems = Vec::new();
@@ -374,14 +385,7 @@ fn draft_banner<'a>(board: &'a Board, run: &'a Run, ui: &'a RunUi, cwd: Option<&
         .spacing(sp(S::S)).align_y(Alignment::Center);
     let errors = (count != 0).then(|| banner(column![w::label(format!("{count} {} block Apply", if count == 1 { "problem" } else { "problems" }), T::Label, Tone::Normal), column(problems)], C::Danger));
     let mut banners = column![banner(toolbar, C::Accent), errors];
-    let mut commands = HashSet::new();
-    for program in omgui_jam::graph::changed_literal_programs(Some(saved), graph) {
-        let (argv, shell) = (program.argv.as_deref(), program.shell.as_deref());
-        if !commands.insert((argv, shell)) || cwd.is_some_and(|cwd| board.approved.contains(&omgui_jam::run::approval_key_for(argv, shell, cwd, &[]))) {
-            continue;
-        }
-        let command = editor::command(argv, shell);
-        let line = match cwd { Some(cwd) => format!("Applying approves {command} in {cwd}."), None => format!("Applying approves {command}.") };
+    for (_, line) in ui.program_review.iter().filter(|(key, _)| !board.approved.contains(key)) {
         banners = banners.push(banner(w::label(line, T::Caption, Tone::Warn), C::Warn));
     }
     if let Some(from) = &ui.editor.connect {
@@ -441,20 +445,22 @@ fn outline_scope<'a>(list: &mut Vec<Element<'a, Msg>>, run: &'a Run, ui: &'a Run
             else if matches!(&node.kind, NodeKind::Graph { .. }) { format!("▸ {id}") }
             else { id.to_owned() };
         push_outline(list, depth, name, &path, node_state(run, data),
-            caption(run, node, data, progress).into_owned(), model_label(run, node, data), ui);
+            caption(run, node, data, progress).into_owned(), model_label(run, graph, node, data), ui);
         if node.for_each.is_some() {
             for worker in rows.clone().filter(|row| row.node == id && row.item.is_some()) {
                 push_outline(list, depth + 1, worker.path.clone(), &worker.path, worker.state,
-                    worker.item.clone().unwrap_or_default(), model_label(run, node, Some(worker)), ui);
+                    worker.item.clone().unwrap_or_default(), model_label(run, graph, node, Some(worker)), ui);
             }
         }
-        if let NodeKind::Graph { graph: name, .. } = &node.kind {
+        if matches!(node.kind, NodeKind::Graph { .. }) {
             let expanded = ui.expanded.contains(&path);
             let toggle = w::text_button(if expanded { "Collapse instance" } else { "Expand instance" }, B::Ghost, Some(Msg::ToggleInstance(path.clone())));
             list.push(container(toggle).padding(Padding::ZERO.left(sp(S::M) * (depth + 1) as f32)).into());
             if expanded {
                 let scope = data.map_or(path.as_str(), |row| row.path.as_str());
-                outline_scope(list, run, ui, run.loaded.graph(name), scope, depth + 1);
+                if let Some(child) = run.scope_graph(scope) {
+                    outline_scope(list, run, ui, child, scope, depth + 1);
+                }
             }
         }
     }

@@ -559,3 +559,6 @@ fn a_graph_can_finish_and_update_its_jobs_after_the_lead_closes() {
         assert_eq!(job.str_attr(attr::STATUS), Some("done"));
     }
 }
+
+#[path = "jam_agent_scope.rs"]
+mod jam_agent_scope;

@@ -33,13 +33,14 @@ pub fn import_zip(zip: &Path, into: &Path) -> Result<String, String> {
         return Err(format!("A jam named {name:?} already exists in {}.", into.display()));
     }
     std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-    let staging = Staging(into.join(format!(".{name}.importing")));
-    let _ = std::fs::remove_dir_all(&staging.0);
+    let staging = tempfile::tempdir_in(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let payload = staging.path().join("payload");
+    std::fs::create_dir(&payload).map_err(|e| format!("{}: {e}", payload.display()))?;
     let mut total = 0u64;
     for (index, path) in paths.iter().enumerate() {
         let Ok(relative) = path.strip_prefix(&prefix) else { continue };
         if relative.as_os_str().is_empty() { continue; }
-        let target = staging.0.join(relative);
+        let target = payload.join(relative);
         let mut entry = archive.by_index(index).map_err(|e| at(&e))?;
         let fail = |error: std::io::Error| format!("{}: {error}", target.display());
         if entry.is_dir() {
@@ -58,7 +59,7 @@ pub fn import_zip(zip: &Path, into: &Path) -> Result<String, String> {
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o755)).map_err(fail)?;
         }
     }
-    std::fs::rename(&staging.0, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    std::fs::rename(&payload, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     Ok(name)
 }
 
@@ -73,12 +74,44 @@ fn layout(paths: &[PathBuf], stem: &str) -> Option<(String, PathBuf)> {
     (valid_name(stem) && paths.contains(&PathBuf::from(format!("{stem}.{JAM_EXT}")))).then(|| (stem.to_owned(), PathBuf::new()))
 }
 
-/// A half-unpacked folder, removed unless the import completes.
-struct Staging(PathBuf);
-
-impl Drop for Staging {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-}
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn zip_import_preserves_existing_staging_named_jam_and_cleans_up() {
+    const JAM: &str = "[[node]]\nid = 'a'\nrun = ['check.sh']\noutcomes = ['ok']\n";
+    let dir = tempfile::tempdir().unwrap();
+    let jams = dir.path().join("jams");
+    let sentinel = jams.join(".ci.importing/.ci.importing.jam");
+    std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+    std::fs::write(&sentinel, JAM).unwrap();
+    std::fs::write(sentinel.with_file_name("check.sh"), "exit 0\n").unwrap();
+
+    let archive = dir.path().join("ci.zip");
+    let write_zip = |fail_extraction| {
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("ci/ci.jam", options).unwrap();
+        writer.write_all(JAM.as_bytes()).unwrap();
+        writer.start_file("ci/check.sh", options).unwrap();
+        writer.write_all(b"exit 0\n").unwrap();
+        if fail_extraction {
+            writer.start_file("ci/check.sh/nested", options).unwrap();
+        }
+        writer.finish().unwrap();
+    };
+
+    write_zip(true);
+    let error = import_zip(&archive, &jams).unwrap_err();
+    assert!(error.contains("nested"), "{error}");
+    assert!(!jams.join("ci").exists());
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), JAM);
+    assert_eq!(std::fs::read_dir(&jams).unwrap().count(), 1);
+
+    write_zip(false);
+    assert_eq!(import_zip(&archive, &jams).unwrap(), "ci");
+    assert_eq!(std::fs::read_to_string(jams.join("ci/ci.jam")).unwrap(), JAM);
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), JAM);
+    assert_eq!(std::fs::read_dir(&jams).unwrap().count(), 2);
+}

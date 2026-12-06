@@ -12,8 +12,9 @@ struct Jams {
 impl Jams {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("project/.omp/jams");
-        let global = dir.path().join("global/jams");
+        let base = omgui_util::fs::canonicalize(dir.path()).unwrap();
+        let project = base.join("project/.omp/jams");
+        let global = base.join("global/jams");
         for path in [&project, &global] { std::fs::create_dir_all(path).unwrap(); }
         Self { dir, roots: Roots { project: Some(project), global, ..Roots::default() } }
     }
@@ -231,6 +232,20 @@ fn transitive_inclusion() {
 }
 
 #[test]
+fn same_reference_name_as_root_in_a_different_file_is_not_recursive() {
+    let jams = Jams::new();
+    jams.put("step", "[[node]]\nid = 'entry'\ngraph = 'bundle'\n");
+    let folder = jams.roots.global.join("bundle");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("bundle.jam"), "[interface]\noutcomes = ['ok']\n[[node]]\nid = 'local'\ngraph = 'step'\n").unwrap();
+    std::fs::write(folder.join("step.jam"), "[interface]\noutcomes = ['ok']\n").unwrap();
+    let loaded = jams.load("step").unwrap();
+    let entry = loaded.instance_key(&loaded.root, &loaded.top().nodes[0]).unwrap();
+    let local = loaded.instance_key(entry, &loaded.graph(entry).nodes[0]).unwrap();
+    assert_eq!(loaded.graph(local).path, folder.join("step.jam"));
+}
+
+#[test]
 fn depth_is_checked_even_when_child_was_already_loaded() {
     let mut jams = Jams::new();
     // Visit n3 directly before encountering it at depth 4, where n4 is too deep.
@@ -345,7 +360,7 @@ to = "uart"
     let loaded = jams.load("soc").unwrap();
     assert_eq!(loaded.top().name, "soc");
     assert_eq!(loaded.top().path, soc);
-    let child = loaded.graph("rtl-slice");
+    let child = loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[1]).unwrap());
     assert_eq!(child.path, project_child);
     assert_ne!(child.path, global_child);
     assert_eq!(child.concurrency, Some(4));
@@ -358,7 +373,7 @@ to = "uart"
         assert_eq!(parse(&graph.path, &to_toml(graph)).unwrap(), *graph);
     }
     let inline = load_source(&source, &jams.roots, BTreeMap::new()).unwrap();
-    assert_eq!(inline.graph("rtl-slice"), child);
+    assert_eq!(inline.graph(inline.instance_key(&inline.root, &inline.top().nodes[1]).unwrap()), child);
     assert_eq!(inline.top().nodes, loaded.top().nodes);
 }
 
@@ -549,7 +564,7 @@ fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
     let loaded = jams.load("ci").unwrap();
     assert_eq!(loaded.top().path, folder.join("ci.jam"));
     assert_eq!(loaded.top().folder(), Some(folder.as_path()));
-    assert_eq!(loaded.graph("child").path, folder.join("child.jam"));
+    assert_eq!(loaded.graph(loaded.instance_key(&loaded.root, &loaded.top().nodes[0]).unwrap()).path, folder.join("child.jam"));
     let listed = list_configs(&jams.roots);
     let ci: Vec<_> = listed.iter().filter(|config| config.name == "ci").collect();
     assert_eq!(ci.len(), 1);
