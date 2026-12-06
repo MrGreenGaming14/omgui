@@ -647,3 +647,103 @@ fn an_unverified_native_remove_renders_as_failure() {
     assert!(ui.find("Running omp sessions keep the plugin until they restart.").is_err(), "a failure does not suggest a reload");
     assert!(ui.find("✓").is_err(), "a failure never renders as success");
 }
+
+#[test]
+fn a_claude_install_asks_for_scope_notes_the_committed_settings_and_previews_the_project_write() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let plugin = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), ..Plugin::default() };
+    let install = tools::plugins::action_for("claude", &plugin, ActionKind::Install);
+    assert_eq!(install.harness, "claude");
+    assert!(install.scope.is_none(), "the claude install leaves the scope to the chooser");
+    drop(tools::update(&mut test.app, Msg::PluginsScope(install)));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("Project (this workspace)").is_ok(), "project scope is offered");
+        assert!(ui.find("User (every project)").is_ok(), "user scope is offered");
+        assert!(ui.find("Claude Code records project plugins in .claude/settings.json, which is usually committed.").is_ok(), "the project choice explains the committed settings file");
+    }
+    drop(tools::update(&mut test.app, Msg::PluginsScopePick(tools::plugins::Scope::User)));
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("Claude Code records project plugins in .claude/settings.json, which is usually committed.").is_err(), "a user install writes nothing to the workspace");
+    }
+    drop(tools::update(&mut test.app, Msg::PluginsScopePick(tools::plugins::Scope::Project)));
+    drop(tools::update(&mut test.app, Msg::PluginsScopeSubmit));
+    let preview = test.app.tools().plugins.action.preview.as_ref().expect("the claude install previews");
+    assert_eq!(preview.action().harness, "claude");
+    assert_eq!(preview.action().scope.as_deref(), Some("project"));
+    let effect = preview.effects().iter()
+        .find(|effect| effect.ends_with(", which is usually committed and shared with your team.") && effect.contains(".claude") && effect.contains("settings.json"))
+        .unwrap_or_else(|| panic!("the project preview names the settings file, got {:?}", preview.effects()));
+    assert!(effect.starts_with("Writes enabledPlugins to ") && effect.contains(&test.app.tools().plugins.cwd.display().to_string()), "the effect names the workspace's settings file: {effect}");
+    let effect = effect.clone();
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find(effect.as_str()).is_ok(), "the preview card shows the settings effect line");
+}
+
+#[test]
+fn a_claude_remove_preview_reuses_the_rows_scope_including_local() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let project = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), scope: Some("project".into()), installed: Installed::Yes { enabled: Some(true) }, ..Plugin::default() };
+    drop(tools::plugins::listed(&mut test.app, "claude", 1, Listing { rows: vec![project.clone()], ..Listing::default() }));
+    let remove = tools::plugins::action_for("claude", &project, ActionKind::Remove);
+    assert_eq!(remove.scope.as_deref(), Some("project"), "the remove reuses the row's scope");
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(remove)));
+    let preview = test.app.tools().plugins.action.preview.as_ref().expect("the claude remove previews");
+    assert_eq!(preview.action().scope.as_deref(), Some("project"));
+    assert!(preview.command().contains("uninstall"), "the preview runs claude's uninstall");
+    assert!(preview.command().contains("review@team"));
+    drop(tools::update(&mut test.app, Msg::PluginsCancel));
+
+    let local = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), scope: Some("local".into()), installed: Installed::Yes { enabled: Some(true) }, ..Plugin::default() };
+    drop(tools::plugins::listed(&mut test.app, "claude", 2, Listing { rows: vec![local.clone()], ..Listing::default() }));
+    let remove = tools::plugins::action_for("claude", &local, ActionKind::Remove);
+    assert_eq!(remove.scope.as_deref(), Some("local"), "a local row keeps its local scope");
+    drop(tools::update(&mut test.app, Msg::PluginsPreview(remove)));
+    let preview = test.app.tools().plugins.action.preview.as_ref().expect("the local remove previews");
+    assert_eq!(preview.action().scope.as_deref(), Some("local"));
+}
+
+#[test]
+fn an_ok_claude_outcome_reloads_installed_and_claude_catalogs() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let plugin = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), ..Plugin::default() };
+    drop(tools::plugins::listed(&mut test.app, "claude", 1, Listing::default()));
+    drop(tools::plugins::load(&mut test.app, "claude"));
+    let cwd = test.app.tools().plugins.cwd.clone();
+    let stamp = fetch(&test, "claude", &cwd).expect("the claude catalog fetch runs");
+    tools::plugins::catalogs(&mut test.app, "claude", stamp, cwd.clone(), Listing { rows: vec![plugin.clone()], ..Listing::default() });
+    drop(tools::update(&mut test.app, Msg::PluginsScope(tools::plugins::action_for("claude", &plugin, ActionKind::Install))));
+    drop(tools::update(&mut test.app, Msg::PluginsScopeSubmit));
+    let id = test.app.tools().plugins.action.id;
+    drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
+    let action = Action { harness: "claude".into(), kind: ActionKind::Install, target: plugin.id.clone(), scope: Some("project".into()) };
+    drop(tools::update(&mut test.app, Msg::PluginsRan(id, Outcome {
+        action, ok: true, summary: "Claude Code installed review@team at project scope.".into(), code: Some(0),
+        stdout: String::new(), stderr: String::new(), reload: Some("Restart Claude Code sessions to load the change.".into()),
+    })));
+    assert_eq!(generations(&test), [2, 2, 2], "every installed listing reloads");
+    assert!(fetch(&test, "claude", &cwd).is_some(), "claude's catalogs reload for the live workspace");
+    assert!(test.app.tools().plugins.catalogs("claude", &cwd).is_none(), "the stale claude catalog cache is dropped");
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("✓").is_ok());
+    assert!(ui.find("Claude Code installed review@team at project scope.").is_ok());
+    assert!(ui.find("Restart Claude Code sessions to load the change.").is_ok(), "the claude reload shows on success");
+}
+
+#[test]
+fn codex_rows_keep_their_terminal_handoff() {
+    let mut test = crate::app::tests::TestApp::test("fake");
+    section(&mut test);
+    let plugin = Plugin { id: "review@team".into(), name: "review".into(), catalog: Some("team".into()), ..Plugin::default() };
+    drop(tools::plugins::listed(&mut test.app, "codex", 1, Listing { rows: vec![plugin.clone()], ..Listing::default() }));
+    drop(tools::update(&mut test.app, Msg::PluginsDetails("codex", plugin.id.clone(), plugin.scope.clone())));
+    let key = test.app.tools().plugins.opened.clone().expect("the details panel opens");
+    let stamp = test.app.tools().plugins.detail_stamp(&key).expect("the details read is pending");
+    tools::plugins::details_loaded(&mut test.app, key, stamp, Details { components: Ok(Vec::new()), ..Details::default() });
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+    assert!(ui.find("Run `codex plugin add review@team` in a terminal, then Refresh.").is_ok(), "codex installs stay a handoff");
+}
