@@ -5077,6 +5077,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit",
  "zip 9.7.2",
 ]
 

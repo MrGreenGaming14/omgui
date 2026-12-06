@@ -42,6 +42,9 @@ pub(crate) struct RunUi {
     pub automatic: Positions,
     saved_automatic: Positions,
     pub children: HashMap<String, Positions>,
+    /// The selected top-level node's description being edited: (node id, text).
+    pub about: Option<(String, iced::widget::text_editor::Content)>,
+    pub about_error: Option<String>,
 }
 
 pub(crate) struct Progress {
@@ -52,6 +55,11 @@ pub(crate) struct Progress {
 }
 
 impl RunUi {
+    /// The view of a config that hasn't run: its saved positions over the automatic layout, definitions shown.
+    pub fn preview(run: &Run, positions: Positions) -> Self {
+        Self { positions, saved_automatic: layout(run.loaded.top()), definition: true, ..Self::default() }
+    }
+
     pub fn refresh(&mut self, entry: &RunEntry, old: Option<&RunEntry>, run: &Run, previous: Option<&Run>) {
         if old.is_none_or(|old| old.layout != entry.layout) {
             self.positions = entry.layout.as_deref().and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default();
@@ -111,6 +119,9 @@ impl RunUi {
             self.path = Some(path);
         }
         self.definition = false;
+        self.about_error = None;
+        self.about = run.loaded.top().nodes.iter().find(|node| Some(&node.id) == self.path.as_ref())
+            .map(|node| (node.id.clone(), iced::widget::text_editor::Content::with_text(node.description.as_deref().unwrap_or_default())));
         self.full_output = false;
         self.full_environment = false;
     }
@@ -328,16 +339,17 @@ pub(crate) fn model_label<'a>(run: &'a Run, graph: &Graph, node: &'a Node, data:
     Some(run.effective_model(graph, agent, data).map_or("default", |(model, _)| model))
 }
 
-pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32) -> Element<'a, Msg> {
+/// `preview`: the name of a saved config shown before it runs (no editing; a Run button instead).
+pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a RunUi, width: f32, preview: Option<&'a str>) -> Element<'a, Msg> {
     let narrow = width < NARROW;
     let mode = ui.mode.unwrap_or(if narrow { Mode::Outline } else { Mode::Canvas });
     let saved = run.loaded.top();
     let graph = ui.editor.graph(saved);
-    let editing = ui.editor.editing() && active(&run.status);
+    let editing = preview.is_none() && ui.editor.editing() && active(&run.status);
     let cwd = app.sessions().get(&board.root).and_then(|session| session.cwd_attr());
     let selected = ui.path.as_deref().and_then(|path| definition(run, graph, path).map(|(graph, node)| (path, graph, node)));
     let form = if editing { ui.editor.pane(app, graph, saved) } else { None };
-    let live = live(app, board, run);
+    let live = if preview.is_some() { HashMap::new() } else { live(app, board, run) };
     let detail = form.or_else(|| selected.map(|selected| detail::node(board, run, ui, cwd, selected, &live)));
     let selected_held = ui.path.as_deref().and_then(|path| ui.progress(run, path).0).map(|node| node.path.as_str());
     let held = run.nodes.iter().filter(|node| active(&run.status) && node.state == NodeState::Held && Some(node.path.as_str()) != selected_held);
@@ -345,7 +357,7 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
         Mode::Outline => scrollable(outline(run, graph, ui, &live)).style(style::scrollbar).height(Fill).into(),
         Mode::Canvas => canvas::view(run, ui, live),
     };
-    let tools = tools(run, ui, mode, editing);
+    let tools = tools(run, ui, mode, editing, preview.is_none());
     let body: Element<'_, Msg> = if narrow {
         if let Some(detail) = detail {
             let back = editor::button(if mode == Mode::Outline { "‹ Outline" } else { "‹ Canvas" }, B::Ghost, Some(Edit::Close));
@@ -360,16 +372,26 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
         if !editing {
             for node in held { side = side.push(detail::review(run, node, false)); }
         }
-        side = if let Some(detail) = detail { side.push(detail) } else { side.push(detail::overview(run, ui)) };
+        side = match (detail, preview) {
+            (Some(detail), _) => side.push(detail),
+            (None, Some(_)) => side.push(w::label("Select a node to see its definition and describe what it is for. Drag nodes to arrange the graph; the layout is saved with the config and used when it runs.", T::Caption, Tone::Muted)),
+            (None, None) => side.push(detail::overview(run, ui)),
+        };
         let pane = column![tools, rule::horizontal(1).style(style::rule), w::scroll(side)].height(Fill);
         row![container(surface).width(FillPortion(17)), rule::vertical(1).style(style::rule), container(pane).width(FillPortion(8))].height(Fill).into()
     };
     let layout_error = ui.layout_error.as_deref().map(|error| banner(w::label(error, T::Caption, Tone::Danger), C::Danger));
-    container(column![run_banner(run), editing.then(|| draft_banner(board, run, ui)), layout_error, body].width(Fill).height(Fill))
+    let top = match preview {
+        Some(name) => Some(banner(row![w::label(format!("{name}: not running"), T::Label, Tone::Normal), Space::new().width(Fill),
+            w::text_button("Close", B::Ghost, Some(Msg::ClosePreview)), w::text_button("Run", B::Accent, Some(Msg::RunPreview(name.to_owned())))]
+            .spacing(sp(S::S)).align_y(Alignment::Center), C::Raised)),
+        None => run_banner(run),
+    };
+    container(column![top, editing.then(|| draft_banner(board, run, ui)), layout_error, body].width(Fill).height(Fill))
         .style(style::container(Surface::Ground)).into()
 }
 
-fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool) -> Element<'a, Msg> {
+fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool, editable: bool) -> Element<'a, Msg> {
     let combo = row![
         w::text_button("Canvas", B::Tab { active: mode == Mode::Canvas }, Some(Msg::Mode(Mode::Canvas))),
         w::text_button("Outline", B::Tab { active: mode == Mode::Outline }, Some(Msg::Mode(Mode::Outline))),
@@ -380,7 +402,7 @@ fn tools<'a>(run: &'a Run, ui: &'a RunUi, mode: Mode, editing: bool) -> Element<
             editor::button("+ Program", B::Ghost, Some(Edit::Add(Kind::Program))),
             editor::button("Connect", B::Ghost, has_node.then_some(Edit::Connect)),
             editor::button("Delete", B::Ghost, (has_node || ui.editor.edge().is_some()).then_some(Edit::Delete))].wrap().into()
-    } else if active(&run.status) { editor::button("Edit graph", B::Secondary, Some(Edit::Begin)) } else { Space::new().into() };
+    } else if editable && active(&run.status) { editor::button("Edit graph", B::Secondary, Some(Edit::Begin)) } else { Space::new().into() };
     let buttons: Element<'_, Msg> = if editing { column![actions, combo].spacing(sp(S::Xs)).into() }
         else { row![actions, Space::new().width(Fill), combo].align_y(Alignment::Center).into() };
     container(buttons).width(Fill).padding([sp(S::S), sp(S::M)]).into()

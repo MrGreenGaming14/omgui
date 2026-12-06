@@ -591,3 +591,26 @@ fn jam_folders_load_before_toml_and_resolve_sibling_graphs_first() {
     assert!(!listed.iter().any(|config| config.path == folder.join("child.jam")));
     assert_eq!(jams.load("child").unwrap().top().folder(), None);
 }
+
+#[test]
+fn node_descriptions_round_trip_and_edit_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ci.toml");
+    let source = "# keep this comment\n[[node]]\nid = 'a'\nprompt = 'run'  # and this one\noutcomes = ['ok']\n\n[[node]]\nid = 'b'\ndescription = 'old'\nrun = 'true'\noutcomes = ['ok']\n";
+    std::fs::write(&file, source).unwrap();
+    let graph = parse(&file, source).unwrap();
+    assert_eq!((graph.nodes[0].description.as_deref(), graph.nodes[1].description.as_deref()), (None, Some("old")));
+    assert_eq!(parse(&file, &to_toml(&graph)).unwrap(), graph);
+
+    set_description(&file, "a", "Plans the fix.\nRead-only.").unwrap();
+    set_description(&file, "b", "  ").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("# keep this comment") && text.contains("# and this one"), "{text}");
+    let graph = parse(&file, &text).unwrap();
+    assert_eq!(graph.nodes[0].description.as_deref(), Some("Plans the fix.\nRead-only."));
+    assert_eq!(graph.nodes[1].description, None);
+    assert!(set_description(&file, "ghost", "x").unwrap_err().contains("no node \"ghost\""));
+
+    assert_eq!(layout_path(&file), dir.path().join("ci.layout.json"));
+    assert_eq!(layout_path(&dir.path().join("ci/ci.jam")), dir.path().join("ci/layout.json"));
+}
