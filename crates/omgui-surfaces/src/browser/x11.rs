@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::{self, ModeInfo, Rotation, SetConfig};
 use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
@@ -56,6 +57,28 @@ impl X11Capture {
         let (root, screen_width, screen_height) =
             (screen.root, u32::from(screen.width_in_pixels), u32::from(screen.height_in_pixels));
         Ok(Self { conn, root, screen_width, screen_height, layout, previous: None })
+    }
+
+    /// Set the compositor clock on our private, single-output Xvfb before Chrome
+    /// starts. Wheel hit testing waits for this clock; capture still runs at 60 Hz.
+    pub(super) fn set_refresh_rate(&self, hz: u32) -> Result<()> {
+        let conn = &self.conn;
+        randr::query_version(conn, 1, 3).map_err(x11)?.reply().map_err(x11)?;
+        let resources = randr::get_screen_resources_current(conn, self.root).map_err(x11)?.reply().map_err(x11)?;
+        let &[output] = resources.outputs.as_slice() else { return Err(x11("expected one virtual output")) };
+        let &[crtc] = resources.crtcs.as_slice() else { return Err(x11("expected one virtual CRTC")) };
+        let (width, height) = (self.screen_width as u16, self.screen_height as u16);
+        const NAME: &[u8] = b"omgui-input";
+        // A virtual output has no physical blanking intervals.
+        let info = ModeInfo { width, height, hsync_start: width, hsync_end: width, htotal: width,
+            vsync_start: height, vsync_end: height, vtotal: height,
+            dot_clock: self.screen_width * self.screen_height * hz, name_len: NAME.len() as u16, ..Default::default() };
+        let mode = randr::create_mode(conn, self.root, info, NAME).map_err(x11)?.reply().map_err(x11)?.mode;
+        randr::add_output_mode(conn, output, mode).map_err(x11)?.check().map_err(x11)?;
+        let status = randr::set_crtc_config(conn, crtc, x11rb::CURRENT_TIME, x11rb::CURRENT_TIME,
+            0, 0, mode, Rotation::ROTATE0, &[output]).map_err(x11)?.reply().map_err(x11)?.status;
+        if status != SetConfig::SUCCESS { return Err(x11(format!("virtual refresh rate rejected: {status:?}"))) }
+        Ok(())
     }
 
     pub fn screen_size(&self) -> (u32, u32) {

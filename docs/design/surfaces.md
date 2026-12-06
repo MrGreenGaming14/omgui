@@ -29,6 +29,8 @@ When a pixel tab falls behind, the viewer skips intermediate hover positions and
 
 Browser tabs send consecutive wheel events without waiting for a round trip between each one. All wheel deltas are sent; the next click or key waits for the preceding wheel events to finish. Other surface types keep serial input delivery.
 
+For high-rate wheel input on Linux, select **Headed on a virtual display** before opening the browser. The private Xvfb display advertises 240 Hz so Chrome can hit-test and dispatch wheel events more often; capture still runs at 60 Hz. Animated pages can render more often in Chrome. This does not change the host monitor or the headless JPEG capture mode.
+
 ## Latency budget
 
 The hard limit is 50 ms from a click or key press to the updated pixels on screen, on the same machine and on LAN. These are targets to confirm with a benchmark.

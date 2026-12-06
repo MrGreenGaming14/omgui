@@ -219,14 +219,20 @@ impl BrowserServer {
         let (width, height) = TAB_SIZE;
         let display = VirtualDisplay::start(xvfb, width, height).await?;
         let socket = display.socket().to_owned();
+        let capture = tokio::task::spawn_blocking(move || {
+            let capture = X11Capture::connect(&socket)?;
+            if let Err(error) = capture.set_refresh_rate(240) {
+                tracing::warn!(%error, "keeping Xvfb's default refresh rate");
+            }
+            Ok::<_, Error>(capture)
+        }).await??;
         let instance = Instance::launch(&self.config, Some(display), false).await?;
         let opened = async {
             let page = instance.new_page().await?;
             set_viewport(&page, width, height).await?;
-            let capture = tokio::task::spawn_blocking(move || X11Capture::connect(&socket)).await??;
-            Ok::<_, Error>((page, capture))
+            Ok::<_, Error>(page)
         };
-        let (page, capture) = match opened.await {
+        let page = match opened.await {
             Ok(opened) => opened,
             Err(error) => {
                 let _ = instance.shutdown().await;
