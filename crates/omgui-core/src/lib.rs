@@ -20,3 +20,4 @@ pub use value::{IntoAttrs, Value, ValueType};
 pub use writer::DomWriter;
 
 const _: () = ();
+const _: () = ();
