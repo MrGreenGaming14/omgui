@@ -43,7 +43,7 @@ rusty_h264 = { version = "0.17.3", default-features = false, features = ["std", 
 omgui-workspace-hack.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["randr"] }
 
 [dev-dependencies]
 rust_xlsxwriter = "0.103"

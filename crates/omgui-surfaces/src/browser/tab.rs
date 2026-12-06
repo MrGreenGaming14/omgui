@@ -13,7 +13,7 @@ use bytes::Bytes;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{CaptureScreenshotFormat, CaptureScreenshotParams};
-use omgui_contracts::surface::{Document, Frame, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
+use omgui_contracts::surface::{Document, Frame, Input, InputEvent, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, OrCode, Result};
 use omgui_util::time::now_us;
@@ -21,8 +21,12 @@ use omgui_util::time::now_us;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinHandle;
+
+// One wheel being handled plus one waiting. With deeper queues Chrome can merge
+// the waiting DOM wheel events, including deltas aimed at different coordinates.
+pub(super) const WHEEL_WINDOW: u32 = 2;
 
 pub(crate) enum Capture {
     Screencast { pump: JoinHandle<()>, quality: u8 },
@@ -85,7 +89,8 @@ pub struct Tab {
     pub(crate) feed: Arc<FrameFeed>,
     pub(crate) log: Arc<Mutex<InputLog>>,
     pub(crate) size: Arc<Mutex<(u32, u32)>>,
-    pub(crate) mapper: tokio::sync::Mutex<InputMapper>,
+    pub(crate) mapper: Mutex<InputMapper>,
+    pub(crate) input_slots: Semaphore,
     pub(crate) label: Mutex<String>,
     pub(crate) capture: Capture,
 }
@@ -130,8 +135,10 @@ impl Tab {
     }
 
     async fn dispatch(&self, event: &InputEvent) -> Result<()> {
-        let mut mapper = self.mapper.lock().await;
-        let Some(command) = mapper.map(&event.input, Instant::now()) else { return Ok(()) };
+        // A click, drag, key or resize takes the whole window, including across viewers.
+        let slots = if matches!(event.input, Input::Scroll { .. }) { 1 } else { WHEEL_WINDOW };
+        let _permit = self.input_slots.acquire_many(slots).await.expect("tab input semaphore is never closed");
+        let Some(command) = self.mapper.locked().map(&event.input, Instant::now()) else { return Ok(()) };
         match command {
             Command::Mouse(params) => drop(self.page.execute(params).await.map_err(cdp)?),
             Command::Key(params) => drop(self.page.execute(params).await.map_err(cdp)?),
@@ -186,6 +193,8 @@ impl Surface for Tab {
     async fn input(&self, event: InputEvent) -> Result<()> {
         self.dispatch(&event).await
     }
+
+    fn wheel_pipeline_depth(&self) -> usize { WHEEL_WINDOW as usize }
 
     async fn document(&self) -> Result<Document> {
         Err(crate::mode_error(&self.uri, SurfaceMode::Pixel))
