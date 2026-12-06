@@ -60,12 +60,15 @@ pub struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
+pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Observe(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
+/// A delegated child's status updates and result delivery, for a tool that waits on it outside the app loop.
+pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
+
 #[derive(Clone, Debug)]
-pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
+pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
 
 use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
@@ -177,6 +180,34 @@ pub async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: St
     result
 }
 
+/// How long [`task_wait`] waits when the call supplies no timeout: ten minutes, never more than 25.
+pub fn wait_timeout(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.unwrap_or(600_000).min(1_500_000))
+}
+
+/// Waits outside the app loop for a delegated child to finish or need input, then acknowledges its result.
+#[doc(hidden)]
+pub async fn task_wait(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, timeout: Duration) -> Result<Json, &'static str> {
+    let settled = |value: &Json| terminal(value) || value["status"] == "waiting_for_input";
+    let current = status.borrow().clone();
+    let result = if settled(&current) {
+        current
+    } else {
+        match tokio::time::timeout(timeout, status.wait_for(settled)).await {
+            Ok(Ok(value)) => value.clone(),
+            _ => return Ok(working(&id)),
+        }
+    };
+    // A wait that did not finish leaves an owed Wake owed, and its notice arrives once the parent is idle.
+    if !terminal(&result) { return Ok(result); }
+    *delivery.locked() = Delivery::Acknowledged;
+    match submit(send, parent, Operation::Status(id)).await {
+        Some(Reply::Status(Ok(value))) => Ok(value),
+        Some(Reply::Status(Err(code))) => Err(code),
+        _ => Ok(result),
+    }
+}
+
 impl Interop {
     pub fn server(&self, config: ConfigStore) -> ToolServer {
         ToolServer::new(self.tools(config), "loa")
@@ -244,6 +275,22 @@ impl Interop {
             }) }
         }).read_only();
         let send = self.send.clone();
+        let wait = ToolSpec::typed("task_wait", "Wait for a task you delegated to finish or need input, up to the timeout, and return its result. Returns working if it is still running when the wait ends. The default timeout is 10 minutes and the cap is 25 minutes.", move |ctx, args: TaskWait| {
+            let send = send.clone();
+            async move {
+                let timeout = wait_timeout(args.timeout_ms);
+                let parent = ctx.session_id;
+                Ok(match submit(send.clone(), parent.clone(), Operation::Observe(args.id.clone())).await {
+                    Some(Reply::Observe(Ok((status, delivery)))) => match task_wait(send, parent, args.id, status, delivery, timeout).await {
+                        Ok(value) => response(value),
+                        Err(code) => problem(code),
+                    },
+                    Some(Reply::Observe(Err(code))) => problem(code),
+                    _ => problem("interop_busy"),
+                })
+            }
+        }).read_only();
+        let send = self.send.clone();
         let cancel = ToolSpec::typed("task_cancel", "Interrupt and close a task you delegated, including its descendants.", move |ctx, args: TaskId| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Cancel(args.id)).await {
@@ -252,7 +299,7 @@ impl Interop {
                 _ => problem("interop_busy"),
             }) }
         }).destructive();
-        let mut tools = vec![info, caps, delegate, status, cancel, child_decisions::spec(&self.send)];
+        let mut tools = vec![info, caps, delegate, status, wait, cancel, child_decisions::spec(&self.send)];
         tools.extend(session_tools::specs(&self.send));
         tools.extend(jam::specs(&self.send));
         tools
@@ -300,6 +347,10 @@ pub struct NoArgs {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskId { id: String }
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskWait { id: String, timeout_ms: Option<u64> }
 
 pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     use AccessLevel::{Ask, Edits, Full, ReadOnly};
@@ -380,6 +431,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
             }
             Operation::Delegate(args) => start(app, &request.session, args, policy, access),
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
+            Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
             Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
@@ -396,6 +448,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
                 Operation::Delegate(_) => Reply::Delegate(Err(code)),
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
                 Operation::Status(_) => Reply::Status(Err(code)),
+                Operation::Observe(_) => Reply::Observe(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
                 Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
@@ -960,6 +1013,21 @@ pub fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -
     }
     let status = acknowledge_opening_result(app, &writer, parent, id)?;
     Ok(app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
+}
+
+/// The child's status updates and delivery, for [`Operation::Observe`], with the same scoping as [`task_status`].
+pub fn observe(app: &mut App, parent: &str, id: &str) -> Result<Observation, &'static str> {
+    let writer = app.sessions().get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
+    if app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent) {
+        if !writer.with_dom(|dom| task_job(dom, id).is_some()) { return Err("task_not_found"); }
+        let child = app.tools().interop.live.get(id).ok_or("task_not_found")?;
+        return Ok((child.status.subscribe(), child.delivery.clone()));
+    }
+    let status = acknowledge_opening_result(app, &writer, parent, id)?;
+    if let Some(child) = app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent) {
+        return Ok((child.status.subscribe(), child.delivery.clone()));
+    }
+    Ok((watch::channel(status).1, Arc::new(Mutex::new(Delivery::Acknowledged))))
 }
 
 pub fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {

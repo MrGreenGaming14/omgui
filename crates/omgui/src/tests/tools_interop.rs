@@ -100,7 +100,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert_eq!(seen.configs[0].model.as_deref(), Some("@slow"));
     assert!(seen.configs[0].mcp_servers.is_empty());
     let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_cancel", "task_answer",
+    assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_wait", "task_cancel", "task_answer",
         "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "board_titles", "board_read",
         "board_post", "board_edit", "board_reply", "board_status", "board_channel", "jam_done", "jam_graph", "jam_graph_write", "task_question"]);
     assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
@@ -196,6 +196,174 @@ async fn wait_returns_the_terminal_answer_or_upgrades_on_timeout() {
     let request = requests.try_recv().unwrap();
     assert_eq!(request.session, "parent");
     assert!(matches!(request.operation, Operation::Wake(id, state) if id == "child" && Arc::ptr_eq(&state, &delivery)));
+}
+
+type ToolFuture = std::pin::Pin<Box<dyn Future<Output = omgui_util::error::Result<omgui_contracts::tools::ToolOutput>> + Send>>;
+
+/// Polls a tool call once, inside the app runtime its timers need.
+fn poll_tool(test: &crate::app::tests::TestApp, call: &mut ToolFuture) -> Option<omgui_contracts::tools::ToolOutput> {
+    use iced::futures::FutureExt;
+    let _entered = test.runtime.enter();
+    call.as_mut().now_or_never().map(|result| result.unwrap())
+}
+
+/// Runs the interop request a waiting tool call queued, if any.
+fn service_tool(test: &mut crate::app::tests::TestApp, transport: &Interop) -> bool {
+    let Ok(request) = transport.recv.try_lock().unwrap().try_recv() else { return false };
+    test.send(Message::from(omgui_ui_tools::tools::Msg::Interop(request)));
+    true
+}
+
+/// Delegates without running the start task, so the child stays live and running for the test.
+fn delegate_without_starting(test: &mut crate::app::tests::TestApp, parent: &str, args: &Json) -> (String, Arc<Mutex<Delivery>>) {
+    let (reply, mut recv) = oneshot::channel();
+    let request = Request {
+        session: parent.to_owned(),
+        operation: Operation::Delegate(serde_json::from_value(args.clone()).unwrap()),
+        reply: Arc::new(Mutex::new(Some(reply))),
+        retries: 0,
+    };
+    let _entered = test.runtime.enter();
+    let _ = handle(&mut test.app, request);
+    drop(_entered);
+    let Reply::Delegate(Ok((child, _, delivery))) = recv.try_recv().unwrap() else { panic!("expected a child") };
+    (child, delivery)
+}
+
+/// Ends the parent's simulated tool turn, so a queued notice can reach it.
+fn finish_parent_turn(test: &mut crate::app::tests::TestApp, writer: &SessionWriter, parent: &str, call: NodeId) {
+    let turn = writer.with_dom(|dom| dom.get(call).unwrap().parent);
+    let finished = writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap().seq;
+    test.until("the parent is ready for notices", |app| {
+        app.sessions().get(parent).is_some_and(|session| session.dom.seq() >= finished && !session.busy())
+    });
+}
+
+fn wait_tool<'a>(tools: &'a [omgui_contracts::tools::ToolSpec]) -> &'a omgui_contracts::tools::ToolSpec {
+    tools.iter().find(|tool| tool.name == "task_wait").expect("task_wait is registered")
+}
+
+#[test]
+fn task_wait_returns_a_result_that_finishes_during_the_wait_and_suppresses_its_notice() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    target(&mut test.app);
+    let parent = test.session("Parent prompt");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"harness":"omp","task":"Review","mode":"async"});
+    let call = call(&writer, &args);
+    let (child, delivery) = delegate_without_starting(&mut test, &parent, &args);
+    let transport = Interop::default();
+    let tools = transport.tools(test.app.services.config.clone());
+    let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() },
+        json!({"id": child, "timeout_ms": 60_000}));
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert!(service_tool(&mut test, &transport), "task_wait observes the child before waiting");
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert!(!service_tool(&mut test, &transport), "the wait holds no request while the child runs");
+
+    let completion = finish(&mut test.app, &child, JobStatus::Done, "final answer".into());
+    test.run(completion);
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert_eq!(*delivery.locked(), Delivery::Acknowledged, "a returned result is acknowledged before the status call");
+    assert!(service_tool(&mut test, &transport), "the result is read through task_status");
+    let output = poll_tool(&test, &mut waiting).expect("task_wait returns after the status reply");
+    assert!(!output.is_error);
+    assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "final answer", false));
+    assert!(test.app.tools().interop.pending.get(&parent).is_none_or(VecDeque::is_empty));
+
+    finish_parent_turn(&mut test, &writer, &parent, call);
+    let prompts = test.harness.seen().prompts.len();
+    let ready = release_ready(&mut test.app, &SessionId::from(parent.as_str()));
+    test.run(ready);
+    assert_eq!(test.harness.seen().prompts.len(), prompts, "an acknowledged result never wakes the parent");
+}
+
+#[test]
+fn task_wait_times_out_as_working_and_leaves_the_wake_owed() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    target(&mut test.app);
+    let parent = test.session("Parent prompt");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"harness":"omp","task":"Review","mode":"async"});
+    let call = call(&writer, &args);
+    let (child, delivery) = delegate_without_starting(&mut test, &parent, &args);
+    let transport = Interop::default();
+    let tools = transport.tools(test.app.services.config.clone());
+    let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() },
+        json!({"id": child, "timeout_ms": 5}));
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert!(service_tool(&mut test, &transport));
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    test.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(30)).await });
+    let output = poll_tool(&test, &mut waiting).expect("the wait ends at its timeout");
+    assert!(!output.is_error);
+    assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), working(&child));
+    assert_eq!(*delivery.locked(), Delivery::Wake, "a timed-out wait leaves an owed wake owed");
+
+    finish_parent_turn(&mut test, &writer, &parent, call);
+    let before = test.harness.seen().prompts.len();
+    let completion = finish(&mut test.app, &child, JobStatus::Done, "answer".into());
+    test.run(completion);
+    let prompts = test.harness.seen().prompts;
+    assert_eq!(prompts.len(), before + 1, "the later completion still wakes the parent once");
+    assert!(prompts.last().unwrap().contains(&child));
+    assert!(prompts.last().unwrap().contains("\"text\":\"answer\""));
+    assert_eq!(*delivery.locked(), Delivery::Acknowledged);
+}
+
+#[test]
+fn task_wait_returns_an_already_finished_result_immediately() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    target(&mut test.app);
+    let parent = test.session("Parent prompt");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"harness":"omp","task":"Review","mode":"async"});
+    call(&writer, &args);
+    let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+    test.send(message);
+    let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
+    test.until("the child finishes", |_| terminal(&status.borrow()));
+    let transport = Interop::default();
+    let tools = transport.tools(test.app.services.config.clone());
+    let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() }, json!({"id": child}));
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert!(service_tool(&mut test, &transport), "the finished child is acknowledged while observing it");
+    assert!(poll_tool(&test, &mut waiting).is_none());
+    assert!(service_tool(&mut test, &transport));
+    let output = poll_tool(&test, &mut waiting).expect("a finished child returns without waiting");
+    assert!(!output.is_error);
+    assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
+    assert!(test.app.tools().interop.pending.get(&parent).is_none_or(VecDeque::is_empty));
+    assert_eq!(test.harness.seen().prompts.len(), 1, "the result is not also sent as a notice");
+}
+
+#[test]
+fn task_wait_refuses_unknown_and_foreign_tasks() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    target(&mut test.app);
+    let parent = test.session("Parent prompt");
+    let other = test.session("Other prompt");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"harness":"omp","task":"Review"});
+    call(&writer, &args);
+    let (child, _) = delegate_without_starting(&mut test, &parent, &args);
+    let transport = Interop::default();
+    let tools = transport.tools(test.app.services.config.clone());
+    for (caller, id) in [(parent.as_str(), "missing"), (other.as_str(), child.as_str())] {
+        let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: caller.to_owned(), ..Default::default() }, json!({"id": id}));
+        assert!(poll_tool(&test, &mut waiting).is_none());
+        assert!(service_tool(&mut test, &transport));
+        let output = poll_tool(&test, &mut waiting).expect("a refused task returns at once");
+        assert!(output.is_error);
+        assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap()["code"], "task_not_found");
+    }
+}
+
+#[test]
+fn task_wait_clamps_its_timeout_to_25_minutes() {
+    assert_eq!(wait_timeout(None), Duration::from_millis(600_000));
+    assert_eq!(wait_timeout(Some(5)), Duration::from_millis(5));
+    assert_eq!(wait_timeout(Some(u64::MAX)), Duration::from_millis(1_500_000));
 }
 
 #[test]
@@ -765,7 +933,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
     assert!(url.ends_with("/loa"));
     assert!(headers["Authorization"].starts_with("Bearer "));
-    assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__task_status",
+    assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__task_status", "mcp__loa__task_wait",
         "mcp__loa__sessions_list", "mcp__loa__session_read", "mcp__loa__session_wait", "mcp__loa__board_titles",
         "mcp__loa__board_read", "mcp__loa__board_post", "mcp__loa__board_edit", "mcp__loa__board_reply",
         "mcp__loa__board_status", "mcp__loa__board_channel", "mcp__loa__jam_done", "mcp__loa__jam_graph", "mcp__loa__jam_graph_write"]);

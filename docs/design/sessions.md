@@ -55,6 +55,12 @@ Antigravity delegation runs at the Ask level and narrower. A delegated `agy` nee
 
 omp runs as `omp --mode rpc`. The app writes one JSON command per line to omp's stdin (prompt, abort, fork, set_model, login) and reads one JSON event per line from its stdout (message_update, tool events, agent_start, agent_end, prompt_result). omp can also call the app back for host tools, host URI schemes and UI requests such as approvals. Only omp makes model calls. See omp's `docs/rpc.md`.
 
+### Delegation
+
+A session delegates with the interop `delegate` tool. The child runs as a `<job kind="subagent">` in the parent's journal, so the app, the peer protocol and grants see it like any other session. The caller can follow it with `task_status` (poll), `task_wait` (block) or `task_cancel`, and answer its questions with `task_answer` when the delegation set `answer_by: parent`.
+
+`task_wait` waits outside the app loop for the child to finish or need input and then acknowledges its result. It returns the child's result, or its waiting question, and returns `working` when the wait ends while the child still runs. The default timeout is ten minutes; the cap is 25 minutes. When the wait returns a result, the child's queued wake notice is acknowledged and dropped, so the parent is not woken a second time by the same result. A timed-out wait leaves the delivery as it was, so a result that finishes later still wakes the parent once. Only tasks the caller may see are reachable; unknown and foreign ids fail with `task_not_found`, like `task_status`.
+
 ## Elements
 
 | Element | Holds | Key attributes |
