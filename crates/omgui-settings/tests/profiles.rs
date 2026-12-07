@@ -1,4 +1,4 @@
-use omgui_settings::app::{Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, valid_slug};
+use omgui_settings::app::{ActivityBarPlacement, Appearance, Axis, Bar, Button, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStore, ThemeRef, Tile, TileDef, TilePresentation, valid_slug};
 use omgui_util::error::Errc;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -23,6 +23,15 @@ fn complex_profile() -> Profile {
         version: 1,
         name: "Original".into(),
         origin: Origin::Imported,
+        chat_first: false,
+        transcript_style: TilePresentation::Compact,
+        composer_style: TilePresentation::Detailed,
+        sidebar_style: TilePresentation::Compact,
+        show_single_tab: false,
+        activity_bar: ActivityBarPlacement::Right,
+        activity_labels: false,
+        compact_sessions: false,
+        activity_pins: vec!["bar.main".into(), "terminal".into(), "future.view".into()],
         appearance: Appearance { theme: ThemeRef("nord".into()), overrides: toml::Table::new() },
         layout: Layout {
             main: Tile::Split {
@@ -54,7 +63,7 @@ fn complex_profile() -> Profile {
 }
 
 #[test]
-fn creating_profiles_round_trip_collide_and_reserve_new() {
+fn creating_profiles_round_trip_collide_and_reserve_command_slugs() {
     let (_dir, store) = store();
     let slug = store.create("My Profile", &complex_profile()).unwrap();
     assert_eq!(slug, "my-profile");
@@ -62,7 +71,10 @@ fn creating_profiles_round_trip_collide_and_reserve_new() {
     expected.name = "My Profile".into();
     assert_eq!(store.load(&slug).unwrap(), expected);
 
-    for (name, slug) in [("My Profile", "my-profile-2"), ("MY PROFILE", "my-profile-3"), ("New", "new-2"), ("NEW", "new-3")] {
+    for (name, slug) in [
+        ("My Profile", "my-profile-2"), ("MY PROFILE", "my-profile-3"), ("New", "new-2"), ("NEW", "new-3"),
+        ("Preview Chat First", "preview-chat-first-2"),
+    ] {
         assert_eq!(store.create(name, &Profile::default()).unwrap(), slug);
     }
 
@@ -78,6 +90,50 @@ fn creating_profiles_round_trip_collide_and_reserve_new() {
     edited.buttons[0].label = "Reviewed".into();
     store.save(&slug, &edited).unwrap();
     assert_eq!(store.load(&slug).unwrap(), edited);
+}
+
+#[test]
+fn profile_without_layout_or_workspace_style_keeps_the_legacy_dock() {
+    let (_dir, store) = store();
+    fs::create_dir_all(store.dir("legacy")).unwrap();
+    fs::write(store.path("legacy"), "name = \"Legacy\"\n").unwrap();
+    let profile = store.load("legacy").unwrap();
+    assert!(!profile.chat_first);
+    for style in [profile.transcript_style, profile.composer_style, profile.sidebar_style] {
+        assert_eq!(style, TilePresentation::Preset);
+        assert!(!style.compact(false));
+        assert!(style.compact(true));
+    }
+    assert!(profile.show_single_tab);
+    assert_eq!(profile.activity_bar, ActivityBarPlacement::Hidden);
+    assert!(profile.activity_labels);
+    assert!(profile.compact_sessions);
+    assert_eq!(profile.activity_pins, [
+        "action.panels", "chat", "files", "diff", "agents", "terminal",
+        "action.pins", "action.spacer", "action.commands", "action.layout", "action.configs", "action.settings",
+    ]);
+    let stack = |ids: &[&str]| Box::new(Tile::Stack { tabs: ids.iter().map(|id| id.to_string()).collect(), active: 0 });
+    assert_eq!(profile.layout.main, Tile::Split {
+        split: Axis::Row,
+        ratio: 0.19,
+        a: stack(&["sidebar"]),
+        b: Box::new(Tile::Split {
+            split: Axis::Row,
+            ratio: 0.70,
+            a: stack(&["chat"]),
+            b: stack(&["diff", "files", "terminal", "tools"]),
+        }),
+    });
+}
+
+#[test]
+fn an_empty_activity_bar_is_not_replaced_by_defaults_after_saving() {
+    let (_dir, store) = store();
+    let profile = Profile { activity_bar: ActivityBarPlacement::Hidden, activity_pins: Vec::new(), ..Profile::default() };
+    let slug = store.create("No shortcuts", &profile).unwrap();
+    let loaded = store.load(&slug).unwrap();
+    assert_eq!(loaded.activity_bar, ActivityBarPlacement::Hidden);
+    assert!(loaded.activity_pins.is_empty());
 }
 
 #[test]

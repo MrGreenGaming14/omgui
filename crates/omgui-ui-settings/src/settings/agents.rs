@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Space, column, container, row, scrollable, text_editor};
+use iced::widget::{Space, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_mcp::bridge;
 use omgui_models::service::Backend;
@@ -9,10 +9,10 @@ use omgui_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSour
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_util::error::{Errc, Error, Result};
 
-use omgui_ui_kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row, width_responsive};
+use omgui_ui_kit::widgets::{action, check, confirm, editor, errors, field, label, pick, scrollable, section_header, two_line_row, width_responsive};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
-use omgui_ui_kit::style::{self, ButtonKind, Tone};
+use omgui_ui_kit::style::{ButtonKind, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 
 use omgui_harness::omp::HARNESS as OMP;
@@ -65,8 +65,8 @@ impl StateAccess for omgui_ui_core::app::App {
 
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("agents.new", "New agent", "Agents", |app, _| open_for(app, Load::New)).shown(is_omp),
-    Command::new("agents.edit.", "", "Agents", |app, name| open_for(app, Load::Edit(name.to_owned()))).each(|app| {
+    Command::new("agents.new", "New agent", "Agents", |app, _| open_for(app, Load::New, true)).shown(is_omp),
+    Command::new("agents.edit.", "", "Agents", |app, name| open_for(app, Load::Edit(name.to_owned()), true)).each(|app| {
         if !is_omp(app) {
             return Vec::new();
         }
@@ -96,15 +96,18 @@ fn tool_choices(app: &App) -> (Vec<String>, Option<String>) {
     }
 }
 
-pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::New) }
+pub fn open(app: &mut App) -> Task<Message> { open_for(app, Load::New, true) }
 
-fn open_for(app: &mut App, load: Load) -> Task<Message> {
+pub fn open_configs(app: &mut App) -> Task<Message> { open_for(app, Load::New, false) }
+
+fn open_for(app: &mut App, load: Load, show_screen: bool) -> Task<Message> {
     if !is_omp(app) {
         app.notify(OMP_ONLY);
         return Task::none();
     }
     let read = read(app, load);
-    Task::batch([omgui_ui_core::shell::show_screen(app, "agents"), read, omgui_ui_session::hooks::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
+    let screen = if show_screen { omgui_ui_core::shell::show_screen(app, "agents") } else { Task::none() };
+    Task::batch([screen, read, omgui_ui_session::hooks::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
 }
 
 pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents().ready).then(|| app.agents().body(app)) }
@@ -406,7 +409,7 @@ impl State {
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth).min(available * 0.4));
-        let form = scrollable(container(self.form(app)).padding(omgui_ui_kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(app)).padding(omgui_ui_kit::theme::pad_x(SpaceRole::M))).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 

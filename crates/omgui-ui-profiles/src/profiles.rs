@@ -46,18 +46,20 @@ impl StateAccess for omgui_ui_core::app::App {
 
 
 impl State {
-    pub fn load(data: &Path, saved: &Config) -> (Self, Option<String>) {
+    pub fn load(data: &Path, saved: &Config, new_install: bool) -> (Self, Option<String>) {
         let root = data.join("profiles");
         let store = ProfileStore::new(root.clone());
         let default = store.dir("default");
         let seed_error = (|| {
             if std::fs::symlink_metadata(&default).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                let chat_first = new_install
+                    && std::fs::symlink_metadata(&root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
                 std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
                 match std::fs::create_dir(&default) {
-                    Ok(()) => store.save("default", &Profile {
-                        appearance: saved.legacy_theme.clone().unwrap_or_default(),
-                        ..Profile::default()
-                    }).map_err(|e| e.to_string()),
+                    Ok(()) => store.save("default", &Profile::new(
+                        saved.legacy_theme.clone().unwrap_or_default(),
+                        chat_first,
+                    )).map_err(|e| e.to_string()),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
                     Err(e) => Err(e.to_string()),
                 }
@@ -274,6 +276,15 @@ pub fn snapshot(app: &App) -> Profile {
         version: profile.version,
         name: profile.name.clone(),
         origin: profile.origin.clone(),
+        chat_first: profile.chat_first,
+        transcript_style: profile.transcript_style,
+        composer_style: profile.composer_style,
+        sidebar_style: profile.sidebar_style,
+        show_single_tab: profile.show_single_tab,
+        activity_bar: profile.activity_bar,
+        activity_labels: profile.activity_labels,
+        compact_sessions: profile.compact_sessions,
+        activity_pins: profile.activity_pins.clone(),
         appearance: app.shell.appearance.clone(),
         layout: app.shell.tiles.to_layout(omgui_ui_core::shell::tiles::is_editor_tab),
         bars: profile.bars.clone(),

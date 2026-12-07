@@ -1,20 +1,24 @@
+mod controls;
 mod form;
 mod geometry;
 mod measured_button;
+mod native;
 mod popover;
 mod spinner;
 mod virtual_list;
 
+pub use controls::{checkbox, editor_field, input, input_bare, radio, scrollable, select, toggler};
 pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
 pub use geometry::sidebar_list;
 pub use measured_button::new_session;
+pub use native::{NativeElement, NativeTheme, markdown_view};
 pub use popover::popover;
 pub use spinner::{Spinner, spinner};
 pub use virtual_list::{Heights, VirtualList, scroll_target};
 
 use crate::icons::tinted;
 use crate::style::{self, ButtonKind, MeterPart, Surface, Tone};
-use crate::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, StyleState, TextRole, builtin_tokens, for_theme, sp, text_size as size, tokens};
+use crate::theme::{AlphaRole, ColorRole, LayoutRole, Paint, RadiusRole, SpaceRole, StyleState, TextRole, builtin_tokens, for_theme, sp, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget};
 use iced::advanced::{Clipboard, Shell, overlay, renderer};
@@ -24,7 +28,13 @@ use crate::icons::Icon;
 
 /// Token size + token font + token line height; inherits its colour (use inside buttons, or chain .style/.color).
 pub fn plain<'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a> {
-    text(s).size(size(r)).font(tokens().font(r)).line_height(text::LineHeight::Relative(tokens().line_height))
+    typed_plain(s, r)
+}
+
+/// Like [`plain`], but uses the caller's widget theme.
+pub fn typed_plain<'a, T: text::Catalog + 'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a, T> {
+    let t = tokens();
+    text(s).size(t.text(r)).font(t.font(r)).line_height(text::LineHeight::Relative(t.line_height))
 }
 
 /// `plain` with the `font.mono` family (keeps role `r`'s size).
@@ -32,7 +42,7 @@ pub fn code<'a>(s: impl text::IntoFragment<'a>, r: TextRole) -> text::Text<'a> {
     plain(s, r).font(tokens().font(TextRole::Mono))
 }
 
-/// Unchanged signature; now = plain(s, r).style(style::text(tone)), so it also gets the token line height.
+/// Text with the named tone instead of inheriting its colour.
 pub fn label<'a>(s: impl text::IntoFragment<'a>, r: TextRole, tone: Tone) -> text::Text<'a> {
     plain(s, r).style(style::text(tone))
 }
@@ -41,9 +51,7 @@ fn button_foreground_overridden(kind: ButtonKind) -> bool {
     let t = tokens();
     let base = builtin_tokens(t.variant);
     let key = kind.key();
-    if !matches!(kind, ButtonKind::NewSession | ButtonKind::TileTab { .. })
-        && t.styles.get(&key) == base.styles.get(&key)
-    {
+    if key.fallback().is_none() && t.styles.get(&key) == base.styles.get(&key) {
         return false;
     }
     StyleState::ALL.iter().any(|&state| t.spec_of(key, state).fg != base.spec_of(key, state).fg)
@@ -115,14 +123,17 @@ pub fn mono_block<'a, M: 'a>(s: impl text::IntoFragment<'a>) -> Element<'a, M> {
 }
 
 pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
-    let f = fraction.clamp(0.0, 1.0);
+    meter_slot(Some(fraction))
+}
+
+/// Draws just the meter track when the value is unavailable.
+pub fn meter_slot<'a, M: 'a>(fraction: Option<f32>) -> Element<'a, M> {
+    let f = fraction.unwrap_or_default().clamp(0.0, 1.0);
     let part = if f >= 0.8 { MeterPart::Danger } else if f >= 0.5 { MeterPart::Warn } else { MeterPart::Fill };
-    let filled = (f * 1000.0) as u16;
-    let bar = row![
-        (filled > 0).then(|| container(Space::new()).width(FillPortion(filled)).height(Fill).padding(style::meter_padding(part)).style(style::meter(part))),
-        (filled < 1000).then(|| Space::new().width(FillPortion(1000 - filled))),
-    ];
-    container(bar).width(Fill).height(sp(SpaceRole::Xs) + 2.0).padding(style::meter_padding(MeterPart::Track)).style(style::meter(MeterPart::Track)).into()
+    let filled = (f * 1000.0).round() as u16;
+    let fill = (filled > 0).then(|| container(Space::new()).width(FillPortion(filled)).height(Fill).padding(style::meter_padding(part)).style(style::meter(part)));
+    let rest = (filled < 1000).then(|| Space::new().width(FillPortion(1000 - filled)));
+    container(row![fill, rest]).width(Fill).height(sp(SpaceRole::Xs) + 2.0).padding(style::meter_padding(MeterPart::Track)).style(style::meter(MeterPart::Track)).into()
 }
 
 pub fn section_header<'a, M: 'a>(title: impl text::IntoFragment<'a>, actions: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
@@ -203,7 +214,8 @@ pub fn tab_strip_tracked<'a, M: Clone + 'a>(
 pub fn scrollbar_width() -> f32 { tokens().layout(LayoutRole::ScrollbarWidth).clamp(2.0, 24.0) }
 
 pub fn tab_scroll<'a, M: 'a>(tabs: impl Into<Element<'a, M>>) -> iced::widget::Scrollable<'a, M> {
-    let bar = iced::widget::scrollable::Scrollbar::new().width(scrollbar_width()).scroller_width(scrollbar_width()).spacing(iced::Pixels::ZERO);
+    let width = scrollbar_width();
+    let bar = iced::widget::scrollable::Scrollbar::new().width(width).scroller_width(width).spacing(iced::Pixels::ZERO);
     iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(bar)).style(style::scrollbar).width(Fill)
 }
 

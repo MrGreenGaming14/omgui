@@ -140,7 +140,7 @@ pub enum Msg {
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
-    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started },
+    Started { id: SessionId, attempt: u64, how: How, prompt: Option<Prompt>, events: Option<Events>, access: Option<omgui_settings::app::ApprovalPreference>, launch_mode: Option<SessionMode>, result: Started },
     Renamed(SessionId, title::Operation, Result<(), String>),
     RenamedStored(SessionId, Result<String, String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),

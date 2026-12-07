@@ -46,6 +46,7 @@ icons! {
     GitBranch = "git-branch", GitPullRequest = "git-pull-request", GitCommit = "git-commit-horizontal",
     Circle = "circle", House = "house", ArrowLeft = "arrow-left", Ellipsis = "ellipsis", FileCode = "file-code",
     Pencil = "pencil", Chat = "chat" => "sparkles",
+    Panels = "panels", Layout = "layout",
 }
 
 /// Icon handles for one theme generation. Rebuilt only when `generation()`

@@ -4,6 +4,8 @@ pub mod transcript;
 mod todos;
 
 use omgui_ui_session::sessions::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
+use omgui_ui_session::harness::StateAccess as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -142,6 +144,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.chat_mut().composing = composing;
             if composing {
                 composer::drop_ghost(app);
+                composer::close_more(app);
             }
             Task::none()
         }
@@ -173,11 +176,21 @@ fn composer_todos<'a>(app: &'a App, key: Option<&SessionId>, available: bool) ->
     key.and_then(|id| app.sessions().get(id.as_str())).map_or_else(Vec::new, |session| current_todos(&session.dom))
 }
 
+fn compact_composer(app: &App) -> bool {
+    let profile = &app.profiles().profile;
+    profile.composer_style.compact(profile.chat_first)
+}
+
 fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>, tasks: &[&'a Node]) -> Option<Element<'a, Message>> {
     match input {
         Ok(()) => {
             let panel = todos::view(tasks, conv.todos_open, || Msg::ToggleTodos(key.cloned()).into());
-            Some(column![column![panel], composer::view(app, key, &conv.composer)].spacing(if tasks.is_empty() { 0.0 } else { sp(SpaceRole::Xs) }).into())
+            let composer = if compact_composer(app) {
+                composer::compact_view(app, key, &conv.composer)
+            } else {
+                composer::view(app, key, &conv.composer)
+            };
+            Some(column![column![panel], composer].spacing(if tasks.is_empty() { 0.0 } else { sp(SpaceRole::Xs) }).into())
         }
         Err(reason) if reason.is_empty() => None,
         Err(reason) => Some(container(label(reason, TextRole::Body, Tone::Muted)).center_x(Fill).padding(sp(SpaceRole::M)).into()),
@@ -185,23 +198,30 @@ fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input
 }
 
 pub fn view_transcript<'a>(app: &'a App, key: Option<&SessionId>, inset: f32) -> Element<'a, Message> {
-    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
-    let (Some(id), Some(session)) = (key, key.and_then(|id| app.sessions().get(id.as_str()))) else { return space().into() };
     let tiles = &app.shell.tiles;
     let composer_shown = app.shell.windows.is_detached("composer") || tiles.find("composer").is_some_and(|(pane, index)| {
         tiles.grid.maximized().is_none_or(|m| m == pane) && tiles.grid.get(pane).is_some_and(|tabs| tabs.active == index)
     });
+    view_transcript_with_composer(app, key, inset, composer_shown)
+}
+
+pub fn view_transcript_with_composer<'a>(app: &'a App, key: Option<&SessionId>, inset: f32, composer_shown: bool) -> Element<'a, Message> {
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    let Some(id) = key else { return space().into() };
+    let Some(session) = app.sessions().get(id.as_str()) else { return space().into() };
     let tasks = composer_todos(app, key, composer_shown && sessions::can_send(app, key).is_ok());
     transcript(app, conv, id, session, inset, &tasks)
 }
 
 fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a sessions::Session, inset: f32, tasks: &[&Node]) -> Element<'a, Message> {
+    let profile = &app.profiles().profile;
+    let quiet = profile.transcript_style.compact(profile.chat_first);
     let cards = matches!(session.source, Source::Local | Source::Remote(_));
     let owned = id.clone();
     let apps = sessions::mcp_app_results(session);
     // File links resolve on this machine, so only local sessions get a root.
     let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
-    let transcript = conv.transcript.view(&session.dom, inset, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
+    let transcript = conv.transcript.view(&session.dom, inset, quiet, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
     let auth = sessions::mcp_auth::view(app, session, id);
@@ -264,7 +284,9 @@ pub fn active_saved_scroll(app: &App) -> Option<f32> {
 fn shown(app: &mut App, key: &Key) -> Task<Message> {
     ensure(app, key);
     let left = std::mem::replace(&mut app.chat_mut().shown, key.clone());
-    if left != *key { restore_scroll(app) } else { Task::none() }
+    if left == *key { return Task::none() }
+    composer::close_more(app);
+    restore_scroll(app)
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
@@ -328,7 +350,8 @@ fn hand_over(app: &mut App, key: &Key, draft: composer::Draft) {
 }
 
 pub fn starting(app: &mut App, from_center: bool, has_prompt: bool) {
-    app.chat_mut().pending = from_center && (has_prompt || app.chat_mut().convs.get(&None).is_some_and(|c| !c.composer.is_idle()));
+    app.chat_mut().pending = from_center && (has_prompt || app.chat().convs.get(&None).is_some_and(|c| !c.composer.is_idle())
+        || app.harness().default.as_deref().and_then(|harness| omgui_ui_session::harness::launch_mode(app, harness)).is_some());
 }
 
 pub fn pending_center_send(app: &App) -> bool { app.chat().pending }
@@ -456,4 +479,6 @@ pub const COMMANDS: &[Command] = &[
         operation::focus(conv.composer.editor.clone())
     })
     .keys(&[(C('l'), PRIMARY)]),
+    Command::new("composer.more", "Open composer More actions", "Commands", |app, _| composer::toggle_more(app))
+        .keys(&[(C('m'), PRIMARY.union(iced::keyboard::Modifiers::SHIFT))]),
 ];

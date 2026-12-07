@@ -1,0 +1,14 @@
+{
+  "name": "omgui",
+  "private": true,
+  "scripts": {
+    "theme:generate": "node scripts/astryx-tokens.mjs",
+    "theme:check": "node scripts/astryx-tokens.mjs --check"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "0.7.19",
+    "@astryxdesign/core": "0.7.19",
+    "@astryxdesign/theme-neutral": "0.7.19",
+    "@stylexjs/stylex": "0.19.2"
+  }
+}

@@ -308,6 +308,7 @@ mod tests {
     fn tracked_chamfer_keeps_its_rectangular_hit_target_separate_from_close() {
         use super::super::{Tab, tab_strip_tracked};
         use iced::widget::button;
+        crate::fonts::load_builtin();
         let mut theme = (*tokens()).clone();
         let recipe = "[style.tile.tab.selected]\ncut.bottom_right = 12\n".parse::<toml::Table>().unwrap();
         assert!(theme.apply_table(&recipe).is_empty());
@@ -330,7 +331,8 @@ mod tests {
         use iced::advanced::{clipboard, renderer::Headless, widget::operation::focusable};
         use iced_test::runtime::{UserInterface, user_interface::Cache};
         use iced_test::simulator::{press_key, release_key, tap_key};
-        let mut renderer = iced_test::futures::futures::executor::block_on(<Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(14.0), None)).unwrap();
+        crate::fonts::load_builtin();
+        let mut renderer = iced_test::futures::futures::executor::block_on(<Renderer as Headless>::new(crate::fonts::DEFAULT, iced::Pixels(14.0), None)).unwrap();
         let id = Id::new("keyboard-tab");
         let pill = MeasuredButton::new(plain("Chat", T::Label).into(), ButtonKind::TileTab { active: true }, Padding::from(4.0), Some("select"))
             .id(Some(id.clone())).track(Some(Track { press: "drag", enter: "enter", leave: "leave" }));

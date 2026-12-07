@@ -1,5 +1,6 @@
 mod highlight;
 mod input;
+mod more;
 mod working;
 
 use crate::chat::StateAccess as _;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
+use iced::widget::{self as w, button, column, container, row, space};
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
@@ -24,12 +25,12 @@ use omgui_util::error::{Errc, Error};
 
 use super::Key;
 use omgui_ui_core::app::{App, Message as AppMessage};
+use omgui_ui_core::shell::{self, button_bars, picker};
 use omgui_ui_kit::icons::{Icon, colored, icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{label, plain, popover, tab_scroll, tip, width_responsive};
-use omgui_ui_session::sessions;
-use omgui_ui_session::harness;
+use omgui_ui_kit::widgets::{input as field_input, label, plain, popover, scrollable, tab_scroll, tip, width_responsive};
+use omgui_ui_session::{harness, hooks as session_hooks, sessions};
 use iced::widget::tooltip::Position::Top;
 use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Trigger};
 pub use working::Activity;
@@ -62,6 +63,8 @@ pub enum Message {
     PopupStep(isize),
     PopupAccept(Option<usize>),
     PopupClose,
+    MoreOpen(&'static str),
+    MoreSelect(usize),
     Queue(u64, Option<String>),
     MentionPressed,
     UploadFile,
@@ -148,6 +151,7 @@ pub struct State {
     selected_mentions: Vec<String>,
     mentions: Vec<String>,
     popup: Option<Popup>,
+    more_selected: Option<usize>,
     dismissed: Option<Trigger>,
     #[doc(hidden)]
     pub images: Vec<Image>,
@@ -188,7 +192,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, prediction: None, file_picker: None, editor: w::Id::unique(),
+            more_selected: None, dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, prediction: None, file_picker: None, editor: w::Id::unique(),
             files: Vec::new(),
         }
     }
@@ -831,6 +835,8 @@ pub fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage>
     focus_attachment(app, key, editor)
 }
 
+pub(super) use more::{close_more, toggle_more};
+
 fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
     let Some(editor) = editor.filter(|_| key == &app.sessions().active) else { return Task::none() };
     omgui_ui_core::shell::picker::close(app);
@@ -909,6 +915,11 @@ fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, Strin
 
 #[doc(hidden)]
 pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
+    match msg {
+        Message::MoreOpen(page) => return more::open(app, &key, page),
+        Message::MoreSelect(index) => return more::select(app, &key, index),
+        _ => {}
+    }
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
     let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
@@ -994,6 +1005,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             state.dismissed = state.popup.take().map(|p| p.trigger);
             Task::none()
         }
+        Message::MoreOpen(_) | Message::MoreSelect(_) => unreachable!(),
         Message::Queue(id, text) => {
             state.queue.edit(id, text);
             state.prune_images();
@@ -1218,8 +1230,25 @@ pub fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
 }
 
 pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
-    let local = local(app, &key.cloned());
+    view_layout(app, key, state, ComposerLayout::Standard)
+}
+
+pub(super) fn compact_view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
+    view_layout(app, key, state, ComposerLayout::Compact)
+}
+
+enum ComposerLayout {
+    Standard,
+    Compact,
+}
+
+fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layout: ComposerLayout) -> Element<'a, AppMessage> {
+    let (editor_lines, inset) = match layout {
+        ComposerLayout::Standard => (2.6, sp(Sp::M)),
+        ComposerLayout::Compact => (2.1, sp(Sp::S)),
+    };
     let owned: Key = key.cloned();
+    let local = local(app, &owned);
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat();
@@ -1234,24 +1263,18 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
-    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
-    let confirming = omgui_ui_core::shell::confirming_script(app);
+    let editor = editor.min_height(editor_lines * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
+    let confirming = shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() && !omgui_ui_kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
-    let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
-    let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
-    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
-    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
+    let compact = matches!(layout, ComposerLayout::Compact);
+    let selectors = move || row![].push(harness::chip(app, compact)).push(sessions::plan::chip(app, compact))
+        .push(sessions::goal::chip(app)).push(session_hooks::jam_chip(app))
+        .spacing(sp(Sp::Xs)).align_y(Center).width(Length::Fill);
     let dictation = key.and_then(|id| app.sessions().get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
-    let mic = dictation_ready.then(|| {
-        let (glyph, hint, tone, press) = match dictation {
-            Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
-            None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
-        };
-        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
-    });
+    let mic = dictation_ready.then(|| dictation_action(dictation, &own));
     let dictation_line = dictation.map(|dictation| {
         let mut line = row![muted(Icon::Mic, ts(T::Caption)), label(dictation_phase(&dictation.state), T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)).align_y(Center);
         if !dictation.preview.is_empty() {
@@ -1259,35 +1282,30 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         }
         container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
     });
-    let controls = if local {
-        let open = app.shell.picker == Some(ATTACH_PICKER);
-        let anchor = container(mention.on_press(omgui_ui_core::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
-        let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
-        let menu = open.then(|| {
-            let action = |content, message| {
-                button(content).width(Length::Fill).padding(sp(Sp::S))
-                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(omgui_ui_core::shell::picker::picked(own(message)))
+    let alternatives = next.map(|_| state.choices().len() - 1);
+    let controls: Element<'a, AppMessage> = match layout {
+        ComposerLayout::Standard => {
+            let controls = if local {
+                let chips = [session_hooks::model_chip(app), session_hooks::workflow_chip(app), harness::access_chip(app), session_hooks::workflow_rules(app)];
+                row![attachment_picker(app, &own)].spacing(sp(Sp::Xs)).align_y(Center).extend(chips.into_iter().flatten())
+            } else {
+                row![].align_y(Center)
             };
-            let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
-            let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
-            container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
-        });
-        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(omgui_ui_core::shell::Msg::PickerClosed));
-        let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
-        let chips = [harness::chip(app), omgui_ui_session::hooks::model_chip(app), omgui_ui_session::hooks::workflow_chip(app), omgui_ui_session::hooks::effort_chip(app), harness::access_chip(app), omgui_ui_session::hooks::workflow_rules(app)];
-        controls.extend(chips.into_iter().flatten())
-    } else {
-        row![].align_y(Center)
+            let controls = controls.extend(button_bars::controls(app, Place::Composer));
+            let mic = mic.map(|(glyph, hint, tone, press)| {
+                tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
+            });
+            let effort = local.then(|| session_hooks::effort_chip(app)).flatten();
+            row![tab_scroll(controls), effort, alternatives.map(alternative_hint), mic, submit_button(state, is_busy && local, &own)]
+                .align_y(Center).spacing(sp(Sp::Xs)).width(Length::Fill).into()
+        }
+        ComposerLayout::Compact => more::controls(app, state, local, is_busy, mic, alternatives, own.clone()),
     };
-    let more = next.map(|_| label(format!("Tab: {} more", state.choices().len() - 1), T::Caption, Tone::Faint));
-    let controls = controls.extend(omgui_ui_core::shell::button_bars::controls(app, Place::Composer));
-    let secondary = row![tab_scroll(controls), more, mic].spacing(sp(Sp::Xs)).align_y(Center);
-    let action = tip(container(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press)).id("composer.action"), hint, Top);
-    let controls = container(row![secondary, action].spacing(sp(Sp::Xs)).align_y(Center)).id("composer.controls").padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
-    let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
+    let controls = container(controls).id("composer.controls").padding(Padding { top: sp(Sp::Xs), ..Padding::new(inset) });
+    let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(inset) });
     let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
-    let attachments = (!shown.is_empty() || !state.files.is_empty()).then(|| attachment_cards(shown, &state.files, &own));
+    let attachments = (!shown.is_empty() || !state.files.is_empty()).then(|| attachment_cards(shown, &state.files, &own, inset));
     let started = match activity(app, key) {
         Activity::Working { started, .. } => started,
         _ => None,
@@ -1297,16 +1315,57 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
-    let frame = container(column![slot(working), slot(attachments), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
+    let frame = container(column![slot(working), slot(attachments), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Composer, Padding::ZERO)).style(kit::container(Surface::Composer));
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
+    if compact {
+        return popover(column![slot(queue), local.then(|| selectors().wrap()), frame].spacing(sp(Sp::Xs)), popup).into();
+    }
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        row![].push(omgui_ui_session::hooks::project_chip(app)).push(sessions::plan::chip(app)).push(sessions::goal::chip(app)).push(omgui_ui_session::hooks::jam_chip(app)).push(omgui_ui_core::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        selectors().push(session_hooks::project_chip(app)).push(shell::workspace::chip(app)).wrap().into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
+}
+
+fn submit_button<'a>(state: &State, stopping: bool, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+    let (glyph, size, on_press, hint) = if stopping { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
+    let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
+    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
+    let action = container(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press)).id("composer.action");
+    container(tip(action, hint, Top)).padding(iced::Padding::ZERO.right(sp(Sp::L)).bottom(sp(Sp::L))).into()
+}
+
+fn alternative_hint<'a>(count: usize) -> iced::widget::Text<'a> {
+    label(format!("Tab: {count} more"), T::Caption, Tone::Faint)
+}
+
+fn attachment_picker<'a>(app: &App, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+    let open = app.shell.picker == Some(ATTACH_PICKER);
+    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
+    let anchor = container(mention.on_press(picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
+    let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
+    let menu = open.then(|| {
+        let action = |content, message| {
+            button(content).width(Length::Fill).padding(sp(Sp::S))
+                .style(kit::button(ButtonKind::Row { selected: false })).on_press(picker::picked(own(message)))
+        };
+        let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
+        let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
+        container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
+    });
+    popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(shell::Msg::PickerClosed)).into()
+}
+
+type DictationAction = (Icon, &'static str, Tone, Option<AppMessage>);
+
+fn dictation_action(dictation: Option<&sessions::Dictation>, own: &impl Fn(Message) -> AppMessage) -> DictationAction {
+    match dictation {
+        Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
+        None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
+    }
 }
 
 fn slot(content: Option<Element<'_, AppMessage>>) -> Element<'_, AppMessage> { content.unwrap_or_else(|| space().into()) }
@@ -1319,7 +1378,7 @@ fn dictation_phase(state: &str) -> &'static str {
     }
 }
 
-fn attachment_cards<'a>(images: Vec<&'a Image>, files: &'a [PathBuf], own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+fn attachment_cards<'a>(images: Vec<&'a Image>, files: &'a [PathBuf], own: &impl Fn(Message) -> AppMessage, inset: f32) -> Element<'a, AppMessage> {
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Caption) };
     let cards = images.into_iter().map(|image| {
         let color = highlight::image_color(image.n);
@@ -1337,7 +1396,7 @@ fn attachment_cards<'a>(images: Vec<&'a Image>, files: &'a [PathBuf], own: &impl
         let chip = row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Caption), remove].spacing(sp(Sp::Xs)).align_y(Center);
         tip(container(chip).padding(sp(Sp::Xs)).style(kit::container(Surface::Card)), full, Top)
     });
-    container(row(cards.chain(chips)).spacing(sp(Sp::S)).align_y(Center).wrap()).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
+    container(row(cards.chain(chips)).spacing(sp(Sp::S)).align_y(Center).width(Length::Fill).wrap()).padding(Padding { bottom: 0.0, ..Padding::new(inset) }).into()
 }
 
 #[doc(hidden)]
@@ -1350,7 +1409,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).font(tokens().font(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
+        let input = field_input("Empty message is skipped", &item.text, T::Label, sp(Sp::Xs)).on_input(move |text| edit(Message::Queue(id, Some(text)))).width(Length::Fill);
         let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
@@ -1359,7 +1418,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
         queued_rows(QueueKind::Steering, &session.queue.steering, None, own.clone())
             .chain(queued_rows(QueueKind::FollowUp, &session.queue.follow_up, binding, own.clone()))
     });
-    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
+    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs)))).max_height(width(LayoutRole::BarHeight) * 7.0);
     container(list).padding(kit::surface_padding(Surface::Popup, sp(Sp::S))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 

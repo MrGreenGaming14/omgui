@@ -1,6 +1,18 @@
 # GUI
 
-Same layout and behavior as Claude Code, with our own name, logo and colors. Built with iced 0.14.
+The desktop workspace uses iced. New installations start in the chat-first preset; existing profiles keep their saved layout.
+
+The session list, Chat, Composer, and Side Questions are ordinary tiles. A workspace can have **no Chat tile**. Opening Files, Projects, or a settings page does not bring Chat back; choosing Chat from **Panels** or opening a session does. Drag pane handles or tabs, resize split boundaries, or use **Layout** to add, split, replace, hide or detach tiles. Reopening a detached tile focuses its window.
+
+Projects appear above Sessions in the sidebar. **Usage** shows 5-hour and 7-day meters; a dash means the provider did not report that window. Expand Usage to see providers, then expand a provider to see its accounts. Usage masks email addresses in the sidebar and full report. If no email is available, it uses a display name or “Email unavailable.” Select **Details** or an account to open the full report.
+
+The footer also offers **Commands**, **Updates**, **Configs**, and **Settings**. When the sidebar collapses, open **Sessions** to reach the same controls. Side Questions is available from **Panels**, without a dedicated Chat button. There is no separate activity rail by default. To add one, open **Settings → Workspace**, choose a position, and pin tiles, actions, or custom button bars. **Automatic** places it on the left in wide chat-first windows and above narrow ones. Hiding it never removes tiles or keyboard shortcuts.
+
+Chat, Composer and Sidebar each have their own presentation override. For example, keep the quiet transcript, show the full composer, and use the project directory sidebar. Turn off single-tile tab headers for a quieter editing surface; stacked tabs and the layout editor remain available.
+
+To experiment without replacing a saved layout, choose **Make chat-first preview of current profile** in the command palette and switch to the copy.
+
+In **Appearance**, **Workspace density** changes spacing without changing type size; **Transcript and composer width** sets the reading width. The composer places harness and session mode above the message and reasoning effort below it. Available options depend on the harness. **More** groups secondary actions; a category opens a second menu to its right without replacing the list of categories. Expanding an author label reveals message actions; expanding a tool summary shows its details. Approval requests stay inline.
 
 ```mermaid
 flowchart LR
@@ -11,6 +23,8 @@ flowchart LR
   CO["Composer"] -->|"prompt, stop"| EB
   CH -->|"answer, approve, rewind"| EB
 ```
+
+The advanced workspace also offers:
 
 - Left sidebar with New, Search, Projects, Peers, Pinned and Recents. Recents show sessions from every node, tagged by node; live local sessions with a running turn show a compact running indicator (yielding to the waiting badge while a decision needs input), and a project row shows it while any of its sessions does
 - Top bar with project / session breadcrumb and a node indicator showing where the session runs and if it is online

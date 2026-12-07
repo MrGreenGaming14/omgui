@@ -1,4 +1,3 @@
-//! Provider usage: the usage screen and the topbar meter.
-
+//! Provider usage screen and sidebar summaries.
 
 pub mod usage;

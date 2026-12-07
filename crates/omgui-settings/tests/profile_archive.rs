@@ -1,4 +1,4 @@
-use omgui_settings::app::{Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, TileDef, TileInstance};
+use omgui_settings::app::{ActivityBarPlacement, Appearance, Bar, Button, Layout, Origin, Place, Profile, ProfileStore, ThemeRef, TileDef, TileInstance, TilePresentation};
 use omgui_util::error::Errc;
 use std::fs;
 use std::io::{Cursor, Write};
@@ -20,17 +20,14 @@ fn profile_entries(dir: &tempfile::TempDir) -> usize {
 
 fn portable_profile(name: &str) -> Profile {
     Profile {
-        version: 1,
         name: name.to_owned(),
-        origin: Origin::Local,
         appearance: Appearance { theme: ThemeRef("nord".to_owned()), overrides: toml::Table::new() },
-        layout: Layout::default(),
         bars: vec![Bar { id: "main".to_owned(), place: Place::Topbar, buttons: vec!["run".to_owned()] }],
         buttons: vec![
             button("run", "Run", &[], Some("play.rhai")),
             button("deep", "Deep", &[], Some("sub/helper.rhai")),
         ],
-        tiles: vec![],
+        ..Profile::default()
     }
 }
 
@@ -340,8 +337,17 @@ fn export_snapshot_archives_the_live_profile() {
         version: 1,
         name: "Live".to_owned(),
         origin: Origin::Local,
+        chat_first: true,
+        transcript_style: TilePresentation::Detailed,
+        composer_style: TilePresentation::Compact,
+        sidebar_style: TilePresentation::Detailed,
+        show_single_tab: false,
+        activity_bar: ActivityBarPlacement::Bottom,
+        activity_labels: false,
+        compact_sessions: false,
+        activity_pins: vec!["terminal".into(), "bar.review".into(), "files".into()],
         appearance: Appearance { theme: ThemeRef(ThemeRef::SYSTEM.to_owned()), overrides: toml::Table::new() },
-        layout: Layout::default(),
+        layout: Layout::chat_first(),
         bars: vec![],
         buttons: vec![button("hi", "Hi", &["notify(\"hi\")"], None)],
         tiles: vec![],
@@ -517,14 +523,9 @@ fn flat_theme_file_exports_as_before_and_wins_over_a_folder() {
 fn builtin_themes_are_never_exported_or_imported() {
     let (tmp_a, store_a) = store();
     let p = Profile {
-        version: 1,
         name: "Builtin".to_owned(),
-        origin: Origin::Local,
         appearance: Appearance { theme: ThemeRef("dark".to_owned()), overrides: toml::Table::new() },
-        layout: Layout::default(),
-        bars: vec![],
-        buttons: vec![],
-        tiles: vec![],
+        ..Profile::default()
     };
     let slug = store_a.create("Builtin", &p).unwrap();
     fs::create_dir_all(themes_dir(&tmp_a)).unwrap();

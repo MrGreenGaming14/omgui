@@ -144,7 +144,7 @@ fn refresh_omp(app: &mut App) -> Task<Message> {
     Task::batch([super::models::omp_changed(app), omgui_ui_session::sessions::locate_roles(app)])
 }
 
-fn refresh(app: &mut App) {
+pub fn refresh(app: &mut App) {
     let Ok(updater) = &app.updates().updater else { return };
     let overview = updater.overview();
     let known: Vec<PeerInfo> = app.services.peer.get().map(|node| node.peers()).unwrap_or_default().into_iter().filter(|p| !p.protocols.is_empty())

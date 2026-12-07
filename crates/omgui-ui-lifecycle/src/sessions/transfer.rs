@@ -1,7 +1,7 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, scrollable, text, text_input};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Fill, Length, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::Prompt;
@@ -10,9 +10,9 @@ use omgui_util::time::ago;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
-use omgui_ui_kit::style::{self, ButtonKind, Tone};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use omgui_ui_kit::widgets::{badge, card, label, section_header, text_button};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use omgui_ui_kit::widgets::{badge, card, input, label, scrollable, section_header, text_button};
 use omgui_ui_core::services::Harnesses;
 use omgui_ui_session::sessions::{self as session, Session};
 use omgui_ui_session::sessions::transfer::Msg;
@@ -140,7 +140,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let now = omgui_util::time::now_ms();
     let heading = |s| label(s, TextRole::Heading, Tone::Normal);
     let hint = |s: String| label(s, TextRole::Caption, Tone::Muted);
-    let input = |placeholder, value, on: fn(String) -> Msg| text_input(placeholder, value).on_input(move |s| own(on(s))).font(tokens().font(TextRole::Body)).padding(sp(SpaceRole::S)).style(style::input);
+    let input = |placeholder, value, on: fn(String) -> Msg| input(placeholder, value, TextRole::Body, sp(SpaceRole::S)).on_input(move |s| own(on(s)));
     let header = section_header("Import and export sessions", [text_button("Rescan", ButtonKind::Secondary, Some(own(Msg::Refresh))), text_button("Done", ButtonKind::Secondary, Some(own(Msg::Close)))]);
     let import = text_button("Import", ButtonKind::Primary, (!state.path.trim().is_empty()).then_some(own(Msg::ImportPath)));
     let picker = column![

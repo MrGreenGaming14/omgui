@@ -1,5 +1,25 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, Once};
+
+pub const DEFAULT: iced::Font = iced::Font::with_name("Figtree");
+const BUILTIN: [&[u8]; 5] = [
+    include_bytes!("../fonts/Figtree-Regular.ttf"),
+    include_bytes!("../fonts/Figtree-Medium.ttf"),
+    include_bytes!("../fonts/Figtree-SemiBold.ttf"),
+    include_bytes!("../fonts/Figtree-Bold.ttf"),
+    include_bytes!("../fonts/Figtree-Italic.ttf"),
+];
+
+/// Loads the bundled Figtree faces into iced before text is measured or rendered.
+pub fn load_builtin() {
+    static LOADED: Once = Once::new();
+    LOADED.call_once(|| {
+        let mut system = iced_graphics::text::font_system().write().unwrap_or_else(|e| e.into_inner());
+        for bytes in BUILTIN { system.load_font(bytes.into()); }
+        drop(system);
+        rescan();
+    });
+}
 
 static FAMILIES: LazyLock<Mutex<Option<Vec<String>>>> = LazyLock::new(|| Mutex::new(None));
 

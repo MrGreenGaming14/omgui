@@ -1,15 +1,14 @@
 use super::math;
-use super::rows::copy_button;
 use super::selection::Group;
 use super::Message;
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
-use iced::widget::{checkbox, column, container, row, scrollable, space, span};
+use iced::widget::{button, checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span};
 use iced::{Color, Element, Fill, Padding};
-use omgui_ui_kit::style::{self as kit, Surface, Tone};
+use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
-use omgui_ui_kit::widgets::label;
+use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
 use std::cell::Cell;
 use std::fmt::Write as _;
 
@@ -92,7 +91,7 @@ impl Look {
 pub fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
     let selection = Group::default();
     let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root };
-    selection.wrap(markdown::view_with(streamed.items(), look.markdown, &prose))
+    selection.wrap(NativeTheme::wrap(markdown::view_with(streamed.items(), look.markdown, &prose)))
 }
 
 struct Prose<'a> {
@@ -128,7 +127,7 @@ fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option
 }
 
 impl<'a> Prose<'a> {
-    fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> Element<'a, Message> {
+    fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> NativeElement<'a, Message> {
         let spans = text.spans(settings.style);
         let spans = match self.root {
             Some(root) => super::links::link_spans(&spans, root, settings.style.link_color),
@@ -139,7 +138,7 @@ impl<'a> Prose<'a> {
             let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
             return self.selection.text(spans, size, line_height, settings.style.font);
         }
-        let mut parts: Vec<Element<'a, Message>> = Vec::new();
+        let mut parts = Vec::<NativeElement<'a, Message>>::new();
         let mut run = Vec::new();
         for s in spans.iter() {
             if let Some(tex) = s.highlight.and_then(|_| s.text.strip_prefix(math::INLINE_SENTINEL)) {
@@ -159,14 +158,14 @@ impl<'a> Prose<'a> {
     }
 }
 
-impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
+impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
     fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
 
-    fn paragraph(&self, settings: Settings, text: &Text) -> Element<'a, Message> {
+    fn paragraph(&self, settings: Settings, text: &Text) -> NativeElement<'a, Message> {
         self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into())
     }
 
-    fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> Element<'a, Message> {
+    fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> NativeElement<'a, Message> {
         let size = match level {
             HeadingLevel::H1 => settings.h1_size,
             HeadingLevel::H2 => settings.h2_size,
@@ -178,13 +177,13 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         let heading = self.inline_text(settings, text, size, LineHeight::default());
         container(heading).padding(Padding::ZERO.top(if index == 0 { 0.0 } else { settings.text_size.0 / 2.0 })).into()
     }
-    fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> Element<'a, Message> {
-        let line = settings.text_size.0 * omgui_ui_kit::theme::line(LineRole::Prose);
+    fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> NativeElement<'a, Message> {
+        let line = settings.text_size.0 * line(LineRole::Prose);
         let inner = Settings { spacing: settings.spacing * 0.5, ..settings };
         column(bullets.iter().map(|bullet| {
-            let (mark, items): (Element<'a, Message>, _) = match bullet {
+            let (mark, items): (NativeElement<'a, Message>, _) = match bullet {
                 Bullet::Point { items } => {
-                    let dot = label("•", T::Body, Tone::Muted).size(settings.text_size * 0.75).line_height(LineHeight::Absolute(line.into()));
+                    let dot = typed_plain("•", T::Body).class(Some(Tone::Muted)).size(settings.text_size * 0.75).line_height(LineHeight::Absolute(line.into()));
                     (dot.align_y(Vertical::Center).into(), items)
                 }
                 Bullet::Task { items, done } => (container(checkbox(*done).size(settings.text_size)).center_y(line).into(), items),
@@ -193,7 +192,7 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
         })).spacing(settings.spacing * 0.25).padding(pad_x(Sp::S)).into()
     }
 
-    fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> Element<'a, Message> {
+    fn code_block(&self, settings: Settings, language: Option<&'a str>, code: &'a str, lines: &'a [Text]) -> NativeElement<'a, Message> {
         if language == Some("math") {
             return math::view_display(code_text(code).trim(), settings.text_size.0, self.text_color);
         }
@@ -219,20 +218,24 @@ impl<'a> markdown::Viewer<'a, Message> for Prose<'a> {
             }
             if !rest.is_empty() { spans.push(span(rest.to_owned())); }
         }
-        let numbers = label(numbers, T::Mono, Tone::Muted).size(settings.code_size).align_x(iced::Right);
-        let content = self.selection.text(spans, settings.code_size, LineHeight::default(), settings.style.code_block_font);
+        let line_height = LineHeight::Relative(t.line(LineRole::Code));
+        let numbers = typed_plain(numbers, T::Mono).class(Some(Tone::Muted)).size(settings.code_size).line_height(line_height).align_x(iced::Right);
+        let content = self.selection.text(spans, settings.code_size, line_height, settings.style.code_block_font);
         let rail = sp(Sp::Xs);
-        let bar = scrollable::Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
-        let body = row![numbers, scrollable(content).direction(scrollable::Direction::Horizontal(bar)).style(kit::scrollbar_iced)].spacing(sp(Sp::M)).padding(kit::surface_padding(Surface::Well, sp(Sp::M)));
+        let bar = Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
+        let body = row![numbers, scrollable(content).direction(Direction::Horizontal(bar))].spacing(sp(Sp::M)).padding(kit::surface_padding(Surface::Well, sp(Sp::M)));
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
-        let copy = copy_button("Copy code block", move || {
-            let mut index = index;
-            take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))
-        });
-        let header = row![label(language.unwrap_or("text"), T::Caption, Tone::Muted), space::horizontal(), copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
-        container(column![header, body]).width(Fill).style(kit::container(Surface::Well)).into()
+        let copy = button(typed_plain("Copy code block", T::Caption)).class(ButtonKind::Ghost)
+            .padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)]))
+            .on_press_with(move || {
+                let mut index = index;
+                Message::Copy(take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code)))
+            });
+        let language = typed_plain(language.unwrap_or("text"), T::Caption).class(Some(Tone::Muted));
+        let header = row![language, space::horizontal(), copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
+        container(column![header, body]).width(Fill).class(Some(Surface::Well)).into()
     }
 }
 

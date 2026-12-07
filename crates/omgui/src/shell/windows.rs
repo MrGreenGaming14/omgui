@@ -3,7 +3,7 @@ use omgui_ui_chat::chat::StateAccess as _;
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::HashMap;
 
-use iced::widget::{column, container, opaque, row, rule, scrollable, space, text, text_input};
+use iced::widget::{column, container, opaque, row, rule, scrollable::{Direction, Scrollbar}, space, text, text_input};
 use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, window};
 use omgui_bus::SessionId;
 use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Layout, ThemeRef, WindowTab};
@@ -12,7 +12,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use omgui_ui_kit::widgets::{card, confirm, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row, width_responsive};
+use omgui_ui_kit::widgets::{card, confirm, icon_button, label, mono_block, scrollable, section_header, side_nav, text_button, two_line_row, width_responsive};
 use omgui_ui_core::shell::tiles::Tiles;
 use omgui_ui_profiles::script;
 use omgui_ui_profiles::screens;
@@ -210,7 +210,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.windows.docs = Docs { files: scan(tab, &app.shell.workspace.cwd, omgui_util::fs::home().as_deref()), selected: 0, full: false };
             let load = match tab {
                 ConfigsTab::Models => settings::models::open_configs(app),
-                ConfigsTab::Agents => settings::agents::open(app),
+                ConfigsTab::Agents => settings::agents::open_configs(app),
                 _ => Task::none(),
             };
             app.shell.screen = None;
@@ -229,14 +229,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             replace_overlay(app, Overlay::Settings(tab));
             let load = match tab {
                 SettingsTab::Harnesses => settings::models::open_signin(app),
-                SettingsTab::Updates => settings::updates::open(app),
+                SettingsTab::Updates => {
+                    settings::updates::refresh(app);
+                    Task::none()
+                }
                 SettingsTab::Peers => settings::peers::refresh(app),
                 SettingsTab::Interop => {
                     app.shell.windows.interop_limits = Default::default();
                     app.shell.windows.interop_inject_pending = None;
                     Task::none()
                 }
-                SettingsTab::Jams => Task::none(),
+                SettingsTab::Workspace | SettingsTab::Appearance | SettingsTab::Profiles | SettingsTab::Buttons | SettingsTab::Jams => Task::none(),
                 SettingsTab::General => {
                     app.shell.windows.chat_line_draft = None;
                     app.shell.windows.chat_line_synced = app.chat().line_length();
@@ -362,7 +365,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(what) = what else { return Task::none() };
             let task = match what {
                 Detached::Tab(tab) => {
-                    app.shell.tiles.open(&tab, true);
+                    app.shell.tiles.reattach(&tab);
                     Task::none()
                 }
                 Detached::Transcript(_) => crate::shell::open_tab(app, "agents"),
@@ -412,7 +415,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             let (what, closed) = forget(app, id);
             let closed = match what {
                 Some(Detached::Tab(tab)) if !app.shell.tiles.contains(&tab) => {
-                    app.shell.tiles.open(&tab, true);
+                    app.shell.tiles.reattach(&tab);
                     closed
                 }
                 _ => closed,
@@ -643,8 +646,8 @@ fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
         let code = label(payload.as_str(), TextRole::Mono, Tone::Normal).wrapping(text::Wrapping::None);
         Some(column![label(kind, TextRole::Label, Tone::Muted), code].spacing(sp(SpaceRole::Xs)).into())
     })).spacing(sp(SpaceRole::M));
-    let listing = scrollable(listing).height(Fill).style(style::scrollbar)
-        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
+    let listing = scrollable(listing).height(Fill)
+        .direction(Direction::Both { vertical: Default::default(), horizontal: Default::default() });
     let confirm = |trust| Some(Message::from(script::Msg::Confirm { run, trust }));
     let choices = row![
         text_button("Run once", ButtonKind::Primary, confirm(false)),
@@ -667,13 +670,33 @@ fn dialog_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Mes
     container(opaque(dialog)).center_x(Fill).padding(top).into()
 }
 
+fn preferences<'a, P: Copy + PartialEq + 'a, const N: usize>(
+    title: &'static str,
+    pages: [(P, &'static str, Option<&'static str>); N],
+    selected: P,
+    open: fn(P) -> Msg,
+    body: impl Fn() -> Element<'a, Message> + Clone + 'a,
+) -> Element<'a, Message> {
+    width_responsive(move |available| {
+        if available >= width(LayoutRole::NavWidth) * 2.5 {
+            return side_nav(Some(title), pages, selected, move |page| own(open(page)), body.clone());
+        }
+        let current = pages.iter().find(|row| row.0 == selected).map(|row| row.1);
+        let picker = omgui_ui_kit::widgets::pick(pages.map(|(_, name, _)| name), current, title,
+            move |name| own(open(pages.iter().find(|row| row.1 == name).expect("page option comes from this list").0)));
+        let nav = row![label(title, TextRole::Heading, Tone::Normal), picker].spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
+        container(column![nav, rule::horizontal(1).style(style::rule), body()].spacing(sp(SpaceRole::M)))
+            .padding(sp(SpaceRole::S)).width(Fill).height(Fill).into()
+    })
+}
+
 fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let documents = matches!(tab, ConfigsTab::Agents | ConfigsTab::Skills | ConfigsTab::Rules);
     if app.shell.windows.docs.full && documents {
         return docs_view(app, tab);
     }
     let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
-    side_nav(None, nav, tab, |tab| own(Msg::OpenConfigs(tab)), move || {
+    preferences("Configs", nav, tab, Msg::OpenConfigs, move || {
         let content = match tab {
             ConfigsTab::Models => settings::models::view_configs(app),
             ConfigsTab::Tools => tools::view_tab(app, "tools").unwrap_or_else(|| space().into()),
@@ -698,7 +721,7 @@ fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
         .push(text_button(full, ButtonKind::Ghost, Some(own(Msg::ToggleDocFull))))
         .spacing(sp(SpaceRole::M))
         .align_y(Alignment::Center);
-    let content = scrollable(mono_block(file.text.as_str())).direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
+    let content = scrollable(mono_block(file.text.as_str())).direction(Direction::Both { vertical: Default::default(), horizontal: Default::default() });
     let viewer = column![toolbar, content.height(if docs.full { Length::Fill } else { Length::Fixed(width(LayoutRole::ListWidth)) })].spacing(sp(SpaceRole::S)).width(Fill);
     if docs.full {
         return container(viewer).padding(sp(SpaceRole::Xl)).style(style::container(Surface::Ground)).width(Fill).height(Fill).into();
@@ -707,9 +730,13 @@ fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
 }
 
 fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
-    side_nav(Some("Settings"), SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), move || {
+    preferences("Settings", SETTINGS, tab, Msg::OpenSettings, move || {
         let content = match tab {
             SettingsTab::General => general_settings(app),
+            SettingsTab::Workspace => screens::profiles::activity_pins_view(app),
+            SettingsTab::Appearance => screens::appearance::view(app),
+            SettingsTab::Profiles => screens::profiles::view(app),
+            SettingsTab::Buttons => screens::buttons::view(app),
             SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
             SettingsTab::Harnesses => settings::models::view_signin(app),
             SettingsTab::Updates => settings::updates::view_screen(app),
@@ -725,8 +752,8 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
 fn general_settings(app: &App) -> Element<'_, Message> {
     // Leave room for a readable description next to the longest group of controls.
     scrollable(width_responsive(move |available| general_settings_rows(app, available < 520.0)))
-        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().spacing(sp(SpaceRole::Xs))))
-        .height(Fill).style(style::scrollbar).into()
+        .direction(Direction::Vertical(Scrollbar::new().spacing(sp(SpaceRole::Xs))))
+        .height(Fill).into()
 }
 
 fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
@@ -748,9 +775,9 @@ fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = setting_row(stacked, help, row(choices).spacing(sp(SpaceRole::Xs)), SpaceRole::L);
     let appearance = setting_row(stacked, label("Appearance", TextRole::Body, Tone::Normal),
-        row![text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))], SpaceRole::L);
+        row![text_button("Appearance…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Appearance))))], SpaceRole::L);
     let profiles = setting_row(stacked, label("Profiles", TextRole::Body, Tone::Normal),
-        row![text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))], SpaceRole::L);
+        row![text_button("Profiles…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Profiles))))], SpaceRole::L);
     let chat_line = {
         let current = app.chat().line_length();
         let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
@@ -768,7 +795,7 @@ fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
         let input = text_input("Theme default", &shown)
             .on_input(|text| own(Msg::ChatLineTyped(text)))
             .on_submit(own(Msg::ChatLineApply))
-            .padding(sp(SpaceRole::Xs))
+            .padding(style::input_padding(sp(SpaceRole::Xs)))
             .font(tokens().font(TextRole::Body))
             .style(style::input)
             .width(sp(SpaceRole::Xl) * 5.0);

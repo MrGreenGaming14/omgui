@@ -2396,8 +2396,8 @@ fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
     test.type_text("still editing");
     test.run(launch.map(|message| {
         match message.into_feature::<sessions::Msg>() {
-            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: _ }) => {
-                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: fail(Errc::Io, "launch failed") })
+            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result: _ }) => {
+                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result: fail(Errc::Io, "launch failed") })
             }
             Ok(other) => Message::from(other),
             Err(message) => message,

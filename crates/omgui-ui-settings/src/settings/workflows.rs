@@ -1,5 +1,5 @@
 use omgui_ui_session::sessions::StateAccess as _;
-use iced::widget::{button, column, container, radio, row, scrollable, text_editor, tooltip};
+use iced::widget::{button, column, container, row, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts_harness::SessionConfig;
 use omgui_settings::models::selector::Selector;
@@ -7,7 +7,7 @@ use omgui_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBl
 use omgui_util::error::{Errc, Error, Result};
 
 use super::models::{self, Page, frame};
-use omgui_ui_kit::widgets::{action, confirm, editor, errors, field, label, move_item, plain, reorder, status, tip, two_line_row};
+use omgui_ui_kit::widgets::{action, confirm, editor, errors, field, label, move_item, plain, radio, reorder, scrollable, status, tip, two_line_row};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::Icon;
@@ -42,6 +42,8 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 #[doc(hidden)]
 pub fn own(msg: Msg) -> Message { Message::from(msg) }
+
+pub fn open_message() -> Message { own(Msg::Open) }
 
 #[derive(Clone, Debug)]
 pub enum Load { Refresh, Open, New, Edit(String) }
@@ -124,16 +126,24 @@ fn pick(app: &mut App, role: String) -> Task<Message> {
     models::pick_role(app, role)
 }
 
-pub fn chip(app: &App) -> Option<Element<'_, Message>> {
+pub fn workflow_choices(app: &App) -> (String, Option<Vec<Choice>>) {
     let current = models::current(app).role;
     let shown = app.workflows().workflows.iter().find(|w| current.as_deref() == Some(w.role.as_str())).map_or_else(|| "Default".to_owned(), |w| workflow_label(w).to_owned());
-    if !is_omp(app) {
+    let choices = is_omp(app).then(|| {
+        let choices = app.workflows().workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
+        let edit = Choice { label: "Edit workflows…".to_owned(), detail: None, current: false, on: Some(own(Msg::Open)) };
+        choices.chain([edit]).collect()
+    });
+    (shown, choices)
+}
+
+pub fn chip(app: &App) -> Option<Element<'_, Message>> {
+    let (shown, choices) = workflow_choices(app);
+    let Some(choices) = choices else {
         let content = row![omgui_ui_kit::icons::muted(Icon::GitFork, text_size(TextRole::Body)), plain(shown, TextRole::Label)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
         return Some(tip(button(content).padding([sp(SpaceRole::Xs), sp(SpaceRole::S)]).style(style::button(ButtonKind::Ghost)), OMP_ONLY, tooltip::Position::Top));
-    }
-    let choices = app.workflows().workflows.iter().map(|w| Choice { label: workflow_label(w).to_owned(), detail: None, current: current.as_deref() == Some(w.role.as_str()), on: Some(Message::Run(format!("workflows.use.{}", w.role))) });
-    let edit = Choice { label: "Edit workflows…".to_owned(), detail: None, current: false, on: Some(own(Msg::Open)) };
-    Some(picker(app, "workflow", Icon::GitFork, shown, false, false, choices.chain([edit]).collect()))
+    };
+    Some(picker(app, "workflow", Icon::GitFork, shown, false, false, choices))
 }
 
 fn workflow_label(w: &Workflow) -> &str {
@@ -392,7 +402,7 @@ impl State {
             }
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::ListWidth));
-        let form = scrollable(container(self.form(agents)).padding(sp(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(agents)).padding(sp(SpaceRole::M))).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 
@@ -423,7 +433,7 @@ impl State {
                 let mut choices = row![label(shown, TextRole::Body, Tone::Normal)].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
                 for access in [Access::Allow, Access::Disallow, Access::Unspecified] {
                     let name = agent.clone();
-                    let control = radio(access.label(), access, Some(self.access(&agent)), move |choice| own(Msg::Access(name.clone(), choice))).text_size(text_size(TextRole::Label));
+                    let control = radio(access.label(), access, Some(self.access(&agent)), move |choice| own(Msg::Access(name.clone(), choice)));
                     choices = choices.push(tip(control, format!("{} {agent}", access.label()), tooltip::Position::Top));
                 }
                 form = form.push(choices);

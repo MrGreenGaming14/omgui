@@ -5,11 +5,13 @@ use std::path::PathBuf;
 
 use iced::{Element, Task};
 use omgui_settings::app::Place;
+use std::borrow::Cow;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
 use omgui_ui_kit::icons::Icon;
 use crate::shell::picker::Choice;
+use crate::shell::button_bars::MoreAction;
 
 pub struct Hooks {
     /// Re-reads the settings file after an outside edit and pushes it into every feature.
@@ -59,6 +61,11 @@ pub struct Hooks {
     pub rename_project: fn(&mut App, &str, &str),
     /// The profile's button controls for a place: [`crate::shell::button_bars::controls`].
     pub button_controls: fn(&App, Place) -> Vec<Element<'_, Message>>,
+    pub pinned_composer: fn(&App) -> Vec<Element<'_, Message>>,
+    pub more_composer: fn(&App) -> Vec<MoreAction<'_>>,
+    pub has_more_composer: fn(&App) -> bool,
+    pub composer_visible: fn(&App) -> bool,
+    pub activity_kinds: fn(&App) -> Vec<(Cow<'_, str>, &str, Option<Icon>)>,
     /// Opens a shell on a remote host: [`crate::shell::open_remote`].
     pub open_remote: fn(&mut App, String) -> Task<Message>,
     /// Closes the overlay, cancelling a script waiting for confirmation: [`crate::shell::close_overlay`].
