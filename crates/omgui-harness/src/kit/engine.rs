@@ -92,6 +92,7 @@ pub struct Dialect<M: 'static> {
     pub setup: for<'a> fn(Engine<M>, &'a SessionConfig, &'a Start<'a>) -> Fut<'a, Option<String>>,
     pub decode: fn(&mut M, &DomWriter<'_>, Frame<'_>) -> Result<Vec<Out>>,
     pub command: fn(Engine<M>, Cmd) -> Fut<'static, Json>,
+    pub approval_mode: fn(&M, bool) -> Option<String>,
     pub models: fn(Json) -> Result<Vec<HarnessModel>>,
     pub ledger: fn(&mut M) -> &mut TurnLedger<String>,
     pub quit: Option<fn() -> Json>,
@@ -315,6 +316,14 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
 
     fn harness(&self) -> &'static str {
         self.shared.dialect.harness
+    }
+
+    fn effective_approval_mode(&self) -> Option<String> {
+        (self.shared.dialect.approval_mode)(&self.shared.mapper.locked(), false)
+    }
+
+    fn delegation_approval_mode(&self) -> Option<String> {
+        (self.shared.dialect.approval_mode)(&self.shared.mapper.locked(), true)
     }
 
     fn state(&self) -> SessionState {

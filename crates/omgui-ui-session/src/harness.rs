@@ -14,7 +14,7 @@ use crate::sessions::Session;
 
 pub const TAB: &str = "harnesses";
 
-pub const ACCESS: [(&str, &str, &str); 10] = [
+pub const ACCESS: [(&str, &str, &str); 11] = [
     ("always-ask", "Ask first", "Reads run; edits and commands ask"),
     ("always-ask-cached", "Ask and remember", "Asks before file reads and writes, remembers answers"),
     ("write", "Auto-edit", "Reads and edits run; commands ask"),
@@ -23,6 +23,7 @@ pub const ACCESS: [(&str, &str, &str); 10] = [
     ("plan", "Plan", "Review a plan before edits"),
     ("dontAsk", "Approved tools only", "Deny tools outside the allow rules"),
     ("acceptEdits", "Accept edits", "Allow file edits while keeping other permission rules"),
+    ("accept-edits", "Accept edits", "Allow edits; commands still ask"),
     ("bypassPermissions", "Bypass permissions", "Run tools without interactive approval"),
     ("auto", "Automatic", "Let Claude's classifier review tool calls"),
 ];
@@ -93,9 +94,12 @@ pub fn configured_access<'a>(app: &'a App, adapter: &str) -> Option<&'a Approval
 
 pub fn effective_access(app: &App, session: Option<&Session>, adapter: &str) -> String {
     let modes = app.services.harnesses.traits(adapter).approval_modes;
-    let effective = session.and_then(|s| s.harness.as_ref())
-        .filter(|h| h.state() != omgui_contracts_harness::SessionState::Closed)
-        .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
+    let live = session.and_then(Session::live_harness);
+    let effective = live.and_then(|h| h.effective_approval_mode());
+    if adapter == "antigravity" && live.is_some() {
+        return effective.unwrap_or_default();
+    }
+    let effective = effective.filter(|mode| modes.contains(&mode.as_str()));
     let preference = configured_access(app, adapter);
     let effective = effective.or_else(|| {
         let session = session.filter(|s| s.is_local())?;
@@ -121,9 +125,16 @@ pub fn access_choices(app: &App) -> Option<(String, Vec<Choice>)> {
     let (options, current) = access_options(app);
     if options.is_empty() { return None; }
     let label = options.iter().find(|(id, ..)| *id == current.as_str()).map_or("Permissions", |(_, label, _)| *label).to_owned();
-    let choices = options.into_iter().map(|(id, label, detail)| Choice {
-        label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current.as_str(),
-        on: Some(Message::from(Msg::Access((*id).to_owned()))),
+    let antigravity = self::current(app) == Some("antigravity");
+    let copy = |id, label, detail| if antigravity && id == "auto" {
+        ("Automatic", "Antigravity's most permissive mode; tools can run without asking")
+    } else { (label, detail) };
+    let choices = options.into_iter().map(|&(id, label, detail)| {
+        let (label, detail) = copy(id, label, detail);
+        Choice {
+            label: label.to_owned(), detail: Some(detail.to_owned()), current: id == current.as_str(),
+            on: Some(Message::from(Msg::Access(id.to_owned()))),
+        }
     }).collect();
     Some((label, choices))
 }

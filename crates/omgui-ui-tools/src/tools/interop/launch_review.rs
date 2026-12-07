@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use crate::tools::StateAccess as _;
 
-use super::{Isolation, Operation, ParentJournal, Request, finish, start_child};
+use super::{Isolation, Operation, ParentJournal, Request, caller_access, finish, start_child};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
 const ANSWERED: &str = "The launch review is already answered";
@@ -40,6 +40,7 @@ pub(super) struct Pending {
     pub cwd: PathBuf,
     pub files: Vec<LaunchReviewFile>,
     pub answer: Option<Vec<String>>,
+    pub recheck_caller: bool,
 }
 
 impl Pending {
@@ -133,6 +134,15 @@ fn resolve(app: &mut App, pending: Pending) -> Task<Message> {
     }
     let live = app.tools().interop.live.get(&pending.id).is_some_and(|child| child.parent == pending.parent);
     if !live { return Task::none(); }
+    let config = app.services.config.load().ok();
+    if !config.as_ref().is_some_and(|config| config.interop.target(&pending.harness)) {
+        return finish(app, &pending.id, JobStatus::Error, "target_disabled".into());
+    }
+    if pending.recheck_caller {
+        let access = caller_access(app, &pending.parent, config.as_ref())
+            .and_then(|access| if pending.config.delegated_access.is_some_and(|grant| grant > access) { Err("access_escalation_denied") } else { Ok(access) });
+        if let Err(code) = access { return finish(app, &pending.id, JobStatus::Error, code.into()); }
+    }
     if app.sessions().starting.is_some() { return finish(app, &pending.id, JobStatus::Error, "session_starting".into()); }
     let start = start_child(app, &pending.isolation, pending.dir, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
     sessions::spawn(app, sessions::Spawn {

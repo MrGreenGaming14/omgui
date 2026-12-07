@@ -62,7 +62,8 @@ pub fn set_access(app: &mut App, id: String) -> Task<Message> {
     let Some(adapter) = current(app).map(str::to_owned) else { return Task::none() };
     let modes = app.services.harnesses.traits(&adapter).approval_modes;
     if !modes.contains(&id.as_str()) { return Task::none() }
-    let saved = configured_access(app, &adapter).map(|p| p.mode.as_str()).or_else(|| modes.first().copied());
+    let saved = configured_access(app, &adapter).map(|p| p.mode.as_str())
+        .or_else(|| (adapter != "antigravity").then(|| modes.first().copied()).flatten());
     if saved == Some(id.as_str()) && access_options(app).1 == id { return Task::none() }
     let preference = ApprovalPreference { mode: id.clone(), selection: omgui_util::text::unique("access") };
     if app.edit_config("settings", |config| config.harness.approval_modes.insert(adapter.clone(), preference.clone())).is_none() { return Task::none() }

@@ -267,6 +267,7 @@ fn job_view<'a>(state: &'a State, dom: &'a Dom, job: &'a Node, running: bool, pa
         label(state_label, T::Caption, tone),
         exit,
         elapsed.map(|ms| label(format_duration(ms), T::Caption, Tone::Muted)),
+        job.str_attr(attr::DELEGATED_ACCESS).map(|access| badge(access, Tone::Muted)),
         detached(job).then(|| badge("Detached", Tone::Muted)),
         waiting.then(|| badge("Waiting for input", Tone::Warn)),
         (wait && running).then(|| badge("waiting on", Tone::Muted)),

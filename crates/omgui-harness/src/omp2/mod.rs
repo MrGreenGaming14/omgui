@@ -50,6 +50,7 @@ pub static DIALECT: Dialect<Omp2Mapper> = Dialect {
         Frame::Request(..) | Frame::Response(..) | Frame::Closed(_) => Ok(Vec::new()),
     },
     command,
+    approval_mode: |_, _| None,
     models,
     ledger: |m| &mut m.ledger,
     quit: Some(|| json!({ "type": "quit", "id": "omgui-quit" })),

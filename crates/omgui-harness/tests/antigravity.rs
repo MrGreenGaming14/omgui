@@ -120,6 +120,44 @@ fn modes_script(version: &str, modes: &str) -> String {
 }
 
 #[tokio::test]
+async fn caller_mode_requires_a_trusted_launch_choice_and_never_increases_on_updates() {
+    let modes = r#"{"currentModeId":"auto","availableModes":[{"id":"auto"},{"id":"default"}]}"#;
+    let during_switch = r#"> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#;
+    let turn = r#"< session/prompt prompt
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+    for (choice, notice, expected) in [
+        (None, "", None),
+        (Some("auto"), "", Some("auto")),
+        (Some("auto"), during_switch, Some("default")),
+        (Some("default"), "", Some("default")),
+        (Some("accept-edits"), "", None), // Not offered by this agent.
+    ] {
+        let script = modes_script("1.5.25", modes);
+        let (setup, switch) = script.split_once("< session/set_mode mode\n").unwrap();
+        let set_mode = matches!(choice, Some("auto" | "default"));
+        let script = if set_mode {
+            format!("{setup}< session/set_mode mode\n{notice}\n{switch}{turn}")
+        } else { format!("{setup}{turn}") };
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+        let config = SessionConfig { session_id: "root".into(), cwd: dir.path().to_owned(), approval_mode: choice.map(str::to_owned), ..Default::default() };
+        let sink = Arc::new(WatchSink::default());
+        let session = adapter.start(config, sink.clone()).await.unwrap();
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        session.send(omgui_contracts_harness::Prompt { text: "Check".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+        sink.until("the prompt finished", turn_done).await;
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        assert_eq!(session.effective_approval_mode().as_deref(), Some("auto"));
+        let sent = fake.received();
+        assert_eq!(sent.iter().find(|frame| frame["method"] == "session/set_mode").and_then(|frame| frame["params"]["modeId"].as_str()), choice.filter(|_| set_mode));
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_delegated_ask_session_gets_strict_settings_a_private_temp_and_the_ask_mode() {
     let dir = tempfile::tempdir().unwrap();
     let private = dir.path().join("private");

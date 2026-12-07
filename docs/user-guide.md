@@ -134,6 +134,14 @@ After the theme list refreshes, choose **Theme: Harbor** in the palette. If the 
 
 Imported buttons ask before untrusted code runs shell commands or sends prompts; this is not a blanket lock on all button actions. Imported scripted tiles have a separate enable step and effect approvals; see [scripted tile trust](tiles.md#trust). Only import controls you can review. A profile archive is not an export of your session history or instance state.
 
+### Delegate from Antigravity
+
+In **Settings → Interop → Antigravity**, turn on **Inject session tools** and confirm. By default Antigravity can only delegate read-only work. To allow more, also turn on **Let Antigravity delegate at its approval level** and confirm the separate warning. Make sure the harness you want to delegate to is enabled as a target.
+
+In a new Antigravity session, pick **Ask when needed** for Ask access, **Accept edits** for Edits, or **Automatic** for Full. In Plan mode, or without a confirmed choice, delegation stays read-only. Antigravity can lower that ceiling during the session, but it cannot raise it itself. The delegation card shows the access the child actually got.
+
+At Full, an omp child can edit and run allowed commands without asking. It uses its own provider and credentials, not Antigravity's. Turning off the approval-level setting blocks new elevated delegations; it does not stop children that already started.
+
 ## Tools and MCP
 
 Open **Show tools** or **Configs → Tools & MCP**. **Built in** shows app tools and harness tools where the harness reports them. **MCP servers** lists registered servers, their status and tools. Use **Add MCP server** for a **stdio** command or an **HTTP** URL, or **Import MCP servers from .claude, .cursor, .codex** to review discovered entries before importing. Only register trusted commands or URLs: a stdio server starts a local program. Tool toggles have a project selection; availability in a session still depends on what the harness accepts. See the [OMP tools bridge](omp-tools-bridge.md) for how compatible non-OMP harnesses can use selected OMP tools, and its limits. Installed language servers and debug adapters are still required for the tools that use them.

@@ -3,6 +3,7 @@ use super::host::Host;
 use crate::antigravity::policy::{Decision, Policy, PolicyRequest};
 use crate::antigravity::usage::Recorder;
 use crate::kit::TurnLedger;
+use omgui_contracts_base::delegation::mode_access;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
 use omgui_core::{
@@ -157,6 +158,7 @@ pub struct AcpMapper {
     pub(super) model: Option<String>,
     pub(super) native: Option<String>,
     mode_id: Option<String>,
+    pub(crate) caller_mode: Option<String>,
     pub(super) modes: Vec<String>,
     pub(super) initial_mode: Option<String>,
     pub(super) models: Option<Json>,
@@ -177,7 +179,7 @@ pub struct AcpMapper {
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
+        Self { ledger, turn, model, native: None, mode_id: None, caller_mode: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
@@ -274,6 +276,13 @@ impl AcpMapper {
         self.mode_id.as_deref()
     }
 
+    pub(super) fn clamp_caller_mode(&mut self, mode: Option<&str>) {
+        let access = |mode| mode_access(crate::antigravity::HARNESS, mode);
+        if self.caller_mode.is_some() && access(mode) < access(self.caller_mode.as_deref()) {
+            self.caller_mode = mode.map(str::to_owned);
+        }
+    }
+
     pub(crate) fn mode_changed(&mut self, w: &DomWriter, mode_id: &str) -> Result<()> {
         if self.mode_id.as_deref() == Some(mode_id) {
             return Ok(());
@@ -340,10 +349,11 @@ impl AcpMapper {
             (Some(ours), Some(theirs)) => ours == theirs,
             _ => true,
         };
-        match params.get("update") {
-            Some(update) if ours && !self.replay => self.update(w, update.clone()),
-            _ => Ok(()),
+        let Some(update) = params.get("update").filter(|_| ours) else { return Ok(()) };
+        if update["sessionUpdate"] == "current_mode_update" {
+            self.clamp_caller_mode(update["currentModeId"].as_str());
         }
+        if self.replay { Ok(()) } else { self.update(w, update.clone()) }
     }
 
     pub fn answer(&mut self, decision: NodeId, answer: &Answer, w: &DomWriter) -> Result<Json> {

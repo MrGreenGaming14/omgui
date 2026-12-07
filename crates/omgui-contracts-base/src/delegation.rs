@@ -45,6 +45,25 @@ impl AccessLevel {
     }
 }
 
+/// Only exact, known native approval modes may confer delegation authority.
+pub fn mode_access(harness: &str, mode: Option<&str>) -> AccessLevel {
+    use AccessLevel::*;
+    match (harness, mode) {
+        ("omp", Some("yolo")) | ("antigravity", Some("auto")) => Full,
+        ("omp", Some("write")) | ("antigravity", Some("accept-edits")) => Edits,
+        ("omp", Some("always-ask" | "always-ask-cached") | None) | ("antigravity", Some("default")) => Ask,
+        _ => ReadOnly,
+    }
+}
+
+#[test]
+fn antigravity_unknown_or_missing_modes_have_no_authority() {
+    let modes = [None, Some("unknown"), Some("yolo"), Some("plan"), Some("default"), Some("accept-edits"), Some("auto")];
+    use AccessLevel::*;
+    assert_eq!(modes.map(|mode| mode_access("antigravity", mode)), [ReadOnly, ReadOnly, ReadOnly, ReadOnly, Ask, Edits, Full]);
+    assert_eq!(mode_access("acp", Some("auto")), ReadOnly);
+}
+
 /// Validate a prospective child using the full ancestor chain, nearest first.
 /// The caller is responsible for reading the counts and recording the child
 /// within the same critical section.

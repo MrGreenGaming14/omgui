@@ -130,7 +130,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     });
     use iced::futures::FutureExt;
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
     let args = serde_json::to_value(args).unwrap();
     reserve_turn(&mut test.app, &child).unwrap();
@@ -256,7 +256,7 @@ fn task_wait_returns_a_result_that_finishes_during_the_wait_and_suppresses_its_n
     let call = call(&writer, &args);
     let (child, delivery) = delegate_without_starting(&mut test, &parent, &args);
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() },
         json!({"id": child, "timeout_ms": 60_000}));
     assert!(poll_tool(&test, &mut waiting).is_none());
@@ -292,7 +292,7 @@ fn task_wait_times_out_as_working_and_leaves_the_wake_owed() {
     let call = call(&writer, &args);
     let (child, delivery) = delegate_without_starting(&mut test, &parent, &args);
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() },
         json!({"id": child, "timeout_ms": 5}));
     assert!(poll_tool(&test, &mut waiting).is_none());
@@ -328,7 +328,7 @@ fn task_wait_returns_an_already_finished_result_immediately() {
     let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
     test.until("the child finishes", |_| terminal(&status.borrow()));
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() }, json!({"id": child}));
     assert!(poll_tool(&test, &mut waiting).is_none());
     assert!(service_tool(&mut test, &transport), "the wait observes the finished child");
@@ -352,7 +352,7 @@ fn task_wait_dropped_before_the_ack_leaves_the_notice_owed() {
     let call = call(&writer, &args);
     let (child, delivery) = delegate_without_starting(&mut test, &parent, &args);
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() },
         json!({"id": child, "timeout_ms": 60_000}));
     assert!(poll_tool(&test, &mut waiting).is_none());
@@ -390,7 +390,7 @@ fn task_wait_returns_the_observed_snapshot_without_acknowledging_a_new_turn() {
     let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
     test.until("the child finishes", |_| terminal(&status.borrow()));
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: parent.clone(), ..Default::default() }, json!({"id": child}));
     assert!(poll_tool(&test, &mut waiting).is_none());
     assert!(service_tool(&mut test, &transport));
@@ -419,7 +419,7 @@ fn task_wait_refuses_unknown_and_foreign_tasks() {
     call(&writer, &args);
     let (child, _) = delegate_without_starting(&mut test, &parent, &args);
     let transport = Interop::default();
-    let tools = transport.tools(test.app.services.config.clone());
+    let tools = transport.tools();
     for (caller, id) in [(parent.as_str(), "missing"), (other.as_str(), child.as_str())] {
         let mut waiting = (wait_tool(&tools).run)(CallCtx { session_id: caller.to_owned(), ..Default::default() }, json!({"id": id}));
         assert!(poll_tool(&test, &mut waiting).is_none());
@@ -672,7 +672,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
-    assert!(!test.app.tools().interop.tools(test.app.services.config.clone()).iter().any(|tool| tool.name == "task_question"));
+    assert!(!test.app.tools().interop.tools().iter().any(|tool| tool.name == "task_question"));
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","task":"Pick a color","answer_by":"parent"});
     call(&writer, &args);
@@ -990,7 +990,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
     let mut test = crate::app::tests::TestApp::test("claude");
     let store = test.app.services.config.clone();
-    let server = test.app.tools().interop.server(store.clone());
+    let server = test.app.tools().interop.server();
     let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
     test.app.tools_mut().interop.host = Some(Arc::new(host));
     let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
@@ -1016,18 +1016,17 @@ fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
 /// A transport `loa` server with the app's tools and a token for `parent`, plus the caller registration the
 /// app's `handle` authorizes against.
 fn loa_transport(test: &mut crate::app::tests::TestApp, parent: &str) -> (Interop, McpTransport) {
-    let store = test.app.services.config.clone();
     let mut transport = Interop::default();
-    let host = Arc::new(test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), transport.server(store.clone()))])).unwrap());
+    let host = Arc::new(test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), transport.server())])).unwrap());
     transport.host = Some(host);
     let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
     let id = SessionId::from(parent);
     let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
     let mut config = SessionConfig { session_id: parent.to_owned(), ..Default::default() };
-    transport.register(&mut config, &target, None, store.clone());
+    transport.register(&mut config, &target, None);
     let spec = config.mcp_servers.into_iter().find(|server| server.name == "loa").expect("loa MCP server").transport;
     let mut app_config = SessionConfig { session_id: parent.to_owned(), ..Default::default() };
-    test.app.tools().interop.register(&mut app_config, &target, None, store);
+    test.app.tools().interop.register(&mut app_config, &target, None);
     (transport, spec)
 }
 
@@ -1141,37 +1140,19 @@ fn interop_tool_names_match_only_the_apps_loa_servers() {
 
 #[test]
 fn an_mcp_call_with_the_sessions_token_resolves_to_its_call_context() {
-    let test = crate::app::tests::TestApp::test("claude");
-    let store = test.app.services.config.clone();
-    let mut interop = Interop::default();
-    let server = interop.server(store.clone());
-    let host = Arc::new(test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap());
-    interop.host = Some(host);
-    let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
-    let id = SessionId::from("child");
-    let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
-    let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
-    interop.register(&mut config, &target, Some("parent".into()), store);
-    let loa = config.mcp_servers.iter().find(|server| server.name == "loa").expect("loa MCP server");
-    let manager = omgui_mcp::Manager::new(omgui_mcp::Options { connect_timeout: Duration::from_secs(10), ..Default::default() }).unwrap();
-    let result = test.runtime.block_on(async {
-        manager.add(omgui_mcp::ServerSpec::new("loa", loa.transport.clone()).unwrap()).unwrap();
-        let mut status = manager.watch("loa").unwrap();
-        tokio::time::timeout(Duration::from_secs(10), status.wait_for(|status| *status == omgui_mcp::Status::Running))
-            .await.expect("the loa MCP server connects").unwrap();
-        manager.call_tool("loa", "session_info", None, &omgui_mcp::allow_all).await
-    }).unwrap();
-    let value: Json = serde_json::from_str(&omgui_mcp::to_output(result).joined_text()).unwrap();
-    assert_eq!(value["session"], "child");
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let parent = test.session("Use the owner's interop tools");
+    let (transport, spec) = loa_transport(&mut test, &parent);
+    let value = mcp_call(&mut test, &transport, &spec, "session_info", json!({}));
+    assert_eq!(value["session"], parent);
     assert_eq!(value["harness"], "omp");
-    assert_eq!(value["parent"], "parent");
+    assert_eq!(value["caller_access"], "ask");
 }
 
 #[test]
 fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let mut test = crate::app::tests::TestApp::test("claude");
-    let store = test.app.services.config.clone();
-    let server = test.app.tools().interop.server(store.clone());
+    let server = test.app.tools().interop.server();
     let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
     test.app.tools_mut().interop.host = Some(Arc::new(host));
     let capabilities = Capabilities::builder().mcp_servers().build();
@@ -1180,7 +1161,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let id = SessionId::from("child");
     let target = omgui_ui_session::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
     let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
-    test.app.tools().interop.register(&mut config, &target, None, store);
+    test.app.tools().interop.register(&mut config, &target, None);
     assert_eq!(config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["loa"]);
     let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
     assert!(url.ends_with("/loa"));
@@ -1268,6 +1249,69 @@ fn capabilities_and_delegate_respect_the_callers_access_and_exact_adapter_suppor
     assert_eq!(target.seen().configs[0].delegated_access, Some(AccessLevel::Edits));
 }
 
+#[test]
+fn antigravity_caller_access_bounds_omp_delegation_and_is_reported_consistently() {
+    use AccessLevel::*;
+    for (mode, opt_in, plan, granted, incomplete, expected) in [
+        (Some("plan"), true, false, None, false, ReadOnly),
+        (Some("default"), true, false, None, false, Ask),
+        (Some("accept-edits"), true, false, None, false, Edits),
+        (Some("auto"), true, false, None, false, Full),
+        (None, true, false, None, false, ReadOnly),
+        (Some("auto"), false, false, None, false, ReadOnly),
+        (Some("auto"), true, true, Some(Ask), false, ReadOnly),
+        (Some("auto"), true, false, Some(Ask), false, Ask),
+        (Some("auto"), true, false, None, true, ReadOnly),
+    ] {
+        let mut test = crate::app::tests::TestApp::test("antigravity");
+        test.app.services.config.edit(|config| {
+            config.interop.allow("antigravity", true, true);
+            config.interop.follow_caller_mode("antigravity", opt_in);
+        }).unwrap();
+        if let Some(mode) = mode.filter(|mode| *mode != "plan") {
+            test.send(Message::from(omgui_ui_session::harness::Msg::Access(mode.into())));
+        }
+        let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+            .with_delegation_access(&AccessLevel::ALL);
+        add_omp(&mut test.app, target.clone());
+        let parent = test.session("Delegate a check");
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        // This attribute comes from the remote agent. It cannot authorize a launch.
+        writer.commit(Draft::set(root, "x-acp-mode", "auto")).unwrap();
+        if plan || mode == Some("plan") { writer.commit(Draft::set(root, attr::MODE, "plan")).unwrap(); }
+        if incomplete { writer.commit(Draft::set(root, attr::PARENT_CALL, 123_i64)).unwrap(); }
+        if let Some(granted) = granted { writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, granted.as_str())).unwrap(); }
+
+        let (message, mut recv) = request(&parent, Operation::Info);
+        test.send(message);
+        let Reply::Info(Ok(info)) = recv.try_recv().unwrap() else { panic!("expected session info") };
+        assert_eq!(info["caller_access"], expected.as_str(), "{mode:?}");
+        let (message, mut recv) = request(&parent, Operation::Capabilities);
+        test.send(message);
+        let Reply::Capabilities(caps) = recv.try_recv().unwrap() else { panic!("expected capabilities") };
+        assert_eq!(caps["caller_access"], info["caller_access"]);
+
+        let input = json!({"harness":"omp","task":"Check the working tree","access":expected.as_str()});
+        let job_parent = call(&writer, &input);
+        let args: Delegate = serde_json::from_value(input).unwrap();
+        if expected < Full {
+            let (message, mut recv) = request(&parent, Operation::Delegate(Delegate { access: Some("full".into()), ..args.clone() }));
+            test.send(message);
+            assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("access_escalation_denied"))));
+            assert!(target.seen().configs.is_empty());
+        }
+        let (message, mut recv) = request(&parent, Operation::Delegate(args));
+        test.send(message);
+        assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Ok(..))));
+        assert_eq!(target.seen().configs[0].delegated_access, Some(expected));
+        writer.with_dom(|dom| {
+            let job = dom.children_of_kind(job_parent, ElementKind::Job).next().unwrap();
+            assert_eq!(job.str_attr(attr::DELEGATED_ACCESS), Some(expected.as_str()));
+        });
+    }
+}
+
 /// A scripted Antigravity double whose reported startup files can change between the card and the answer.
 #[derive(Clone)]
 struct RevisableAdapter {
@@ -1330,6 +1374,28 @@ fn answer_launch_review_by(test: &mut crate::app::tests::TestApp, parent: &str, 
     let answer = Answer { values: vec![value.to_owned()], by: by.to_owned(), ..Default::default() };
     let task = omgui_ui_decisions::decisions::answer(&mut test.app, SessionId::from(parent), decision, answer);
     test.run(task);
+}
+
+#[test]
+fn antigravity_caller_opt_out_revokes_a_delegation_waiting_for_startup_review() {
+    let mut test = crate::app::tests::TestApp::test("antigravity");
+    let files = Arc::new(Mutex::new(vec![review_file(".agents/hooks.json", r#"{"hooks":[]}"#)]));
+    let target = add_antigravity(&mut test.app, &files);
+    test.app.edit_config("interop", |config| {
+        config.interop.allow("antigravity", true, true);
+        config.interop.allow("antigravity", false, true);
+        config.interop.follow_caller_mode("antigravity", true);
+    });
+    test.send(Message::from(omgui_ui_session::harness::Msg::Access("auto".into())));
+    let parent = test.session("Delegate a check");
+    let (_, status) = delegate_antigravity(&mut test, &parent);
+    test.until("the launch card", |app| launch_card(app, &parent).is_some());
+    let decision = launch_card(&test.app, &parent).unwrap();
+    test.app.edit_config("interop", |config| config.interop.follow_caller_mode("antigravity", false));
+    answer_launch_review(&mut test, &parent, decision, omgui_core::answer::ALLOW_ONCE);
+    test.until("the pending delegation is refused", |_| terminal(&status.borrow()));
+    assert_eq!(status.borrow()["text"], "access_escalation_denied");
+    assert_eq!(target.seen().configs.len(), 1, "only the parent ever started");
 }
 
 #[test]
