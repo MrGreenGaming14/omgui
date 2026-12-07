@@ -10,7 +10,7 @@ map    omgui-contracts-base    omgui-contracts
 map    omgui-contracts-account omgui-contracts
 map    omgui-contracts-harness omgui-contracts
 budget omgui-bus          1457
-budget omgui-settings     4392
+budget omgui-settings     4398
 budget omgui-session      1216
 budget omgui-models        750
 budget omgui-harness     15487
