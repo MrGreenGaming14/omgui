@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, McpServerSpec, McpTransport, SessionConfig};
+use omgui_contracts::harness::{Answer, Feature, McpServerSpec, McpTransport, SessionConfig};
 use omgui_contracts::tools::ToolSpec;
 use omgui_core::{NodeId, attr};
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
@@ -701,7 +701,9 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let settings = session_settings(app, base);
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
-    if interop_inject(app, target.harness) { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
+    // A main omp session reaches interop through the `loa` MCP server, which its native `task` subagents inherit.
+    let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.tools().interop.host.is_some();
+    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
     tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }

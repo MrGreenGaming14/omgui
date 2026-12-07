@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::{AccessLevel, LaunchReviewFile, Prompt, SessionConfig, check_delegation_limits, same_launch_review};
+use omgui_contracts::harness::{AccessLevel, Feature, LaunchReviewFile, Prompt, SessionConfig, check_delegation_limits, same_launch_review};
 use omgui_contracts::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
@@ -320,7 +320,11 @@ impl Interop {
             parent,
         };
         self.callers.locked().insert(ctx.session_id.clone(), ctx.clone());
-        if target.capabilities.mcp_servers && let Some(host) = &self.host {
+        // omp's root RPC session keeps `set_host_tools` tools to itself, so a main omp session reaches interop
+        // through the `loa` MCP server instead; delegated omp children keep the host tools they already had.
+        let mcp = target.capabilities.mcp_servers
+            || target.harness == omgui_harness::omp::HARNESS && config.delegated_access.is_none() && target.capabilities.has(Feature::McpPluginDirs);
+        if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
             config.allowed_tools.extend(self.tools(settings).into_iter()

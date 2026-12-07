@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_tools::tools::interop::*;
-use omgui_contracts::harness::{Adapter, Answer, Capabilities, HarnessSession, LaunchReviewFile, McpTransport};
+use omgui_contracts::harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, LaunchReviewFile, McpTransport};
 use omgui_harness::testing::ScriptedAdapter;
 
 fn call(writer: &SessionWriter, args: &Json) -> NodeId {
@@ -913,6 +913,61 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = send(&third, "second reopened sibling");
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Err("too_many_children"))));
+}
+
+#[test]
+fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    let store = test.app.services.config.clone();
+    let server = test.app.tools().interop.server(store.clone());
+    let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
+    test.app.tools_mut().interop.host = Some(Arc::new(host));
+    let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
+    let id = SessionId::from("main");
+    let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
+    let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
+    omgui_ui_tools::tools::contribute(&test.app, &mut config, &target);
+    let loa = config.mcp_servers.iter().find(|server| server.name == "loa").expect("loa MCP server");
+    let McpTransport::Http { url, headers } = &loa.transport else { panic!("loa is HTTP") };
+    assert!(url.ends_with("/loa"));
+    assert!(headers["Authorization"].starts_with("Bearer "));
+    let tools = omgui_ui_tools::tools::host_tools(&test.app, &config, &target);
+    assert!(!tools.iter().any(|tool| tool.name == "delegate"), "the main agent must not get duplicate host-tool copies");
+
+    let mut settings = store.load().unwrap();
+    settings.interop.enabled = false;
+    store.save(&settings).unwrap();
+    let mut off = SessionConfig { session_id: "off".into(), ..Default::default() };
+    omgui_ui_tools::tools::contribute(&test.app, &mut off, &target);
+    assert!(off.mcp_servers.is_empty(), "no loa MCP server without interop injection");
+}
+
+#[test]
+fn an_mcp_call_with_the_sessions_token_resolves_to_its_call_context() {
+    let test = crate::app::tests::TestApp::test("claude");
+    let store = test.app.services.config.clone();
+    let mut interop = Interop::default();
+    let server = interop.server(store.clone());
+    let host = Arc::new(test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap());
+    interop.host = Some(host);
+    let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
+    let id = SessionId::from("child");
+    let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
+    let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
+    interop.register(&mut config, &target, Some("parent".into()), store);
+    let loa = config.mcp_servers.iter().find(|server| server.name == "loa").expect("loa MCP server");
+    let manager = omgui_mcp::Manager::new(omgui_mcp::Options { connect_timeout: Duration::from_secs(10), ..Default::default() }).unwrap();
+    let result = test.runtime.block_on(async {
+        manager.add(omgui_mcp::ServerSpec::new("loa", loa.transport.clone()).unwrap()).unwrap();
+        let mut status = manager.watch("loa").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), status.wait_for(|status| *status == omgui_mcp::Status::Running))
+            .await.expect("the loa MCP server connects").unwrap();
+        manager.call_tool("loa", "session_info", None, &omgui_mcp::allow_all).await
+    }).unwrap();
+    let value: Json = serde_json::from_str(&omgui_mcp::to_output(result).joined_text()).unwrap();
+    assert_eq!(value["session"], "child");
+    assert_eq!(value["harness"], "omp");
+    assert_eq!(value["parent"], "parent");
 }
 
 #[test]

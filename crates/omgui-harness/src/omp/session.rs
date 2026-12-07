@@ -8,7 +8,7 @@ use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
 use crate::kit::insert_root;
 use async_trait::async_trait;
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, McpServerSpec, McpTransport, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
 use omgui_contracts::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, watch};
@@ -95,6 +95,10 @@ impl OmpAdapterConfig {
         }
         if let Some(file) = resume {
             arg("--resume", file.into());
+        }
+        if !session.mcp_servers.is_empty() {
+            let dir = write_mcp_plugin(&self.state_dir, id, &session.mcp_servers)?;
+            opts.args.extend(["--plugin-dir".into(), dir.into_os_string()]);
         }
         if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
@@ -331,10 +335,27 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Writes the session's MCP servers as an omp plugin directory (`--plugin-dir`). `set_host_tools` registers
+/// tools in the root RPC session only, so native `task` subagents reach these MCP tools through omp's proxies.
+fn write_mcp_plugin(state_dir: &Path, id: &str, servers: &[McpServerSpec]) -> Result<PathBuf> {
+    let mut entries = serde_json::Map::new();
+    for server in servers {
+        let transport = match &server.transport {
+            McpTransport::Http { url, headers } => json!({"type": "http", "url": url, "headers": headers}),
+            McpTransport::Stdio { command, args, env } => json!({"type": "stdio", "command": command, "args": args, "env": env}),
+        };
+        entries.insert(server.name.clone(), transport);
+    }
+    let dir = state_dir.join("mcp").join(id);
+    omgui_util::fs::write_json_atomic(&dir.join(".mcp.json"), &json!({"mcpServers": entries}))?;
+    Ok(dir)
+}
+
 #[derive(Clone, Debug)]
 pub struct OmpAdapter {
     pub config: OmpAdapterConfig,
     delegation_support: Arc<AtomicU8>,
+    plugin_dirs: Arc<AtomicBool>,
 }
 
 enum LaunchSource<'a> {
@@ -345,7 +366,7 @@ enum LaunchSource<'a> {
 
 impl OmpAdapter {
     pub fn new(config: OmpAdapterConfig) -> Self {
-        Self { config, delegation_support: Arc::default() }
+        Self { config, delegation_support: Arc::default(), plugin_dirs: Arc::default() }
     }
 
     async fn launch(&self, config: SessionConfig, source: LaunchSource<'_>, sink: Arc<dyn PatchSink>, root: NodeId, titled: bool) -> Result<OmpSession> {
@@ -555,6 +576,7 @@ impl Adapter for OmpAdapter {
         let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
             access_probe(tokio::process::Command::new(executable), &["--help"]).await.map_or(0, |help| {
                 let help = String::from_utf8_lossy(&help);
+                self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
                 delegation_support(&help, no_tools_help(&help).as_deref())
             })
         } else { 0 };
@@ -563,7 +585,8 @@ impl Adapter for OmpAdapter {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let features = [Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
+        let mut features = vec![Feature::Rewind, Feature::Compaction, Feature::ClearContext, Feature::CancelSubagent, Feature::SessionOptions, Feature::Shell, Feature::Subagents, Feature::SubagentMessages, Feature::OmpTools, Feature::AdvisorRules, Feature::RewindInPlace, Feature::SessionExtras, Feature::LiveVoice];
+        if self.plugin_dirs.load(Ordering::Relaxed) { features.push(Feature::McpPluginDirs); }
         let decisions = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
         let builder = Capabilities::builder().schema(SCHEMA_VERSION).features(&features).model_switch(ModelSwitch::PerCall).decisions(&decisions);
         builder.context(&[ContextDelivery::SystemPrompt]).host_tools().queue_mid_turn().effort().import().export().build()
@@ -1446,6 +1469,27 @@ mod tests {
         assert_eq!(policy["tools"]["approval"], json!({"board_post": "allow"}));
         let session = SessionConfig { host_tools: vec![tool("delegate", false, false)], ..session };
         assert!(overlays(&config.spawn_options(&session, None).unwrap().args).is_empty());
+    }
+
+    #[test]
+    fn omp_serves_session_mcp_servers_from_a_plugin_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = OmpAdapterConfig::new("owner", dir.path());
+        let session = SessionConfig {
+            session_id: "child".into(), cwd: dir.path().to_owned(),
+            mcp_servers: vec![McpServerSpec { name: "loa".into(), transport: McpTransport::Http {
+                url: "http://127.0.0.1:9/loa".into(),
+                headers: std::collections::BTreeMap::from([("Authorization".to_owned(), "Bearer token".to_owned())]),
+            }}],
+            ..Default::default()
+        };
+        let options = config.spawn_options(&session, None).unwrap();
+        let pair = options.args.windows(2).find(|pair| pair[0] == "--plugin-dir").expect("--plugin-dir");
+        let plugin = PathBuf::from(&pair[1]);
+        let mcp: Json = serde_json::from_slice(&std::fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["loa"]["type"], "http");
+        assert_eq!(mcp["mcpServers"]["loa"]["url"], "http://127.0.0.1:9/loa");
+        assert_eq!(mcp["mcpServers"]["loa"]["headers"]["Authorization"], "Bearer token");
     }
 
     #[test]
