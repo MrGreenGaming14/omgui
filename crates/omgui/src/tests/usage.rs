@@ -97,12 +97,12 @@ fn sidebar_usage_preserves_independent_provider_expansion_and_shows_each_window(
     {
         let mut ui = sidebar(&test.app);
         assert!(ui.find("Usage").is_ok());
-        for meter in ["5h 42%", "7d 91%"] { assert!(!has_meter(&mut ui, "root", meter)); }
+        for meter in ["5h 42%", "7d 91%", "5h —", "7d —"] { assert!(!has_meter(&mut ui, "root", meter)); }
     }
     for msg in sidebar_click(&test.app, "Usage") { test.send(msg); }
     {
         let mut ui = sidebar(&test.app);
-        for meter in ["5h 42%", "7d 91%"] { assert!(!has_meter(&mut ui, "root", meter)); }
+        for meter in ["5h 42%", "7d 91%", "5h —", "7d —"] { assert!(!has_meter(&mut ui, "root", meter)); }
         assert_meters(&mut ui, "provider:openai-codex", ["5h 0%", "7d 91%"]);
         assert_meters(&mut ui, "provider:anthropic", ["5h 42%", "7d 75%"]);
         assert!(ui.find("Details").unwrap().visible_bounds().is_some());
