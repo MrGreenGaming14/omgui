@@ -522,3 +522,45 @@ async fn ask_access_never_auto_approves_a_write() {
     assert!(reply(&fake, "p1").is_none(), "Ask asks");
     session.shutdown().await.unwrap();
 }
+
+const EARLY_SCRIPT: &str = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"},"agentCapabilities":{}}}
+> {"jsonrpc":"2.0","id":"early","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"t1","title":"Policy probe","name":"write_file","kind":"edit","rawInput":ARGS},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+"#;
+
+#[tokio::test]
+async fn a_permission_before_the_session_is_established_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = EARLY_SCRIPT.replace("ARGS", &json!({ "Path": inside, "Content": "hi" }).to_string());
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    sink.until("the early permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "early").is_none(), "auto-approval must not answer before the native session id exists");
+    let decision = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Decision).map(|node| node.id)).unwrap();
+    assert_eq!(sink.inner.dom().get(decision).unwrap().str_attr(attr::STATUS), Some("waiting"));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_permission_for_another_session_id_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = policy_script("1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" }))
+        .replace(r#""method":"session/request_permission","params":{"sessionId":"native-1""#,
+                 r#""method":"session/request_permission","params":{"sessionId":"other-1""#);
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "a request for another session id must not be answered");
+    session.shutdown().await.unwrap();
+}

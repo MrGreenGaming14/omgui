@@ -119,9 +119,10 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 if config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !antigravity::auto_approval_verified(info["version"].as_str()) {
                     let version = info["version"].as_str().unwrap_or("newer than verified");
                     let notice = format!("agy {version} is newer than the app's auto-approval policy was verified against; every write and command asks you first");
-                    e.with(|m, w| m.restrict_policy(w, &notice))?;
+                    e.with(|m, w| m.unverified_notice(w, &notice))?;
                 }
             }
+            let version = info["version"].as_str().map(str::to_owned);
             let name = info["name"].as_str().map(|name| info["version"].as_str().map_or_else(|| name.to_owned(), |version| format!("{name} {version}")));
             if let Start::Probe = start {
                 return Ok(Some(name.unwrap_or_else(|| "ACP agent".to_owned())));
@@ -149,6 +150,16 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
+            // Auto-approval is armed only after the version is verified, the ask-first mode is set and the
+            // native session id exists; every earlier request keeps asking (#842).
+            if agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(version.as_deref()) {
+                e.with(|m, _| {
+                    if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
+                        m.arm_policy(config);
+                    }
+                    Ok(())
+                })?;
+            }
             Ok(native)
         };
         match tokio::time::timeout(STARTUP_TIMEOUT, boot).await {

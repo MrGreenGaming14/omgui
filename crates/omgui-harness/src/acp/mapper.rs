@@ -60,6 +60,7 @@ struct PermissionOption {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PermissionRequest {
+    session_id: Option<String>,
     tool_call: ToolCall,
     options: Vec<PermissionOption>,
 }
@@ -181,14 +182,14 @@ impl AcpMapper {
         self.scratch = Scratch::for_config(config);
     }
 
-    /// Applies the delegated auto-approval policy; a session that isn't delegated keeps asking (#842).
-    pub(crate) fn attach_policy(&mut self, config: &SessionConfig) {
+    /// Applies the delegated auto-approval policy. Called only once the version, ask-first mode and native
+    /// session id are established; before that the mapper keeps asking (#842).
+    pub(crate) fn arm_policy(&mut self, config: &SessionConfig) {
         self.policy = Policy::for_config(config);
     }
 
-    /// Drops auto-approval back to Ask policy and records why, for a harness version the policy wasn't verified against.
-    pub(crate) fn restrict_policy(&mut self, w: &DomWriter, notice: &str) -> Result<()> {
-        self.policy = Policy::default();
+    /// Records why a session runs at Ask policy; the policy itself stays disarmed.
+    pub(crate) fn unverified_notice(&self, w: &DomWriter, notice: &str) -> Result<()> {
         w.ext(self.root(), HARNESS, "notice", notice).map(drop)
     }
 
@@ -530,11 +531,17 @@ impl AcpMapper {
             Ok(request) => request,
             Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": crate::kit::jsonrpc::INVALID_PARAMS, "message": e.to_string() } })]),
         };
-        let decision = self.policy.classify(self.host.root(), &PolicyRequest {
-            name: request.tool_call.name.as_deref(),
-            args: request.tool_call.raw_input.as_ref().filter(|value| !value.is_null()),
-            locations: request.tool_call.locations.as_ref(),
-        });
+        // Auto-approval only applies to this session's own requests, and only once the native id exists.
+        let ours = self.native.as_deref().is_some_and(|native| request.session_id.as_deref() == Some(native));
+        let decision = if ours {
+            self.policy.classify(self.host.root(), &PolicyRequest {
+                name: request.tool_call.name.as_deref(),
+                args: request.tool_call.raw_input.as_ref().filter(|value| !value.is_null()),
+                locations: request.tool_call.locations.as_ref(),
+            })
+        } else {
+            Decision::AskUser
+        };
         let auto = match (&decision, request.options.iter().find(|option| option.kind == OptionKind::AllowOnce)) {
             (Decision::Approve { rule, reason }, Some(option)) => Some((*rule, reason.clone(), option.option_id.clone())),
             _ => None,

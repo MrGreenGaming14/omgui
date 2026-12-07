@@ -33,13 +33,11 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
         mapper.attach_scratch(config);
-        mapper.attach_policy(config);
         Ok(mapper)
     },
     resume_mapper: |dom, config| {
         let mut mapper = (acp::DIALECT.resume_mapper)(dom, config)?;
         mapper.attach_scratch(config);
-        mapper.attach_policy(config);
         Ok(mapper)
     },
     ..acp::DIALECT
