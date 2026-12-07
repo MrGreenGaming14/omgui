@@ -39,6 +39,7 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
     match item.kind {
         ItemKind::User => user(cx),
         ItemKind::Assistant => assistant(cx),
+        ItemKind::System if is_irc(node) => note(node, irc_label(&node.text), false, Message::Toggle(node.id), cx.expanded, started_at(node)),
         ItemKind::System => {
             let tone = if node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Error) {
                 Tone::Danger
@@ -99,6 +100,7 @@ pub fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
 pub fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
     let lines = cx.node.text.len() / cx.chars_per_line + 1;
     match item.kind {
+        ItemKind::System if is_irc(cx.node) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
         ItemKind::User | ItemKind::System => LINE * lines as f32 + PADDING,
         ItemKind::Assistant => LINE * (cx.assistant_newlines + lines) as f32,
         ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
@@ -164,6 +166,14 @@ pub(super) fn different_activity(first: &Node, node: &Node) -> bool {
 
 /// A run holding only one thought renders as that thought's own row.
 fn is_lone_thought(item: &Item, first: &Node) -> bool { !item.mixed && first.is_thinking() }
+
+/// IRC traffic from other agents folds like a thought: the sender shows, the body opens on demand.
+fn is_irc(node: &Node) -> bool { node.str_attr(attr::BY) == Some("irc") }
+
+fn irc_label(text: &str) -> String {
+    let sender = text.split_once("from agent `").and_then(|(_, rest)| rest.split_once('`')).map(|(name, _)| name).filter(|name| !name.is_empty());
+    sender.map_or_else(|| "IRC message".to_owned(), |name| format!("IRC from {name}"))
+}
 
 /// When a run entry began: a call's or job's `started`, else when the node was inserted.
 fn started_at(node: &Node) -> Option<i64> { node.int_attr(attr::STARTED).or(Some(node.created)).filter(|ms| *ms > 0) }
