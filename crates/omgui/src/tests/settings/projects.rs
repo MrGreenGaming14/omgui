@@ -310,6 +310,14 @@ fn project_commands_route_by_prefix() {
     assert_eq!(test.app.shell.notice.as_deref(), Some("Unknown command projects.bogus"));
 }
 
+#[test]
+fn delete_project_button_requests_a_scroll_to_the_confirmation() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    test.send(own(Msg::Open("demo".into())));
+    let task = update(&mut test.app, Msg::Edit(Edit::AskDelete(true)));
+    assert!(iced_runtime::task::into_stream(task).is_some(), "the delete request must bring its confirmation into view");
+}
+
 fn refresh_after_turn(test: &mut crate::app::tests::TestApp) -> iced::Task<Message> {
     use omgui_ui_session::sessions::Change;
     changed(&mut test.app, &Change::TurnEnded {

@@ -51,6 +51,7 @@ pub struct State {
     once: BTreeSet<String>,
     /// The profile dir, for `image` nodes.
     dir: PathBuf,
+    context_changed: bool,
     /// The last `{session, busy, status}` sent to `session_events` subscribers.
     session: Value,
     /// The last generation given to an instance.
@@ -194,6 +195,10 @@ pub(crate) fn recompile(app: &mut App, all: bool, changed: &[String], notices: &
     }
 }
 
+pub(crate) fn context_changed(app: &mut App) {
+    app.tile_host_mut().context_changed = true;
+}
+
 /// Keeps instances in step with the layout and the session; runs after every message.
 /// Shown tile tabs get an instance; tabs gone from the layout drop theirs (and a closed multi
 /// instance its stored params and data).
@@ -209,6 +214,10 @@ pub fn observe(app: &mut App) -> Task<Message> {
                 app.notify(format!("Can't remove the data of tile `{tab}`: {error}"));
             }
         }
+    }
+    if std::mem::take(&mut app.tile_host_mut().context_changed) {
+        let tabs: Vec<String> = app.tile_host().instances.keys().cloned().collect();
+        for tab in tabs { refresh(app, &tab) }
     }
     for tab in omgui_ui_core::shell::tiles::shown_ids(app) {
         if !app.tile_host().instances.contains_key(&tab) && parse_tile_tab(&tab).is_some_and(|(id, _)| app.tile_host().defs.contains_key(id)) {

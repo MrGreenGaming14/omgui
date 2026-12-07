@@ -319,7 +319,7 @@ impl State {
             Focus::Override => current.trim().to_owned(),
             Focus::Entry(..) | Focus::Chain(_) => split_thinking(current.rsplit(',').next().unwrap_or(&current).trim()).0.to_owned(),
         };
-        if query.is_empty() { self.completion = None; return false }
+        if query.is_empty() || self.known.contains(&query) { self.completion = None; return false }
         let matches: Vec<String> = filter_text(&query, self.known.iter().map(String::as_str), COMPLETION_LIMIT).into_iter().map(|i| self.known[i].clone()).collect();
         if matches.is_empty() { self.completion = None; return false }
         let candidate = matches[0].clone();
@@ -543,6 +543,12 @@ mod tests {
         state.update(Msg::ChainInput(0, "zzz".into()));
         assert!(!state.complete(Focus::Chain(0)));
         assert_eq!(state.chain_inputs[0], "zzz");
+    }
+
+    #[test]
+    fn tab_completion_leaves_exact_model_unchanged() {
+        let mut state = State::new(chain(&["anthropic/opus"]), known());
+        assert!(!state.complete(Focus::Entry(0, 0)));
     }
 
     #[test]
