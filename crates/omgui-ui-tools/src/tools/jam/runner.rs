@@ -734,9 +734,9 @@ fn launch(app: &mut App, key: &Key, start: &Start, policy: &InteropSettings) -> 
     };
     let args = Delegate { task, model, isolation, harness: start.harness.clone(), access: Some(start.access.clone()),
         title: Some(start.label.clone()), role: start.agent.clone(), effort, mode: Default::default(),
-        answer_by: Default::default(), timeout_ms: None, request_id: None };
+        cwd: start.cwd.clone(), answer_by: Default::default(), timeout_ms: None, request_id: None };
     let root = &key.0;
-    let (session, task) = interop::start_run_node(app, root, &args, start.cwd.as_deref(), policy, |app, session| {
+    let (session, task) = interop::start_run_node(app, root, &args, policy, |app, session| {
         if let Err(error) = enroll(app, key, session, start) {
             app.notify(error);
             return Err("board_membership_unavailable");

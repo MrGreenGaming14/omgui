@@ -1213,6 +1213,164 @@ fn worktree_starts_at_head_and_preserves_the_callers_relative_folder() {
     assert_eq!(std::fs::read_to_string(repo.join("subdir/example")).unwrap(), "working");
 }
 
+fn delegate_repo(test: &mut crate::app::tests::TestApp) -> (PathBuf, PathBuf) {
+    let repo = test.dir.path().join("repo");
+    let checkout = test.dir.path().join("linked checkout");
+    std::fs::create_dir_all(repo.join("nested")).unwrap();
+    git(&repo, &["init", "--template="], None).unwrap();
+    std::fs::write(repo.join("nested/example"), "committed").unwrap();
+    git(&repo, &["add", "--", "nested/example"], None).unwrap();
+    git(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=", "commit", "--no-gpg-sign", "-m", "initial"], None).unwrap();
+    git(&repo, &["-c", "core.hooksPath=", "worktree", "add", "-q", "-b", "assigned", "--"], Some(&checkout)).unwrap();
+    test.app.shell.workspace.cwd = repo.clone();
+    (repo, checkout)
+}
+
+#[test]
+fn delegate_cwd_rejects_outside_folders_and_uses_registered_worktrees() {
+    let mut test = crate::app::tests::TestApp::test("claude");
+    let (repo, checkout) = delegate_repo(&mut test);
+    let adapter = target(&mut test.app);
+    let parent = test.session("Delegate a review");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let unrelated = test.dir.path().join("other");
+    let unregistered = test.dir.path().join("unregistered");
+    let nested_repo = repo.join("nested/repo");
+    for path in [&unrelated, &nested_repo, &unregistered] { std::fs::create_dir_all(path).unwrap(); }
+    for path in [&unrelated, &nested_repo] { git(path, &["init", "--template="], None).unwrap(); }
+    std::fs::write(unregistered.join(".git"), format!("gitdir: {}\n", repo.join(".git").display())).unwrap();
+    let escape = repo.join("escape");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&unrelated, &escape).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("cmd.exe").args(["/d", "/c"])
+            .raw_arg(format!(r#"mklink /J "{}" "{}""#, escape.display(), unrelated.display())).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let delegate = |test: &mut crate::app::tests::TestApp, cwd: &Path, isolation| {
+        let input = json!({"harness":"omp","task":"Review","cwd":cwd,"isolation":isolation,"access":"read-only"});
+        let node = call(&writer, &input);
+        let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(input).unwrap()));
+        test.send(message);
+        (node, recv.try_recv().unwrap())
+    };
+    for (path, isolation, code) in [
+        (unrelated, "shared", "cwd_outside_repository"),
+        (unregistered, "shared", "cwd_outside_repository"),
+        (nested_repo, "shared", "cwd_outside_repository"),
+        (repo.join("nested/../../other"), "shared", "cwd_outside_repository"),
+        (escape, "shared", "cwd_outside_repository"),
+        (repo.join("nested/example"), "shared", "cwd_outside_repository"),
+        (repo.join("missing"), "shared", "cwd_outside_repository"),
+        ("nested".into(), "shared", "invalid_cwd"),
+        (checkout.clone(), "worktree", "cwd_conflicts_with_isolation"),
+    ] {
+        let (node, reply) = delegate(&mut test, &path, isolation);
+        assert!(matches!(reply, Reply::Delegate(Err(error)) if error == code), "{path:?}: {reply:?}");
+        assert!(writer.with_dom(|dom| dom.children_of_kind(node, ElementKind::Job).next().is_none()));
+    }
+    assert!(adapter.seen().configs.is_empty());
+    let expected = omgui_util::fs::canonicalize(&checkout).unwrap();
+    #[cfg(windows)]
+    let paths = {
+        let native = expected.to_str().unwrap();
+        let mixed = format!("{}{}", native[..1].to_ascii_lowercase(), native[1..].replacen('\\', "/", 1));
+        [expected.clone(), PathBuf::from(format!(r"\\?\{native}")), mixed.into()]
+    };
+    #[cfg(not(windows))]
+    let paths = [expected.clone()];
+    for path in paths {
+        let (_, reply) = delegate(&mut test, &path, "shared");
+        let Reply::Delegate(Ok((child, status, _))) = reply else { panic!("{reply:?}") };
+        test.until("the worktree child finishes", |_| terminal(&status.borrow()));
+        assert_eq!(status.borrow()["status"], "done");
+        let seen = adapter.seen();
+        let config = seen.configs.iter().find(|config| config.session_id == child).unwrap();
+        assert_eq!(omgui_util::fs::canonicalize(&config.cwd).unwrap(), expected);
+        assert_eq!(config.delegation_source_cwd, None, "a non-omp caller still has no omp source policy");
+    }
+}
+
+#[test]
+fn delegate_cwd_reviews_and_enforces_edits_in_the_selected_worktree_subfolder() {
+    use omgui_harness::{antigravity, kit::EngineAdapter, testing::FakeProcess};
+
+    for moved in [false, true] {
+        let mut test = crate::app::tests::TestApp::test("omp");
+        let (repo, checkout) = delegate_repo(&mut test);
+        let folder = checkout.join("nested");
+        std::fs::write(folder.join("example"), "uncommitted").unwrap();
+        std::fs::create_dir(folder.join(".agents")).unwrap();
+        std::fs::write(folder.join(".agents/hooks.json"), r#"{"hooks":[]}"#).unwrap();
+        let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-child","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]}}}
+< session/prompt prompt
+> {"jsonrpc":"2.0","id":"inside","method":"session/request_permission","params":{"sessionId":"native-child","toolCall":{"toolCallId":"w","name":"write_file","rawInput":PATH},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"}]}}
+< inside
+> {"jsonrpc":"2.0","id":"outside","method":"session/request_permission","params":{"sessionId":"native-child","toolCall":{"toolCallId":"out","name":"write_file","rawInput":OUTSIDE},"options":[{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< outside
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Worktree result"}}}}
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+        let selected = omgui_util::fs::canonicalize(&folder).unwrap();
+        let script = script.replace("PATH", &json!({"Path":selected.join("example"), "Content":"changed"}).to_string())
+            .replace("OUTSIDE", &json!({"Path":repo.join("nested/example"), "Content":"changed"}).to_string());
+        let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
+        let adapter = EngineAdapter::new(&antigravity::DIALECT, fake.executable().to_owned());
+        test.app.services.harnesses.add_adapter(Arc::new(adapter), "Antigravity", true, None, None);
+        test.app.shell.windows.focused = Some(iced::window::Id::unique());
+        test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+        test.send(Message::from(omgui_ui_session::harness::Msg::Access("write".into())));
+        let parent = test.session("Lead the edit");
+        let input = json!({"harness":"antigravity","task":"Change the selected file","cwd":folder,"access":"edits"});
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+        let node = call(&writer, &input);
+        let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(input).unwrap()));
+        test.send(message);
+        let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected delegation") };
+        test.until("startup review in the selected checkout", |app| launch_card(app, &parent).is_some());
+        let decision = launch_card(&test.app, &parent).unwrap();
+        let dom = &test.app.sessions().get(&parent).unwrap().dom;
+        assert!(dom.get(decision).unwrap().text.contains(selected.to_str().unwrap()));
+        assert!(fake.received().is_empty());
+        if moved {
+            git(&repo, &["worktree", "move", "--", checkout.to_str().unwrap()], Some(&test.dir.path().join("moved"))).unwrap();
+            // Identical review content at the old location is not authorization to start an unregistered folder.
+            std::fs::create_dir_all(folder.join(".agents")).unwrap();
+            std::fs::write(folder.join(".agents/hooks.json"), r#"{"hooks":[]}"#).unwrap();
+        }
+        answer_launch_review(&mut test, &parent, decision, omgui_core::answer::ALLOW_ONCE);
+        if !moved {
+            let waiting = |app: &App| app.sessions().get(&child)?.dom.iter().find(|entry|
+                entry.kind == ElementKind::Decision && entry.str_attr(attr::REQUEST_ID) == Some("outside")
+                    && entry.str_attr(attr::STATUS) == Some("waiting")).map(|entry| entry.id);
+            test.until("the write outside the chosen checkout asks", |app| waiting(app).is_some());
+            let decision = waiting(&test.app).unwrap();
+            answer_launch_review(&mut test, &child, decision, omgui_core::answer::DENY);
+        }
+        test.until("the selected checkout settles", |_| terminal(&status.borrow()));
+        if moved {
+            assert!(status.borrow()["text"].as_str().unwrap().contains("cwd_changed"));
+            assert!(fake.received().is_empty());
+        } else {
+            assert_eq!(status.borrow()["text"], "Worktree result");
+            let sent = fake.received();
+            let request = sent.iter().find(|frame| frame["method"] == "session/new").unwrap();
+            assert_eq!(request["params"]["cwd"], selected.to_str().unwrap());
+            let granted = sent.iter().find(|frame| frame["id"] == "inside").unwrap();
+            assert_eq!(granted["result"]["outcome"]["optionId"], "allow");
+            let child = test.app.sessions().get(&child).unwrap();
+            child.with_journal(|dom| assert_eq!(dom.root().unwrap().int_attr(attr::PARENT_CALL), i64::try_from(node.0).ok()));
+            assert_eq!(std::fs::read_to_string(folder.join("example")).unwrap(), "uncommitted");
+        }
+        assert_eq!(std::fs::read_to_string(repo.join("nested/example")).unwrap(), "committed");
+    }
+}
+
 fn targets(test: &mut crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
     let (message, mut recv) = request(parent, Operation::Capabilities);
     test.send(message);

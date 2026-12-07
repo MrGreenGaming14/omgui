@@ -1,7 +1,6 @@
 //! A delegated launch whose harness reports repository files it would run at startup without asking.
 //! The user approves those files in the parent session before the child starts.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::Task;
@@ -16,7 +15,7 @@ use tokio::sync::mpsc;
 
 use crate::tools::StateAccess as _;
 
-use super::{Isolation, Operation, ParentJournal, Request, caller_access, finish, start_child};
+use super::{Checkout, Isolation, Operation, ParentJournal, Request, caller_access, finish, start_child};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
 const ANSWERED: &str = "The launch review is already answered";
@@ -31,13 +30,11 @@ pub(super) struct Pending {
     pub harness: String,
     pub adapter: Arc<dyn Adapter>,
     pub isolation: Isolation,
-    /// The checkout `start_child` moves the child into, relative to the parent's folder (see `repository_checkout`).
-    pub dir: Option<String>,
+    pub(super) checkout: Option<Checkout>,
     pub call: NodeId,
     pub title: String,
     pub config: SessionConfig,
     pub prompt: Prompt,
-    pub cwd: PathBuf,
     pub files: Vec<LaunchReviewFile>,
     pub answer: Option<Vec<String>>,
     pub recheck_caller: bool,
@@ -128,9 +125,11 @@ pub(crate) fn settle(app: &mut App, id: &str) -> Task<Message> {
 
 fn resolve(app: &mut App, pending: Pending) -> Task<Message> {
     if !pending.allowed() { return finish(app, &pending.id, JobStatus::Error, "launch_review_declined".into()); }
-    match pending.adapter.launch_review(&pending.cwd) {
-        Ok(files) if same_launch_review(&files, &pending.files) => {}
-        _ => return finish(app, &pending.id, JobStatus::Error, "launch_review_changed".into()),
+    // The selected checkout must be revalidated before reading it again. `start_child` does both.
+    if pending.checkout.is_none() && !pending.adapter.launch_review(&pending.config.cwd)
+        .is_ok_and(|files| same_launch_review(&files, &pending.files))
+    {
+        return finish(app, &pending.id, JobStatus::Error, "launch_review_changed".into());
     }
     let live = app.tools().interop.live.get(&pending.id).is_some_and(|child| child.parent == pending.parent);
     if !live { return Task::none(); }
@@ -144,7 +143,7 @@ fn resolve(app: &mut App, pending: Pending) -> Task<Message> {
         if let Err(code) = access { return finish(app, &pending.id, JobStatus::Error, code.into()); }
     }
     if app.sessions().starting.is_some() { return finish(app, &pending.id, JobStatus::Error, "session_starting".into()); }
-    let start = start_child(app, &pending.isolation, pending.dir, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
+    let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
     sessions::spawn(app, sessions::Spawn {
         id: SessionId::from(pending.id.as_str()), harness: pending.harness, start,
         prompt: Some(pending.prompt), delegated: Some((pending.config, pending.parent)),
