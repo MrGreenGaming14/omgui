@@ -53,6 +53,8 @@ Antigravity delegation runs at Ask, Edits or Full. A delegated `agy` needs versi
 
 After each finished turn the app reads the token counters from agy's conversation database and appends one usage line per model call to TokenMunchers' external usage file. Delegated calls are attributed to the parent OMP session when available. The app reports nothing outside the verified usage range (agy 1.5.25 up to, but not including, 1.6.0).
 
+Turning on **Inject session tools** for Antigravity in Settings → Interop shows a terms and permissions warning that references §6 of the Antigravity terms. The setting turns on only after you confirm. Turning it off applies immediately.
+
 ### How the omp adapter talks to omp
 
 omp runs as `omp --mode rpc`. The app writes one JSON command per line to omp's stdin (prompt, abort, fork, set_model, login) and reads one JSON event per line from its stdout (message_update, tool events, agent_start, agent_end, prompt_result). omp can also call the app back for host tools, host URI schemes and UI requests such as approvals. Only omp makes model calls. See omp's `docs/rpc.md`.
