@@ -38,6 +38,9 @@ pub use working::Activity;
 const MAX_EDITOR_HEIGHT: f32 = 240.0;
 const MAX_ITEMS: usize = 50;
 const VISIBLE_POPUP_ROWS: usize = 8;
+pub(super) const STEER: &str = "steer";
+pub(super) const STEER_ABOUT: &str = "Steer the running turn: /steer <message>";
+const STEER_UNAVAILABLE: &str = "You can only steer a running turn that supports steering";
 const GHOST_DELAY: Duration = Duration::from_millis(300);
 pub const SEND_LABEL: &str = "Send (Enter)";
 pub const STOP_LABEL: &str = "Stop (Esc)";
@@ -584,6 +587,41 @@ pub fn own(key: &Key, msg: Message) -> AppMessage { AppMessage::from(super::Msg:
 
 fn local(app: &App, key: &Key) -> bool { key.as_ref().is_none_or(|id| app.sessions().get(id.as_str()).is_none_or(sessions::Session::is_local)) }
 
+fn steer_available(app: &App, key: Option<&SessionId>) -> bool {
+    sessions::steerable(app, key) && key.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|session| {
+        session.is_local() && !session.stop && session.binding_send_block().is_none()
+            && sessions::turns(&session.dom).any(|turn| turn.str_attr(omgui_core::attr::STATUS) == Some(omgui_core::TurnStatus::Running.as_str()))
+    })
+}
+
+pub(super) fn can_steer_active(app: &App) -> bool { steer_available(app, app.sessions().active.as_ref()) }
+
+fn steer_args(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (name == STEER).then(|| args.trim())
+}
+
+fn check_steer(app: &App, key: &Key, text: &str, attached: bool) -> Result<(), &'static str> {
+    if !steer_available(app, key.as_ref()) { return Err(STEER_UNAVAILABLE) }
+    if text.is_empty() || text.starts_with(['!', '/']) { return Err("Enter a plain-text message after /steer") }
+    if attached { return Err("Remove attached files before steering") }
+    Ok(())
+}
+
+fn steer(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>) -> Task<AppMessage> {
+    if let Err(reason) = check_steer(app, key, text, !attached.is_empty()) {
+        app.notify(reason);
+        return Task::none();
+    }
+    dispatch_text(app, key, text, attached, false, false)
+}
+
+pub(super) fn steer_active(app: &mut App, text: &str) -> Task<AppMessage> {
+    let key = app.sessions().active.clone();
+    steer(app, &key, text.trim(), Vec::new())
+}
+
 /// Whether the keyed session advertises this text as a native `/` command.
 fn native_slash(app: &App, key: &Key, text: &str) -> bool {
     key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(|session| sessions::native_command(&session.dom, text))
@@ -684,11 +722,12 @@ fn refresh_popup(app: &mut App, key: &Key) {
             let dom = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).map(|s| &s.dom);
             let native: HashSet<String> = dom.map(sessions::native_command_names).unwrap_or_default().into_iter().collect();
             let mut rows: Vec<(String, String)> = omgui_ui_core::commands::slash_rows(app)
-                .filter(|(command, name, _)| !(command.native && native.contains(*name)))
+                .filter(|(command, name, _)| *name != STEER && !(command.native && native.contains(*name)))
                 .map(|(_, name, about)| (name.to_owned(), about.to_owned()))
                 .collect();
+            if steer_available(app, key.as_ref()) { rows.push((STEER.to_owned(), STEER_ABOUT.to_owned())) }
             for (name, about) in dom.map(sessions::harness_commands).unwrap_or_default() {
-                if !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
+                if name != STEER && !rows.iter().any(|(known, _)| *known == name) { rows.push((name, about)) }
             }
             rows
         }
@@ -732,6 +771,15 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, queued: bool, recovered: bool) -> Task<AppMessage> {
+    if steer_args(text).is_some() {
+        app.notify(STEER_UNAVAILABLE);
+        let Some(state) = composer(app, key).filter(|_| queued) else { return Task::none() };
+        extend_files(&mut state.files, attached);
+        (state.popup, state.dismissed) = (None, None);
+        let restored = state.give_back(text);
+        if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
+        return Task::batch([restored, release(app, key)]);
+    }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) {
         if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned(), attached) }
         return Task::none();
@@ -770,6 +818,13 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
+    if let Some(text) = steer_args(&message) {
+        let attached = composer(app, key).is_some_and(|state| !state.files.is_empty());
+        if let Err(reason) = check_steer(app, key, text, attached) {
+            app.notify(reason);
+            return Task::none();
+        }
+    }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
     let recovered = key.as_ref().is_some_and(|id| sessions::rewind::has_draft(app, id));
     if recovered && let Some(id) = key {
@@ -801,13 +856,12 @@ fn submit_prompt(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>) -
     let text = text.trim();
     if text.is_empty() { return Task::none() }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) { return Task::none() }
+    if let Some(text) = steer_args(text) { return steer(app, key, text, attached) }
     let busy = sessions::busy(app, key.as_ref());
-    let steer = busy && sessions::steerable(app, key.as_ref());
-    let plain = !text.starts_with(['!', '/']);
     let slash = omgui_ui_core::commands::find_slash(app, text);
     let native = slash.as_ref().is_some_and(|(command, _)| command.native) && native_slash(app, key, text);
     let immediate = !native && slash.is_some_and(|(command, _)| command.when.is_some());
-    if busy && (!steer || !plain || !attached.is_empty()) && !immediate {
+    if busy && !immediate {
         if let Some(state) = composer(app, key) { state.queue.push(text.to_owned(), attached); }
         return Task::none();
     }
@@ -929,6 +983,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
         | Message::RemoveImage(_) | Message::RemoveFile(_));
     let is_local = local(app, &key);
+    let can_accept_steer = matches!(msg, Message::PopupAccept(_) | Message::PopupStep(_)) && steer_available(app, key.as_ref());
     let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
@@ -994,11 +1049,14 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             Task::none()
         }
         Message::PopupStep(by) => {
-            state.popup.iter_mut().for_each(|p| p.step(by));
+            state.popup.iter_mut().for_each(|p| {
+                p.step(by);
+                if !can_accept_steer && popup_selects_steer(p, None) { p.step(by) }
+            });
             Task::none()
         }
         Message::PopupAccept(row) => {
-            state.accept(row);
+            if can_accept_steer || !state.visible_popup().is_some_and(|p| popup_selects_steer(p, row)) { state.accept(row); }
             Task::none()
         }
         Message::PopupClose => {
@@ -1253,7 +1311,9 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat();
     let next = state.next_choice().filter(|_| !is_busy);
-    let ctx = KeyContext { popup_open: state.visible_popup().is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
+    let can_steer = state.visible_popup().is_some_and(|p| p.trigger.kind == PopupKind::Command && p.matches.iter().any(|(name, _)| name == STEER)) && steer_available(app, key);
+    let popup = state.visible_popup().filter(|p| p.matches.iter().any(|(name, _)| p.trigger.kind != PopupKind::Command || name != STEER || can_steer));
+    let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
     let placeholder = match (state.predicted(), harness::current(app)) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
@@ -1318,7 +1378,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let frame = container(column![slot(working), slot(attachments), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Composer, Padding::ZERO)).style(kit::container(Surface::Composer));
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
-    let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
+    let popup = popup.filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own, can_steer));
     if compact {
         return popover(column![slot(queue), local.then(|| selectors().wrap()), frame].spacing(sp(Sp::Xs)), popup).into();
     }
@@ -1443,9 +1503,16 @@ fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, binding: Option<&
     line.into()
 }
 
-fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+fn popup_selects_steer(popup: &Popup, row: Option<usize>) -> bool {
+    popup.trigger.kind == PopupKind::Command
+        && popup.matches.get(row.unwrap_or(popup.selected)).is_some_and(|(name, _)| name == STEER)
+}
+
+fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage, can_steer: bool) -> Element<'a, AppMessage> {
     let first = popup.selected.saturating_sub(VISIBLE_POPUP_ROWS - 1);
-    let rows = popup.matches.iter().enumerate().skip(first).take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
+    let rows = popup.matches.iter().enumerate().skip(first)
+        .filter(|(_, (name, _))| popup.trigger.kind != PopupKind::Command || name != STEER || can_steer)
+        .take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
         let content = match popup.trigger.kind {
             PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
             PopupKind::Model => row![plain(name, T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
