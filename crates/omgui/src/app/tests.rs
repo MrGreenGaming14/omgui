@@ -581,12 +581,13 @@ fn current_todos_render_above_composer_without_replacing_history() {
         let prep = ui.find("Preparation").unwrap().bounds();
         let prep_item = ui.find("Update the support matrix").unwrap().bounds();
         let release = ui.find("Release").unwrap().bounds();
-        let todos = ui.find("Todos").unwrap().bounds();
+        let todos = ui.find("Todos").unwrap().visible_bounds().unwrap();
         capture(&mut ui, "todo-expanded.png");
         assert!(prep.y < prep_item.y && prep_item.y < release.y, "phase groups follow first occurrence and gather interleaved rows");
         assert!(ui.find("Blocked").is_ok(), "blocked has its own visible status");
-        let transcript = ui.find("External checklist").unwrap().bounds();
-        assert!(transcript.y + transcript.height <= todos.y, "the panel cannot cover the transcript: {transcript:?}, {todos:?}");
+        // The floating panel can sit over lower rows before scroll; earlier history must still be readable.
+        let history = ui.find("Previous turn checklist").unwrap().visible_bounds().expect("earlier history stays visible");
+        assert!(history.y + history.height <= todos.y, "earlier history stays above the panel: {history:?}, {todos:?}");
         assert!((1.0..=130.0).contains(&(collapsed_top - todos.y)), "a long list expands within a bounded scroll area");
         let editor = ui.find(iced::widget::Id::new("composer.attach")).unwrap().bounds();
         assert!((editor.y - editor_bottom).abs() < 1.0, "expanding tasks keeps the composer anchored");
@@ -627,10 +628,12 @@ fn current_todos_render_above_composer_without_replacing_history() {
     for message in messages { test.send(message); }
     {
         let mut ui = render(&test.app);
-        let header = ui.find("Todos").unwrap().bounds();
+        let header = ui.find("Todos").unwrap().visible_bounds().unwrap();
         ui.point_at(iced::Point::new(header.center().x, header.y - 40.0));
         ui.simulate([iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y: -4096.0 } })]);
-        let line = ui.find("External checklist").unwrap().visible_bounds().expect("the final transcript row is visible at the end");
+        let target = ui.find("External checklist").unwrap();
+        let line = target.visible_bounds().expect("the final transcript row is visible at the end");
+        assert!((line.height - target.bounds().height).abs() < 0.5, "the final row is not clipped: {line:?}");
         let gap = header.y - (line.y + line.height);
         assert!((0.0..48.0).contains(&gap), "the measured inset keeps the final line just above the expanded panel: {gap}px");
     }
@@ -2426,8 +2429,8 @@ fn failed_center_launch_merges_submitted_and_queued_images_before_new_input() {
     test.type_text("still editing");
     test.run(launch.map(|message| {
         match message.into_feature::<sessions::Msg>() {
-            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: _ }) => {
-                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, result: fail(Errc::Io, "launch failed") })
+            Ok(sessions::Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result: _ }) => {
+                Message::from(sessions::Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result: fail(Errc::Io, "launch failed") })
             }
             Ok(other) => Message::from(other),
             Err(message) => message,

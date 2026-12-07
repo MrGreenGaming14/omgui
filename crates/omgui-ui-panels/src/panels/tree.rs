@@ -2,7 +2,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, space, text};
 use iced::{Center, Element, Fill, Task};
 use omgui_bus::SessionId;
 use omgui_core::{NodeId, attr};
@@ -11,7 +11,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{badge, icon_button, label, plain, text_button};
+use omgui_ui_kit::widgets::{badge, icon_button, label, plain, scrollable, text_button};
 use omgui_ui_session::sessions::{self, Change};
 
 #[derive(Clone, Debug)]

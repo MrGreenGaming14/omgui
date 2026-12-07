@@ -299,3 +299,276 @@ fn prediction_alternatives_follow_the_draft_and_tab_cycles_them() {
     test.send(own(&key, Message::Undo));
     assert_eq!(composer(&mut test.app, &key).unwrap().draft(), "ship it");
 }
+
+mod presentation {
+    use super::*;
+    use crate::app::tests::TestApp;
+    use iced::advanced::input_method;
+    use iced::keyboard::{self, Key, Modifiers, key::{Code, Named, Physical}};
+    use iced::{Event, Size, mouse};
+    use iced_test::selector::Candidate;
+    use omgui_contracts_harness::{Capabilities, Feature, HarnessModel};
+    use omgui_core::SessionMode;
+    use omgui_harness::testing::ScriptedAdapter;
+    use omgui_settings::app::{Bar, Button, PINNED_COMPOSER_BAR, Place, TilePresentation};
+    use omgui_ui_chat::chat;
+    use omgui_ui_core::shell::Msg;
+    use omgui_ui_profiles::profiles::StateAccess as _;
+    use omgui_ui_settings::settings::models::{self, StateAccess as _};
+
+    fn listed(test: &mut TestApp, models: Vec<HarnessModel>) {
+        let harness = String::from("fake");
+        let request = 1;
+        test.app.models_mut().listing.insert(harness.clone(), request);
+        test.send(AppMessage::from(models::Msg::Listed { harness, request, result: Ok(models) }));
+    }
+
+    fn render(app: &App, width: f32) -> iced_test::Simulator<'_, AppMessage> {
+        iced_test::Simulator::with_size(iced::Settings::default(), Size::new(width, 540.0), chat::view_composer(app, app.sessions().active.as_ref()))
+    }
+
+    fn click(test: &mut TestApp, width: f32, label: &str) {
+        let mut ui = render(&test.app, width);
+        ui.click(label).unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+    }
+
+    fn editor(candidate: Candidate<'_>) -> Option<iced::Rectangle> {
+        match candidate {
+            Candidate::Focusable { bounds, .. } => Some(bounds),
+            _ => None,
+        }
+    }
+
+    fn shortcut() -> AppMessage {
+        AppMessage::Key(keyboard::Event::KeyPressed {
+            key: Key::Character("m".into()), modified_key: Key::Character("M".into()), physical_key: Physical::Code(Code::KeyM),
+            location: keyboard::Location::Standard, modifiers: Modifiers::COMMAND | Modifiers::SHIFT, repeat: false, text: None,
+        })
+    }
+
+    fn more_key(test: &mut TestApp, key: Named) {
+        let mut ui = render(&test.app, 320.0);
+        assert_eq!(ui.tap_key(Key::Named(key)), iced::event::Status::Captured);
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+    }
+
+    #[test]
+    fn narrow_composer_keeps_effort_below_the_editor_and_applies_it() {
+        let mut test = TestApp::test("fake");
+        let capabilities = Capabilities::builder().features(&[Feature::PlanMode]).build();
+        let adapter = test.harness.clone().capabilities(capabilities).models(&[("example/model", &["low", "high"])]).effort();
+        test.app.services.harnesses.add_adapter(Arc::new(adapter), "Fixture harness", true, None, None);
+        listed(&mut test, vec![HarnessModel {
+            id: "example/model".into(), name: "Example Model".into(), provider: "example".into(), efforts: vec!["low".into(), "high".into()],
+        }]);
+        let choose = models::set_model(&mut test.app, "example/model", None);
+        test.run(choose);
+        let id = test.session("Read the brief");
+        let target = |title: &'static str| move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. } if content == title => Some(bounds),
+            _ => None,
+        };
+        for layout in [TilePresentation::Detailed, TilePresentation::Compact] {
+            test.app.profiles_mut().profile.composer_style = layout;
+            let mut ui = render(&test.app, 230.0);
+            let editor = ui.find(editor).unwrap();
+            let harness = ui.find(target("Fixture harness")).unwrap();
+            let mode = ui.find(target("Normal")).unwrap();
+            let effort = ui.find(target("Effort")).unwrap();
+            assert!(harness.y < editor.y && mode.y < editor.y);
+            assert!(effort.y >= editor.y + editor.height && effort.x + effort.width <= 230.0);
+        }
+        click(&mut test, 230.0, "Normal");
+        click(&mut test, 230.0, "Plan");
+        test.until("the active session is in Plan mode", |app| app.sessions().get(&id).is_some_and(|s| s.mode() == SessionMode::Plan));
+        click(&mut test, 230.0, "Effort");
+        click(&mut test, 230.0, "High");
+        test.until("the live adapter records high effort", |app| {
+            app.sessions().get(&id).and_then(|s| s.dom.root()).and_then(|root| root.str_attr(omgui_core::attr::EFFORT)) == Some("high")
+        });
+    }
+
+    #[test]
+    fn center_plan_survives_launch_failure_and_does_not_leak_to_unrelated_sessions() {
+        let mut test = TestApp::test("first");
+        let adapter = ScriptedAdapter::new("planner").capabilities(Capabilities::builder().features(&[Feature::PlanMode]).build());
+        test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "Planning harness", true, None, None);
+        click(&mut test, 320.0, "first");
+        click(&mut test, 320.0, "Planning harness");
+        click(&mut test, 320.0, "Normal");
+        click(&mut test, 320.0, "Plan");
+        assert!(adapter.seen().configs.is_empty(), "configuration must not start a session");
+
+        let temp = tempfile::tempdir().unwrap();
+        let blocked = temp.path().join("blocked");
+        let services = &mut test.app.services;
+        let store = services.library.store().with_root(&blocked).unwrap();
+        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::write(&blocked, "block journal creation").unwrap();
+        let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
+        let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
+        test.prompt("Plan this draft.");
+        assert!(test.app.sessions().active.is_none());
+        assert_eq!(chat::draft_text(&test.app, None).trim(), "Plan this draft.");
+        test.app.services.library = library;
+
+        test.command("session.new");
+        let unrelated = test.app.sessions().active.clone().unwrap();
+        assert_eq!(adapter.seen().configs[0].mode, Some(SessionMode::Normal));
+        let close = sessions::close(&mut test.app, unrelated.as_str(), false);
+        test.run(close);
+        test.prompt("");
+        let seen = adapter.seen();
+        assert_eq!(seen.configs[1].mode, Some(SessionMode::Plan));
+        assert!(seen.prompts.iter().any(|prompt| prompt == "Plan this draft."));
+
+        let drafted = test.app.sessions().active.clone().unwrap();
+        let close = sessions::close(&mut test.app, drafted.as_str(), false);
+        test.run(close);
+        test.prompt("Next draft.");
+        assert_eq!(adapter.seen().configs[2].mode, Some(SessionMode::Normal));
+    }
+
+    #[test]
+    fn center_plan_wraps_the_first_prompt_when_the_app_enforces_plan_mode() {
+        let mut test = TestApp::test("omp");
+        click(&mut test, 320.0, "Normal");
+        click(&mut test, 320.0, "Plan");
+        let id = test.session("Investigate without edits.");
+        let seen = test.harness.seen();
+        assert_eq!(seen.configs[0].mode, Some(SessionMode::Normal), "OMP has no native Plan mode");
+        assert_eq!(seen.prompts, [omgui_session::plan::wrap_prompt("Investigate without edits.")]);
+        assert_eq!(test.app.sessions().get(&id).unwrap().mode(), SessionMode::Plan);
+    }
+
+    #[test]
+    fn unrestricted_access_cannot_turn_a_draft_or_live_omp_session_into_a_plan() {
+        let mut test = TestApp::test("omp");
+        let access = harness::set_access(&mut test.app, "yolo".into());
+        test.run(access);
+        test.command("composer.mode.plan");
+        let id = test.session("Normal request");
+        assert_eq!(test.app.sessions().get(&id).unwrap().mode(), SessionMode::Normal);
+        test.command("composer.mode.plan");
+        assert_eq!(test.app.sessions().get(&id).unwrap().mode(), SessionMode::Normal);
+        assert!(test.app.shell.notice.as_deref().is_some_and(|n| n.contains("Ask first")));
+    }
+
+    #[test]
+    fn compact_composer_pins_actions_and_runs_unpinned_actions_from_the_keyboard() {
+        let mut test = TestApp::test("fake");
+        let button = |id: &str, label: &str, step: &str| Button {
+            id: id.into(), label: label.into(), steps: vec![step.into()], icon: None, tooltip: None, keys: None,
+            icon_only: false, script: None, file: None,
+        };
+        let mut broken = button("broken", "Broken command", "insert: Wrong");
+        broken.steps.clear();
+        broken.script = Some("let =".into());
+        let slug = test.app.profiles().slug.clone();
+        let mut profile = test.app.profiles().profile.clone();
+        profile.chat_first = true;
+        profile.bars = vec![
+            Bar { id: PINNED_COMPOSER_BAR.into(), place: Place::Composer, buttons: vec!["pin".into()] },
+            Bar { id: "review-tools".into(), place: Place::Composer, buttons: vec!["pin".into(), "review".into(), "broken".into()] },
+        ];
+        profile.buttons = vec![button("pin", "Pin draft", "insert: Pinned"), button("review", "Review draft", "insert: Reviewed"), broken];
+        test.app.profiles().store.save(&slug, &profile).unwrap();
+        test.send(AppMessage::Shell(Msg::CheckProfile));
+        let mut ui = render(&test.app, 320.0);
+        assert!(ui.find("Review draft").is_err());
+        let pinned = ui.find("Pin draft").unwrap();
+        ui.click("Pin draft").unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+        assert_eq!(chat::draft_text(&test.app, None), "Pinned");
+
+        test.send(shortcut());
+        let mut ui = render(&test.app, 320.0);
+        assert_eq!(ui.find("Pin draft").unwrap(), pinned);
+        assert!(ui.find("Review draft").is_ok());
+        assert!(ui.find("Broken command").is_ok());
+        drop(ui);
+
+        more_key(&mut test, Named::End);
+        more_key(&mut test, Named::Enter);
+        assert_eq!(chat::draft_text(&test.app, None), "PinnedReviewed");
+        assert!(render(&test.app, 320.0).find("Review draft").is_err());
+
+        test.send(shortcut());
+        more_key(&mut test, Named::Escape);
+        assert!(render(&test.app, 320.0).find("Review draft").is_err());
+        assert_eq!(chat::draft_text(&test.app, None), "PinnedReviewed");
+    }
+
+    #[test]
+    fn cascade_navigation_restores_the_parent_row_and_runs_the_child_choice() {
+        let mut test = TestApp::test("omp");
+        test.app.profiles_mut().profile.chat_first = true;
+        test.send(shortcut());
+        click(&mut test, 320.0, "Workflow");
+
+        more_key(&mut test, Named::ArrowLeft);
+        assert!(render(&test.app, 320.0).find("Edit workflows…").is_err());
+        more_key(&mut test, Named::ArrowRight);
+        assert!(render(&test.app, 320.0).find("Edit workflows…").is_ok(), "Right reopens the parent row after Left");
+        more_key(&mut test, Named::Escape);
+        assert!(render(&test.app, 320.0).find("Workflow").is_ok(), "Escape closes only the child");
+
+        more_key(&mut test, Named::ArrowUp);
+        more_key(&mut test, Named::ArrowRight);
+        assert!(render(&test.app, 320.0).find("Ask and remember").is_ok(), "Up from Workflow selects Access");
+        more_key(&mut test, Named::Tab);
+        more_key(&mut test, Named::Enter);
+        assert_eq!(harness::access_options(&test.app).1, "always-ask-cached");
+        assert!(render(&test.app, 320.0).find("Ask and remember").is_err(), "choosing an item dismisses both panels");
+    }
+
+    #[test]
+    fn long_model_child_scrolls_without_moving_the_parent() {
+        let mut test = TestApp::test("fake");
+        test.app.profiles_mut().profile.chat_first = true;
+        listed(&mut test, (0..12).map(|i| HarnessModel {
+                id: format!("provider/model-{i}"), name: format!("Choice {i}"), provider: "provider".to_owned(), efforts: Vec::new(),
+        }).collect());
+        test.send(shortcut());
+        click(&mut test, 320.0, "Model");
+
+        let mut ui = render(&test.app, 320.0);
+        let parent = ui.find("Model").unwrap().visible_bounds().unwrap();
+        let first = ui.find("Choice 0").unwrap().visible_bounds().unwrap();
+        assert!(ui.find("Choice 11").unwrap().visible_bounds().is_none());
+        ui.point_at(first.center());
+        ui.simulate([Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -1000.0 } })]);
+        assert_eq!(ui.find("Model").unwrap().visible_bounds(), Some(parent));
+        ui.click("Choice 11").unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+        assert_eq!(models::current(&test.app).model.as_deref(), Some("provider/model-11"));
+    }
+
+    #[test]
+    fn compact_composer_commits_ime_text_without_submitting_or_opening_more() {
+        let mut test = TestApp::test("fake");
+        test.app.profiles_mut().profile.chat_first = true;
+        test.send(chat::Msg::Composing(true).into());
+        test.send(shortcut());
+        assert!(test.app.shell.picker.is_none());
+
+        let mut ui = render(&test.app, 320.0);
+        let center = ui.find(editor).unwrap().center();
+        ui.point_at(center);
+        ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            Event::InputMethod(input_method::Event::Opened),
+            Event::InputMethod(input_method::Event::Preedit("に".into(), None)),
+        ]);
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.simulate([Event::InputMethod(input_method::Event::Commit("日本語".into()))]);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(!messages.iter().any(|m| matches!(m.feature::<chat::Msg>(), Some(chat::Msg::Composer(_, Message::Submit)))));
+        for message in messages { test.send(message); }
+        test.send(chat::Msg::Composing(false).into());
+        assert_eq!(chat::draft_text(&test.app, None), "日本語");
+        assert!(test.app.sessions().active.is_none());
+    }
+}

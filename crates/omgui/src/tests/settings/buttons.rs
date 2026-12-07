@@ -18,6 +18,30 @@ fn tap(test: &mut TestApp, caption: &str) {
 }
 
 #[test]
+fn composer_pin_preserves_membership_in_other_bars() {
+    use omgui_settings::app::{Bar, PINNED_COMPOSER_BAR, Place, TilePresentation};
+
+    let mut test = TestApp::test("fake");
+    test.app.profiles_mut().profile.composer_style = TilePresentation::Compact;
+    send(&mut test, Msg::BarId("tools".into()));
+    send(&mut test, Msg::BarPlace(Placement::Composer));
+    send(&mut test, Msg::AddBar);
+    tap(&mut test, "Add pinned composer bar");
+    send(&mut test, Msg::New);
+    send(&mut test, Msg::Label("Review".into()));
+    send(&mut test, Msg::Step("notify: Reviewed".into()));
+    send(&mut test, Msg::AddStep);
+    send(&mut test, Msg::Member("tools".into(), true));
+    tap(&mut test, "Pinned composer");
+    assert_eq!(test.app.profiles().profile.bars[1], Bar {
+        id: PINNED_COMPOSER_BAR.into(), place: Place::Composer, buttons: vec!["review".into()],
+    });
+    tap(&mut test, "Pinned composer");
+    assert!(test.app.profiles().profile.bars[1].buttons.is_empty());
+    assert_eq!(test.app.profiles().profile.bars[0].buttons, ["review"]);
+}
+
+#[test]
 fn button_editor_updates_bindings_palette_and_bar_membership_live() {
     let mut test = crate::app::tests::TestApp::test("fake");
     send(&mut test, Msg::BarId("review-tools".into()));

@@ -107,12 +107,12 @@ fn sync_summary(app: &mut App, id: &SessionId) { if app.sessions_mut().get_mut(i
 fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
         Change::Activated(Some(id)) => {
-            plan::restore(app);
+            plan::restore(app, id);
             Task::batch([maybe_restart(app, id), roles::locate_if_missing(app), branch::activated(app, id), follow_active(app), branch::refresh_stats(app, id)])
         }
         Change::Activated(None) => Task::batch([roles::locate_if_missing(app), follow_active(app)]),
         Change::Loaded(id) if app.sessions().is_active(id.as_str()) => {
-            plan::restore(app);
+            plan::restore(app, id);
             follow_active(app)
         }
         Change::Patch(id, patch) => {

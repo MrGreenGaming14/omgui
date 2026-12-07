@@ -3,25 +3,25 @@ use omgui_ui_session::harness::StateAccess as _;
 use omgui_settings::app::ApprovalPreference;
 use std::path::PathBuf;
 
-use iced::widget::{column, row, scrollable, space, text_input};
+use iced::widget::{column, row, space};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts_harness::AvailabilityStatus;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::{Icon, tinted};
-use omgui_ui_kit::style::{self, ButtonKind, Tone};
-use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
-use omgui_ui_kit::widgets::{card, label, section_header, text_button};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::widgets::{card, input, label, scrollable, section_header, text_button};
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_core::services::Harness;
-use omgui_ui_session::harness::{ACCESS, Msg, State, TAB, access_options, configured_access, current};
+use omgui_ui_session::harness::{ACCESS, Msg, State, TAB, access_choices, access_options, clear_launch_mode, configured_access, current};
 use omgui_ui_session::sessions::{self, Change};
 
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("harness.", "", "Harness", |app, id| switch(app, id.to_owned()))
+    Command::new("harness.", "", "Harness", |app, id| switch(app, id.to_owned(), false))
         .each(|app| app.services.harnesses.list.iter().filter(|h| h.available).map(|h| (h.id.clone(), format!("Switch harness: {}", h.label))).collect()),
     Command::new("harness.recheck", "Recheck harness availability", "Harness", |app, _| {
         let open = omgui_ui_core::shell::open_tab(app, TAB);
@@ -74,16 +74,11 @@ pub fn set_access(app: &mut App, id: String) -> Task<Message> {
 }
 
 pub fn access_chip(app: &App) -> Option<Element<'_, Message>> {
-    let (options, current) = access_options(app);
-    if options.is_empty() {
-        return None;
-    }
-    let label = options.iter().find(|(id, ..)| *id == current.as_str()).map_or("Permissions", |(_, label, _)| *label).to_owned();
-    let choices = options.iter().map(|(id, label, detail)| Choice { label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current.as_str(), on: Some(own(Msg::Access((*id).to_owned()))) }).collect();
+    let (label, choices) = access_choices(app)?;
     Some(picker(app, "access", Icon::Shield, label, false, true, choices))
 }
 
-fn switch(app: &mut App, id: String) -> Task<Message> {
+fn switch(app: &mut App, id: String, draft: bool) -> Task<Message> {
     if !app.services.harnesses.get(&id).is_some_and(|h| h.available) {
         let label = app.services.harnesses.label(&id).to_owned();
         app.notify(format!("{label} is unavailable"));
@@ -94,9 +89,15 @@ fn switch(app: &mut App, id: String) -> Task<Message> {
         show_active(app);
         return Task::none();
     }
+    let in_center = app.sessions().active.is_none();
+    if in_center && app.harness().default.as_deref() != Some(id.as_str()) { clear_launch_mode(app); }
     app.harness_mut().default = Some(id.clone());
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
-    let Some(session) = app.sessions().active() else { return sessions::start_from_center(app, None) };
+    let Some(session) = app.sessions().active() else {
+        return if !draft { sessions::start_from_center(app, None) }
+            else if app.services.harnesses.traits(&id).has_roles { omgui_ui_session::hooks::read_model_catalog(app) }
+            else { Task::none() };
+    };
     if session.harness_id() == Some(id.as_str()) {
         return Task::none();
     }
@@ -114,7 +115,9 @@ fn show_active(app: &mut App) {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Pick(id) => switch(app, id),
+        Msg::Pick(id) => switch(app, id, false),
+        Msg::PickForDraft(id) if app.sessions().active.is_none() => switch(app, id, true),
+        Msg::PickForDraft(_) => Task::none(),
         Msg::Access(id) => set_access(app, id),
         Msg::Recheck => probe_all(app),
         Msg::Probed { id, probe, availability } => {
@@ -158,15 +161,24 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-pub fn chip(app: &App) -> Option<Element<'_, Message>> {
+fn harness_choices(app: &App) -> Option<(String, Vec<Choice>)> {
     let list = &app.services.harnesses.list;
-    if list.len() < 2 {
+    if list.is_empty() {
         return None;
     }
     let selected = current(app);
     let shown = selected.map_or_else(|| "Harness".to_owned(), |id| app.services.harnesses.label(id).to_owned());
-    let choices = list.iter().map(|h| Choice { label: h.label.clone(), detail: h.detail.clone(), current: selected == Some(h.id.as_str()), on: h.available.then(|| own(Msg::Pick(h.id.clone()))) });
-    Some(picker(app, "harness", Icon::Bot, shown, false, false, choices.collect()))
+    let draft = app.sessions().active.is_none();
+    let choices = list.iter().map(|h| Choice {
+        label: h.label.clone(), detail: h.detail.clone(), current: selected == Some(h.id.as_str()),
+        on: h.available.then(|| own(if draft { Msg::PickForDraft(h.id.clone()) } else { Msg::Pick(h.id.clone()) })),
+    });
+    Some((shown, choices.collect()))
+}
+
+pub fn chip(app: &App, compact: bool) -> Option<Element<'_, Message>> {
+    let (shown, choices) = harness_choices(app)?;
+    Some(picker(app, "harness", Icon::Bot, shown, compact, false, choices))
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
@@ -213,7 +225,7 @@ fn harness_row<'a>(app: &'a App, harness: &'a Harness) -> Element<'a, Message> {
     } else {
         let executable = harness.executable.as_ref().map(|executable| label(executable.display().to_string(), TextRole::Mono, Tone::Muted));
         let draft = app.harness().drafts.get(id).map_or("", String::as_str);
-        let field = text_input(harness.program, draft).font(tokens().font(TextRole::Body)).padding(sp(SpaceRole::Xs)).style(style::input).on_input(move |value| own(Msg::EditExecutable(id.to_owned(), value))).on_submit(own(Msg::SaveExecutable(id.to_owned())));
+        let field = input(harness.program, draft, TextRole::Body, sp(SpaceRole::Xs)).on_input(move |value| own(Msg::EditExecutable(id.to_owned(), value))).on_submit(own(Msg::SaveExecutable(id.to_owned())));
         let configured = harness.configured.as_ref().map(|path| path.display().to_string());
         let changed = configured.as_deref().unwrap_or("") != draft.trim();
         let save = text_button("Save", ButtonKind::Secondary, changed.then(|| own(Msg::SaveExecutable(id.to_owned()))));

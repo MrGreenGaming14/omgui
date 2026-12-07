@@ -5,8 +5,10 @@ use omgui_settings::app::ApprovalPreference;
 
 use iced::{Element, Task};
 use omgui_contracts_harness::Availability;
+use omgui_core::SessionMode;
 
 use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::picker::Choice;
 use crate::hooks::lifecycle;
 use crate::sessions::Session;
 
@@ -29,6 +31,7 @@ pub const ACCESS_DEFAULT: &str = "always-ask";
 #[derive(Clone, Debug)]
 pub enum Msg {
     Pick(String),
+    PickForDraft(String),
     Access(String),
     Recheck,
     Probed { id: String, probe: u64, availability: Availability },
@@ -43,6 +46,7 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 #[derive(Default)]
 pub struct State {
     pub default: Option<String>,
+    launch_mode: Option<(String, SessionMode)>,
     pub access: BTreeMap<String, ApprovalPreference>,
     pub probes: HashMap<String, u64>,
     pub probing: Vec<String>,
@@ -67,6 +71,17 @@ impl State {
 
 pub fn current(app: &App) -> Option<&str> { app.sessions().active().and_then(Session::harness_id).or(app.harness().default.as_deref()) }
 
+/// An explicit mode for the center draft on this harness. It is not a persisted default.
+pub fn launch_mode(app: &App, harness: &str) -> Option<SessionMode> {
+    app.harness().launch_mode.as_ref().filter(|(id, _)| id == harness).map(|(_, mode)| *mode)
+}
+
+pub fn set_launch_mode(app: &mut App, harness: String, mode: SessionMode) {
+    app.harness_mut().launch_mode = Some((harness, mode));
+}
+
+pub fn clear_launch_mode(app: &mut App) { app.harness_mut().launch_mode = None; }
+
 pub const OMP_ONLY: &str = "Available with OMP sessions";
 
 pub fn is_omp(app: &App) -> bool { current(app) == Some(omgui_harness::omp::HARNESS) }
@@ -76,20 +91,25 @@ pub fn configured_access<'a>(app: &'a App, adapter: &str) -> Option<&'a Approval
     app.harness().access.get(adapter).filter(|pref| modes.contains(&pref.mode.as_str()))
 }
 
-pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, String) {
-    let adapter = current(app).unwrap_or_default();
+pub fn effective_access(app: &App, session: Option<&Session>, adapter: &str) -> String {
     let modes = app.services.harnesses.traits(adapter).approval_modes;
-    let effective = app.sessions().active().and_then(|s| s.harness.as_ref())
+    let effective = session.and_then(|s| s.harness.as_ref())
         .filter(|h| h.state() != omgui_contracts_harness::SessionState::Closed)
         .and_then(|h| h.effective_approval_mode()).filter(|mode| modes.contains(&mode.as_str()));
     let preference = configured_access(app, adapter);
     let effective = effective.or_else(|| {
-        let session = app.sessions().active().filter(|s| s.is_local())?;
+        let session = session.filter(|s| s.is_local())?;
         let owner = app.services.harnesses.adapter(adapter)?;
         session.with_journal(|dom| owner.saved_approval_mode(dom, preference.map(|p| p.mode.as_str()), preference.map(|p| p.selection.as_str())).map(str::to_owned))
     });
-    let current = effective.unwrap_or_else(|| preference.map(|pref| pref.mode.as_str())
-        .or_else(|| modes.first().copied()).unwrap_or(ACCESS_DEFAULT).to_owned());
+    effective.unwrap_or_else(|| preference.map(|pref| pref.mode.as_str())
+        .or_else(|| modes.first().copied()).unwrap_or(ACCESS_DEFAULT).to_owned())
+}
+
+pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, String) {
+    let adapter = current(app).unwrap_or_default();
+    let modes = app.services.harnesses.traits(adapter).approval_modes;
+    let current = effective_access(app, app.sessions().active(), adapter);
     (ACCESS.iter().filter(|(id, _, _)| modes.contains(id)).collect(), current)
 }
 
@@ -97,6 +117,16 @@ pub fn boot(app: &mut App) -> Task<Message> { let f = lifecycle(app).harness_boo
 pub fn probe_all(app: &mut App) -> Task<Message> { let f = lifecycle(app).probe_all; f(app) }
 pub fn set_access(app: &mut App, id: String) -> Task<Message> { let f = lifecycle(app).set_access; f(app, id) }
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> { let f = lifecycle(app).harness_update; f(app, msg) }
+pub fn access_choices(app: &App) -> Option<(String, Vec<Choice>)> {
+    let (options, current) = access_options(app);
+    if options.is_empty() { return None; }
+    let label = options.iter().find(|(id, ..)| *id == current.as_str()).map_or("Permissions", |(_, label, _)| *label).to_owned();
+    let choices = options.into_iter().map(|(id, label, detail)| Choice {
+        label: (*label).to_owned(), detail: Some((*detail).to_owned()), current: *id == current.as_str(),
+        on: Some(Message::from(Msg::Access((*id).to_owned()))),
+    }).collect();
+    Some((label, choices))
+}
 pub fn access_chip(app: &App) -> Option<Element<'_, Message>> { (lifecycle(app).access_chip)(app) }
-pub fn chip(app: &App) -> Option<Element<'_, Message>> { (lifecycle(app).harness_chip)(app) }
+pub fn chip(app: &App, compact: bool) -> Option<Element<'_, Message>> { (lifecycle(app).harness_chip)(app, compact) }
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (lifecycle(app).harness_tab)(app, id) }

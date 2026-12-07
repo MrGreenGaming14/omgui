@@ -48,7 +48,7 @@ impl Gesture {
 }
 
 impl Group {
-    pub(in crate::chat::transcript) fn text<'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font) -> Element<'a, Message> {
+    pub(in crate::chat::transcript) fn text<'a, T: 'a>(&self, spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: LineHeight, font: Font) -> Element<'a, Message, T> {
         let block = self.0.next.get();
         self.0.next.set(block + 1);
         Element::new(Selectable { spans, size, line_height, font, block, group: self.clone() })

@@ -6,8 +6,8 @@ mod validate;
 pub use button_validation::valid_control_id;
 
 pub use profile::{
-    Axis, Bar, Button, HiddenStack, Instances, Layout, Origin, ParamSpec, ParamType, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, TileDef, TileInstance,
-    WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
+    ActivityBarPlacement, Axis, Bar, Button, HiddenStack, Instances, Layout, Origin, PINNED_COMPOSER_BAR, ParamSpec, ParamType, Place, Profile, ProfileStamp,
+    ProfileStamps, ProfileStore, Tile, TileDef, TileInstance, TilePresentation, WindowTab, next_tile_tab, parse_tile_tab, tile_tab, valid_slug,
 };
 pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,

@@ -1,6 +1,6 @@
 use super::{Message, State, rows};
 use iced::Element;
-use omgui_core::{Attrs, DecisionKind, Dom, Draft, ElementKind, IntoAttrs, JobKind, JobStatus, NodeId, Role, Value, attr};
+use omgui_core::{Attrs, DecisionKind, Dom, Draft, ElementKind, IntoAttrs, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, Value, attr};
 
 #[test]
 fn activity_groups_stream_and_split_at_visible_boundaries() {
@@ -86,7 +86,7 @@ fn apply(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
 }
 fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
     let item = &state.items[0];
-    rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[])
+    rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[], false)
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn activity_counts_linked_and_independent_jobs() {
         assert_eq!(state.items.len(), 1);
         let item = &state.items[0];
         let cx = state.cx(&dom, item, false, false, None).unwrap();
-        let mut ui = iced_test::simulator(rows::view(item, &cx, &[]));
+        let mut ui = iced_test::simulator(rows::view(item, &cx, &[], false));
         let label = match harness {
             "omp" => "Ran 1 command · Read 1 file · Ran 1 agent",
             "codex" => "Ran 3 agents · Read 1 file",
@@ -219,7 +219,7 @@ fn thousand_action_run_pages_chronologically_and_refreshes_its_cached_summary() 
     }
     fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
         let item = &state.items[0];
-        rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[])
+        rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[], false)
     }
     let mut dom = Dom::new();
     let mut state = State::default();
@@ -347,7 +347,7 @@ fn regrouping_keeps_inspected_details_on_the_visible_page() {
         apply(&mut dom, &mut state, boundary());
         assert!(!state.expanded.contains(&state.items[0].key));
         let item = &state.items[2];
-        let mut ui = iced_test::simulator(rows::view(item, &state.cx(&dom, item, false, false, None).unwrap(), &[]));
+        let mut ui = iced_test::simulator(rows::view(item, &state.cx(&dom, item, false, false, None).unwrap(), &[], false));
         assert!(ui.find("inspected input").is_ok());
     }
 }
@@ -374,7 +374,7 @@ fn thoughts_and_calls_between_messages_fold_into_one_timed_run() {
     ], "pondering the numbers");
     let first = at(&mut dom, &mut state, thought(MessageStatus::Streaming), start + 1_000);
     {
-        let mut ui = iced_test::simulator(rows::view(&state.items[1], &state.cx(&dom, &state.items[1], false, false, None).unwrap(), &[]));
+        let mut ui = iced_test::simulator(rows::view(&state.items[1], &state.cx(&dom, &state.items[1], false, false, None).unwrap(), &[], false));
         assert!(ui.find("Thinking…").is_ok(), "a lone thought still reads as a thought");
     }
     at(&mut dom, &mut state, Draft::set(first, attr::STATUS, MessageStatus::Done), start + 2_000);
@@ -393,7 +393,7 @@ fn thoughts_and_calls_between_messages_fold_into_one_timed_run() {
     assert_eq!(reloaded.items, state.items);
 
     let run = &state.items[1];
-    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[], false));
     assert!(ui.find("14:02:32").is_ok(), "the run shows when it began");
     assert!(ui.find("pondering the numbers").is_err());
     ui.click("Ran 2 commands · 2 thoughts").unwrap();
@@ -401,13 +401,132 @@ fn thoughts_and_calls_between_messages_fold_into_one_timed_run() {
     let _ = state.update(Message::Toggle(first));
 
     let run = &state.items[1];
-    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[], false));
     assert!(ui.find("14:02:36").is_ok(), "each thought inside the run shows its own time");
     assert!(ui.find("pondering the numbers").is_err(), "thoughts stay folded individually");
     ui.click("Thought").unwrap();
     assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::ToggleActivityEntry(first)]);
     let _ = state.update(Message::ToggleActivityEntry(second));
     let run = &state.items[1];
-    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[]));
+    let mut ui = iced_test::simulator(rows::view(run, &state.cx(&dom, run, false, false, None).unwrap(), &[], false));
     assert!(ui.find("pondering the numbers").is_ok());
+}
+
+#[test]
+fn quiet_transcript_discloses_routine_details_without_hiding_work_or_decisions() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("quiet")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let todo = |id, status, text| Draft::insert(session, ElementKind::Todo, [(attr::ID, id), (attr::STATE, status), (attr::ORIGIN, "harness")], text);
+    let finished = apply(&mut dom, &mut state, todo("one", "done", "Prepare the old notes"));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Prose remains readable"));
+    let work = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::TITLE, "check the notes".into()), (attr::STATUS, "done".into()),
+        (attr::STARTED, 10i64.into()), (attr::ENDED, 123_010i64.into()),
+    ], ""));
+    apply(&mut dom, &mut state, Draft::insert(work, ElementKind::Result, Attrs::new(), "Completed command output"));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Decision, [(attr::KIND, DecisionKind::Approval)], ""));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, "read"), (attr::TITLE, "current work"), (attr::STATUS, "running"),
+    ], ""));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::System)), (attr::BY, "retry".into()), (attr::STATUS, MessageStatus::Done.into()),
+    ], "Retry succeeded on attempt 2"));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::System)), (attr::BY, "fallback".into()),
+        (attr::STATUS, MessageStatus::Done.into()), (attr::KIND, MessageKind::Warning.into()),
+    ], "Fallback requires attention"));
+    apply(&mut dom, &mut state, todo("two", "done", "Archive a draft"));
+    let active = apply(&mut dom, &mut state, todo("three", "in_progress", "Review the new notes"));
+
+    fn render<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(720.0, 800.0),
+            state.view(dom, 0.0, true, None, |_| false, &[], &[], |m| m, |_| omgui_ui_kit::widgets::plain("Approve current work", omgui_ui_kit::theme::TextRole::Body).into()))
+    }
+    let mut ui = render(&state, &dom);
+    for visible in ["Prose remains readable", "Approve current work", "Read current work", "running…", "Fallback requires attention", "Review the new notes"] {
+        assert!(ui.find(visible).is_ok(), "{visible}");
+    }
+    for hidden in ["2m 3s", "Completed command output", "Retry succeeded on attempt 2", "Prepare the old notes", "Archive a draft"] {
+        assert!(ui.find(hidden).is_err(), "{hidden}");
+    }
+    for summary in ["2 completed tasks", "Ran check the notes", "Retry completed"] { ui.click(summary).unwrap(); }
+    let toggles: Vec<_> = ui.into_messages().filter(|msg| matches!(msg, Message::Toggle(_))).collect();
+    assert_eq!(toggles.len(), 3);
+    for toggle in toggles { let _ = state.update(toggle); }
+    let mut ui = render(&state, &dom);
+    for visible in ["2m 3s", "Completed command output", "Retry succeeded on attempt 2", "Prepare the old notes", "Archive a draft"] {
+        assert!(ui.find(visible).is_ok(), "{visible}");
+    }
+    drop(ui);
+
+    let _ = state.update(Message::Toggle(finished));
+    apply(&mut dom, &mut state, Draft::set(active, attr::STATE, TodoState::Done));
+    let mut ui = render(&state, &dom);
+    assert!(ui.find("Review the new notes").is_err());
+    ui.click("3 completed tasks").unwrap();
+    assert!(ui.into_messages().any(|msg| msg == Message::Toggle(finished)));
+}
+
+#[test]
+fn folding_todo_details_above_a_long_transcript_keeps_the_same_scroll_anchor() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("scroll")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let todo = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Todo, [(attr::ID, "task"), (attr::STATE, "done")], "A task above the viewport"));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let mut anchor = turn;
+    for i in 0..350 {
+        let key = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], format!("Reply number {i}")));
+        if i == 120 { anchor = key; }
+    }
+
+    let _ = state.update(Message::Toggle(todo));
+    let _ = state.update(Message::Measured { key: todo, height: 140.0 });
+    let at = state.pos[&anchor];
+    let offset = state.heights.borrow().prefix(at) as f32;
+    let _ = state.restore(Some(offset));
+    let _ = state.update(Message::Toggle(todo));
+    let scroll = state.update(Message::Measured { key: todo, height: 40.0 });
+    assert!(iced_runtime::task::into_stream(scroll).is_some());
+    assert_eq!(state.saved_scroll(), Some(offset - 100.0));
+    let heights = state.heights.borrow();
+    assert_eq!(heights.prefix(at) as f32, offset - 100.0);
+    assert!(state.window(&heights, state.hidden_todo.get()).contains(&at));
+    assert_eq!(state.items[at].key, anchor);
+}
+
+#[test]
+fn removing_the_first_live_todo_keeps_the_list_fold_and_leaves_plan_steps_inline() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("tasks")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let todo = |id, text| Draft::insert(session, ElementKind::Todo, [(attr::ID, id), (attr::STATE, "done"), (attr::ORIGIN, "harness")], text);
+    let first = apply(&mut dom, &mut state, todo("one", "Old task"));
+    apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Todo, [(attr::STATE, "in_progress")], "Plan step"));
+    apply(&mut dom, &mut state, todo("two", "Retained task"));
+    let _ = state.update(Message::Toggle(first));
+    apply(&mut dom, &mut state, Draft::remove(first));
+
+    let render = |with_composer| {
+        let tasks = if with_composer { omgui_core::current_todos(&dom) } else { Vec::new() };
+        iced_test::simulator(state.view(&dom, 0.0, true, None, |_| false, &[], &tasks, |m| m, |_| iced::widget::space().into()))
+    };
+    let mut transcript = render(false);
+    assert!(transcript.find("Retained task").is_ok());
+    assert!(transcript.find("Plan step").is_ok());
+    assert!(transcript.find("Old task").is_err());
+    let mut with_composer = render(true);
+    assert!(with_composer.find("Retained task").is_err());
+    assert!(with_composer.find("Plan step").is_ok());
 }

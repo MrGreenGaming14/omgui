@@ -17,6 +17,7 @@ use omgui_settings::models::selector::Selector;
 use omgui_updater::Updater;
 
 use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::picker::Choice;
 use crate::sessions::delegation::DelegatedSend;
 use crate::sessions::{Change, Msg, Session, Spawn, Target};
 use crate::tool_info::ToolInfo;
@@ -33,6 +34,7 @@ pub struct FileRef {
 pub type StartCommit = Box<dyn FnOnce(&mut App) -> (Task<Message>, Result<(), String>)>;
 type Changed = fn(&mut App, &Change) -> Task<Message>;
 type Chip = fn(&App) -> Option<Element<'_, Message>>;
+type Choices = fn(&App) -> Option<(String, Vec<Choice>)>;
 type HostTools = fn(&App, &SessionConfig, &Target<'_>) -> Vec<ToolSpec>;
 type OmpToolNames = fn(&App) -> Option<Result<Vec<String>, String>>;
 type AnswerCard = fn(&mut App, &SessionId, NodeId, &Answer) -> Option<Result<(), String>>;
@@ -73,7 +75,7 @@ pub struct Lifecycle {
     pub roles_candidates: RoleCandidates,
     pub remember_draft: fn(&mut App, &SessionId),
     pub fork_at: fn(&mut App, &str, NodeId) -> Task<Message>,
-    pub plan_chip: View,
+    pub plan_chip: fn(&App, bool) -> Element<'_, Message>,
     pub goal_chip: Chip,
     pub answer_plan: fn(&mut App, SessionId, NodeId, Answer) -> Task<Message>,
     pub transfer_screen: View,
@@ -89,7 +91,7 @@ pub struct Lifecycle {
     pub set_access: fn(&mut App, String) -> Task<Message>,
     pub harness_update: fn(&mut App, crate::harness::Msg) -> Task<Message>,
     pub access_chip: Chip,
-    pub harness_chip: Chip,
+    pub harness_chip: fn(&App, bool) -> Option<Element<'_, Message>>,
     pub harness_tab: for<'a, 'b> fn(&'a App, &'b str) -> Option<Element<'a, Message>>,
 }
 
@@ -174,12 +176,18 @@ pub struct Hooks {
     pub context_changed: fn(&mut App),
 
     pub installation: fn(&App, &str) -> Option<(Updater, String)>,
+    pub read_model_catalog: fn(&mut App) -> Task<Message>,
     pub set_model: fn(&mut App, &str, Option<&str>) -> Task<Message>,
     /// The `provider/model[:thinking]` strings the `/model` argument completes from.
     pub model_completions: fn(&App) -> Vec<String>,
     pub model_chip: Chip,
+    pub model_choices: Choices,
+    pub has_model_choices: fn(&App) -> bool,
     pub effort_chip: Chip,
+    pub effort_dropdown: Chip,
     pub workflow_chip: Chip,
+    pub workflow_choices: fn(&App) -> (String, Option<Vec<Choice>>),
+    pub open_workflows: fn() -> Message,
     pub workflow_rules: Chip,
     pub project_chip: Chip,
     pub fork_remote: fn(&mut App, String, String) -> Task<Message>,
@@ -338,8 +346,14 @@ pub fn installation(app: &App, harness: &str) -> Option<(Updater, String)> { (ho
 pub fn set_model(app: &mut App, model: &str, thinking: Option<&str>) -> Task<Message> { let f = hooks(app).set_model; f(app, model, thinking) }
 pub fn model_completions(app: &App) -> Vec<String> { (hooks(app).model_completions)(app) }
 pub fn model_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).model_chip)(app) }
+pub fn model_choices(app: &App) -> Option<(String, Vec<Choice>)> { (hooks(app).model_choices)(app) }
+pub fn has_model_choices(app: &App) -> bool { (hooks(app).has_model_choices)(app) }
+pub fn read_model_catalog(app: &mut App) -> Task<Message> { let f = hooks(app).read_model_catalog; f(app) }
 pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).effort_chip)(app) }
+pub fn effort_dropdown(app: &App) -> Option<Element<'_, Message>> { (hooks(app).effort_dropdown)(app) }
 pub fn workflow_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).workflow_chip)(app) }
+pub fn workflow_choices(app: &App) -> (String, Option<Vec<Choice>>) { (hooks(app).workflow_choices)(app) }
+pub fn open_workflows(app: &App) -> Message { (hooks(app).open_workflows)() }
 pub fn workflow_rules(app: &App) -> Option<Element<'_, Message>> { (hooks(app).workflow_rules)(app) }
 pub fn project_chip(app: &App) -> Option<Element<'_, Message>> { (hooks(app).project_chip)(app) }
 pub fn fork_remote(app: &mut App, peer: String, session: String) -> Task<Message> { let f = hooks(app).fork_remote; f(app, peer, session) }

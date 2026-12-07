@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts};
-use omgui_ui_kit::widgets::{label, plain};
+use omgui_ui_kit::widgets::{label, plain, scrollable};
 
 fn list(dir: &Path) -> Result<Vec<(String, bool)>, String> {
     let walk = ignore::WalkBuilder::new(dir).max_depth(Some(1)).hidden(false).require_git(false).parents(true).filter_entry(|e| e.file_name() != ".git").build();

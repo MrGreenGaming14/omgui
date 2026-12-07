@@ -25,6 +25,24 @@ fn slider_writes_scale_and_reset_removes_it() {
 }
 
 #[test]
+fn transcript_width_and_density_resolve_as_independent_overrides() {
+    use omgui_ui_kit::theme::LayoutRole;
+
+    let mut test = TestApp::test("fake");
+    send(&mut test, Msg::Scale("layout.composer.width".into(), 840.0));
+    send(&mut test, Msg::Scale("scale.space".into(), 0.85));
+    let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
+    assert!(errors.is_empty());
+    assert_eq!(set.layout(LayoutRole::ComposerWidth), 840.0);
+    assert_eq!(set.space_scale, 0.85);
+
+    send(&mut test, Msg::Reset("layout.composer.width".into()));
+    let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
+    assert_eq!(set.layout(LayoutRole::ComposerWidth), theme::builtin_tokens(Variant::Dark).layout(LayoutRole::ComposerWidth));
+    assert_eq!(set.space_scale, 0.85);
+}
+
+#[test]
 fn valid_hex_sets_color_invalid_leaves_overrides_unchanged() {
     let mut test = crate::app::tests::TestApp::test("fake");
     send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
@@ -86,14 +104,14 @@ fn theme_fonts_and_sizing_show_as_from_theme() {
     assert!(omgui_ui_profiles::screens::appearance::from_theme(overrides, "serif", "scale.space"));
     {
         let mut ui = iced_test::Simulator::new(omgui_ui_profiles::screens::appearance::view(&test.app));
-        for value in ["1.50", "300%", "0.80", "From theme"] {
+        for value in ["150%", "300%", "0.80", "From theme"] {
             assert!(ui.find(value).is_ok(), "{value} must be shown");
         }
     }
     // An override wins and is no longer "from theme".
     send(&mut test, Msg::Font("font.ui".to_owned(), "Default".to_owned()));
     let overrides = &test.app.shell.appearance.overrides;
-    assert_eq!(omgui_ui_profiles::screens::appearance::font_choice(&theme::tokens(), "font.ui"), "Default");
+    assert_eq!(omgui_ui_profiles::screens::appearance::font_choice(&theme::tokens(), "font.ui"), theme::font_name(omgui_ui_kit::fonts::DEFAULT).unwrap());
     assert!(!omgui_ui_profiles::screens::appearance::from_theme(overrides, "serif", "font.ui"));
     send(&mut test, Msg::Reset("font.ui".to_owned()));
     assert_eq!(omgui_ui_profiles::screens::appearance::font_choice(&theme::tokens(), "font.ui"), "Georgia");

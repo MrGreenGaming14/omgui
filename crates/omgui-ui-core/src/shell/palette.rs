@@ -1,12 +1,11 @@
 use iced::keyboard::{self, key::Named};
-use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, scrollable, space, span, text, text_input};
+use iced::widget::{Column, button, column, container, mouse_area, opaque, operation, rich_text, row, rule, space, span, text};
 use iced::{Element, Fill, Font, Padding, Subscription, Task, font};
-use omgui_ui_kit::icons::tinted;
-use omgui_ui_kit::icons::Icon;
+use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{Matcher, highlight_runs};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{label, scroll_target};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, tokens, width};
+use omgui_ui_kit::widgets::{badge, icon_button, input_bare, label, scroll_target, scrollable, text_button};
 use std::{borrow::Cow, cmp::Reverse, ops::Range};
 
 const ROW_HEIGHT: f32 = 35.0;
@@ -32,20 +31,38 @@ pub struct Command {
     pub section: String,
     pub keys: Option<String>,
     pub enabled: bool,
+    panel: Option<Panel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Panel {
+    icon: Icon,
+    status: &'static str,
+    tone: Tone,
 }
 
 impl Command {
     pub fn new(id: CommandId, title: impl Into<String>, section: impl Into<String>) -> Self {
-        Self { id, title: title.into(), section: section.into(), keys: None, enabled: true }
+        Self { id, title: title.into(), section: section.into(), keys: None, enabled: true, panel: None }
     }
     pub fn keys(self, keys: impl Into<String>) -> Self { Self { keys: Some(keys.into()), ..self } }
     pub fn enabled(self, enabled: bool) -> Self { Self { enabled, ..self } }
+    pub fn panel(self, icon: Icon, status: &'static str, tone: Tone) -> Self {
+        Self { panel: Some(Panel { icon, status, tone }), ..self }
+    }
 }
 
 #[derive(Debug, Clone)]
-struct Row { command: usize, starts_section: bool, runs: Vec<(Range<usize>, bool)>, hint: Option<String> }
+struct Row { command: usize, starts_section: bool, runs: Vec<(Range<usize>, bool)> }
 impl Row {
     fn height(&self) -> f32 { ROW_HEIGHT + if self.starts_section { HEADER_HEIGHT } else { 0.0 } }
+}
+
+#[derive(Debug)]
+enum Mode {
+    Commands,
+    Shortcuts,
+    Panels { arrange: Option<CommandId> },
 }
 
 #[derive(Debug)]
@@ -54,7 +71,7 @@ pub struct State {
     recent: Vec<CommandId>,
     open: bool,
     query: String,
-    shortcuts_only: bool,
+    mode: Mode,
     rows: Vec<Row>,
     selected: Option<usize>,
     scroll_offset: f32,
@@ -62,7 +79,20 @@ pub struct State {
 }
 
 #[derive(Debug, Clone)]
-pub enum Message { Open, OpenShortcuts, Close, Toggle, QueryChanged(String), SelectNext, SelectPrevious, Submit, Activate(usize), Scrolled(f32) }
+pub enum Message {
+    Open,
+    OpenShortcuts,
+    OpenPanels { commands: Vec<Command>, arrange: Option<CommandId> },
+    Close,
+    Toggle,
+    QueryChanged(String),
+    SelectNext,
+    SelectPrevious,
+    Submit,
+    Activate(usize),
+    ArrangePanels,
+    Scrolled(f32),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -73,7 +103,7 @@ pub enum Event {
 impl State {
     pub fn new() -> Self {
         let (commands, recent, rows, query) = Default::default();
-        Self { commands, recent, open: false, query, shortcuts_only: false, rows, selected: None, scroll_offset: 0.0, matcher: Matcher::new() }
+        Self { commands, recent, open: false, query, mode: Mode::Commands, rows, selected: None, scroll_offset: 0.0, matcher: Matcher::new() }
     }
     pub fn set_commands(&mut self, commands: Vec<Command>) {
         self.commands = commands;
@@ -81,15 +111,19 @@ impl State {
     }
     pub fn commands(&self) -> &[Command] { &self.commands }
     pub fn is_open(&self) -> bool { self.open }
-    pub fn shortcuts_only(&self) -> bool { self.shortcuts_only }
+    pub fn shortcuts_only(&self) -> bool { matches!(self.mode, Mode::Shortcuts) }
     pub fn entries(&self) -> impl Iterator<Item = &Command> { self.rows.iter().map(|r| &self.commands[r.command]) }
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Event>) {
         let open = self.open;
         match message {
-            Message::Open => (self.open(false), None),
-            Message::OpenShortcuts => (self.open(true), None),
-            Message::Toggle if !open => (self.open(false), None),
+            Message::Open => (self.open(Mode::Commands), None),
+            Message::OpenShortcuts => (self.open(Mode::Shortcuts), None),
+            Message::OpenPanels { commands, arrange } => {
+                self.commands = commands;
+                (self.open(Mode::Panels { arrange }), None)
+            }
+            Message::Toggle if !open => (self.open(Mode::Commands), None),
             Message::Close | Message::Toggle => {
                 self.open = false;
                 (Task::none(), open.then_some(Event::Closed))
@@ -108,23 +142,40 @@ impl State {
             Message::SelectPrevious => (self.step(false), None),
             Message::Submit => (Task::none(), self.selected.and_then(|i| self.run(i))),
             Message::Activate(i) => (Task::none(), self.run(i)),
+            Message::ArrangePanels => {
+                let Mode::Panels { arrange: Some(id) } = &self.mode else { return (Task::none(), None) };
+                self.open = false;
+                (Task::none(), Some(Event::Run(id.clone())))
+            }
         }
     }
     pub fn subscription(&self) -> Subscription<Message> {
-        const KEYS: [(Named, Message); 4] = [(Named::ArrowUp, Message::SelectPrevious), (Named::ArrowDown, Message::SelectNext), (Named::Enter, Message::Submit), (Named::Escape, Message::Close)];
         if !self.open { return Subscription::none() }
-        iced::event::listen_with(|event, _, _| match event {
-            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), .. }) => KEYS.iter().find(|(k, _)| *k == named).map(|(_, m)| m.clone()),
-            _ => None,
+        iced::event::listen_with(|event, status, _| {
+            let iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), modifiers, .. }) = event else { return None };
+            if modifiers.control() || modifiers.alt() || modifiers.logo() { return None }
+            match named {
+                Named::ArrowUp => Some(Message::SelectPrevious),
+                Named::ArrowDown => Some(Message::SelectNext),
+                Named::Enter => Some(Message::Submit),
+                // The shell handles Escape when the focused control leaves it unhandled.
+                Named::Escape if status == iced::event::Status::Captured => Some(Message::Close),
+                _ => None,
+            }
         })
     }
     pub fn view(&self) -> Element<'_, Message> {
         if !self.open { return space().into() }
-        let placeholder = if self.shortcuts_only { "Search keyboard shortcuts" } else { "Type a command" };
-        let input = text_input(placeholder, &self.query).id(INPUT_ID).on_input(Message::QueryChanged).padding(style::input_bare_padding(pad_y(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(style::input_bare);
+        let panels = matches!(self.mode, Mode::Panels { .. });
+        let placeholder = match &self.mode {
+            Mode::Commands => "Type a command",
+            Mode::Shortcuts => "Search keyboard shortcuts",
+            Mode::Panels { .. } => "Search panels",
+        };
+        let input = input_bare(placeholder, &self.query, T::Body, pad_y(Sp::S)).id(INPUT_ID).on_input(Message::QueryChanged);
         let search = container(row![tinted(Icon::Search, T::Body, Tone::Muted), input].spacing(sp(Sp::S)).align_y(iced::Center)).padding(pad_x(Sp::M));
         let results: Element<'_, Message> = if self.rows.is_empty() {
-            container(label("No matching commands", T::Body, Tone::Muted)).padding(sp(Sp::M)).into()
+            container(label(if panels { "No matching panels" } else { "No matching commands" }, T::Body, Tone::Muted)).padding(sp(Sp::M)).into()
         } else {
             let mut list = Column::with_capacity(self.rows.len() * 2);
             for (i, r) in self.rows.iter().enumerate() {
@@ -138,23 +189,50 @@ impl State {
             let list = scrollable(list).id(LIST_ID).height(self.list_height()).on_scroll(|v| Message::Scrolled(v.absolute_offset().y));
             container(list).width(Fill).padding(Padding::ZERO.bottom(sp(Sp::Xs))).into()
         };
-        let card = container(column![search, rule::horizontal(1).style(style::rule), results]).padding(Padding::new(1.0)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
-        let backdrop = container(opaque(card)).width(Fill).height(Fill).center_x(Fill).padding(Padding::ZERO.top(sp(Sp::Xl) * 5.0));
+        let header = panels.then(|| {
+            let title = row![tinted(Icon::PanelRight, T::Heading, Tone::Accent), label("Panels", T::Heading, Tone::Normal).width(Fill), icon_button(Icon::X, "Close panels", Some(Message::Close))]
+                .spacing(sp(Sp::S)).align_y(iced::Center);
+            container(title).padding([sp(Sp::Xs), sp(Sp::M)])
+        });
+        let footer = match &self.mode {
+            Mode::Panels { arrange } => {
+                let hint = if arrange.is_some() { "↑ ↓ Move · Enter Open" } else { "Layout locked · Focus open panels" };
+                let action = arrange.as_ref().map(|_| text_button("Add, split, or replace…", ButtonKind::Secondary, Some(Message::ArrangePanels)));
+                Some(column![
+                    rule::horizontal(1).style(style::rule),
+                    container(row![label(hint, T::Caption, Tone::Muted).width(Fill), action].spacing(sp(Sp::S)).align_y(iced::Center))
+                        .padding([sp(Sp::Xs), sp(Sp::M)]),
+                ])
+            }
+            _ => None,
+        };
+        let card = container(column![header, search, rule::horizontal(1).style(style::rule), results, footer])
+            .padding(Padding::new(1.0)).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
+        let backdrop = container(opaque(card)).width(Fill).height(Fill).center_x(Fill).padding(Padding::ZERO.top(sp(Sp::Xl) * if panels { 2.0 } else { 5.0 }));
+        let backdrop = if panels { backdrop.style(style::container(Surface::Scrim)) } else { backdrop };
         opaque(mouse_area(backdrop).on_press(Message::Close))
     }
     fn row_view<'a>(&'a self, index: usize, r: &'a Row, command: &'a Command) -> Element<'a, Message> {
-        let bold = Font { weight: font::Weight::Bold, ..tokens().font(T::Body) };
+        let t = tokens();
+        let font = t.font(T::Body);
+        let bold = Font { weight: font::Weight::Bold, ..font };
         let spans: Vec<text::Span<'a, (), Font>> = r.runs.iter().map(|(range, hit)| if *hit { span(&command.title[range.clone()]).font(bold) } else { span(&command.title[range.clone()]) }).collect();
-        let content = row![rich_text(spans).size(ts(T::Body)), space::horizontal()].height(Fill).align_y(iced::Center).spacing(sp(Sp::M));
-        let content = content.push(r.hint.as_deref().map(|h| label(h, T::Caption, Tone::Muted)));
+        let icon = command.panel.map(|panel| tinted(panel.icon, T::Body, if command.enabled { Tone::Accent } else { Tone::Muted }));
+        let content = row![icon, rich_text(spans).size(t.text(T::Body)).font(font).line_height(text::LineHeight::Relative(t.line_height)), space::horizontal()]
+            .height(Fill).align_y(iced::Center).spacing(sp(Sp::M));
+        let content = if let Some(panel) = command.panel {
+            content.push(badge(panel.status, panel.tone))
+        } else {
+            content.push(command.keys.as_deref().map(|h| label(h, T::Caption, Tone::Muted)))
+        };
         if !command.enabled {
             return container(content).style(|t| container::Style { text_color: Some(Tone::Muted.color(t)), ..Default::default() }).width(Fill).height(ROW_HEIGHT).padding(pad_x(Sp::S)).into();
         }
         let selected = self.selected == Some(index);
         button(content).width(Fill).height(ROW_HEIGHT).padding(pad_x(Sp::S)).on_press(Message::Activate(index)).style(style::button(ButtonKind::Row { selected })).into()
     }
-    fn open(&mut self, shortcuts_only: bool) -> Task<Message> {
-        (self.shortcuts_only, self.open) = (shortcuts_only, true);
+    fn open(&mut self, mode: Mode) -> Task<Message> {
+        (self.mode, self.open) = (mode, true);
         self.query.clear();
         self.refilter();
         Task::batch([operation::focus(INPUT_ID), self.scroll_to(0.0)])
@@ -183,8 +261,9 @@ impl State {
     fn list_height(&self) -> f32 { self.rows.iter().map(Row::height).sum::<f32>().min(MAX_LIST_HEIGHT) }
     fn refilter(&mut self) {
         self.matcher.set_query(&self.query);
+        let shortcuts_only = self.shortcuts_only();
         let mut ranked: Vec<_> = (self.commands.iter().enumerate())
-            .filter(|(_, c)| !self.shortcuts_only || c.keys.is_some())
+            .filter(|(_, c)| !shortcuts_only || c.keys.is_some())
             .filter_map(|(i, c)| {
                 let found = self.matcher.matches(&c.title)?;
                 let recency = self.recent.iter().position(|r| *r == c.id).unwrap_or(usize::MAX);
@@ -204,7 +283,7 @@ impl State {
             .into_iter()
             .map(|(rank, command, indices)| {
                 let entry = &self.commands[command];
-                Row { runs: highlight_runs(&entry.title, &indices), hint: entry.keys.clone(), command, starts_section: previous.replace(rank) != Some(rank) }
+                Row { runs: highlight_runs(&entry.title, &indices), command, starts_section: previous.replace(rank) != Some(rank) }
             })
             .collect();
         self.selected = self.rows.iter().position(|r| self.commands[r.command].enabled);

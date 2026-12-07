@@ -6,12 +6,12 @@ use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Vie
 use super::code::{self, Code, Origin};
 use super::deck::{self, Deck};
 use super::{body, hint, warning};
-use omgui_ui_kit::widgets::{badge, plain};
+use omgui_ui_kit::widgets::{badge, plain, scrollable};
 use omgui_ui_kit::Tone;
 use omgui_ui_kit::style::{self, ButtonKind, Surface as Look};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
 use iced::widget::image::Handle;
-use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
+use iced::widget::{button, canvas, column, container, image, row, scrollable::{Direction, Scrollbar}, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
 use omgui_contracts_base::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_surfaces::{docs::{Fonts, Format, open_pages, source}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
@@ -428,11 +428,10 @@ impl DocumentMode {
             Doc::Image { handle, size } => page(size, Some(handle)),
             Doc::Pages(deck) => return deck.view(blocked).map(Message::Deck),
         };
-        let both = scrollable::Direction::Both { vertical: scrollable::Scrollbar::default(), horizontal: scrollable::Scrollbar::default() };
+        let both = Direction::Both { vertical: Scrollbar::default(), horizontal: Scrollbar::default() };
         scrollable(content)
             .id(self.scroll.clone())
             .direction(both)
-            .style(style::scrollbar)
             .on_scroll(|v| Message::DocumentScrolled { top: v.absolute_offset().y, viewport: v.bounds().size() })
             .width(Fill)
             .height(Fill)

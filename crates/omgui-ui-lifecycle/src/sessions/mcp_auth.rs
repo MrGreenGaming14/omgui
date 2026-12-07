@@ -2,7 +2,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::widget::{column, container, row, scrollable};
+use iced::widget::{column, container, row};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Feature, HarnessSession, SessionState};
@@ -11,7 +11,7 @@ use omgui_util::error::Result;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use omgui_ui_kit::widgets::{action, field, label};
+use omgui_ui_kit::widgets::{action, field, label, scrollable};
 use omgui_ui_session::sessions::{self as session, Change, Session};
 use omgui_ui_session::sessions::mcp_auth::{Attempt, Completion, Msg};
 
@@ -211,5 +211,5 @@ pub fn view<'a>(app: &App, session: &'a Session, id: &SessionId) -> Option<Eleme
             ].spacing(space).align_y(Center).into()
         })).spacing(space)
     };
-    Some(container(scrollable(panel).style(style::scrollbar)).padding(space).width(Fill).max_height(170).style(style::container(Surface::Card)).into())
+    Some(container(scrollable(panel)).padding(space).width(Fill).max_height(170).style(style::container(Surface::Card)).into())
 }

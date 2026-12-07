@@ -26,3 +26,6 @@ mod tiles;
 mod tools;
 mod tools_interop;
 mod transcript;
+mod usage;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod visual;

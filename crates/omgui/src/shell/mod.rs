@@ -1,4 +1,5 @@
 pub mod button_bars;
+pub(crate) mod chat_first;
 pub mod picker;
 pub mod sidebar;
 pub mod tiles;
@@ -7,13 +8,15 @@ pub mod quit;
 #[cfg(windows)]
 pub mod tray;
 pub mod workspace;
+pub(crate) mod workbench;
 
 use omgui_ui_core::shell::*;
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_profiles::screens::appearance::StateAccess as _;
+use omgui_ui_profiles::profiles::StateAccess as _;
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, row, rule, scrollable, space, stack, text};
+use iced::widget::{button, column, container, mouse_area, row, rule, space, stack, text};
 use iced::{Alignment, Element, Fill, Length, Subscription, Task, mouse};
 use omgui_settings::app::Place;
 use omgui_util::time::{ago, now_ms};
@@ -23,7 +26,7 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{icon_button, label, tab_scroll, tip_if_cut, width_responsive};
+use omgui_ui_kit::widgets::{icon_button, label, scrollable, tab_scroll, tip_if_cut, width_responsive};
 use omgui_ui_chat::chat;
 use omgui_ui_decisions::decisions;
 use omgui_ui_panels::panels;
@@ -55,7 +58,11 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
         app.notify(format!("Unlock the tile layout to add the {id} tab"));
         return Task::none();
     }
-    app.shell.tiles.open(id, true);
+    if app.profiles().profile.chat_first {
+        app.shell.tiles.reattach(id);
+    } else {
+        app.shell.tiles.open(id, true);
+    }
     Task::none()
 }
 
@@ -79,6 +86,10 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
 
 pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
+    if app.profiles().profile.chat_first {
+        app.shell.screen = None;
+        return open_tab(app, &id);
+    }
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
         return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id));
@@ -237,6 +248,9 @@ fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if windows.overlay.take().is_some() {
         return Task::none();
     }
+    if app.shell.arranging_tiles {
+        return tiles::update(app, omgui_ui_core::shell::tiles::Msg::ToggleArrange);
+    }
     if let Some(task) = omgui_ui_jam::key(app, event) { return task; }
     if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
@@ -288,8 +302,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ].align_y(Alignment::Center);
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
-    // Optional rows share one fixed slot so the tiles keep their tree position (and widget state) when a notice appears.
-    let frame = column![column![screens::profiles::import_notice(app), font_notice], tiles::view(app)].height(Fill);
+    let notice = (!app.shell.tiles.rendered("chat") && !app.shell.windows.is_detached("chat")).then(|| notice_view(app)).flatten();
+    let arrange = app.shell.arranging_tiles.then(|| tiles::arrange_bar(app));
+    // Optional rows share one fixed slot so the workbench keeps its widget state.
+    let frame = column![column![screens::profiles::import_notice(app), font_notice, notice, arrange], workbench::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
@@ -301,6 +317,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {
+    if app.profiles().profile.chat_first {
+        return chat_first::chat(app, false, None);
+    }
     let s = &app.shell;
     let strip = s.workspace.project_tabs.then(|| column![workspace::strip(app), rule::horizontal(1).style(style::rule)]);
     let split = s.tiles.find("composer").is_some() || s.windows.is_detached("composer");
@@ -313,16 +332,19 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         (None, None) => start_view(app, split),
     };
     let ask = s.ask.as_ref().filter(|ask| app.sessions().active.as_ref() == Some(&ask.session)).map(ask_view);
-    let notice = s.notice.as_ref().map(|notice| {
+    // Keep the conversation in its tree position when notices or confirmations appear.
+    let ground = column![ground, ask, notice_view(app)].height(Fill);
+    column![column![strip, topbar(app)], container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
+}
+
+fn notice_view(app: &App) -> Option<Element<'_, Message>> {
+    app.shell.notice.as_deref().map(|notice| {
         let body = row![
-            label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
+            label(notice, T::Caption, Tone::Muted).width(Fill),
             icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
         ].align_y(Alignment::Center);
-        container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
-    });
-    // `ground` stays the first child whatever appears around it, so the conversation keeps its scroll position.
-    let ground = column![ground, ask, notice].height(Fill);
-    column![column![strip, topbar(app)], container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
+        container(body).padding([sp(Sp::Xs), sp(if app.profiles().profile.chat_first { Sp::Gutter } else { Sp::Xl })]).into()
+    })
 }
 
 fn ask_view(ask: &Ask) -> Element<'_, Message> {
@@ -354,7 +376,8 @@ fn start_view(app: &App, split: bool) -> Element<'_, Message> {
         .map(|s| {
             let content = row![label(s.title.as_str(), T::Body, Tone::Normal).width(Fill).wrapping(text::Wrapping::None), label(ago(now, s.updated), T::Caption, Tone::Muted)];
             let content = content.spacing(sp(Sp::M)).align_y(Alignment::Center);
-            button(content).width(Fill).padding([sp(Sp::S), sp(Sp::M)]).style(style::button(ButtonKind::Row { selected: false })).on_press(Message::Shell(Msg::OpenRecent(s.id.clone()))).into()
+            let kind = ButtonKind::Row { selected: false };
+            button(content).width(Fill).padding(style::button_padding(kind, [sp(Sp::S), sp(Sp::M)])).style(style::button(kind)).on_press(Message::Shell(Msg::OpenRecent(s.id.clone()))).into()
         })
         .collect();
     let header = if project.is_some() { format!("Recent in {place}") } else { "Recent".to_owned() };

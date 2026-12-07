@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, sensor, space, text};
+use iced::widget::{Id, button, column, container, operation, row, rule, scrollable::RelativeOffset, sensor, space, text};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_util::exec::NoWindow;
 use omgui_util::workload::{Owner, track_tokio};
@@ -8,7 +8,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{label, plain};
+use omgui_ui_kit::widgets::{label, plain, scrollable};
 
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
@@ -58,7 +58,7 @@ pub fn refresh(app: &mut App) -> Task<Message> {
 fn select(s: &mut State, index: usize) -> Task<Message> {
     (s.selected, s.collapsed, s.offset) = (index, false, 0.0);
     s.rows = s.files.get(index).map_or_else(Vec::new, |f| f.rows(s.split));
-    operation::snap_to(s.scroll.clone(), scrollable::RelativeOffset::START)
+    operation::snap_to(s.scroll.clone(), RelativeOffset::START)
 }
 
 fn apply_read(s: &mut State, files: Option<Vec<FileDiff>>) -> Task<Message> {
@@ -137,7 +137,7 @@ fn file_list(s: &State) -> Element<'_, Message> {
         let style = kit::button(ButtonKind::Row { selected: i == s.selected });
         button(line.spacing(sp(Sp::S))).width(Fill).height(height).padding(padding).style(style).on_press(on(Msg::Select(i))).into()
     });
-    scrollable(column(entries)).height((s.files.len() as f32 * height).min(FILE_LIST_HEIGHT)).style(kit::scrollbar_iced).into()
+    scrollable(column(entries)).height((s.files.len() as f32 * height).min(FILE_LIST_HEIGHT)).into()
 }
 fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let first = (s.offset / row_height()).floor().max(0.0) as usize;
@@ -146,7 +146,7 @@ fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let (above, below) = (range.start as f32 * row_height(), (s.rows.len() - range.end) as f32 * row_height());
     let rows = s.rows[range].iter().map(|r| sized(row_view(file, *r, file.digits())));
     let content = column![space().height(above), column(rows), space().height(below)].width(Fill);
-    scrollable(content).id(s.scroll.clone()).height(Fill).style(kit::scrollbar_iced).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
+    scrollable(content).id(s.scroll.clone()).height(Fill).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
 }
 
 #[cfg(test)]

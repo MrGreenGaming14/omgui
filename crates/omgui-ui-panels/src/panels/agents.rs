@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, container, row, rule, scrollable, tooltip};
+use iced::widget::{Column, button, container, row, rule, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_base::agent_run::{RunDetails, transcript_ref};
@@ -14,7 +14,7 @@ use omgui_ui_kit::icons::{Icon, icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::format_duration;
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{Tab, badge, code, label, plain, tab_strip, text_button, tip};
+use omgui_ui_kit::widgets::{Tab, badge, code, label, plain, scrollable, tab_strip, text_button, tip};
 use omgui_ui_session::sessions::{self, Change, Session};
 
 mod details;

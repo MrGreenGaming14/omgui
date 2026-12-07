@@ -711,7 +711,12 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     match (&s.creating, &s.page) {
         (Some(form), _) => form.view(),
         (None, Some(page)) => page.view(s.history.as_ref(), s.busy.contains(&page.project)),
-        (None, None) => Space::new().into(),
+        (None, None) => {
+            let new = Message::Shell(shell::Msg::Sidebar(sidebar::Msg::NewProject));
+            let rows = s.projects.iter().map(|p| omgui_ui_kit::widgets::menu_row(Some(Icon::Folder), p.name.as_str(), false, Message::Shell(shell::Msg::Sidebar(sidebar::Msg::OpenProject(p.name.clone())))));
+            scroll(column![omgui_ui_kit::widgets::section_header("Projects", [action("New project", ButtonKind::Secondary, Some(new)).into()])]
+                .extend(rows).spacing(sp(SpaceRole::S)))
+        }
     }
 }
 

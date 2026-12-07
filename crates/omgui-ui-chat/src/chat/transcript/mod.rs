@@ -4,15 +4,15 @@ mod prose;
 mod rows;
 mod selection;
 
-use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack};
+use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
-use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
+use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harness_root_todo, schema::TEXT};
 use omgui_ui_kit::style::{self as kit, ButtonKind};
-use omgui_ui_kit::widgets::{Heights, VirtualList, plain};
+use omgui_ui_kit::widgets::{Heights, VirtualList, plain, scrollable};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -94,9 +94,11 @@ struct Span {
 
 pub struct State {
     session: Option<NodeId>,
+    root_todos: Option<NodeId>,
     items: Vec<Item>,
     heights: RefCell<Heights>,
-    hidden_todos: RefCell<HashSet<NodeId>>,
+    hidden_todo: Cell<Option<NodeId>>,
+    quiet: Cell<bool>,
     pos: HashMap<NodeId, usize>,
     owner: HashMap<NodeId, NodeId>,
     spans: HashMap<NodeId, Span>,
@@ -105,6 +107,8 @@ pub struct State {
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
+    /// Activity rows opened because their turn was running; they fold when it finishes, and a user fold sticks meanwhile.
+    live: HashSet<NodeId>,
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
@@ -122,9 +126,11 @@ impl Default for State {
     fn default() -> Self {
         Self {
             session: None,
+            root_todos: None,
             items: Vec::new(),
             heights: RefCell::default(),
-            hidden_todos: RefCell::default(),
+            hidden_todo: Cell::default(),
+            quiet: Cell::default(),
             pos: HashMap::new(),
             owner: HashMap::new(),
             spans: HashMap::new(),
@@ -133,6 +139,7 @@ impl Default for State {
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
+            live: HashSet::new(),
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
@@ -210,7 +217,7 @@ impl State {
     pub fn load(&mut self, dom: &Dom) {
         self.items.clear();
         self.heights = RefCell::default();
-        self.hidden_todos.get_mut().clear();
+        self.hidden_todo.set(None);
         self.pos.clear();
         self.owner.clear();
         self.spans.clear();
@@ -219,11 +226,14 @@ impl State {
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
+        self.live.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
-        let Some(session) = self.session else { return };
-        let tops: Vec<NodeId> = dom.children(session).map(|n| n.id).collect();
-        for top in tops {
+        self.root_todos = first_root_todo(dom);
+        let Some(root) = root else { return };
+        for node in dom.children(root.id) {
+            if is_harness_root_todo(root, node) && Some(node.id) != self.root_todos { continue; }
+            let top = node.id;
             let at = self.items.len();
             self.rebuild_top(dom, top, at..at);
         }
@@ -244,8 +254,11 @@ impl State {
                 self.reestimate(dom, patch.node);
             }
             Op::Remove if Some(patch.node) == self.session => self.load(dom),
+            Op::Remove if self.root_todos.is_some() && self.owner.get(&patch.node).copied() == self.root_todos => {
+                self.owner.remove(&patch.node);
+                self.refresh_root_todos(dom);
+            }
             Op::Remove => {
-                self.hidden_todos.get_mut().remove(&patch.node);
                 let top = if self.spans.contains_key(&patch.node) { Some(patch.node) } else { self.owner.get(&patch.node).and_then(|k| self.pos.get(k)).map(|i| self.items[*i].top) };
                 if let Some(top) = top {
                     self.restructure(dom, top);
@@ -296,20 +309,28 @@ impl State {
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], tasks: &[&Node], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    pub(super) fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, quiet: bool, root: Option<&'a std::path::Path>, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], tasks: &[&Node], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         self.hide_panel_todos(dom, tasks);
+        if self.quiet.replace(quiet) != quiet {
+            let mut heights = self.heights.borrow_mut();
+            for (index, item) in self.items.iter().enumerate().filter(|(_, item)| item.kind == ItemKind::Todo) {
+                if self.hidden_todo.get() != Some(item.key) {
+                    heights.set(index, self.estimate(dom, item));
+                }
+            }
+        }
         let heights = self.heights.borrow();
-        let hidden = self.hidden_todos.borrow();
-        let window = self.window(&heights, &hidden);
+        let hidden = self.hidden_todo.get();
+        let window = self.window(&heights, hidden);
         let above = heights.prefix(window.start) as f32;
         let below = (heights.total() - heights.prefix(window.end)) as f32;
         let default_width = width(LayoutRole::ComposerWidth);
         let message_width = self.line_width().unwrap_or(default_width);
-        let (keys, children) = self.items[window].iter().filter(|item| !hidden.contains(&item.key)).map(|item| {
+        let (keys, children) = self.items[window].iter().filter(|item| Some(item.key) != hidden).map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
                     _ if item.kind == ItemKind::Decision => slot(key),
-                    Some(cx) => rows::view(item, &cx, apps).map(map.clone()),
+                    Some(cx) => rows::view(item, &cx, apps, quiet).map(map.clone()),
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
@@ -321,8 +342,7 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let bar = scrollable::Scrollbar::new().width(omgui_ui_kit::widgets::scrollbar_width()).scroller_width(omgui_ui_kit::widgets::scrollbar_width());
-        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
+        let transcript = scrollable(list).id(self.scroll_id.clone()).width(Fill).height(Fill).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
         // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
@@ -340,29 +360,26 @@ impl State {
     // The same row index serves editable and read-only views. Zero the heights as well as
     // omitting their widgets so a hidden list never occupies space in the virtual transcript.
     fn hide_panel_todos(&self, dom: &Dom, tasks: &[&Node]) {
-        let projected = tasks.iter().filter(|task| Some(task.parent) == self.session).map(|task| task.id);
-        let mut hidden = self.hidden_todos.borrow_mut();
-        if projected.clone().count() == hidden.len() && projected.clone().all(|id| hidden.contains(&id)) { return }
+        let hidden = self.root_todos.filter(|id| tasks.iter().any(|task| task.id == *id));
+        let previous = self.hidden_todo.replace(hidden);
+        if previous == hidden { return }
         let mut heights = self.heights.borrow_mut();
-        for id in hidden.drain() {
-            if let Some(&index) = self.pos.get(&id) {
-                heights.set(index, self.height_of(dom, &self.items[index]));
-            }
+        if let Some(&index) = previous.as_ref().and_then(|id| self.pos.get(id)) {
+            heights.set(index, self.estimate(dom, &self.items[index]));
         }
-        hidden.extend(projected);
-        for id in hidden.iter() {
-            if let Some(&index) = self.pos.get(id) { heights.set(index, 0.0) }
+        if let Some(&index) = hidden.as_ref().and_then(|id| self.pos.get(id)) {
+            heights.set(index, 0.0);
         }
     }
 
-    fn window(&self, heights: &Heights, hidden: &HashSet<NodeId>) -> Range<usize> {
+    fn window(&self, heights: &Heights, hidden: Option<NodeId>) -> Range<usize> {
         let n = self.items.len();
         let viewport = Some(self.metrics.viewport).filter(|v| self.known && *v > 0.0).unwrap_or(DEFAULT_VIEWPORT) as f64;
         let bottom = (heights.total() - viewport).max(0.0);
         let top = if self.follow { bottom } else { f64::from(self.metrics.offset).clamp(0.0, bottom) };
         let range = heights.window(top, viewport, f64::from(OVERSCAN));
         if range.len() <= MAX_WINDOW { return range }
-        let visible = |i: &usize| !hidden.contains(&self.items[*i].key);
+        let visible = |i: &usize| Some(self.items[*i].key) != hidden;
         if self.follow && range.end == n {
             range.clone().rev().filter(visible).nth(MAX_WINDOW - 1).unwrap_or(range.start)..n
         } else {
@@ -394,7 +411,7 @@ impl State {
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
-        if self.hidden_todos.get_mut().contains(&key) { return Task::none() }
+        if self.hidden_todo.get() == Some(key) { return Task::none() }
         let heights = self.heights.get_mut();
         let Some((index, old)) = self.pos.get(&key).and_then(|&i| Some((i, heights.get(i)?))) else { return Task::none() };
         self.measured.insert(key, height);
@@ -415,6 +432,10 @@ impl State {
 
     fn inserted(&mut self, dom: &Dom, id: NodeId) {
         let Some(node) = dom.get(id) else { return };
+        if node.kind == ElementKind::Todo && dom.root().is_some_and(|root| is_harness_root_todo(root, node)) {
+            self.refresh_root_todos(dom);
+            return;
+        }
         if matches!(node.kind, ElementKind::Input | ElementKind::Result | ElementKind::Usage)
             && dom.get(node.parent).is_some_and(|parent| parent.kind == ElementKind::Call)
             && let Some(&key) = self.owner.get(&node.parent)
@@ -450,6 +471,26 @@ impl State {
         }
     }
 
+    fn refresh_root_todos(&mut self, dom: &Dom) {
+        let first = first_root_todo(dom);
+        let prev = std::mem::replace(&mut self.root_todos, first);
+        let expanded = prev.is_some_and(|id| self.expanded.contains(&id));
+        if let Some(old) = prev.filter(|old| Some(*old) != first) {
+            self.restructure(dom, old);
+        }
+        if let Some(root) = dom.root() {
+            for node in dom.children_of_kind(root.id, ElementKind::Todo).filter(|node| Some(node.id) != first) {
+                if self.spans.contains_key(&node.id) == is_harness_root_todo(root, node) {
+                    self.restructure(dom, node.id);
+                }
+            }
+        }
+        if let Some(first) = first {
+            if expanded { self.expanded.insert(first); }
+            self.restructure(dom, first);
+        }
+    }
+
     fn emit(&mut self, dom: &Dom, top: NodeId, node: NodeId, out: &mut Vec<Item>) {
         let Some(node) = dom.get(node) else { return };
         let kind = match node.kind {
@@ -464,7 +505,20 @@ impl State {
                 _ => ItemKind::Assistant,
             },
             ElementKind::Decision => ItemKind::Decision,
-            ElementKind::Todo => ItemKind::Todo,
+            ElementKind::Todo if Some(node.parent) == self.session => {
+                let root = dom.root().unwrap();
+                if is_harness_root_todo(root, node) {
+                    if Some(node.id) == self.root_todos {
+                        for todo in dom.children(root.id).filter(|todo| is_harness_root_todo(root, todo)) {
+                            self.emit_todo(top, todo.id, out);
+                        }
+                    }
+                } else {
+                    self.emit_todo(top, node.id, out);
+                }
+                return;
+            }
+            ElementKind::Todo => return self.emit_todo(top, node.id, out),
             ElementKind::Surface => ItemKind::Surface,
             ElementKind::Compaction => ItemKind::Compaction,
             ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
@@ -473,6 +527,20 @@ impl State {
         out.push(Item { key: node.id, top, kind, entries: Vec::new(), mixed: false });
         self.owner.insert(node.id, node.id);
         dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
+    }
+
+    fn emit_todo(&mut self, top: NodeId, id: NodeId, out: &mut Vec<Item>) {
+        let key = match out.last_mut() {
+            Some(last) if last.kind == ItemKind::Todo && last.top == top => {
+                last.entries.push(id);
+                last.key
+            }
+            _ => {
+                out.push(Item { key: id, top, kind: ItemKind::Todo, entries: vec![id], mixed: false });
+                id
+            }
+        };
+        self.owner.insert(id, key);
     }
 
     fn emit_activity(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
@@ -505,15 +573,20 @@ impl State {
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
-            let activity = self.activities.get_mut(&item.key).unwrap();
-            activity.summary.take();
-            if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
-                self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
+            if let Some(activity) = self.activities.get_mut(&item.key) {
+                activity.summary.take();
+                if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
+                    self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
+                }
             }
-            self.reestimate(dom, item.key);
+            if self.live.contains(&item.key) && self.expanded.contains(&item.key) && item.mixed {
+                self.open_thoughts(dom, start - 1, last_entries);
+            }
+            self.reestimate(dom, self.items[start - 1].key);
         }
         for index in start..self.items.len() {
             self.prepare_row(dom, index);
+            self.open_live(dom, index);
             let height = self.projected_height(dom, &self.items[index]);
             self.heights.get_mut().push(height);
             self.pos.insert(self.items[index].key, index);
@@ -588,9 +661,11 @@ impl State {
         let (start, added) = (range.start, fresh.len());
         self.items.splice(range.clone(), fresh);
         (start..start + added).for_each(|index| self.prepare_row(dom, index));
+        for index in start..start + added { self.open_live(dom, index); }
         let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.projected_height(dom, r)).collect();
+        let end = if range.len() == added { start + added } else { self.items.len() };
         self.heights.get_mut().splice(range, heights);
-        for (index, row) in self.items.iter().enumerate().skip(start) {
+        for (index, row) in self.items.iter().enumerate().take(end).skip(start) {
             self.pos.insert(row.key, index);
         }
         match self.items.get(start).filter(|_| added > 0) {
@@ -611,10 +686,46 @@ impl State {
         }
     }
 
+    /// Activity in a running turn opens as it arrives, following its newest page, so thoughts stream in view.
+    fn open_live(&mut self, dom: &Dom, index: usize) {
+        let item = &self.items[index];
+        if item.kind != ItemKind::Activity || !dom.get(item.top).is_some_and(Node::is_open_turn) || !self.live.insert(item.key) { return }
+        self.expanded.insert(item.key);
+        self.activities.entry(item.key).or_default().page = usize::MAX;
+        if item.mixed { self.open_thoughts(dom, index, 0) }
+    }
+
+    fn open_thoughts(&mut self, dom: &Dom, index: usize, from: usize) {
+        self.expanded_entries.extend(self.items[index].entries[from..].iter().copied().filter(|id| dom.get(*id).is_some_and(Node::is_thinking)));
+    }
+
+    /// A finished turn folds the rows it opened while running.
+    fn settle(&mut self, dom: &Dom, turn: NodeId) {
+        let Some(range) = self.span_range(turn) else { return };
+        for index in range {
+            let key = self.items[index].key;
+            if !self.live.remove(&key) { continue }
+            self.expanded.remove(&key);
+            for id in &self.items[index].entries { self.expanded_entries.remove(id); }
+            if let Some(activity) = self.activities.get_mut(&key) { activity.page = 0; }
+            self.reestimate(dom, key);
+        }
+    }
+
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
+        if node.kind == ElementKind::Turn && name == attr::STATUS && !node.is_open_turn() {
+            self.settle(dom, id);
+        }
         if node.kind == ElementKind::Session && name == attr::HARNESS {
             for activity in self.activities.values_mut() { activity.summary.take(); }
+            self.refresh_root_todos(dom);
+        }
+        if node.kind == ElementKind::Todo && Some(node.parent) == self.session {
+            let grouped = self.root_todos.is_some() && self.owner.get(&id).copied() == self.root_todos;
+            if grouped != dom.root().is_some_and(|root| is_harness_root_todo(root, node)) {
+                self.refresh_root_todos(dom);
+            }
         }
         if matches!((node.kind, name),
             (ElementKind::Call | ElementKind::Job, attr::STATUS | attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
@@ -646,23 +757,30 @@ impl State {
                 assistant.streamed.take();
             }
             self.reestimate(dom, id);
+        } else if node.kind == ElementKind::Todo && name == attr::STATE {
+            self.reestimate(dom, id);
         }
     }
 
     fn reestimate(&mut self, dom: &Dom, id: NodeId) {
         let Some(key) = self.owner.get(&id).copied().filter(|k| !self.measured.contains_key(k)) else { return };
-        if self.hidden_todos.get_mut().contains(&key) { return }
+        if self.hidden_todo.get() == Some(key) { return }
         let Some(&index) = self.pos.get(&key) else { return };
         let estimate = self.estimate(dom, &self.items[index]);
         self.heights.get_mut().set(index, estimate);
     }
 
     fn projected_height(&self, dom: &Dom, row: &Item) -> f32 {
-        if self.hidden_todos.borrow().contains(&row.key) { 0.0 } else { self.height_of(dom, row) }
+        if self.hidden_todo.get() == Some(row.key) { 0.0 } else { self.height_of(dom, row) }
     }
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
-    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx)) + PADDING }
+    fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx, self.quiet.get())) + PADDING }
+}
+
+fn first_root_todo(dom: &Dom) -> Option<NodeId> {
+    let root = dom.root()?;
+    dom.children_of_kind(root.id, ElementKind::Todo).find(|todo| is_harness_root_todo(root, todo)).map(|todo| todo.id)
 }
 
 /// The file behind a transcript file link: `None` when `uri` is not one, an
@@ -811,7 +929,7 @@ mod tests {
         state.load(&dom);
 
         for (key, has_rewind) in [(result, false), (jam, false), (user, true)] {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), state.view(&dom, 0.0, None, |id| id == key, &[], &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0), state.view(&dom, 0.0, false, None, |id| id == key, &[], &[], |m| m, |_| space().into()));
             assert_eq!(ui.find("Rewind").is_ok(), has_rewind);
             assert_eq!(state.items.iter().find(|item| item.key == key).unwrap().kind == ItemKind::User, has_rewind);
         }
@@ -827,7 +945,7 @@ mod tests {
             }).unwrap()
         }
         fn render(text: &str, state: &State, dom: &Dom, size: Size) -> f32 {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, None, |_| false, &[], &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into()));
             text_width(text, &mut ui)
         }
         let text = "the quick brown fox jumps over the lazy dog".repeat(20);
@@ -867,7 +985,7 @@ mod tests {
         let user_key = state.items.iter().find(|i| i.kind == ItemKind::User).unwrap().key;
         let assistant_key = state.items.iter().find(|i| i.kind == ItemKind::Assistant).unwrap().key;
         let measured = |state: &State, size: Size| {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, None, |_| false, &[], &[], |m| m, |_| space().into()));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into()));
             let redraw = Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
             for _ in 0..6 { let _ = ui.simulate([redraw.clone()]); }
             let mut heights: HashMap<NodeId, f32> = HashMap::new();
@@ -991,5 +1109,41 @@ mod tests {
         assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [message, notice]);
         assert!(hidden.iter().chain([&empty_rules]).all(|id| dom.get(*id).is_some()), "suppressed ext nodes stay in the DOM");
         assert_eq!(ext_summary(dom.get(message).unwrap()).as_deref(), Some("Remember the tests"));
+    }
+
+    #[test]
+    fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
+        use omgui_core::{Draft, MessageKind, TurnStatus, Value};
+        let mut dom = Dom::new();
+        let session = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, vec![(attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "local".into()), (attr::CREATED, 0i64.into())], ""), 0).unwrap().node;
+        let mut state = State::default();
+        state.load(&dom);
+        let insert = |dom: &mut Dom, state: &mut State, parent, kind, attrs: Vec<(&'static str, Value)>| {
+            let patch = dom.commit(Draft::insert(parent, kind, attrs, ""), 0).unwrap();
+            state.apply(&patch, dom);
+            patch.node
+        };
+        let thinking = || vec![(attr::ROLE, Value::from(Role::Assistant.as_str())), (attr::KIND, MessageKind::Thinking.as_str().into())];
+        let call = || vec![(attr::TOOL, Value::from("read"))];
+        let turn = insert(&mut dom, &mut state, session, ElementKind::Turn, vec![(attr::STATUS, TurnStatus::Running.as_str().into())]);
+        let first = insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(state.expanded.contains(&first), "a thought in a running turn opens");
+        apply_draft(&mut dom, &mut state, Draft::append(first, "streaming"));
+        insert(&mut dom, &mut state, turn, ElementKind::Call, call());
+        let second = insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(state.expanded.contains(&first) && state.expanded_entries.contains(&second), "later thoughts in the run open too");
+
+        insert(&mut dom, &mut state, turn, ElementKind::Message, vec![(attr::ROLE, Value::from(Role::Assistant.as_str()))]);
+        let folded = insert(&mut dom, &mut state, turn, ElementKind::Call, call());
+        let _ = state.update(Message::Toggle(folded));
+        insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(!state.expanded.contains(&folded), "a row the user folded stays folded while the turn runs");
+
+        state.load(&dom);
+        assert!(state.expanded.contains(&first), "reopening a running session shows its live activity");
+        apply_draft(&mut dom, &mut state, Draft::set(turn, attr::STATUS, TurnStatus::Done.as_str()));
+        assert!(state.expanded.is_empty() && state.expanded_entries.is_empty(), "a finished turn folds its activity");
+        state.load(&dom);
+        assert!(state.expanded.is_empty(), "finished turns load folded");
     }
 }

@@ -150,6 +150,44 @@ pub struct TileDef {
     pub capabilities: Vec<String>,
 }
 
+/// Composer bar whose actions stay visible in the chat-first workspace.
+pub const PINNED_COMPOSER_BAR: &str = "pinned";
+
+/// Where the activity bar is shown for this profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityBarPlacement {
+    Auto,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    #[default]
+    Hidden,
+}
+
+/// Per-tile presentation. `Preset` keeps the style of the workspace preset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TilePresentation {
+    #[default]
+    Preset,
+    Compact,
+    Detailed,
+}
+
+impl TilePresentation {
+    pub fn compact(self, chat_first: bool) -> bool {
+        match self {
+            Self::Preset => chat_first,
+            Self::Compact => true,
+            Self::Detailed => false,
+        }
+    }
+
+    fn is_preset(&self) -> bool { *self == Self::Preset }
+}
+
 /// A saved layout, appearance and button set, serialized at `<slug>/profile.toml`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -158,6 +196,25 @@ pub struct Profile {
     pub name: String,
     #[serde(default)]
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_first: bool,
+    #[serde(default, skip_serializing_if = "TilePresentation::is_preset")]
+    pub transcript_style: TilePresentation,
+    #[serde(default, skip_serializing_if = "TilePresentation::is_preset")]
+    pub composer_style: TilePresentation,
+    #[serde(default, skip_serializing_if = "TilePresentation::is_preset")]
+    pub sidebar_style: TilePresentation,
+    #[serde(default = "super::schema::yes")]
+    pub show_single_tab: bool,
+    #[serde(default)]
+    pub activity_bar: ActivityBarPlacement,
+    #[serde(default = "super::schema::yes")]
+    pub activity_labels: bool,
+    #[serde(default = "super::schema::yes")]
+    pub compact_sessions: bool,
+    /// Ordered view and action IDs on the activity bar. An empty list hides all shortcuts.
+    #[serde(default = "Profile::default_activity_pins")]
+    pub activity_pins: Vec<String>,
     /// Accepts both `theme = "light"` and `[theme] name = "light"` (plus any overrides).
     #[serde(rename = "theme", default)]
     pub appearance: Appearance,
@@ -171,19 +228,42 @@ pub struct Profile {
     pub tiles: Vec<TileDef>,
 }
 
-impl Default for Profile {
-    fn default() -> Self {
+impl Profile {
+    pub const DEFAULT_ACTIVITY_PINS: [&str; 12] = [
+        "action.panels", "chat", "files", "diff", "agents", "terminal",
+        "action.pins", "action.spacer", "action.commands", "action.layout", "action.configs", "action.settings",
+    ];
+
+    pub fn default_activity_pins() -> Vec<String> {
+        Self::DEFAULT_ACTIVITY_PINS.into_iter().map(str::to_owned).collect()
+    }
+
+    /// Creates a default-named profile with the selected workspace preset.
+    pub fn new(appearance: Appearance, chat_first: bool) -> Self {
         Self {
             version: CURRENT_VERSION,
             name: "Default".to_owned(),
             origin: Origin::Local,
-            appearance: Appearance::default(),
-            layout: Layout::default(),
+            chat_first,
+            transcript_style: TilePresentation::Preset,
+            composer_style: TilePresentation::Preset,
+            sidebar_style: TilePresentation::Preset,
+            show_single_tab: true,
+            activity_bar: ActivityBarPlacement::default(),
+            activity_labels: true,
+            compact_sessions: true,
+            activity_pins: Self::default_activity_pins(),
+            appearance,
+            layout: if chat_first { Layout::chat_first() } else { Layout::default() },
             bars: Vec::new(),
             buttons: Vec::new(),
             tiles: Vec::new(),
         }
     }
+}
+
+impl Default for Profile {
+    fn default() -> Self { Self::new(Appearance::default(), false) }
 }
 
 fn current_version() -> u32 { CURRENT_VERSION }
@@ -460,14 +540,13 @@ impl ProfileStore {
     }
 
     fn free_slug(&self, base: &str) -> String {
-        // `new`, `import` and `export` are owned by palette commands (`profile.new` …),
-        // so fresh profiles never get those slugs; ones created externally keep them.
+        // Palette commands own these slugs; profiles created externally keep them.
         let taken: HashSet<String> = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries.flatten().filter_map(|e| e.file_name().to_str().map(|n| n.to_ascii_lowercase())).collect(),
             Err(_) => HashSet::new(),
         };
         let free = |slug: &str| valid_slug(slug) && !taken.contains(slug); // valid slugs are already lowercase
-        if !matches!(base, "new" | "import" | "export") && free(base) {
+        if !matches!(base, "new" | "import" | "export" | "preview-chat-first") && free(base) {
             return base.to_owned();
         }
         (2u32..).find_map(|n| {
@@ -661,6 +740,34 @@ pub struct Layout {
     pub hidden: Vec<HiddenStack>,
     #[serde(default)]
     pub windows: Vec<WindowTab>,
+}
+
+impl Layout {
+    pub const CHAT_FIRST_NAV_RATIO: f32 = 272.0 / 1280.0;
+    pub const CHAT_FIRST_INSPECTOR_RATIO: f32 = 736.0 / 1008.0;
+
+    /// Two editable panes and a hidden Side questions inspector on the right.
+    pub fn chat_first() -> Self {
+        let stack = |tab: &str| Box::new(Tile::Stack { tabs: vec![tab.to_owned()], active: 0 });
+        Self {
+            main: Tile::Split {
+                split: Axis::Row,
+                ratio: Self::CHAT_FIRST_NAV_RATIO,
+                a: stack("sidebar"),
+                b: stack("chat"),
+            },
+            hidden: vec![HiddenStack {
+                tabs: vec!["btw".to_owned()],
+                active: 0,
+                beside: "chat".to_owned(),
+                beside_end: None,
+                axis: Axis::Row,
+                after: true,
+                ratio: Self::CHAT_FIRST_INSPECTOR_RATIO,
+            }],
+            windows: Vec::new(),
+        }
+    }
 }
 
 impl Default for Layout {

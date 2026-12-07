@@ -28,7 +28,7 @@ macro_rules! serde_default {
 }
 serde_default!(SurfaceSettings, HarnessSettings, NetworkSettings, Discovery, UpdaterSettings, ProjectTools, SandboxSettings);
 
-fn yes() -> bool { true }
+pub(super) fn yes() -> bool { true }
 fn omp() -> String { "omp".to_owned() }
 fn port() -> u16 { DEFAULT_PORT }
 fn default_profile() -> String { "default".to_owned() }

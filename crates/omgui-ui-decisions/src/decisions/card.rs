@@ -1,5 +1,5 @@
 use iced::alignment::Vertical;
-use iced::widget::{button, checkbox, column, container, markdown, pick_list, row, text_editor, text_input};
+use iced::widget::{button, column, container, markdown, row, text_editor};
 use iced::{Element, Fill};
 use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionKind as K, DecisionStatus, NodeId, answer};
@@ -7,10 +7,10 @@ use omgui_core::{DecisionKind as K, DecisionStatus, NodeId, answer};
 use omgui_ui_session::decision::form::{FieldType, FieldValue, Form};
 use omgui_ui_session::decision::{APPROVALS, Choice, Decision, PLANS, find};
 use super::{CardMsg, FieldInput, TIMEOUT_BY};
-use omgui_ui_kit::icons::{Icon, icon};
+use omgui_ui_kit::icons::{Icon, colored, icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{code, label, plain};
+use omgui_ui_kit::widgets::{checkbox, code, editor_field, input, label, markdown_view, plain, select};
 
 
 pub fn settings_label(kind: K) -> &'static str { ["Approvals", "Questions", "Plan reviews", "Forms"][kind_index(kind)] }
@@ -171,14 +171,21 @@ impl Card {
             K::Plan => (Icon::FileText, "proposes a plan"),
             K::Form => (Icon::SlidersHorizontal, "needs input"),
         };
-        let accent = |s: String| label(s, T::Body, Tone::Accent);
-        let mut head = row![icon(glyph, ts(T::Body)), accent(format!("{} {what}", d.harness.as_deref().unwrap_or("The agent")))].push(d.tool.clone().map(accent));
+        let warning = d.kind == K::Approval && d.is_waiting();
+        let glyph = if warning { colored(glyph, ts(T::Body), tokens().color(C::OnWarnFill)) } else { icon(glyph, ts(T::Body)).style(kit::tint(Tone::Muted)) };
+        let mut head = row![glyph, plain(format!("{} {what}", d.harness.as_deref().unwrap_or("The agent")), T::Label)];
+        head = head.push(d.tool.as_deref().map(|tool| plain(tool, T::Label)));
         if !(d.kind == K::Approval && d.tool.is_some()) {
-            head = head.push(d.title.as_deref().map(|t| label(t, T::Label, Tone::Muted)));
+            head = head.push(d.title.as_deref().map(|t| plain(t, T::Label)));
         }
+        let head = head.spacing(sp(Sp::S)).align_y(Vertical::Center);
+        let head: Element<'a, CardMsg> = if warning {
+            container(head).padding(kit::surface_padding(Surface::Warning, sp(Sp::S))).width(Fill).style(kit::container(Surface::Warning)).into()
+        } else { head.into() };
         let active = self.open() && !cx.view_only;
-        let body = column![head.spacing(sp(Sp::S)).align_y(Vertical::Center), self.body(active, cx)].push(self.footer(cx)).spacing(sp(Sp::M));
-        container(body).padding(sp(Sp::M)).width(Fill).style(kit::container(if cx.focused { Surface::Attention } else { Surface::Card })).into()
+        let body = column![head, self.body(active, cx)].push(self.footer(cx)).spacing(sp(Sp::M));
+        let surface = if cx.focused { Surface::Attention } else { Surface::Card };
+        container(body).padding(kit::surface_padding(surface, sp(Sp::M))).width(Fill).style(kit::container(surface)).into()
     }
 
     fn body<'a>(&'a self, active: bool, cx: &Cx) -> Element<'a, CardMsg> {
@@ -186,10 +193,12 @@ impl Card {
         let id = d.id;
         let on = |m: fn(NodeId) -> CardMsg| active.then(|| m(id));
         let field = |placeholder: &'a str| -> Element<'a, CardMsg> {
-            let input = text_input(placeholder, &self.text).size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+            let input = input(placeholder, &self.text, T::Label, [sp(Sp::S), sp(Sp::M)]);
             input.on_input_maybe(active.then_some(move |t| CardMsg::Text(id, t))).on_submit_maybe(on(CardMsg::SubmitText)).into()
         };
-        let choices = |list: &[Choice], primary: &'static str| -> Element<'a, CardMsg> { row(list.iter().enumerate().map(|(i, c)| self.option(i, c.1, active, c.0 == primary))).spacing(sp(Sp::S)).into() };
+        let choices = |list: &[Choice]| -> Element<'a, CardMsg> {
+            row(list.iter().enumerate().map(|(i, c)| self.option(i, c.1, active, choice_kind(c.0)))).spacing(sp(Sp::S)).into()
+        };
         let waiting = d.is_waiting();
         match d.kind {
             K::Approval => {
@@ -204,9 +213,7 @@ impl Card {
                     None => container(code(&d.body, T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
                 };
                 let buttons = waiting.then(|| {
-                    let list = d.approvals();
-                    let row = row(list.iter().enumerate().map(|(i, c)| self.option(i, c.1, active, c.0 != answer::DENY))).spacing(sp(Sp::S));
-                    column![row, field("Reason for denying (optional)")].spacing(sp(Sp::M))
+                    column![choices(&d.approvals()), field("Reason for denying (optional)")].spacing(sp(Sp::M))
                 });
                 column![preview].push(buttons).spacing(sp(Sp::M)).into()
             }
@@ -214,8 +221,8 @@ impl Card {
                 let mut body = column![plain(&d.body, T::Body)].spacing(sp(Sp::M));
                 if waiting {
                     let options = d.options.iter().enumerate().map(|(i, o)| match d.multi {
-                        true => checkbox(self.picked[i]).label(format!("{} {o}", i + 1)).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| CardMsg::Choose(id, i))).into(),
-                        false => self.option(i, o, active, false),
+                        true => checkbox(self.picked[i], T::Label).label(format!("{} {o}", i + 1)).on_toggle_maybe(active.then_some(move |_| CardMsg::Choose(id, i))).into(),
+                        false => self.option(i, o, active, ButtonKind::Secondary),
                     });
                     let answer = row![field("Type your own answer"), action("Send", on(CardMsg::SubmitText), true)];
                     let answer = answer.push(d.multi.then(|| action("Submit", on(CardMsg::Submit), true))).push(action("Skip", on(CardMsg::Skip), false));
@@ -225,13 +232,13 @@ impl Card {
             }
             K::Plan => {
                 if let Some(editor) = &self.editor {
-                    let editor = text_editor(editor).height(320).size(ts(T::Label)).font(tokens().font(T::Mono)).style(kit::editor);
+                    let editor = editor_field(editor, T::Label, T::Mono, sp(Sp::S)).height(320);
                     let editor = if active { editor.on_action(move |a| CardMsg::EditPlan(id, a)) } else { editor };
                     let buttons = row![action("Submit edited plan", on(CardMsg::Submit), true), action("Cancel", on(CardMsg::CancelEdit), false)];
                     return column![editor, buttons.spacing(sp(Sp::S))].spacing(sp(Sp::M)).into();
                 }
-                let buttons = waiting.then(|| column![choices(&PLANS, answer::APPROVE), field("Feedback for rejecting")].spacing(sp(Sp::M)));
-                column![markdown::view(&self.plan, cx.markdown).map(CardMsg::Link)].push(buttons).spacing(sp(Sp::M)).into()
+                let buttons = waiting.then(|| column![choices(&PLANS), field("Feedback for rejecting")].spacing(sp(Sp::M)));
+                column![markdown_view(&self.plan, cx.markdown).map(CardMsg::Link)].push(buttons).spacing(sp(Sp::M)).into()
             }
             K::Form => {
                 let body = column![].push((!d.body.is_empty()).then(|| plain(&d.body, T::Body))).spacing(sp(Sp::M));
@@ -247,10 +254,10 @@ impl Card {
         }
     }
 
-    fn option<'a>(&self, i: usize, label: &'a str, active: bool, primary: bool) -> Element<'a, CardMsg> {
+    fn option<'a>(&self, i: usize, label: &'a str, active: bool, kind: ButtonKind) -> Element<'a, CardMsg> {
         let content = row![code(i + 1, T::Caption), plain(label, T::Label)].spacing(sp(Sp::S)).align_y(Vertical::Center);
-        let kind = if self.selected == Some(i) { ButtonKind::Tab { active: true } } else if primary { ButtonKind::Accent } else { ButtonKind::Secondary };
-        button(content).padding([sp(Sp::Xs), sp(Sp::M)]).style(kit::button(kind)).on_press_maybe(active.then_some(CardMsg::Choose(self.decision.id, i))).into()
+        let kind = if self.selected == Some(i) { ButtonKind::Tab { active: true } } else { kind };
+        button(content).padding(kit::button_padding(kind, [sp(Sp::Xs), sp(Sp::M)])).style(kit::button(kind)).on_press_maybe(active.then_some(CardMsg::Choose(self.decision.id, i))).into()
     }
 
     fn footer<'a>(&'a self, cx: &Cx) -> Option<Element<'a, CardMsg>> {
@@ -292,6 +299,14 @@ impl Card {
     }
 }
 
+fn choice_kind(choice: &str) -> ButtonKind {
+    match choice {
+        answer::ALLOW_ONCE | answer::APPROVE => ButtonKind::Primary,
+        answer::DENY | answer::REJECT => ButtonKind::Danger,
+        _ => ButtonKind::Secondary,
+    }
+}
+
 fn action<'a>(label: &'a str, on: Option<CardMsg>, primary: bool) -> button::Button<'a, CardMsg> {
     omgui_ui_kit::widgets::action(label, if primary { ButtonKind::Accent } else { ButtonKind::Secondary }, on).padding([sp(Sp::Xs), sp(Sp::M)])
 }
@@ -305,18 +320,18 @@ fn form_view(id: NodeId, form: &Form, active: bool) -> Element<'_, CardMsg> {
             _ => &[],
         };
         let input: Element<'_, CardMsg> = match value {
-            FieldValue::Bool(on) => checkbox(*on).label(field.label.as_str()).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |b| set(FieldInput::Bool(b)))).into(),
+            FieldValue::Bool(on) => checkbox(*on, T::Label).label(field.label.as_str()).on_toggle_maybe(active.then_some(move |b| set(FieldInput::Bool(b)))).into(),
             FieldValue::Choice(choice) if active => {
                 let items: Vec<PickItem> = labels.iter().enumerate().map(|(idx, l)| PickItem(idx, l.clone())).collect();
                 let selected = choice.and_then(|c| items.get(c).cloned());
-                pick_list(items, selected, move |item| set(FieldInput::Choice(item.0))).placeholder("Choose…").text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).into()
+                select(items, selected, move |item| set(FieldInput::Choice(item.0)), T::Label, |pick| pick.placeholder("Choose…"))
             }
             FieldValue::Choice(choice) => plain(choice.and_then(|c| labels.get(c)).map_or("", String::as_str), T::Body).into(),
             FieldValue::Picks(picks) => column(labels.iter().zip(picks).enumerate().map(|(n, (label, on))| {
-                checkbox(*on).label(label.as_str()).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::check).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
+                checkbox(*on, T::Label).label(label.as_str()).on_toggle_maybe(active.then_some(move |_| set(FieldInput::Toggle(n)))).into()
             })).spacing(sp(Sp::S)).into(),
             FieldValue::Text(raw) => {
-                let input = text_input(&field.name, raw).size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::S), sp(Sp::M)]).style(kit::input);
+                let input = input(&field.name, raw, T::Label, [sp(Sp::S), sp(Sp::M)]);
                 input.on_input_maybe(active.then_some(move |t| set(FieldInput::Text(t)))).on_submit_maybe(active.then_some(CardMsg::Submit(id))).into()
             }
         };

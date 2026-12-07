@@ -224,8 +224,17 @@ fn open_long_path(test: &mut TestApp) -> PathBuf {
 fn long_path_keeps_the_editor_visible_in_the_narrow_dock() {
     let mut test = TestApp::test("omp");
     test.session("hi");
-    let path = open_long_path(&mut test);
+    // Measure a one-line path in the same dock, font, and theme instead of
+    // assuming a fixed pixel height for the Save button and its padding.
+    let short = file(&test, "n.md", "# Short");
+    open(&mut test, &short, Some(1), None, false);
     let size = iced::Size::new(640.0, 480.0);
+    let single_line_gap = {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, crate::shell::view(&test.app));
+        let editor = ui.find(iced::widget::Id::from(format!("omgui-{}", tab_id(&short)))).unwrap().bounds();
+        editor.y - ui.find("Saved").unwrap().bounds().y // lint:allow
+    };
+    let path = open_long_path(&mut test);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, crate::shell::view(&test.app));
     let id = tab_id(&path);
     let editor_id = iced::widget::Id::from(format!("omgui-{id}"));
@@ -233,7 +242,7 @@ fn long_path_keeps_the_editor_visible_in_the_narrow_dock() {
     assert!(editor.height > 40.0 && editor.y + editor.height <= size.height, "document area must fit inside the viewport: {editor:?}");
     let saved = ui.find("Saved").unwrap().bounds(); // lint:allow
     assert!(saved.x >= editor.x && saved.x + saved.width <= editor.x + editor.width);
-    assert!(editor.y - saved.y <= 30.0, "header must stay on one line: {saved:?}, {editor:?}");
+    assert!((editor.y - saved.y - single_line_gap).abs() < 1.0, "the long path must not add a header line: {saved:?}, {editor:?}");
     ui.click(editor_id).unwrap();
     ui.typewrite("z");
     let messages: Vec<_> = ui.into_messages().collect();

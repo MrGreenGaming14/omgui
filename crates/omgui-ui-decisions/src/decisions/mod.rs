@@ -8,7 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use iced::alignment::Vertical;
-use iced::widget::{column, container, markdown, pick_list, row, scrollable, space, text_editor, text_input, toggler};
+use iced::widget::{column, container, markdown, row, space, text_editor};
 use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::Answer;
@@ -18,8 +18,8 @@ use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{card as panel, label, plain, section_header, text_button};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, tokens, width};
+use omgui_ui_kit::widgets::{card as panel, input, label, plain, scrollable, section_header, select, text_button, toggler};
 use omgui_ui_session::sessions::{Change, Session};
 use card::{Card, Cx};
 
@@ -482,7 +482,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     };
     let policy = &app.decisions().policy;
     let header = section_header("Unattended prompts", [text_button("Done", ButtonKind::Secondary, Some(own(Msg::Close)))]);
-    let toggle = row![plain("Answer waiting prompts after a timeout", T::Label).width(Fill), toggler(enabled(policy)).on_toggle(|on| own(Msg::Enabled(on))).size(ts(T::Heading))];
+    let toggle = row![plain("Answer waiting prompts after a timeout", T::Label).width(Fill), toggler(enabled(policy)).on_toggle(|on| own(Msg::Enabled(on)))];
     let note = "For unattended runs: a prompt nobody answers in time gets the default set for its kind, recorded as answered by timeout. A kind set to wait is never answered for you.";
     let settings = column![toggle.spacing(sp(Sp::M)).align_y(Vertical::Center), label(note, T::Caption, Tone::Muted)].extend(KINDS.map(|kind| kind_row(policy, kind))).spacing(sp(Sp::M));
     let body = column![header, panel(settings).width(Fill), label(waiting, T::Caption, Tone::Muted)].spacing(sp(Sp::L)).max_width(width(LayoutRole::ContentWidth));
@@ -494,14 +494,13 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
     let (control_w, timeout_w) = (Length::Fixed(width(LayoutRole::ListWidth)), Length::Fixed(sp(Sp::Xl) * 4.0));
     let presets = decision::presets(kind);
     let control: Element<'_, Message> = if presets.is_empty() {
-        let input = text_input("Option or typed answer; empty waits", default.map_or("", |d| d.answer.as_str()));
-        let input = input.on_input(move |typed| own(Msg::Default(kind, (!typed.trim().is_empty()).then_some(typed))));
-        input.size(ts(T::Label)).font(tokens().font(T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).style(kit::input).width(control_w).into()
+        input("Option or typed answer; empty waits", default.map_or("", |d| d.answer.as_str()), T::Label, [sp(Sp::Xs), sp(Sp::S)])
+            .on_input(move |typed| own(Msg::Default(kind, (!typed.trim().is_empty()).then_some(typed)))).width(control_w).into()
     } else {
         let choices: Vec<Preset> = std::iter::once(Preset(None, "Wait for someone")).chain(presets.into_iter().map(|(a, l)| Preset(Some(a.to_owned()), l))).collect();
         let selected = default.map(|d| d.answer.as_str());
         let current = choices.iter().find(|c| c.0.as_deref() == selected).cloned().unwrap_or(Preset(selected.map(str::to_owned), "Value from the config file"));
-        pick_list(choices, Some(current), move |c: Preset| own(Msg::Default(kind, c.0))).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).width(control_w).into()
+        select(choices, Some(current), move |c: Preset| own(Msg::Default(kind, c.0)), T::Label, |pick| pick.width(control_w))
     };
     let timeout: Element<'_, Message> = match default {
         Some(d) => {
@@ -509,7 +508,7 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
             if !TIMEOUTS.contains(&d.timeout_secs) {
                 options.push(Secs(d.timeout_secs));
             }
-            pick_list(options, Some(Secs(d.timeout_secs)), move |t| own(Msg::Timeout(kind, t))).text_size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::pick).width(timeout_w).into()
+            select(options, Some(Secs(d.timeout_secs)), move |t| own(Msg::Timeout(kind, t)), T::Label, |pick| pick.width(timeout_w))
         }
         None => space().width(timeout_w).into(),
     };

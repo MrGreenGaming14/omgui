@@ -42,7 +42,7 @@ pub fn option_row<'a>(title: String, detail: Option<String>, current: bool, two_
     let label = plain(title, T::Body);
     let content = if two_line { row![column![label].push(detail).spacing(sp(Sp::Xs)).width(Length::Fill)] } else { row![label].push(detail).push(space::horizontal()) };
     let content = content.push(current.then(|| icon(Icon::Check, ts(T::Body)))).spacing(sp(Sp::S)).align_y(Center);
-    let kind = ButtonKind::Row { selected: false };
+    let kind = ButtonKind::Row { selected: current };
     button(content).padding(kit::button_padding(kind, sp(Sp::S))).width(Length::Fill).style(kit::button(kind)).on_press_maybe(pick).into()
 }
 

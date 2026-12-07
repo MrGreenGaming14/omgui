@@ -22,6 +22,14 @@ use windows::Windows;
 
 pub const TAB_COMMAND: &str = "tab.";
 
+/// Whether the active workspace has a visible composer.
+pub fn composer_visible(app: &App) -> bool { (hooks(app).composer_visible)(app) }
+
+/// Actions and tiles available to pin to the activity rail.
+pub fn activity_kinds(app: &App) -> Vec<(std::borrow::Cow<'_, str>, &str, Option<omgui_ui_kit::icons::Icon>)> {
+    (hooks(app).activity_kinds)(app)
+}
+
 pub struct Ask {
     pub session: omgui_bus::SessionId,
     pub text: String,
@@ -38,6 +46,7 @@ pub struct Shell {
     /// The font notice text the user dismissed, so identical refreshes stay hidden.
     pub font_notice_dismissed: Option<String>,
     pub layout_locked: bool,
+    pub arranging_tiles: bool,
     pub ask: Option<Ask>,
     pub screen: Option<&'static str>,
     pub tiles: tiles::Tiles,
@@ -91,6 +100,7 @@ impl Shell {
             font_notice: None,
             font_notice_dismissed: None,
             layout_locked: false,
+            arranging_tiles: false,
             ask: None,
             screen: None,
             tiles: tiles::Tiles::default(),
@@ -119,6 +129,7 @@ impl Shell {
     pub fn set_layout_locked(&mut self, locked: bool) {
         self.layout_locked = locked;
         if locked {
+            self.arranging_tiles = false;
             self.tiles.menu = None;
             tiles::drag::cancel(&mut self.tiles.drag);
         }
