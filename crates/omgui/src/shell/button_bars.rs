@@ -1,12 +1,12 @@
-use iced::widget::{button, container, row, scrollable, text, tooltip};
+use iced::widget::{button, container, row, text, tooltip};
 use iced::{Alignment, Element, Fill};
-use omgui_settings::app::{Bar, Button, Place};
+use omgui_settings::app::{Bar, Button, PINNED_COMPOSER_BAR, Place};
 
 use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{plain, tip};
+use crate::kit::widgets::{plain, scrollable, tip};
 
 pub(super) const TILE_PREFIX: &str = "bar.";
 
@@ -24,18 +24,49 @@ pub(crate) fn controls(app: &App, place: Place) -> impl Iterator<Item = Element<
     app.profiles.profile.bars.iter().filter(move |bar| bar.place == place).flat_map(move |bar| buttons(app, bar, position))
 }
 
+pub(crate) fn pinned_composer(app: &App) -> impl Iterator<Item = Element<'_, Message>> {
+    pinned_bar(app).into_iter().flat_map(move |bar| buttons(app, bar, tooltip::Position::Top))
+}
+
+pub(crate) fn has_more_composer(app: &App) -> bool { unpinned_buttons(app).next().is_some() }
+
+pub(crate) fn more_composer(app: &App) -> impl Iterator<Item = (&Button, ButtonAction<'_>)> {
+    unpinned_buttons(app).map(move |def| (def, action(app, def)))
+}
+
+fn pinned_bar(app: &App) -> Option<&Bar> {
+    app.profiles.profile.bars.iter().find(|bar| bar.id == PINNED_COMPOSER_BAR && bar.place == Place::Composer)
+}
+
+fn unpinned_buttons(app: &App) -> impl Iterator<Item = &Button> {
+    let pinned = pinned_bar(app);
+    app.profiles.profile.bars.iter().filter(|bar| bar.place == Place::Composer && bar.id != PINNED_COMPOSER_BAR)
+        .flat_map(move |bar| definitions(app, bar))
+        .filter(move |def| pinned.is_none_or(|bar| !bar.buttons.contains(&def.id)))
+}
+
 pub(super) fn tile<'a>(app: &'a App, bar: &'a Bar) -> Element<'a, Message> {
     let controls = row(buttons(app, bar, tooltip::Position::Bottom)).spacing(sp(Sp::S)).width(Fill).wrap();
     scrollable(container(controls).padding(sp(Sp::M)).width(Fill)).into()
 }
 
 fn buttons<'a>(app: &'a App, bar: &'a Bar, position: tooltip::Position) -> impl Iterator<Item = Element<'a, Message>> {
-    bar.buttons.iter().filter_map(move |id| {
-        app.profiles.profile.buttons.iter().find(|button| &button.id == id).map(|button| view_button(app, button, position))
-    })
+    definitions(app, bar).map(move |def| view_button(app, def, position))
 }
 
-fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> Element<'a, Message> {
+fn definitions<'a>(app: &'a App, bar: &'a Bar) -> impl Iterator<Item = &'a Button> {
+    bar.buttons.iter().filter_map(move |id| app.profiles.profile.buttons.iter().find(|button| &button.id == id))
+}
+
+pub(crate) struct ButtonAction<'a> {
+    pub icon: Option<Icon>,
+    pub tone: Tone,
+    pub hint: &'a str,
+    pub disabled: Option<&'a str>,
+    pub on: Option<Message>,
+}
+
+fn action<'a>(app: &'a App, def: &'a Button) -> ButtonAction<'a> {
     let (disabled, status_icon, tone) = match app.profiles.programs.get(&def.id) {
         Some(Err(error)) => (Some(error.as_str()), Some(Icon::TriangleAlert), Tone::Warn),
         None => (Some("No compiled program for this button"), Some(Icon::TriangleAlert), Tone::Warn),
@@ -43,11 +74,17 @@ fn view_button<'a>(app: &App, def: &'a Button, position: tooltip::Position) -> E
         Some(Ok(_)) => (None, None, Tone::Muted),
     };
     let icon = status_icon.or_else(|| def.icon.as_deref().and_then(Icon::parse)).or(def.icon_only.then_some(Icon::Play));
+    let hint = def.tooltip.as_deref().filter(|hint| !hint.is_empty()).unwrap_or(&def.label);
+    let on = disabled.is_none().then(|| Message::Run(format!("button.{}", def.id)));
+    ButtonAction { icon, tone, hint, disabled, on }
+}
+
+fn view_button<'a>(app: &'a App, def: &'a Button, position: tooltip::Position) -> Element<'a, Message> {
+    let ButtonAction { icon, tone, hint, disabled, on } = action(app, def);
     let content = row![icon.map(|icon| tinted(icon, T::Body, tone)), (!def.icon_only).then(|| plain(def.label.as_str(), T::Label).wrapping(text::Wrapping::None))]
         .spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     let action = button(content).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::button(ButtonKind::Ghost))
-        .on_press_maybe(disabled.is_none().then(|| Message::Run(format!("button.{}", def.id))));
-    let hint = def.tooltip.as_deref().filter(|hint| !hint.is_empty()).unwrap_or(&def.label);
+        .on_press_maybe(on);
     match disabled {
         Some(reason) => tip(action, format!("{hint}\n{reason}"), position),
         None => tip(action, hint, position),

@@ -3,11 +3,11 @@ mod prose;
 mod rows;
 mod selection;
 
-use iced::widget::{self, button, container, markdown, scrollable, sensor, space, stack};
+use iced::widget::{self, button, container, markdown, scrollable::Direction, scrollable::Scrollbar, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, schema::TEXT};
 use crate::kit::style::{self as kit, ButtonKind};
-use crate::kit::widgets::{Heights, VirtualList, plain};
+use crate::kit::widgets::{Heights, SCROLLBAR, VirtualList, plain, scrollable};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
@@ -80,6 +80,7 @@ struct Span {
 
 pub struct State {
     session: Option<NodeId>,
+    root_todos: Option<NodeId>,
     items: Vec<Item>,
     heights: Heights,
     pos: HashMap<NodeId, usize>,
@@ -103,6 +104,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             session: None,
+            root_todos: None,
             items: Vec::new(),
             heights: Heights::default(),
             pos: HashMap::new(),
@@ -168,9 +170,11 @@ impl State {
         self.expanded_entries.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
+        self.root_todos = self.session.and_then(|session| dom.children_of_kind(session, ElementKind::Todo).next().map(|node| node.id));
         let Some(session) = self.session else { return };
-        let tops: Vec<NodeId> = dom.children(session).map(|n| n.id).collect();
-        for top in tops {
+        for node in dom.children(session) {
+            if node.kind == ElementKind::Todo && Some(node.id) != self.root_todos { continue; }
+            let top = node.id;
             let at = self.items.len();
             self.rebuild_top(dom, top, at..at);
         }
@@ -188,6 +192,10 @@ impl State {
                 self.reestimate(dom, patch.node);
             }
             Op::Remove if Some(patch.node) == self.session => self.load(dom),
+            Op::Remove if self.root_todos.is_some() && self.owner.get(&patch.node).copied() == self.root_todos => {
+                self.owner.remove(&patch.node);
+                self.refresh_root_todos(dom);
+            }
             Op::Remove => {
                 let top = if self.spans.contains_key(&patch.node) { Some(patch.node) } else { self.owner.get(&patch.node).and_then(|k| self.pos.get(k)).map(|i| self.items[*i].top) };
                 if let Some(top) = top {
@@ -235,7 +243,7 @@ impl State {
         Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, look: self.look(), rewind, activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries })
     }
 
-    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
+    pub fn view<'a, M: 'a>(&'a self, dom: &'a Dom, inset: f32, quiet: bool, rewind: impl Fn(NodeId) -> bool, apps: &[NodeId], map: impl Fn(Message) -> M + Clone + 'a, slot: impl Fn(NodeId) -> Element<'a, M>) -> Element<'a, M> {
         let window = self.window();
         let above = self.heights.prefix(window.start) as f32;
         let below = (self.heights.total() - self.heights.prefix(window.end)) as f32;
@@ -243,7 +251,7 @@ impl State {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key)) {
                     _ if item.kind == ItemKind::Decision => slot(key),
-                    Some(cx) => rows::view(item, &cx, apps).map(map.clone()),
+                    Some(cx) => rows::view(item, &cx, apps, quiet).map(map.clone()),
                     None => space().into(),
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
@@ -254,8 +262,8 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let bar = scrollable::Scrollbar::new().width(crate::kit::widgets::SCROLLBAR).scroller_width(crate::kit::widgets::SCROLLBAR);
-        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(scrollable::Direction::Vertical(bar)).width(Fill).height(Fill).style(kit::scrollbar_iced).on_scroll(move |v| {
+        let bar = Scrollbar::new().width(SCROLLBAR).scroller_width(SCROLLBAR);
+        let transcript = scrollable(list).id(self.scroll_id.clone()).direction(Direction::Vertical(bar)).width(Fill).height(Fill).on_scroll(move |v| {
             on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
         });
         let root = stack![transcript];
@@ -315,6 +323,10 @@ impl State {
 
     fn inserted(&mut self, dom: &Dom, id: NodeId) {
         let Some(node) = dom.get(id) else { return };
+        if node.kind == ElementKind::Todo && Some(node.parent) == self.session {
+            self.refresh_root_todos(dom);
+            return;
+        }
         if matches!(node.kind, ElementKind::Input | ElementKind::Result | ElementKind::Usage)
             && dom.get(node.parent).is_some_and(|parent| parent.kind == ElementKind::Call)
             && let Some(&key) = self.owner.get(&node.parent)
@@ -350,6 +362,20 @@ impl State {
         }
     }
 
+    // The root todo nodes are a single live list, updated in place by harnesses.
+    fn refresh_root_todos(&mut self, dom: &Dom) {
+        let first = self.session.and_then(|session| dom.children_of_kind(session, ElementKind::Todo).next().map(|node| node.id));
+        let previous = std::mem::replace(&mut self.root_todos, first);
+        let expanded = previous.is_some_and(|id| self.expanded.contains(&id));
+        if let Some(old) = previous.filter(|old| Some(*old) != first) {
+            self.restructure(dom, old);
+        }
+        if let Some(first) = first {
+            if expanded { self.expanded.insert(first); }
+            self.restructure(dom, first);
+        }
+    }
+
     fn emit(&mut self, dom: &Dom, top: NodeId, node: NodeId, out: &mut Vec<Item>) {
         let Some(node) = dom.get(node) else { return };
         let kind = match node.kind {
@@ -362,7 +388,15 @@ impl State {
                 _ => ItemKind::Assistant,
             },
             ElementKind::Decision => ItemKind::Decision,
-            ElementKind::Todo => ItemKind::Todo,
+            ElementKind::Todo if Some(node.parent) == self.session => {
+                if Some(node.id) == self.root_todos {
+                    for todo in dom.children_of_kind(node.parent, ElementKind::Todo) {
+                        self.emit_todo(dom, top, todo, out);
+                    }
+                }
+                return;
+            }
+            ElementKind::Todo => return self.emit_todo(dom, top, node, out),
             ElementKind::Surface => ItemKind::Surface,
             ElementKind::Compaction => ItemKind::Compaction,
             ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
@@ -370,6 +404,21 @@ impl State {
         };
         out.push(Item { key: node.id, top, kind, entries: Vec::new(), mixed: false });
         self.owner.insert(node.id, node.id);
+        dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
+    }
+
+    fn emit_todo(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
+        let key = match out.last_mut() {
+            Some(last) if last.kind == ItemKind::Todo && last.top == top => {
+                last.entries.push(node.id);
+                last.key
+            }
+            _ => {
+                out.push(Item { key: node.id, top, kind: ItemKind::Todo, entries: vec![node.id], mixed: false });
+                node.id
+            }
+        };
+        self.owner.insert(node.id, key);
         dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
     }
 
@@ -403,10 +452,11 @@ impl State {
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
-            let activity = self.activities.get_mut(&item.key).unwrap();
-            activity.summary.take();
-            if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
-                self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
+            if let Some(activity) = self.activities.get_mut(&item.key) {
+                activity.summary.take();
+                if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
+                    self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
+                }
             }
             self.reestimate(dom, item.key);
         }
@@ -486,8 +536,9 @@ impl State {
         self.items.splice(range.clone(), fresh);
         (start..start + added).for_each(|index| self.prepare_row(index));
         let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.height_of(dom, r)).collect();
+        let end = if range.len() == added { start + added } else { self.items.len() };
         self.heights.splice(range, heights);
-        for (index, row) in self.items.iter().enumerate().skip(start) {
+        for (index, row) in self.items.iter().enumerate().take(end).skip(start) {
             self.pos.insert(row.key, index);
         }
         match self.items.get(start).filter(|_| added > 0) {
@@ -541,6 +592,8 @@ impl State {
             if let Some(cell) = self.streamed.get_mut(&id) {
                 cell.take();
             }
+            self.reestimate(dom, id);
+        } else if node.kind == ElementKind::Todo && name == attr::STATE {
             self.reestimate(dom, id);
         }
     }

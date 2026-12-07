@@ -7,7 +7,7 @@ use omgui_settings::app::ThemeRef;
 
 use crate::app::{App, Message};
 use crate::kit::fonts;
-use crate::kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
+use crate::kit::theme::{self, ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
 use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::widgets::{check, collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
 use crate::shell;
@@ -211,6 +211,7 @@ fn slider_value(set: &TokenSet, key: &str) -> f32 {
         "scale.text" => set.text_scale,
         "scale.space" => set.space_scale,
         "line.height" => set.line_height,
+        "layout.composer.width" => set.layout(LayoutRole::ComposerWidth),
         _ => 1.0,
     }
 }
@@ -231,9 +232,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         section(None, "Reduce motion", motion_row()),
         font_section(app, "UI font", "font.ui"),
         font_section(app, "Mono font", "font.mono"),
-        slider_section(app, "Text size", "scale.text", 0.5..=3.0, true),
-        slider_section(app, "Spacing", "scale.space", 0.5..=3.0, false),
-        slider_section(app, "Line height", "line.height", 0.8..=3.0, false),
+        slider_section(app, "Text size", "scale.text", 0.5..=3.0, SliderUnit::Percent),
+        slider_section(app, "Workspace density", "scale.space", 0.5..=3.0, SliderUnit::Percent),
+        slider_section(app, "Line height", "line.height", 0.8..=3.0, SliderUnit::Ratio),
+        slider_section(app, "Transcript and composer width", "layout.composer.width", 320.0..=1600.0, SliderUnit::Pixels),
         collapsible("Advanced", s.advanced_open, own(Msg::ToggleAdvanced), || advanced_body(app)),
         collapsible("Colors", s.colors_open, own(Msg::ToggleColors), || colors_body(app)),
         section(None, "Save as theme…", save_body(app)),
@@ -275,11 +277,17 @@ fn font_section<'a>(app: &'a App, title: &'static str, key: &'static str) -> Ele
     section(None, title, body)
 }
 
-fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, percent: bool) -> Element<'a, Message> {
+enum SliderUnit { Percent, Ratio, Pixels }
+
+fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, unit: SliderUnit) -> Element<'a, Message> {
     let value = slider_value(&tokens(), key);
-    let shown = if percent { format!("{:.0}%", value * 100.0) } else { format!("{value:.2}") };
+    let (shown, step): (String, f32) = match unit {
+        SliderUnit::Percent => (format!("{:.0}%", value * 100.0), 0.05),
+        SliderUnit::Ratio => (format!("{value:.2}"), 0.05),
+        SliderUnit::Pixels => (format!("{value:.0} px"), 10.0),
+    };
     let slider = slider(range, value, move |v| own(Msg::Scale(key.to_owned(), v)))
-        .step(0.05_f32).width(Fill).style(crate::kit::style::appearance_slider);
+        .step(step).width(Fill).style(crate::kit::style::appearance_slider);
     let body = row![slider, label(shown, TextRole::Label, Tone::Muted)]
         .push(from_theme_caption(app, key))
         .push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned())))));
@@ -419,6 +427,24 @@ mod tests {
     }
 
     #[test]
+    fn transcript_width_and_density_resolve_as_independent_overrides() {
+        use crate::kit::theme::LayoutRole;
+
+        let mut test = App::test("fake");
+        send(&mut test, Msg::Scale("layout.composer.width".into(), 840.0));
+        send(&mut test, Msg::Scale("scale.space".into(), 0.85));
+        let (set, errors) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
+        assert!(errors.is_empty());
+        assert_eq!(set.layout(LayoutRole::ComposerWidth), 840.0);
+        assert_eq!(set.space_scale, 0.85);
+
+        send(&mut test, Msg::Reset("layout.composer.width".into()));
+        let (set, _) = theme::resolve(&test.app.shell.appearance, Variant::Dark);
+        assert_eq!(set.layout(LayoutRole::ComposerWidth), theme::builtin_tokens(Variant::Dark).layout(LayoutRole::ComposerWidth));
+        assert_eq!(set.space_scale, 0.85);
+    }
+
+    #[test]
     fn valid_hex_sets_color_invalid_leaves_overrides_unchanged() {
         let mut test = App::test("fake");
         send(&mut test, Msg::Color(ColorRole::Accent, "#ff0000".to_owned()));
@@ -480,14 +506,14 @@ mod tests {
         assert!(super::from_theme(overrides, "serif", "scale.space"));
         {
             let mut ui = iced_test::Simulator::new(super::view(&test.app));
-            for value in ["1.50", "300%", "0.80", "From theme"] {
+            for value in ["150%", "300%", "0.80", "From theme"] {
                 assert!(ui.find(value).is_ok(), "{value} must be shown");
             }
         }
         // An override wins and is no longer "from theme".
         send(&mut test, Msg::Font("font.ui".to_owned(), "Default".to_owned()));
         let overrides = &test.app.shell.appearance.overrides;
-        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Default");
+        assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), theme::font_name(crate::kit::fonts::DEFAULT).unwrap());
         assert!(!super::from_theme(overrides, "serif", "font.ui"));
         send(&mut test, Msg::Reset("font.ui".to_owned()));
         assert_eq!(super::font_choice(&theme::tokens(), "font.ui"), "Georgia");

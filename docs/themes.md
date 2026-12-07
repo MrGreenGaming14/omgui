@@ -4,6 +4,8 @@ A theme is a TOML file that sets colours, fonts, sizes, spacing and component st
 
 This page lists every key. The [worked example](#worked-example-outer-space) at the end is a complete theme you can copy.
 
+The built-in light and dark themes use [Astryx Neutral](https://github.com/meta/astryx) colors, type, spacing and control shapes. They ship with Figtree for UI text; code and the terminal keep the platform monospace font. Custom themes and profile overrides still layer over the chosen base.
+
 ## Where theme files live
 
 Put themes in `<data>/themes/`. `<data>` is:
@@ -155,73 +157,80 @@ Set under `[color]`. Every role, with its built-in value:
 
 | Key | Dark | Light | Used for |
 | --- | --- | --- | --- |
-| `ground` | `#262624` | `#faf9f5` | Window background behind every tile |
-| `side` | `#1f1e1d` | `#f1efe8` | Sidebars, tile headers, input backgrounds |
-| `card` | `#2b2a28` | `#ffffff` | Cards and popups |
-| `raised` | `#30302e` | `#ffffff` | Raised panels, tooltips, the empty part of slider rails |
-| `hover` | `#2b2a28` | `#ebe8df` | Hovered rows and buttons |
-| `selected` | `#34332f` | `#e4e0d5` | Selected rows and tabs |
-| `line` | `#33322f` | `#e3e0d6` | Separators and card borders |
-| `line.strong` | `#4a4945` | `#cbc7bb` | Input, popup and secondary button borders, scrollbars, meter tracks |
-| `text` | `#ecebe6` | `#1f1e1d` | Main text |
-| `text.2` | `#b7b5ac` | `#55534d` | Secondary text |
-| `text.3` | `#9a988f` | `#6f6d66` | Faint text and hints |
-| `accent` | `#7fb7a4` | `#2f7a66` | Highlights, focus, accent buttons, filled sliders and meters |
-| `on.accent` | `#1f1e1d` | `#ffffff` | Text and icons on `accent` or `danger` fills |
-| `ok` | `#6fbf73` | `#2f8f5b` | Success |
-| `warn` | `#f0b866` | `#8a560c` | Warnings |
-| `danger` | `#e8a0a0` | `#b3423a` | Errors and destructive actions |
-| `diff.added` | `#6fbf7324` | `#2f8f5b1f` | Background of added diff lines |
-| `diff.removed` | `#e8a0a024` | `#b3423a1f` | Background of removed diff lines |
-| `cursor.ring` | `#7fb7a4` | `#2f7a66` | Terminal cursor and the cursor ring in surface views |
-| `scrim` | `#0e0d0c99` | `#1a1a1759` | Dim layer behind dialogs |
-| `shadow` | `#00000073` | `#0000002e` | Shadow colour (popups use it) |
-| `term.0` | `#3a3a37` | `#353433` | Terminal black |
-| `term.1` | `#e8a0a0` | `#b3423a` | Terminal red |
-| `term.2` | `#6fbf73` | `#2f8f5b` | Terminal green |
-| `term.3` | `#f0b866` | `#8a560c` | Terminal yellow |
-| `term.4` | `#6fa0bf` | `#2f438f` | Terminal blue |
-| `term.5` | `#aca0b0` | `#714364` | Terminal magenta |
-| `term.6` | `#6fb099` | `#2f6975` | Terminal cyan |
-| `term.7` | `#babab6` | `#c3c2bf` | Terminal white |
-| `term.8` | `#7f7f7b` | `#82817e` | Terminal bright black |
-| `term.9` | `#e9b6b5` | `#c87972` | Terminal bright red |
-| `term.10` | `#94cc95` | `#6caf89` | Terminal bright green |
-| `term.11` | `#efc78c` | `#ac8752` | Terminal bright yellow |
-| `term.12` | `#94b7cb` | `#6c7aae` | Terminal bright blue |
-| `term.13` | `#bfb7c0` | `#9a7990` | Terminal bright magenta |
-| `term.14` | `#94c1b0` | `#6c949b` | Terminal bright cyan |
-| `term.15` | `#ecebe6` | `#faf9f5` | Terminal bright white |
-| `mention` | `#79c0ff` | `#79c0ff` | `@` mentions in the composer |
-| `chip.1` | `#ffa657` | `#ffa657` | First image chip in the composer |
-| `chip.2` | `#79c0ff` | `#79c0ff` | Second image chip |
-| `chip.3` | `#c69cff` | `#c69cff` | Third image chip |
-| `chip.4` | `#7ee787` | `#7ee787` | Fourth image chip |
-| `chip.5` | `#ff7bb0` | `#ff7bb0` | Fifth image chip (the sixth uses `chip.1` again) |
-| `effort.handle` | `#ffffff` | `#ffffff` | Default knob fill of the model effort slider |
-| `shimmer.base` | `#b7b5ac` | `#55534d` | Resting label colour of the working-indicator shimmer; follows `text.2` until set |
-| `shimmer.peak` | `#7fb7a4` | `#2f7a66` | Sweep highlight of the shimmer; follows `accent` until set |
-| `shimmer.mid` | `#7fb7a48c` | `#2f7a668c` | The band between them; follows `shimmer.peak` at `alpha.muted` until set |
-| `loader` | `#7fb7a4` | `#2f7a66` | Spinner colour; follows `accent` until set |
+| `ground` | `#262626` | `#ffffff` | Main workspace and transcript |
+| `side` | `#1b1b1b` | `#f1f1f1` | Sidebars and tile headers |
+| `card` | `#1b1b1b` | `#ffffff` | Cards and popups |
+| `raised` | `#1b1b1b` | `#f1f1f1` | Muted panels and message bubbles |
+| `hover` | `#ffffff0d` | `#0000000d` | Hover overlay |
+| `pressed` | `#ffffff1a` | `#0000001a` | Pressed overlay |
+| `selected` | `#474747` | `#d4d4d4` | Selected rows and tabs |
+| `line` | `#ffffff1a` | `#00000014` | Subtle separators and card borders |
+| `line.strong` | `#525252` | `#d4d4d4` | Popup borders and tracks |
+| `line.control` | `#777777` | `#848484` | Control outlines and scrollbar thumbs |
+| `text` | `#ffffff` | `#000000` | Main text |
+| `text.2` | `#9e9e9e` | `#474747` | Secondary text |
+| `text.3` | `#9e9e9e` | `#6a6a6a` | Faint text and hints |
+| `text.disabled` | `#525252` | `#919191` | Disabled control text |
+| `accent` | `#f1f1f1` | `#1b1b1b` | Primary buttons, checked controls and filled tracks |
+| `on.accent` | `#111111` | `#ffffff` | Text and icons on accent fills |
+| `focus` | `#6d9cfe` | `#0074e2` | Focus outlines |
+| `info` | `#a1caff` | `#0067ce` | Links and informational foregrounds |
+| `ok` | `#90ca90` | `#2f7d33` | Success foreground |
+| `warn` | `#eec448` | `#836700` | Warning foreground |
+| `warn.fill` | `#e2b6233d` | `#fae19e` | Warning banner fill |
+| `on.warn.fill` | `#eec448` | `#4b3900` | Text and icons on warning banners |
+| `danger` | `#ffaea7` | `#c0262c` | Error foreground |
+| `danger.fill` | `#ff98903d` | `#ffc4be` | Destructive button and error fill |
+| `on.danger.fill` | `#ffaea7` | `#76000c` | Text and icons on danger fills |
+| `diff.added` | `#90ca903d` × 25% opacity | `#bce0bb` × 25% opacity | Added diff lines |
+| `diff.removed` | `#ff98903d` × 25% opacity | `#ffc4be` × 25% opacity | Removed diff lines |
+| `cursor.ring` | `#6d9cfe` | `#0074e2` | Terminal cursor and surface pointer ring |
+| `scrim` | `#000000cc` | `#00000080` | Dim layer behind dialogs |
+| `shadow` | `#0000004d` | `#0000001a` | Popup shadow |
+| `term.0` | `#111111` | `#000000` | Terminal black |
+| `term.1` | `#ff705d` | `#8a0011` | Terminal red |
+| `term.2` | `#a4d6a3` | `#0b5615` | Terminal green |
+| `term.3` | `#eec448` | `#584400` | Terminal yellow |
+| `term.4` | `#6d9cfe` | `#00458c` | Terminal blue |
+| `term.5` | `#d885eb` | `#6b187c` | Terminal magenta |
+| `term.6` | `#90d7c8` | `#005348` | Terminal cyan |
+| `term.7` | `#d4d4d4` | `#d4d4d4` | Terminal white |
+| `term.8` | `#777777` | `#848484` | Terminal bright black |
+| `term.9` | `#ffaea7` | `#c0262c` | Terminal bright red |
+| `term.10` | `#90ca90` | `#2f7d33` | Terminal bright green |
+| `term.11` | `#ffce2f` | `#836700` | Terminal bright yellow |
+| `term.12` | `#a1caff` | `#0067ce` | Terminal bright blue |
+| `term.13` | `#eaacf8` | `#5c0e6c` | Terminal bright magenta |
+| `term.14` | `#85d5e9` | `#004351` | Terminal bright cyan |
+| `term.15` | `#ffffff` | `#ffffff` | Terminal bright white |
+| `mention` | `#a1caff` | `#0067ce` | `@` mentions |
+| `chip.1` | `#ffb37e` | `#622700` | First image chip |
+| `chip.2` | `#a1caff` | `#003978` | Second image chip |
+| `chip.3` | `#eaacf8` | `#5c0e6c` | Third image chip |
+| `chip.4` | `#90ca90` | `#00490b` | Fourth image chip |
+| `chip.5` | `#ffa9ca` | `#70003f` | Fifth image chip (then the colors repeat) |
+| `effort.handle` | `#f1f1f1` | `#1b1b1b` | Slider knob fill |
+| `shimmer.base` | `#9e9e9e` | `#474747` | Resting working-indicator colour; follows `text.2` |
+| `shimmer.peak` | `#f1f1f1` | `#1b1b1b` | Sweep highlight; follows `accent` |
+| `shimmer.mid` | `shimmer.peak@muted` | `shimmer.peak@muted` | Band between the base and the peak |
+| `loader` | `#f1f1f1` | `#1b1b1b` | Spinner; follows `accent` |
 
 ### Syntax colours
 
-Code highlighting uses the `syntax.*` roles. Until you set one, it follows another role, so a theme that only sets the terminal palette still gets matching code colours.
+Code starts with Astryx Neutral's syntax palette. If a theme overrides a linked role, syntax follows it unless the syntax role itself is set.
 
-| Key | Follows until set | Dark value it shows |
-| --- | --- | --- |
-| `syntax.comment` | `text.3` | `#9a988f` |
-| `syntax.variable` | `term.1` | `#e8a0a0` |
-| `syntax.string` | `term.2` | `#6fbf73` |
-| `syntax.type` | `term.3` | `#f0b866` |
-| `syntax.function` | `term.4` | `#6fa0bf` |
-| `syntax.keyword` | `term.5` | `#aca0b0` |
-| `syntax.support` | `term.6` | `#6fb099` |
-| `syntax.constant` | `warn` | `#f0b866` |
-| `syntax.number` | `warn` | `#f0b866` |
+| Key | Linked role | Dark | Light |
+| --- | --- | --- | --- |
+| `syntax.comment` | `text.3` | `#b9b9b9` | `#525252` |
+| `syntax.variable` | `term.1` | `#e2e2e2` | `#111111` |
+| `syntax.string` | `term.2` | `#a4d6a3` | `#0b5615` |
+| `syntax.type` | `term.3` | `#efa8ff` | `#6b187c` |
+| `syntax.function` | `term.4` | `#a1caff` | `#00458c` |
+| `syntax.keyword` | `term.5` | `#efa8ff` | `#6b187c` |
+| `syntax.support` | `term.6` | `#90d7c8` | `#005348` |
+| `syntax.constant` | `warn` | `#ffb37e` | `#733100` |
+| `syntax.number` | `warn` | `#ffb37e` | `#733100` |
 
-
-Working indicator: `shimmer.base` is the resting label colour, `shimmer.peak` the sweep highlight, `shimmer.mid` the band between them, and `loader` the spinner. Until set, they follow another role, like the syntax colours above.
 ## Text sizes
 
 Set under `[text]`, in logical pixels. Each is multiplied by `scale.text`.
@@ -229,9 +238,9 @@ Set under `[text]`, in logical pixels. Each is multiplied by `scale.text`.
 | Key | Dark default | Used for |
 | --- | --- | --- |
 | `title` | `20` | Window and page titles |
-| `heading` | `16` | Section headings |
+| `heading` | `17` | Section headings |
 | `body` | `14` | Chat and most text |
-| `label` | `13` | Buttons, field labels |
+| `label` | `14` | Buttons, field labels |
 | `caption` | `12` | Hints and small print |
 | `mono` | `12` | Code, terminal, diffs |
 
@@ -243,12 +252,12 @@ Set under `[font]`. Each text role can have its own font:
 
 | Key | Dark default | Applies to |
 | --- | --- | --- |
-| `ui` | `"default"` | Every role except `mono`. Applied before the role keys below, so a role key wins. |
-| `title` | `"default"` | Title text |
-| `heading` | `"default"` | Headings |
-| `body` | `"default"` | Body text |
-| `label` | `"default"` | Labels |
-| `caption` | `"default"` | Captions |
+| `ui` | `"Figtree"` | Every role except `mono`. Applied before the role keys below, so a role key wins. |
+| `title` | Figtree Semibold | Title text |
+| `heading` | Figtree Bold | Headings |
+| `body` | Figtree Regular | Body text |
+| `label` | Figtree Medium | Labels |
+| `caption` | Figtree Regular | Hints and small print |
 | `mono` | `"default"` | Code, terminal, diffs |
 
 `"default"` is the app's default sans-serif font for UI roles and the system monospace font for `mono`.
@@ -284,7 +293,7 @@ Letter spacing and text transforms are not configurable.
 | --- | --- | --- | --- |
 | `scale.text` | `1.0` | 0.5–3.0 | Multiplies every text size |
 | `scale.space` | `1.0` | 0.5–3.0 | Multiplies every spacing value and recipe padding |
-| `line.height` | `1.3` | 0.8–3.0 | Line height of widget text, relative to the text size |
+| `line.height` | `1.4286` | Line height of widget text, relative to the text size |
 | `line.prose` | `1.6` | 0.8–3.0 | Line height of chat messages |
 | `line.terminal` | `1.25` | 0.8–3.0 | Line height of terminal rows |
 | `line.code` | `1.0` | 0.8–3.0 | Line height of diff and code rows |
@@ -322,11 +331,12 @@ Set under `[radius]`, in logical pixels.
 
 | Key | Dark default | Used for |
 | --- | --- | --- |
-| `pill` | `4` | Scrollbar thumbs |
-| `chip` | `6` | Inputs, checkboxes, tooltips, ghost and flat buttons |
-| `row` | `8` | Buttons, rows, tabs |
-| `card` | `12` | Cards, popups, raised panels |
-| `dot` | `99` | Round things: dots, slider rails, meters |
+| `pill` | `6` | Scrollbar thumbs and compact inline labels |
+| `chip` | `6` | Checkboxes, tooltips and flat buttons |
+| `row` | `10` | Buttons, inputs, rows and tabs |
+| `card` | `12` | Cards, popups and raised panels |
+| `dot` | `9999` | Fully rounded shapes, limited by actual widget size |
+| `composer` | `28` | Composer frame |
 
 Recipes refer to these by name (`radius = "card"`), not by number.
 
@@ -337,8 +347,8 @@ Set under `[alpha]`, from 0 to 1. Use them in colour values as `role@<name>`.
 | Key | Dark default | Used for |
 | --- | --- | --- |
 | `muted` | `0.55` | Muted icons and the working-indicator shimmer |
-| `disabled` | `0.4` | Disabled filled buttons |
-| `tint` | `0.35` | Tinted backgrounds and borders (errors, attention cards) |
+| `disabled` | `0.4` | Disabled controls |
+| `tint` | `0.35` | Selections and tinted highlights |
 | `hover` | `0.9` | Hovered filled buttons |
 
 ## Layout
@@ -349,6 +359,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | --- | --- | --- |
 | `composer.width` | `700` | Maximum width of the composer and transcript column |
 | `nav.width` | `272` | Width of navigation lists |
+| `activity.width` / `activity.icon.width` | `80` / `48` | Vertical activity bar with labels / icons only |
 | `list.width` | `380` | Width or height of list controls and editors |
 | `popup.width` | `520` | Width of popups like the command palette and model picker |
 | `content.width` | `760` | Maximum width of forms and content pages |
@@ -365,6 +376,7 @@ Set under `[layout]`, in logical pixels. These are not scaled.
 | `min.width` | `360` | Minimum window width |
 | `min.height` | `280` | Minimum window height |
 | `bar.height` | `52` | Height of the top bar and custom bars |
+| `tile.bar.height` | `32` | Minimum tile tab strip height; larger labels or controls get the space they need |
 
 ## Style recipes
 
@@ -428,12 +440,13 @@ Each table lists the built-in recipe. "—" means not set.
 
 | Part | Base | Other states |
 | --- | --- | --- |
-| `button.primary` | bg `text`, fg `side`, radius `row` | hover bg `text@hover`; disabled bg `text@disabled` |
-| `button.accent` | bg `accent`, fg `on.accent`, radius `row` | hover bg `accent@hover`; disabled bg `accent@disabled` |
-| `button.danger` | bg `danger`, fg `on.accent`, radius `row` | hover bg `danger@hover`; disabled bg `danger@disabled` |
-| `button.secondary` | fg `text`, border `line.strong`, radius `row` | hover bg `hover`, fg `text` |
-| `button.ghost` | fg `text.2`, radius `chip` | hover bg `hover`, fg `text` |
-| `button.row` | fg `text`, radius `row` | hover bg `hover`, fg `text`; pressed and selected bg `selected`, fg `text` |
+| `button.primary` | bg `accent`, fg `on.accent`, radius `row` | hover bg `accent@hover`; pressed bg `accent@0.8`; disabled bg `hover`, fg `text.disabled` |
+| `button.accent` | bg `accent`, fg `on.accent`, radius `row` | same defaults as primary, independently overridable |
+| `button.danger` | bg `danger.fill`, fg `on.danger.fill`, radius `row` | hover bg `danger.fill@hover`; pressed bg `danger.fill@0.8`; disabled bg `hover`, fg `text.disabled` |
+| `button.secondary` | fg `text`, border `line.control`, radius `row` | hover bg `hover`; pressed bg `pressed`; disabled fg `text.disabled` |
+| `button.ghost` | fg `text.2`, radius `row` | hover bg `hover`, fg `text`; disabled fg `text.disabled` |
+| `button.row` | fg `text`, radius `row` | hover bg `hover`; pressed bg `pressed`; selected bg `selected`; disabled fg `text.disabled` |
+| `button.activity` | Inherits `button.row` | Activity bar controls; override without changing other rows |
 | `button.tab` | fg `text.2`, radius `row` | hover bg `hover`, fg `text`; selected bg `selected`, fg `text` |
 | `button.flat` | fg `text`, radius `chip` | — |
 
@@ -445,13 +458,16 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 | --- | --- |
 | `container.ground` | bg `ground`, fg `text` |
 | `container.side` | bg `side`, fg `text` |
+| `container.activity` | Inherits `container.side` | Background, border and padding of the activity bar only |
 | `container.card` | bg `card`, fg `text`, border `line`, radius `card` |
-| `container.attention` | bg `card`, fg `text`, border `warn@tint`, radius `card` |
+| `container.attention` | bg `card`, fg `text`, border `focus`, radius `card` |
 | `container.raised` | bg `raised`, fg `text`, border `line`, radius `card` |
-| `container.popup` | bg `card`, fg `text`, border `line.strong`, radius `card`, shadow `shadow`, shadow_y `16`, shadow_blur `40` |
+| `container.composer` | bg `card`, fg `text`, border `line.control`, radius `composer` |
+| `container.warning` | bg `warn.fill`, fg `on.warn.fill`, radius `row` |
+| `container.popup` | bg `card`, fg `text`, border `line.strong`, radius `card`, shadow `shadow`, shadow_y `4`, shadow_blur `12` |
 | `container.tooltip` | bg `raised`, fg `text`, border `line.strong`, radius `chip` |
 | `container.well` | bg `ground`, fg `text`, border `line.strong`, radius `chip` |
-| `container.error` | bg `danger@tint`, fg `text`, border `danger`, radius `chip` |
+| `container.error` | bg `danger.fill`, fg `on.danger.fill`, radius `row` |
 | `container.badge` | fg `text.3` |
 | `container.scrim` | bg `scrim` |
 
@@ -461,17 +477,17 @@ For buttons, `bg` is the fill, `fg` the label and icon, and padding the space ar
 
 | Part | Base | Other states | What the fields mean |
 | --- | --- | --- | --- |
-| `input.field` | bg `side`, fg `text`, border `line`, radius `chip` | hover border `line.strong`; focused border `accent` | Text inputs. `bg` fill, `fg` typed text, `border` outline. |
+| `input.field` | bg `ground`, fg `text`, border `line.control`, radius `row` | hover border `text.3`; focused border `focus`; disabled bg `raised`, fg `text.disabled`, border `line` | Text inputs. `bg` fill, `fg` typed text, `border` outline. |
 | `input.bare` | Inherits `input.field`; transparent with no border by default | — | Text input in the command palette. |
-| `editor.field` | Inherits `input.field` | Inherits focused styles; no default hover change | Multiline text editors. Set these fields to style editors independently of text inputs. |
+| `editor.field` | Inherits `input.field` | Inherits focus; no default hover change | Multiline editors. These fields can style editors independently of text inputs. |
 | `editor.bare` | Inherits `editor.field`; transparent with no border by default | — | Chat composer. |
-| `pick.field` | bg `side`, fg `text`, border `line`, radius `chip` | hover border `line.strong`; focused border `accent` | Pick lists (drop-downs). `focused` is the open state. |
-| `check.box` | fg `on.accent`, border `line.strong`, radius `chip` | hover border `text.3`; selected bg `accent`, border `accent` | Checkboxes. `bg` box fill, `fg` the check mark, `selected` is checked. |
-| `slider.rail` | Native slider defaults; the effort slider uses themed effort colours | Hovered and dragged sliders retain their default state styles unless overridden | Slider tracks. `bg` is the empty part, `fg` the filled part. |
-| `slider.handle` | Native slider default; white for the effort slider | — | Slider knobs. `bg` is the knob fill and `border` its outline. |
-| `scrollbar.scroller` | bg `line.strong`, radius `pill` | hover bg `text.3` (also used while dragging) | Scrollbar thumbs. |
-| `progress.track` | Native progress bar default | — | Audio progress tracks. `bg` is the track fill; border and radius apply to the bar. |
-| `progress.fill` | Native progress bar default | — | Audio progress fill. Set `bg` to change its colour. |
+| `pick.field` | Same defaults as `input.field` | `focused` is the open state | Drop-downs. |
+| `check.box` | fg `on.accent`, border `line.control`, radius `chip` | hover border `focus`; selected bg and border `accent` | Checkboxes. `bg` box fill, `fg` check mark, `selected` is checked. |
+| `slider.rail` | bg `line.strong`, fg `accent` | — | `bg` is the empty part; `fg` the filled part. |
+| `slider.handle` | bg `effort.handle` | hover border `focus` | Slider knobs. `bg` is the fill and `border` the outline. |
+| `scrollbar.scroller` | bg `line.control`, radius `pill` | hover bg `text.3` (also used while dragging) | Scrollbar thumbs. |
+| `progress.track` | bg `line.strong`, radius `pill` | — | Audio progress track. |
+| `progress.fill` | bg `text.2`, radius `pill` | — | Audio progress fill. |
 | `meter.track` | bg `line.strong`, radius `dot` | — | Background of status meters. |
 | `meter.fill` | bg `accent`, radius `dot` | — | The filled part below 50% full. |
 | `meter.warn` | bg `warn`, radius `dot` | — | The filled part from 50% full. |
@@ -747,6 +763,8 @@ Top level: `name`, `base`, `extends`.
 
 Colours: `color.ground`, `color.side`, `color.card`, `color.raised`, `color.hover`, `color.selected`, `color.line`, `color.line.strong`, `color.text`, `color.text.2`, `color.text.3`, `color.accent`, `color.on.accent`, `color.ok`, `color.warn`, `color.danger`, `color.diff.added`, `color.diff.removed`, `color.cursor.ring`, `color.scrim`, `color.shadow`, `color.term.0`, `color.term.1`, `color.term.2`, `color.term.3`, `color.term.4`, `color.term.5`, `color.term.6`, `color.term.7`, `color.term.8`, `color.term.9`, `color.term.10`, `color.term.11`, `color.term.12`, `color.term.13`, `color.term.14`, `color.term.15`, `color.mention`, `color.chip.1`, `color.chip.2`, `color.chip.3`, `color.chip.4`, `color.chip.5`, `color.effort.handle`, `color.syntax.comment`, `color.syntax.variable`, `color.syntax.string`, `color.syntax.type`, `color.syntax.function`, `color.syntax.keyword`, `color.syntax.support`, `color.syntax.constant`, `color.syntax.number`, `color.shimmer.base`, `color.shimmer.peak`, `color.shimmer.mid`, `color.loader`.
 
+Additional colours: `color.pressed`, `color.line.control`, `color.text.disabled`, `color.focus`, `color.info`, `color.danger.fill`, `color.on.danger.fill`, `color.warn.fill`, `color.on.warn.fill`.
+
 Text sizes: `text.title`, `text.heading`, `text.body`, `text.label`, `text.caption`, `text.mono`.
 
 Fonts: `font.ui`, `font.title`, `font.heading`, `font.body`, `font.label`, `font.caption`, `font.mono`. Each also takes `.family`, `.weight`, `.style` and `.stretch`, for example `font.heading.weight`.
@@ -755,7 +773,7 @@ Scale and line height: `scale.text`, `scale.space`, `line.height`, `line.prose`,
 
 Space: `space.xs`, `space.s`, `space.m`, `space.l`, `space.xl`, `space.gutter`.
 
-Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`.
+Radius: `radius.pill`, `radius.chip`, `radius.row`, `radius.card`, `radius.dot`, `radius.composer`.
 
 Alpha: `alpha.muted`, `alpha.disabled`, `alpha.tint`, `alpha.hover`.
 
@@ -770,6 +788,32 @@ Motion: `motion.shimmer.cycle`, `motion.shimmer.band`, `motion.spinner.turns`, `
 
 Recipes: `style.button.primary`, `style.button.accent`, `style.button.danger`, `style.button.secondary`, `style.button.ghost`, `style.button.row`, `style.button.tab`, `style.button.flat`, `style.container.ground`, `style.container.side`, `style.container.card`, `style.container.attention`, `style.container.raised`, `style.container.popup`, `style.container.tooltip`, `style.container.well`, `style.container.error`, `style.container.badge`, `style.container.scrim`, `style.input.field`, `style.input.bare`, `style.editor.field`, `style.editor.bare`, `style.pick.field`, `style.check.box`, `style.slider.rail`, `style.slider.handle`, `style.scrollbar.scroller`, `style.progress.track`, `style.progress.fill`, `style.meter.track`, `style.meter.fill`, `style.meter.warn`, `style.meter.danger`.
 
+Additional recipes: `style.container.composer`, `style.container.warning`.
+
 Recipe states: `base`, `hover`, `pressed`, `selected`, `disabled`, `focused`.
 
 Recipe fields: `bg`, `fg`, `border`, `border_width`, `border.width`, `radius`, `shadow`, `shadow_x`, `shadow_y`, `shadow_blur`, `padding`, `padding_x`, `padding_y`.
+
+## Updating the built-in theme
+
+To update the defaults, run `npm ci --ignore-scripts` with Node 22.13 or newer and `npm run theme:generate`. `npm run theme:check` verifies that the native tokens match the locked Astryx packages. Neither the Rust build nor the app needs Node or CSS.
+
+Figtree uses the upstream static TrueType faces from [Figtree v2.0.3](https://github.com/erikdkennedy/figtree/tree/be6cb018f2f93a9b1195f3dfd077123f718c65f8/fonts/ttf).
+
+On Linux x86-64, render the fixed native light and dark fixture with:
+
+```sh
+OMGUI_ASTRYX_CAPTURE_DIR=/tmp/omgui-theme \
+  cargo test -p omgui --lib kit::theme::visual::astryx_native_goldens -- --exact
+```
+
+The check compares the exact SHA-256 of the 1680 × 960 PNG files rendered with TinySkia and the bundled font, not browser output. For an intentional visual change, review both PNGs before rerunning with `OMGUI_BLESS_ASTRYX=1` to update the reference.
+
+The populated workspace has its own reference: a scripted session with a pending approval, model, effort, and usage data at **1280 × 800** and **620 × 740**, in light and dark. Two additional captures show the open **More → Access** submenu. These use the production workspace, not the component fixture or webview. Render and compare the PNGs:
+
+```sh
+ICED_TEST_BACKEND=tiny-skia OMGUI_WORKSPACE_CAPTURE_DIR=/tmp/omgui-workspace \
+  cargo test --locked -p omgui --lib kit::theme::visual::workspace::populated_workspace_goldens -- --exact
+```
+
+`crates/omgui/tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256` records this preset's reference PNGs. `workspace-tiny-skia-linux-x86_64.sha256` retains the earlier minimal draft's hashes. These references are not constraints on other profiles. Use the locked renderer on Linux x86-64, scale 1, bundled Figtree and the same system monospace font (DejaVu Sans Mono on the reference machine).

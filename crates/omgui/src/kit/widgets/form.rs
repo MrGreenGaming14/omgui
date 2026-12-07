@@ -1,8 +1,8 @@
-use super::{label, plain, section_header};
+use super::{checkbox, editor_field, input, label, plain, scrollable, section_header, select};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, text_size, tokens, width};
-use iced::widget::{Space, button, center, checkbox, column, container, pick_list, row, scrollable, text, text_editor, text_input};
+use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole, TextRole, sp, tokens, width};
+use iced::widget::{Space, button, center, column, container, row, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Length};
 use std::collections::BTreeMap;
 
@@ -23,8 +23,9 @@ pub fn form_view<'a, M: Clone + 'a>(form: &'a dyn Form, errors: &BTreeMap<&'stat
     let (t, on_edit) = (tokens(), std::rc::Rc::new(on_edit));
     let rows = form.fields().iter().map(|f| {
         let on_edit = on_edit.clone();
-        let input = text_input(f.placeholder, &form.get(f.key)).on_input(move |v| on_edit(f.key, v)).on_submit_maybe(on_submit.clone()).style(style::input);
-        let mut field = column![input.padding(style::input_padding(t.space(SpaceRole::S)))];
+        let control = input(f.placeholder, &form.get(f.key), TextRole::Body, t.space(SpaceRole::S))
+            .on_input(move |v| on_edit(f.key, v)).on_submit_maybe(on_submit.clone());
+        let mut field = column![control];
         if let Some(e) = errors.get(f.key) { field = field.push(label(e.clone(), TextRole::Caption, Tone::Danger)) }
         let name = container(label(f.label, TextRole::Label, Tone::Muted)).width(t.layout(LayoutRole::LabelColumn));
         row![name, field.width(Fill)].spacing(t.space(SpaceRole::M)).align_y(Alignment::Center).into()
@@ -42,18 +43,18 @@ pub fn list_editor<'a, T, M: Clone + 'a>(
     on_add: M,
 ) -> Element<'a, M> {
     let t = tokens();
-    let remove = |i| button(tinted(Icon::X, TextRole::Caption, Tone::Muted)).style(style::button(ButtonKind::Ghost)).on_press(on_remove(i));
+    let remove = |i| button(tinted(Icon::X, TextRole::Caption, Tone::Muted)).padding(style::button_padding(ButtonKind::Ghost, button::DEFAULT_PADDING)).style(style::button(ButtonKind::Ghost)).on_press(on_remove(i));
     let rows = items.iter().enumerate().map(|(i, it)| {
         let moves = on_move.map(|on| reorder(i, items.len(), on));
         row![label(show(it), TextRole::Body, Tone::Normal).width(Fill)].push(moves).push(remove(i)).align_y(Alignment::Center).into()
     });
-    let input = text_input("", draft).on_input(on_draft).on_submit(on_add.clone()).style(style::input).padding(style::input_padding(t.space(SpaceRole::S)));
-    let add = button(tinted(Icon::Plus, TextRole::Body, Tone::Normal)).style(style::button(ButtonKind::Secondary)).on_press(on_add);
+    let input = input("", draft, TextRole::Body, t.space(SpaceRole::S)).on_input(on_draft).on_submit(on_add.clone());
+    let add = button(tinted(Icon::Plus, TextRole::Body, Tone::Normal)).padding(style::button_padding(ButtonKind::Secondary, button::DEFAULT_PADDING)).style(style::button(ButtonKind::Secondary)).on_press(on_add);
     column(rows).push(row![input, add].spacing(t.space(SpaceRole::S))).spacing(t.space(SpaceRole::Xs)).into()
 }
 
 pub fn reorder<'a, M: Clone + 'a>(index: usize, len: usize, on_move: &dyn Fn(usize, usize) -> M) -> Element<'a, M> {
-    let arrow = |icon, to: Option<usize>| button(tinted(icon, TextRole::Caption, Tone::Muted)).style(style::button(ButtonKind::Ghost)).on_press_maybe(to.map(|to| on_move(index, to)));
+    let arrow = |icon, to: Option<usize>| button(tinted(icon, TextRole::Caption, Tone::Muted)).padding(style::button_padding(ButtonKind::Ghost, button::DEFAULT_PADDING)).style(style::button(ButtonKind::Ghost)).on_press_maybe(to.map(|to| on_move(index, to)));
     row![arrow(Icon::ChevronUp, index.checked_sub(1)), arrow(Icon::ChevronDown, (index + 1 < len).then_some(index + 1))].into()
 }
 
@@ -78,7 +79,7 @@ pub fn dot<'a, M: 'a>(tone: Tone) -> Element<'a, M> {
 }
 
 pub fn field<'a, M: Clone + 'a>(placeholder: &str, value: &str, on_input: impl Fn(String) -> M + 'a) -> text_input::TextInput<'a, M> {
-    text_input(placeholder, value).on_input(on_input).size(text_size(TextRole::Body)).padding(style::input_padding(sp(SpaceRole::Xs))).style(style::input)
+    input(placeholder, value, TextRole::Body, sp(SpaceRole::Xs)).on_input(on_input)
 }
 
 pub fn labeled<'a, M: 'a>(name: impl text::IntoFragment<'a>, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -92,11 +93,11 @@ where
     L: std::borrow::Borrow<[T]> + 'a,
     M: Clone + 'a,
 {
-    pick_list(options, selected, on).placeholder(placeholder).text_size(text_size(TextRole::Label)).padding(style::pick_padding([sp(SpaceRole::Xs), sp(SpaceRole::S)])).style(style::pick).into()
+    select(options, selected, on, TextRole::Label, |pick| pick.placeholder(placeholder))
 }
 
 pub fn check<'a, M: Clone + 'a>(on: bool, s: impl text::IntoFragment<'a>, toggle: impl Fn(bool) -> M + 'a) -> Element<'a, M> {
-    checkbox(on).label(s).size(text_size(TextRole::Body)).text_size(text_size(TextRole::Label)).style(style::check).on_toggle(toggle).into()
+    checkbox(on, TextRole::Label).label(s).on_toggle(toggle).into()
 }
 
 pub fn section<'a, M: 'a>(icon: Option<Icon>, title: impl text::IntoFragment<'a>, body: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -105,19 +106,19 @@ pub fn section<'a, M: 'a>(icon: Option<Icon>, title: impl text::IntoFragment<'a>
 }
 
 pub fn errors<'a, M: 'a>(lines: impl IntoIterator<Item = String>) -> Element<'a, M> {
-    let lines = column(lines.into_iter().map(|l| label(l, TextRole::Label, Tone::Danger).into())).spacing(sp(SpaceRole::Xs));
+    let lines = column(lines.into_iter().map(|l| plain(l, TextRole::Label).into())).spacing(sp(SpaceRole::Xs));
     container(lines).padding(style::surface_padding(Surface::ErrorBox, sp(SpaceRole::S))).width(Fill).style(style::container(Surface::ErrorBox)).into()
 }
 
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).style(style::scrollbar).height(Fill).into()
+    scrollable(container(content).padding(sp(SpaceRole::M)).width(Fill)).height(Fill).into()
 }
 
 pub fn editor<'a, M: Clone + 'a>(content: &'a text_editor::Content, placeholder: &'a str, on: Option<impl Fn(text_editor::Action) -> M + 'a>) -> Element<'a, M> {
-    let editor = text_editor(content).placeholder(placeholder).size(text_size(TextRole::Body)).padding(style::editor_padding(sp(SpaceRole::S)));
+    let editor = editor_field(content, TextRole::Body, TextRole::Body, sp(SpaceRole::S)).placeholder(placeholder);
     let editor = match on {
         Some(on) => editor.on_action(on),
         None => editor,
     };
-    editor.height(Length::Fixed(width(LayoutRole::ListWidth))).style(style::editor).into()
+    editor.height(Length::Fixed(width(LayoutRole::ListWidth))).into()
 }

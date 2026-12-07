@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, rule, scrollable, space, text};
+use iced::widget::{column, container, row, rule, scrollable::Direction, space, text};
 use iced::{Alignment, Element, Fill, Length, Size, Task, window};
 use omgui_bus::SessionId;
 use omgui_settings::app::{Layout, ThemeRef, WindowTab};
@@ -10,7 +10,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{Backdrop, ChromePaint, LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{card, icon_button, label, mono_block, section_header, side_nav, text_button, two_line_row};
+use crate::kit::widgets::{card, icon_button, label, mono_block, scrollable, section_header, side_nav, text_button, two_line_row};
 use crate::shell::tiles::Tiles;
 use crate::{script, settings, tools, usage};
 
@@ -39,10 +39,14 @@ impl ConfigsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Updates }
+pub enum SettingsTab { General, Workspace, Appearance, Profiles, Buttons, Peers, Harnesses, Updates }
 
-const SETTINGS: [(SettingsTab, &str, Option<&str>); 4] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None)];
+const SETTINGS: [(SettingsTab, &str, Option<&str>); 8] = [
+    (SettingsTab::General, "General", None), (SettingsTab::Workspace, "Workspace", None),
+    (SettingsTab::Appearance, "Appearance", None), (SettingsTab::Profiles, "Profiles", None),
+    (SettingsTab::Buttons, "Buttons", None), (SettingsTab::Peers, "Peers & sharing", None),
+    (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Updates, "Updates", None),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocFile {
@@ -471,7 +475,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 SettingsTab::Harnesses => settings::models::open_signin(app),
                 SettingsTab::Updates => settings::updates::open(app),
                 SettingsTab::Peers => settings::peers::refresh(app),
-                SettingsTab::General => Task::none(),
+                SettingsTab::General | SettingsTab::Workspace | SettingsTab::Appearance | SettingsTab::Profiles | SettingsTab::Buttons => Task::none(),
             };
             app.shell.screen = None;
             load
@@ -525,7 +529,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let Some(what) = what else { return Task::none() };
             let task = match what {
                 Detached::Tab(tab) => {
-                    app.shell.tiles.open(&tab, true);
+                    app.shell.tiles.reattach(&tab);
                     Task::none()
                 }
                 Detached::Transcript(_) => crate::shell::open_tab(app, "agents"),
@@ -552,7 +556,7 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
             let (what, closed) = forget(app, id);
             match what {
                 Some(Detached::Tab(tab)) if !app.shell.tiles.contains(&tab) => {
-                    app.shell.tiles.open(&tab, true);
+                    app.shell.tiles.reattach(&tab);
                     closed
                 }
                 _ => closed,
@@ -770,8 +774,8 @@ fn confirm_script_view(app: &App, run: u64) -> Element<'_, Message> {
         let code = label(payload.as_str(), TextRole::Mono, Tone::Normal).wrapping(text::Wrapping::None);
         Some(column![label(kind, TextRole::Label, Tone::Muted), code].spacing(sp(SpaceRole::Xs)).into())
     })).spacing(sp(SpaceRole::M));
-    let listing = scrollable(listing).height(Fill).style(style::scrollbar)
-        .direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
+    let listing = scrollable(listing).height(Fill)
+        .direction(Direction::Both { vertical: Default::default(), horizontal: Default::default() });
     let confirm = |trust| Some(Message::Script(script::Msg::Confirm { run, trust }));
     let choices = row![
         text_button("Run once", ButtonKind::Primary, confirm(false)),
@@ -792,11 +796,33 @@ fn dialog_frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Mes
         .padding(sp(SpaceRole::L)).style(style::container(Surface::Popup)).clip(true).into()
 }
 
+fn preferences_frame<'a, P: Copy + PartialEq + 'a, const N: usize>(
+    title: &'static str, pages: [(P, &'static str, Option<&'static str>); N], selected: P,
+    open: fn(P) -> Msg, body: impl Fn() -> Element<'a, Message> + 'a,
+) -> Element<'a, Message> {
+    window_frame(crate::kit::widgets::width_responsive(move |available| {
+        if available >= width(LayoutRole::NavWidth) * 2.5 {
+            return side_nav(Some(title), &pages, selected, |p| own(open(p)), body());
+        }
+        let current = pages.iter().find(|row| row.0 == selected).map(|row| row.1);
+        let choose = crate::kit::widgets::pick(pages.map(|(_, name, _)| name).to_vec(), current, title,
+            move |name| own(open(pages.iter().find(|row| row.1 == name).expect("page option comes from this list").0)));
+        let nav = row![label(title, TextRole::Heading, Tone::Normal), choose].spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
+        container(column![nav, rule::horizontal(1).style(style::rule), body()].spacing(sp(SpaceRole::M)))
+            .padding(sp(SpaceRole::S)).width(Fill).height(Fill).into()
+    }))
+}
+
 fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let documents = matches!(tab, ConfigsTab::Agents | ConfigsTab::Skills | ConfigsTab::Rules);
     if app.shell.windows.docs.full && documents {
         return window_frame(docs_view(app, tab));
     }
+    let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
+    preferences_frame("Configs", nav, tab, Msg::OpenConfigs, move || configs_body(app, tab))
+}
+
+fn configs_body(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let content = match tab {
         ConfigsTab::Models => settings::models::view_configs(app),
         ConfigsTab::Tools => tools::view_tab(app, "tools").unwrap_or_else(|| space().into()),
@@ -806,8 +832,7 @@ fn configs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
     let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
     let &(_, title, _, blurb) = CONFIGS.iter().find(|row| row.0 == tab).expect("every tab has a row");
     let body = column![section_header(title, [close]), label(blurb, TextRole::Label, Tone::Muted), container(content).height(Fill)];
-    let nav = CONFIGS.map(|(tab, label, group, _)| (tab, label, group));
-    window_frame(side_nav(None, &nav, tab, |tab| own(Msg::OpenConfigs(tab)), body.spacing(sp(SpaceRole::M)).into()))
+    body.spacing(sp(SpaceRole::M)).into()
 }
 
 fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
@@ -822,7 +847,7 @@ fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
         .push(text_button(full, ButtonKind::Ghost, Some(own(Msg::ToggleDocFull))))
         .spacing(sp(SpaceRole::M))
         .align_y(Alignment::Center);
-    let content = scrollable(mono_block(file.text.as_str())).direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() });
+    let content = scrollable(mono_block(file.text.as_str())).direction(Direction::Both { vertical: Default::default(), horizontal: Default::default() });
     let viewer = column![toolbar, content.height(if docs.full { Length::Fill } else { Length::Fixed(width(LayoutRole::ListWidth)) })].spacing(sp(SpaceRole::S)).width(Fill);
     if docs.full {
         return container(viewer).padding(sp(SpaceRole::Xl)).style(style::container(Surface::Ground)).width(Fill).height(Fill).into();
@@ -831,8 +856,16 @@ fn docs_view(app: &App, tab: ConfigsTab) -> Element<'_, Message> {
 }
 
 fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
+    preferences_frame("Settings", SETTINGS, tab, Msg::OpenSettings, move || settings_body(app, tab))
+}
+
+fn settings_body(app: &App, tab: SettingsTab) -> Element<'_, Message> {
     let content = match tab {
         SettingsTab::General => general_settings(app),
+        SettingsTab::Workspace => settings::profiles::activity_pins_view(app),
+        SettingsTab::Appearance => settings::appearance::view(app),
+        SettingsTab::Profiles => settings::profiles::view(app),
+        SettingsTab::Buttons => settings::buttons::view(app),
         SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
         SettingsTab::Harnesses => settings::models::view_signin(app),
         SettingsTab::Updates => settings::updates::view_screen(app),
@@ -840,7 +873,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
     let close = icon_button(Icon::X, "Close", Some(own(Msg::CloseOverlay)));
     let title = SETTINGS.iter().find(|row| row.0 == tab).map_or("", |row| row.1);
     let body = column![section_header(title, [close]), container(content).height(Fill)].spacing(sp(SpaceRole::M));
-    window_frame(side_nav(Some("Settings"), &SETTINGS, tab, |tab| own(Msg::OpenSettings(tab)), body.into()))
+    body.into()
 }
 
 fn general_settings(app: &App) -> Element<'_, Message> {
@@ -851,8 +884,8 @@ fn general_settings(app: &App) -> Element<'_, Message> {
     });
     let help = column![label("Theme", TextRole::Body, Tone::Normal), label("Follows your system unless set", TextRole::Label, Tone::Faint)].width(Fill);
     let setting = row![help, row(choices).spacing(sp(SpaceRole::Xs))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(Message::Run("appearance.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
-    let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(Message::Run("profiles.open".into())))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
+    let appearance = row![label("Appearance", TextRole::Body, Tone::Normal), text_button("Appearance…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Appearance))))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
+    let profiles = row![label("Profiles", TextRole::Body, Tone::Normal), text_button("Profiles…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Profiles))))].spacing(sp(SpaceRole::L)).align_y(Alignment::Center);
     let settings = column![setting, appearance, profiles];
     #[cfg(windows)]
     let settings = settings.push({

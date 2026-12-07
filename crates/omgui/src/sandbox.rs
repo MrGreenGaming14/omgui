@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::FutureExt;
-use iced::widget::{button, column, container, row, scrollable, space, text_input, toggler};
+use iced::widget::{button, column, container, row, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::SessionConfig;
@@ -20,8 +20,8 @@ use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, width};
-use crate::kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
+use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, width};
+use crate::kit::widgets::{Field, Tab, badge, card, input, label, scrollable, tab_strip, text_button, toggler};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
 use crate::tools::ToolInfo;
@@ -284,7 +284,7 @@ fn runs_view(app: &App) -> Element<'_, Message> {
     let selected = s.selected.and_then(|run| s.runs.get(run));
     let patch = selected.and_then(|entry| match &entry.state {
         RunState::Finished { patch: Some(patch), .. } if !patch.is_empty() => {
-            let body = scrollable(container(crate::panels::diff::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
+            let body = scrollable(container(crate::panels::diff::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).width(Fill).height(Fill);
             Some(container(body).padding(pad_x(Sp::S)).height(Fill))
         }
         _ => None,
@@ -350,10 +350,10 @@ fn settings_view(s: &State) -> Element<'_, Message> {
         let fields = SETTINGS.iter().filter(|setting| setting.kind == kind).map(|setting| {
             let Field { key, label: title, placeholder } = setting.field;
             let name = container(label(title, T::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
-            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::Sandbox(Msg::Edit(key, v))).on_submit(Message::Sandbox(Msg::Save)).style(style::input).padding(sp(Sp::S));
+            let input = input(placeholder, &s.draft.values[key], T::Body, sp(Sp::S)).on_input(move |v| Message::Sandbox(Msg::Edit(key, v))).on_submit(Message::Sandbox(Msg::Save));
             row![name, input].spacing(sp(Sp::M)).align_y(Alignment::Center).into()
         });
-        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).on_toggle(|on| Message::Sandbox(Msg::Network(on))));
+        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").on_toggle(|on| Message::Sandbox(Msg::Network(on))));
         provider(s, kind, column(fields).push(network).spacing(sp(Sp::S)))
     });
     let changed = s.draft.config() != *s.service.config();

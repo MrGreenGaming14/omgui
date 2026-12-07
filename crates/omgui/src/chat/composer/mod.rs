@@ -1,5 +1,6 @@
 mod highlight;
 mod input;
+mod more;
 mod working;
 
 use std::cmp::Ordering;
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use iced::Alignment::Center;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
-use iced::widget::{self as w, button, column, container, row, scrollable, space, text_input};
+use iced::widget::{self as w, button, column, container, row, space};
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Attachment, Feature, HarnessSession, Prompt, QueueKind};
@@ -23,7 +24,7 @@ use crate::app::{App, Message as AppMessage};
 use crate::kit::icons::{Icon, colored, icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Surface, Tone};
 use crate::kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{label, plain, popover, tip, width_responsive};
+use crate::kit::widgets::{input as field_input, label, plain, popover, scrollable, tip, width_responsive};
 use crate::sessions;
 use crate::settings::{self, harness};
 use iced::widget::tooltip::Position::Top;
@@ -57,6 +58,8 @@ pub enum Message {
     PopupStep(isize),
     PopupAccept(Option<usize>),
     PopupClose,
+    MoreOpen(&'static str),
+    MoreSelect(usize),
     Queue(u64, Option<String>),
     MentionPressed,
     UploadFile,
@@ -136,6 +139,7 @@ pub struct State {
     selected_mentions: Vec<String>,
     mentions: Vec<String>,
     popup: Option<Popup>,
+    more_selected: Option<usize>,
     dismissed: Option<Trigger>,
     images: Vec<Image>,
     next_image: u32,
@@ -158,7 +162,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             content: Content::new(), history: History::default(), queue: Queue::default(), selected_mentions: Vec::new(), mentions: Vec::new(), popup: None,
-            dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, file_picker: None, editor: w::Id::unique(),
+            more_selected: None, dismissed: None, images: Vec::new(), next_image: 0, reserved_images: HashSet::new(), ghost: None, ghost_gen: 0, file_picker: None, editor: w::Id::unique(),
         }
     }
 }
@@ -726,6 +730,8 @@ pub(super) fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppM
     focus_attachment(app, key, editor)
 }
 
+pub(super) use more::{close_more, toggle_more};
+
 fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
     let Some(editor) = editor.filter(|_| key == &app.sessions.active) else { return Task::none() };
     crate::shell::picker::close(app);
@@ -789,6 +795,11 @@ fn read_clipboard_image(dir: &Path) -> Result<Option<(PathBuf, u32, u32)>, Strin
 }
 
 pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
+    match msg {
+        Message::MoreOpen(page) => return more::open(app, &key, page),
+        Message::MoreSelect(index) => return more::select(app, &key, index),
+        _ => {}
+    }
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
     let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
@@ -865,6 +876,7 @@ pub(super) fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> 
             state.dismissed = state.popup.take().map(|p| p.trigger);
             Task::none()
         }
+        Message::MoreOpen(_) | Message::MoreSelect(_) => unreachable!(),
         Message::Queue(id, text) => {
             state.queue.edit(id, text);
             state.prune_images();
@@ -1071,8 +1083,25 @@ fn indicator(app: &App, key: Option<&SessionId>) -> Option<String> {
 }
 
 pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
-    let local = local(app, &key.cloned());
+    view_layout(app, key, state, ComposerLayout::Standard)
+}
+
+pub(super) fn compact_view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
+    view_layout(app, key, state, ComposerLayout::Compact)
+}
+
+enum ComposerLayout {
+    Standard,
+    Compact,
+}
+
+fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layout: ComposerLayout) -> Element<'a, AppMessage> {
+    let (editor_lines, inset) = match layout {
+        ComposerLayout::Standard => (2.6, sp(Sp::M)),
+        ComposerLayout::Compact => (2.1, sp(Sp::S)),
+    };
     let owned: Key = key.cloned();
+    let local = local(app, &owned);
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat;
@@ -1085,24 +1114,17 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     };
     let bind = own.clone();
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
-    let editor = editor.min_height(2.6 * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).style(kit::editor_flat);
+    let editor = editor.min_height(editor_lines * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
     let confirming = crate::shell::confirming_script(app);
     let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
     let phase = if state.keyword() && !crate::kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
-    let (glyph, size, on_press, hint) = if is_busy && local { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
-    let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
-    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
-    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
+    let compact = matches!(layout, ComposerLayout::Compact);
+    let selectors = move || row![].push(harness::chip(app, compact)).push(sessions::plan::chip(app, compact))
+        .spacing(sp(Sp::Xs)).align_y(Center).width(Length::Fill);
     let dictation = key.and_then(|id| app.sessions.get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
-    let mic = dictation_ready.then(|| {
-        let (glyph, hint, tone, press) = match dictation {
-            Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
-            None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
-        };
-        tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
-    });
+    let mic = dictation_ready.then(|| dictation_action(dictation, &own));
     let dictation_line = dictation.map(|dictation| {
         let mut line = row![muted(Icon::Mic, ts(T::Caption)), label(dictation_phase(&dictation.state), T::Caption, Tone::Muted)].spacing(sp(Sp::Xs)).align_y(Center);
         if !dictation.preview.is_empty() {
@@ -1110,34 +1132,28 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
         }
         container(line).width(Length::Fill).padding(Padding { bottom: sp(Sp::S), ..Padding::new(sp(Sp::M)) }).into()
     });
-    let controls = if local {
-        let open = app.shell.picker == Some(ATTACH_PICKER);
-        let anchor = container(mention.on_press(crate::shell::picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
-        let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
-        let menu = open.then(|| {
-            let action = |content, message| {
-                button(content).width(Length::Fill).padding(sp(Sp::S))
-                    .style(kit::button(ButtonKind::Row { selected: false })).on_press(crate::shell::picker::picked(own(message)))
+    let controls: Element<'a, AppMessage> = match layout {
+        ComposerLayout::Standard => {
+            let controls = if local {
+                let chips = [settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
+                row![attachment_picker(app, &own)].spacing(sp(Sp::Xs)).align_y(Center).extend(chips.into_iter().flatten())
+            } else {
+                row![].align_y(Center)
             };
-            let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
-            let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
-            container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
-        });
-        let picker = popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(crate::shell::Msg::PickerClosed));
-        let controls = row![picker].spacing(sp(Sp::Xs)).align_y(Center);
-        let chips = [harness::chip(app), settings::models::model_chip(app), settings::workflows::chip(app), settings::models::effort_chip(app), harness::access_chip(app), settings::workflows::rules(app)];
-        controls.extend(chips.into_iter().flatten())
-    } else {
-        row![].align_y(Center)
+            let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer)).width(Length::Fill).wrap();
+            let mic = mic.map(|(glyph, hint, tone, press)| {
+                tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
+            });
+            row![controls].push(mic).push(submit_button(state, is_busy && local, &own))
+                .align_y(Center).spacing(sp(Sp::Xs)).width(Length::Fill).into()
+        }
+        ComposerLayout::Compact => more::controls(app, state, local, is_busy, mic, own.clone()),
     };
-    let controls = controls.extend(crate::shell::button_bars::controls(app, Place::Composer)).push(space::horizontal());
-    let controls = if let Some(mic) = mic { controls.push(mic) } else { controls };
-    let controls = controls.push(tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top));
-    let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(sp(Sp::M)) });
-    let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) });
+    let controls = container(controls).padding(Padding { top: sp(Sp::Xs), ..Padding::new(inset) });
+    let editor = container(editor).padding(Padding { bottom: 0.0, ..Padding::new(inset) });
     let text = state.draft();
     let shown: Vec<&Image> = state.images.iter().filter(|image| text.contains(&highlight::image_token(image.n))).collect();
-    let images = (!shown.is_empty()).then(|| image_cards(shown, &own));
+    let images = (!shown.is_empty()).then(|| image_cards(shown, &own, &layout));
     let started = match activity(app, key) {
         Activity::Working { started, .. } => started,
         _ => None,
@@ -1147,16 +1163,55 @@ pub(super) fn view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) 
     let trailer = sessions::running(app, key).then(|| working::trailer(started, now));
     let working = indicator(app, key).map(|label| working::view(label, trailer, chat.shimmer).map({ let own = own.clone(); move |m| own(m) }));
     let audio = super::audio::view(app, key).map(|audio| container(audio).padding(Padding::from([sp(Sp::Xs), sp(Sp::M)])).into());
-    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Raised, Padding::ZERO)).style(kit::container(Surface::Raised));
+    let frame = container(column![slot(working), slot(images), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Composer, Padding::ZERO)).style(kit::container(Surface::Composer));
     let queue = key.as_ref().and_then(|id| app.sessions.get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = state.visible_popup().filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own));
+    if compact {
+        return popover(column![slot(queue), local.then(|| selectors().wrap()), frame].spacing(sp(Sp::Xs)), popup).into();
+    }
     let bar = width_responsive(move |available| {
         app.chat.bar_width.set(available);
-        row![].push(settings::projects::chip(app)).push(sessions::plan::chip(app)).push(crate::shell::workspace::chip(app)).spacing(sp(Sp::Xs)).align_y(Center).into()
+        selectors().push(settings::projects::chip(app)).push(crate::shell::workspace::chip(app)).wrap().into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
+}
+
+fn submit_button<'a>(state: &State, stopping: bool, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+    let (glyph, size, on_press, hint) = if stopping { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
+    let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
+    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
+    let button = tip(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press), hint, Top);
+    container(button).padding(Padding::ZERO.right(sp(Sp::L)).bottom(sp(Sp::L))).into()
+}
+
+fn attachment_picker<'a>(app: &App, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+    use crate::shell::{Msg, picker};
+
+    let open = app.shell.picker == Some(ATTACH_PICKER);
+    let mention = button(icon(Icon::Plus, ts(T::Heading)).style(kit::tint(Tone::Muted))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost));
+    let anchor = container(mention.on_press(picker::toggle_message(ATTACH_PICKER))).id(ATTACH_PICKER);
+    let anchor = if open { anchor.into() } else { tip(anchor, "Add an attachment", Top) };
+    let menu = open.then(|| {
+        let action = |content, message| {
+            button(content).width(Length::Fill).padding(sp(Sp::S))
+                .style(kit::button(ButtonKind::Row { selected: false })).on_press(picker::picked(own(message)))
+        };
+        let mention = action(row![plain("@ mention", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::MentionPressed);
+        let upload = action(row![muted(Icon::Paperclip, ts(T::Body)), plain("Upload File", T::Body)].spacing(sp(Sp::S)).align_y(Center), Message::UploadFile);
+        container(column![mention, upload]).width(width(LayoutRole::NavWidth)).padding(sp(Sp::Xs)).style(kit::container(Surface::Popup)).into()
+    });
+    popover(anchor, menu).own_width().on_dismiss(AppMessage::Shell(Msg::PickerClosed)).into()
+}
+
+type DictationAction = (Icon, &'static str, Tone, Option<AppMessage>);
+
+fn dictation_action(dictation: Option<&sessions::Dictation>, own: &impl Fn(Message) -> AppMessage) -> DictationAction {
+    match dictation {
+        Some(dictation) => (Icon::MicOff, DICTATION_STOP_LABEL, Tone::Accent, (dictation.confirmed && !dictation.stopping).then(|| own(Message::DictationStop(dictation.capture.clone())))),
+        None => (Icon::Mic, DICTATION_LABEL, Tone::Muted, Some(own(Message::DictationStart))),
+    }
 }
 
 fn slot(content: Option<Element<'_, AppMessage>>) -> Element<'_, AppMessage> { content.unwrap_or_else(|| space().into()) }
@@ -1169,7 +1224,7 @@ fn dictation_phase(state: &str) -> &'static str {
     }
 }
 
-fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
+fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage, layout: &ComposerLayout) -> Element<'a, AppMessage> {
     let bold = iced::Font { weight: iced::font::Weight::Bold, ..tokens().font(T::Caption) };
     let cards = images.into_iter().map(|image| {
         let color = highlight::image_color(image.n);
@@ -1180,7 +1235,12 @@ fn image_cards<'a>(images: Vec<&'a Image>, own: &impl Fn(Message) -> AppMessage)
         let card = column![header, thumbnail, plain(size, T::Caption).color(color)].spacing(sp(Sp::Xs)).align_x(Center);
         container(card).width(width(LayoutRole::NavWidth) / 2.0).padding(sp(Sp::S)).style(move |theme: &Theme| container::Style { border: Border { color, width: 1.0, radius: crate::kit::theme::for_theme(theme).radius(RadiusRole::Row).into() }, ..container::Style::default() }).into()
     });
-    container(row(cards).spacing(sp(Sp::S))).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()
+    let cards = row(cards).spacing(sp(Sp::S));
+    let (cards, inset): (Element<'a, AppMessage>, _) = match layout {
+        ComposerLayout::Standard => (cards.into(), sp(Sp::M)),
+        ComposerLayout::Compact => (cards.width(Length::Fill).wrap().into(), sp(Sp::S)),
+    };
+    container(cards).padding(Padding { bottom: 0.0, ..Padding::new(inset) }).into()
 }
 
 fn promotion_binding(session: &sessions::Session) -> Option<&Arc<dyn HarnessSession>> {
@@ -1192,7 +1252,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
     let local = own.clone();
     let rows = state.queue.items.iter().map(move |item| {
         let (id, edit) = (item.id, local.clone());
-        let input = text_input("Empty message is skipped", &item.text).on_input(move |text| edit(Message::Queue(id, Some(text)))).size(ts(T::Label)).width(Length::Fill).padding(kit::input_padding(w::text_input::DEFAULT_PADDING)).style(kit::input_iced);
+        let input = field_input("Empty message is skipped", &item.text, T::Label, sp(Sp::Xs)).on_input(move |text| edit(Message::Queue(id, Some(text)))).width(Length::Fill);
         let remove = button(muted(Icon::X, ts(T::Body))).padding(kit::button_padding(ButtonKind::Row { selected: false }, sp(Sp::Xs))).style(kit::button(ButtonKind::Row { selected: false })).on_press(local(Message::Queue(id, None)));
         row![label("Queued", T::Caption, Tone::Muted), input, tip(remove, REMOVE_QUEUED_LABEL, Top)].spacing(sp(Sp::S)).align_y(Center).into()
     });
@@ -1201,7 +1261,7 @@ fn queue_view<'a>(state: &'a State, own: impl Fn(Message) -> AppMessage + Clone 
         queued_rows(QueueKind::Steering, &session.queue.steering, None, own.clone())
             .chain(queued_rows(QueueKind::FollowUp, &session.queue.follow_up, binding, own.clone()))
     });
-    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs))).style(kit::scrollbar)).max_height(width(LayoutRole::BarHeight) * 7.0);
+    let list = container(scrollable(column(rows.chain(omp_rows)).spacing(sp(Sp::Xs)))).max_height(width(LayoutRole::BarHeight) * 7.0);
     container(list).padding(kit::surface_padding(Surface::Popup, sp(Sp::S))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
 }
 
@@ -1260,6 +1320,127 @@ fn edit_kind(edit: &Edit) -> EditKind {
 mod tests {
     use super::*;
     use omgui_contracts::harness::Answer;
+    use crate::app::tests::TestApp;
+    use iced_test::selector::Candidate;
+    use omgui_contracts::harness::{Capabilities, HarnessModel};
+    use omgui_core::SessionMode;
+    use omgui_harness::testing::ScriptedAdapter;
+
+    fn render_composer(app: &App, layout: ComposerLayout, width: f32) -> iced_test::Simulator<'_, AppMessage> {
+        let key = &app.sessions.active;
+        let state = &app.chat.convs.get(key).unwrap().composer;
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 540.0), view_layout(app, key.as_ref(), state, layout))
+    }
+
+    fn click_composer(test: &mut TestApp, width: f32, label: &str) {
+        let mut ui = render_composer(&test.app, ComposerLayout::Compact, width);
+        ui.click(label).unwrap();
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+    }
+
+    #[test]
+    fn narrow_composer_keeps_effort_below_the_editor_and_applies_it() {
+        let mut test = App::test("fake");
+        let capabilities = Capabilities::builder().features(&[Feature::PlanMode]).build();
+        let adapter = test.harness.clone().capabilities(capabilities).models(&[("example/model", &["low", "high"])]).effort();
+        test.app.services.harnesses.add_adapter(Arc::new(adapter), "Fixture harness", true, None, None);
+        test.send(AppMessage::Models(settings::models::Msg::Listed { harness: "fake".into(), result: Ok(vec![HarnessModel {
+            id: "example/model".into(), name: "Example Model".into(), provider: "example".into(), efforts: vec!["low".into(), "high".into()],
+        }]) }));
+        let choose = settings::models::set_model(&mut test.app, "example/model");
+        test.run(choose);
+        let id = test.session("Read the brief");
+        let target = |title: &'static str| move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. } if content == title => Some(bounds),
+            _ => None,
+        };
+        for layout in [ComposerLayout::Compact, ComposerLayout::Standard] {
+            let mut ui = render_composer(&test.app, layout, 230.0);
+            let editor = ui.find(|candidate: Candidate<'_>| match candidate {
+                Candidate::Focusable { bounds, .. } => Some(bounds),
+                _ => None,
+            }).unwrap();
+            let harness = ui.find(target("Fixture harness")).unwrap();
+            let mode = ui.find(target("Normal")).unwrap();
+            let effort = ui.find(target("Effort")).unwrap();
+            assert!(harness.y < editor.y && mode.y < editor.y);
+            assert!(effort.y >= editor.y + editor.height && effort.x + effort.width <= 230.0);
+        }
+        click_composer(&mut test, 230.0, "Normal");
+        click_composer(&mut test, 230.0, "Plan");
+        test.until("the active session is in Plan mode", |app| app.sessions.get(&id).is_some_and(|s| s.mode() == SessionMode::Plan));
+        click_composer(&mut test, 230.0, "Effort");
+        click_composer(&mut test, 230.0, "High");
+        test.until("the live adapter records high effort", |app| {
+            app.sessions.get(&id).and_then(|s| s.dom.root()).and_then(|root| root.str_attr(omgui_core::attr::EFFORT)) == Some("high")
+        });
+    }
+
+    #[test]
+    fn center_plan_survives_launch_failure_and_does_not_leak_to_unrelated_sessions() {
+        let mut test = App::test("first");
+        let adapter = ScriptedAdapter::new("planner").capabilities(Capabilities::builder().features(&[Feature::PlanMode]).build());
+        test.app.services.harnesses.add_adapter(Arc::new(adapter.clone()), "Planning harness", true, None, None);
+        click_composer(&mut test, 320.0, "first");
+        click_composer(&mut test, 320.0, "Planning harness");
+        click_composer(&mut test, 320.0, "Normal");
+        click_composer(&mut test, 320.0, "Plan");
+        assert!(adapter.seen().configs.is_empty(), "configuration must not start a session");
+
+        let temp = tempfile::tempdir().unwrap();
+        let blocked = temp.path().join("blocked");
+        let services = &mut test.app.services;
+        let store = services.library.store().with_root(&blocked).unwrap();
+        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::write(&blocked, "block journal creation").unwrap();
+        let unavailable = omgui_session::library::Library::new(store, services.node.bus_key(), Arc::new(services.peer.authorizer()));
+        let library = std::mem::replace(&mut services.library, Arc::new(unavailable));
+        test.prompt("Plan this draft.");
+        assert!(test.app.sessions.active.is_none());
+        assert_eq!(super::super::draft_text(&test.app, None).trim(), "Plan this draft.");
+        test.app.services.library = library;
+
+        test.command("session.new");
+        let unrelated = test.app.sessions.active.clone().unwrap();
+        assert_eq!(adapter.seen().configs[0].mode, Some(SessionMode::Normal));
+        let close = sessions::close(&mut test.app, unrelated.as_str(), false);
+        test.run(close);
+        test.prompt("");
+        let seen = adapter.seen();
+        assert_eq!(seen.configs[1].mode, Some(SessionMode::Plan));
+        assert!(seen.prompts.iter().any(|prompt| prompt == "Plan this draft."));
+
+        let drafted = test.app.sessions.active.clone().unwrap();
+        let close = sessions::close(&mut test.app, drafted.as_str(), false);
+        test.run(close);
+        test.prompt("Next draft.");
+        assert_eq!(adapter.seen().configs[2].mode, Some(SessionMode::Normal));
+    }
+
+    #[test]
+    fn center_plan_wraps_the_first_prompt_when_the_app_enforces_plan_mode() {
+        let mut test = App::test("omp");
+        click_composer(&mut test, 320.0, "Normal");
+        click_composer(&mut test, 320.0, "Plan");
+        let id = test.session("Investigate without edits.");
+        let seen = test.harness.seen();
+        assert_eq!(seen.configs[0].mode, Some(SessionMode::Normal), "OMP has no native Plan mode");
+        assert_eq!(seen.prompts, [omgui_session::plan::wrap_prompt("Investigate without edits.")]);
+        assert_eq!(test.app.sessions.get(&id).unwrap().mode(), SessionMode::Plan);
+    }
+
+    #[test]
+    fn unrestricted_access_cannot_turn_a_draft_or_live_omp_session_into_a_plan() {
+        let mut test = App::test("omp");
+        let access = harness::set_access(&mut test.app, "yolo".into());
+        test.run(access);
+        test.command("composer.mode.plan");
+        let id = test.session("Normal request");
+        assert_eq!(test.app.sessions.get(&id).unwrap().mode(), SessionMode::Normal);
+        test.command("composer.mode.plan");
+        assert_eq!(test.app.sessions.get(&id).unwrap().mode(), SessionMode::Normal);
+        assert!(test.app.shell.notice.as_deref().is_some_and(|n| n.contains("Ask first")));
+    }
 
     fn open_upload(app: &mut App, key: &Key) -> u64 {
         drop(app.update(crate::shell::picker::picked(own(key, Message::UploadFile))));

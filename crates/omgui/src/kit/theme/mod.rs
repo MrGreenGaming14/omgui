@@ -1,8 +1,11 @@
+mod astryx;
 mod builtin;
 #[cfg(test)]
 mod tests;
 mod tokens;
 mod user;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod visual;
 
 pub use tokens::{Backdrop, ChromePaint, GroundAlign, GroundAttach, GroundFit, GroundGradient, GroundPattern, GroundSpec, IconSpec, Look, MotionSpec, Paint, PatternKind, StyleKey, StyleSpec, StyleStates, TokenSet, TokenValue, WindowSpec, family, font_name, hex_string, override_value, set_override};
 pub use user::{SIZING_KINDS, UserTheme, delete_theme, export_theme, save_as_theme, scan_themes, theme_chain, theme_children, theme_choices, theme_font_files, theme_value, themes_stamp, user_themes};
@@ -36,11 +39,14 @@ roles! {
         SyntaxType = "syntax.type", SyntaxFunction = "syntax.function", SyntaxKeyword = "syntax.keyword",
         SyntaxSupport = "syntax.support", SyntaxNumber = "syntax.number", SyntaxConstant = "syntax.constant",
         ShimmerBase = "shimmer.base", ShimmerPeak = "shimmer.peak", ShimmerMid = "shimmer.mid", Loader = "loader",
+        Focus = "focus", Info = "info", ControlBorder = "line.control", Pressed = "pressed",
+        DangerFill = "danger.fill", OnDangerFill = "on.danger.fill", WarnFill = "warn.fill",
+        OnWarnFill = "on.warn.fill", DisabledText = "text.disabled",
     }
     TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
     LineRole { Prose = "prose", Terminal = "terminal", Code = "code" }
     SpaceRole { Xs = "xs", S = "s", M = "m", L = "l", Xl = "xl", Gutter = "gutter" }
-    RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot" }
+    RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot", Composer = "composer" }
     AlphaRole { Muted = "muted", Disabled = "disabled", Tint = "tint", Hover = "hover" }
     LayoutRole {
         ComposerWidth = "composer.width", NavWidth = "nav.width", ListWidth = "list.width",
@@ -49,6 +55,8 @@ roles! {
         WindowWidth = "window.width", WindowHeight = "window.height", DialogWidth = "dialog.width",
         DetachWidth = "detach.width", DetachHeight = "detach.height", TallHeight = "tall.height",
         MinWidth = "min.width", MinHeight = "min.height", BarHeight = "bar.height",
+        ActivityWidth = "activity.width", ActivityIconWidth = "activity.icon.width",
+        TileBarHeight = "tile.bar.height",
     }
 }
 
@@ -60,7 +68,7 @@ omgui_util::str_enum! {
     pub StyleState { Base => "base", Hover => "hover", Pressed => "pressed", Selected => "selected", Disabled => "disabled", Focused => "focused" }
 }
 
-const _: () = assert!(ColorRole::COUNT <= 64, "explicit colour bits live in a u64");
+const _: () = assert!(ColorRole::COUNT <= u128::BITS as usize, "explicit colour bits live in a u128");
 
 impl ColorRole {
     pub fn term(n: usize) -> Self { Self::ALL[Self::Term0 as usize + n.min(15)] }
@@ -68,18 +76,24 @@ impl ColorRole {
     /// The `n`th (1-based, cycling) image-chip colour in the composer.
     pub fn chip(n: u32) -> Self { Self::ALL[Self::Chip1 as usize + (n.saturating_sub(1) as usize % 5)] }
 
-    /// Roles that follow another role until a theme sets them: syntax colours track the terminal palette,
-    /// shimmer roles track the text/accent palette, and the spinner follows accent.
-    pub fn fallback(self) -> Option<Paint> {
+    /// Custom syntax follows a related terminal or text role when a user sets it.
+    /// Otherwise the built-in Neutral syntax token remains in effect.
+    fn syntax_source(self) -> Option<Self> {
         Some(match self {
-            Self::SyntaxComment => Paint::Role(Self::Text3),
-            Self::SyntaxVariable => Paint::Role(Self::Term1),
-            Self::SyntaxString => Paint::Role(Self::Term2),
-            Self::SyntaxType => Paint::Role(Self::Term3),
-            Self::SyntaxFunction => Paint::Role(Self::Term4),
-            Self::SyntaxKeyword => Paint::Role(Self::Term5),
-            Self::SyntaxSupport => Paint::Role(Self::Term6),
-            Self::SyntaxNumber | Self::SyntaxConstant => Paint::Role(Self::Warn),
+            Self::SyntaxComment => Self::Text3,
+            Self::SyntaxVariable => Self::Term1,
+            Self::SyntaxString => Self::Term2,
+            Self::SyntaxType => Self::Term3,
+            Self::SyntaxFunction => Self::Term4,
+            Self::SyntaxKeyword => Self::Term5,
+            Self::SyntaxSupport => Self::Term6,
+            Self::SyntaxNumber | Self::SyntaxConstant => Self::Warn,
+            _ => return None,
+        })
+    }
+
+    fn fallback(self) -> Option<Paint> {
+        Some(match self {
             Self::ShimmerBase => Paint::Role(Self::Text2),
             Self::ShimmerPeak => Paint::Role(Self::Accent),
             Self::ShimmerMid => Paint::Alpha(Self::ShimmerPeak, AlphaRole::Muted),

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, space, text};
 use iced::{Center, Element, Fill, Task};
 use omgui_bus::SessionId;
 use omgui_core::{NodeId, attr};
@@ -10,7 +10,7 @@ use crate::app::{App, Message};
 use crate::kit::icons::{Icon, muted};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use crate::kit::widgets::{icon_button, label, plain, text_button};
+use crate::kit::widgets::{icon_button, label, plain, scrollable, text_button};
 use crate::sessions::{self, Change};
 
 #[derive(Clone, Debug)]

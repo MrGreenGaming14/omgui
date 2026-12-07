@@ -43,5 +43,6 @@ rusty_h264 = { version = "0.17.3", default-features = false, features = ["std", 
 x11rb = "0.13"
 
 [dev-dependencies]
+omgui-harness = { workspace = true, features = ["omp", "testing"] }
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

@@ -8,7 +8,7 @@ use iced::advanced::text::{self, Difference, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
 use iced::widget::{markdown::Uri, text::Span};
-use iced::{Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
+use iced::{Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, mouse};
 
 pub(super) fn selectable<'a>(
     spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: text::LineHeight, font: Font,
@@ -66,7 +66,7 @@ impl Selectable<'_> {
     }
 }
 
-impl Widget<Message, Theme, Renderer> for Selectable<'_> {
+impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
     fn tag(&self) -> tree::Tag { tree::Tag::of::<State>() }
     fn state(&self) -> tree::State { tree::State::new(State::default()) }
     fn size(&self) -> Size<Length> { Size::new(Length::Shrink, Length::Shrink) }
@@ -161,7 +161,7 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
         }
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style,
+    fn draw(&self, tree: &Tree, renderer: &mut Renderer, _: &T, style: &renderer::Style,
         layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
@@ -185,7 +185,7 @@ impl Widget<Message, Theme, Renderer> for Selectable<'_> {
             }
         }
         if let Some((start, end)) = self.group.gesture().range(self.block, state.end()) {
-            let color = crate::kit::theme::for_theme(theme).color(crate::kit::theme::ColorRole::Accent).scale_alpha(0.45);
+            let color = crate::kit::style::selection(&crate::kit::theme::tokens());
             for run in state.paragraph.buffer().layout_runs().filter(|r| (start.line..=end.line).contains(&r.line_i)) {
                 let from = if run.line_i == start.line { start.index } else { 0 };
                 let to = if run.line_i == end.line { end.index } else { run.text.len() };

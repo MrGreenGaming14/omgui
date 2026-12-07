@@ -1,5 +1,7 @@
 //! Manage profiles and portable profile archives.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::path::PathBuf;
 
 use iced::widget::{Space, column, container, row};
@@ -8,12 +10,13 @@ use iced::{Alignment, Element, Fill, Task};
 use crate::app::{App, Message};
 use crate::commands::Command;
 use crate::kit::dialogs;
+use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{SpaceRole, TextRole, sp};
-use crate::kit::widgets::{action, badge, confirm, field, label, plain, scroll, section, section_header};
+use crate::kit::widgets::{self as form, action, badge, confirm, field, icon_button, label, plain, radio, scroll, section, section_header};
 use crate::profiles;
 use crate::shell;
-use omgui_settings::app::valid_slug;
+use omgui_settings::app::{ActivityBarPlacement, Layout, Profile, TilePresentation, valid_slug};
 
 const EXTENSION: &str = "omgui-profile";
 const PATTERN: &str = "*.omgui-profile";
@@ -31,6 +34,7 @@ pub enum Msg {
     NewName(String),
     NewFromCurrent,
     Duplicate(String),
+    PreviewChatFirst(String),
     Switch(String),
     DiscardAndSwitch,
     OpenFolder,
@@ -46,20 +50,40 @@ pub enum Msg {
     AskDelete(String),
     Delete,
     CancelDelete,
+    SetActivityBar(ActivityBarPlacement),
+    SetActivityLabels(bool),
+    SetCompactSessions(bool),
+    SetTranscriptStyle(TilePresentation),
+    SetComposerStyle(TilePresentation),
+    SetSidebarStyle(TilePresentation),
+    SetSingleTabHeaders(bool),
+    AddActivityPin(String),
+    RemoveActivityPin(usize),
+    MoveActivityPin(usize, usize),
+    ResetActivityPins,
 }
 
 fn own(msg: Msg) -> Message { Message::Profiles(msg) }
 
 pub const COMMANDS: &[Command] = &[
     Command::new("profiles.open", "Profiles settings", "Commands", |app, _| open(app)),
+    Command::new("activity.pins.open", "Customize activity bar shortcuts", "Settings", |app, _| {
+        use shell::windows::{Msg, SettingsTab, update};
+        update(app, Msg::OpenSettings(SettingsTab::Workspace))
+    }),
     Command::new("profile.new", "New profile from current", "Profiles", |app, _| create_from_current(app, None)),
+    Command::new("profile.preview-chat-first", "Make chat-first preview of current profile", "Profiles", |app, _| {
+        let slug = app.profiles.slug.clone();
+        create_profile(app, &slug, CopyKind::ChatFirst);
+        Task::none()
+    }),
     Command::new("profile.export", "Export profile…", "Profiles", |app, _| export(app)),
     Command::new("profile.import", "Import profile…", "Profiles", |app, _| import(app)),
     Command::new("profile.switch.", "", "Profiles", |app, slug| profiles::switch(app, slug, false)).hidden(),
     Command::new("profile.", "", "Profiles", |app, slug| profiles::switch(app, slug, false))
         .each(|app| app.profiles.rows.iter().map(|(slug, name)| {
             let arg = match slug.as_str() {
-                "new" | "import" | "export" => format!("switch.{slug}"),
+                "new" | "import" | "export" | "preview-chat-first" => format!("switch.{slug}"),
                 _ => slug.clone(),
             };
             (arg, format!("Profile: {name}"))
@@ -79,7 +103,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         Msg::NewName(name) => app.profile_ui.new_name = name,
         Msg::NewFromCurrent => return create_from_current(app, Some(app.profile_ui.new_name.clone())),
-        Msg::Duplicate(slug) => create_profile(app, &slug, copy_name(app, &slug)),
+        Msg::Duplicate(slug) => create_profile(app, &slug, CopyKind::Duplicate(copy_name(app, &slug))),
+        Msg::PreviewChatFirst(slug) => create_profile(app, &slug, CopyKind::ChatFirst),
         Msg::Switch(slug) => return profiles::switch(app, &slug, false),
         Msg::DiscardAndSwitch => {
             let Some(target) = app.profiles.discard_target.take() else { return Task::none() };
@@ -126,6 +151,75 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Msg::CancelDelete => app.profile_ui.confirming_delete = None,
+        Msg::SetActivityBar(placement) => {
+            if app.profiles.profile.activity_bar != placement {
+                app.profiles.profile.activity_bar = placement;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetActivityLabels(show) => {
+            if app.profiles.profile.activity_labels != show {
+                app.profiles.profile.activity_labels = show;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetCompactSessions(compact) => {
+            if app.profiles.profile.compact_sessions != compact {
+                app.profiles.profile.compact_sessions = compact;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetTranscriptStyle(style) => {
+            if app.profiles.profile.transcript_style != style {
+                app.profiles.profile.transcript_style = style;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetComposerStyle(style) => {
+            if app.profiles.profile.composer_style != style {
+                app.profiles.profile.composer_style = style;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetSidebarStyle(style) => {
+            if app.profiles.profile.sidebar_style != style {
+                app.profiles.profile.sidebar_style = style;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::SetSingleTabHeaders(show) => {
+            if app.profiles.profile.show_single_tab != show {
+                app.profiles.profile.show_single_tab = show;
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::AddActivityPin(id) => {
+            if !app.profiles.profile.activity_pins.contains(&id) && activity_kinds(app).any(|(kind, ..)| kind == id.as_str()) {
+                app.profiles.profile.activity_pins.push(id);
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::RemoveActivityPin(index) => {
+            let pins = &mut app.profiles.profile.activity_pins;
+            if index < pins.len() {
+                pins.remove(index);
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::MoveActivityPin(from, to) => {
+            let pins = &mut app.profiles.profile.activity_pins;
+            if from != to && from < pins.len() && to < pins.len() {
+                form::move_item(pins, from, to);
+                profiles::mark_dirty(app);
+            }
+        }
+        Msg::ResetActivityPins => {
+            let pins = &mut app.profiles.profile.activity_pins;
+            if !default_pins(pins) {
+                *pins = Profile::default_activity_pins();
+                profiles::mark_dirty(app);
+            }
+        }
     }
     Task::none()
 }
@@ -137,13 +231,17 @@ fn copy_name(app: &App, slug: &str) -> String {
 fn create_from_current(app: &mut App, name: Option<String>) -> Task<Message> {
     let name = name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| copy_name(app, &app.profiles.slug));
     let slug = app.profiles.slug.clone();
-    create_profile(app, &slug, name);
+    create_profile(app, &slug, CopyKind::Duplicate(name));
     Task::none()
 }
 
+enum CopyKind {
+    Duplicate(String),
+    ChatFirst,
+}
 
-fn create_profile(app: &mut App, slug: &str, name: String) {
-    let source = if slug == app.profiles.slug {
+fn create_profile(app: &mut App, slug: &str, kind: CopyKind) {
+    let mut source = if slug == app.profiles.slug {
         profiles::snapshot(app)
     } else {
         match app.profiles.store.load(slug) {
@@ -151,8 +249,19 @@ fn create_profile(app: &mut App, slug: &str, name: String) {
             Err(error) => { app.notify(format!("Can't load {slug}: {error}")); return; }
         }
     };
+    let (name, hint) = match kind {
+        CopyKind::Duplicate(name) => (name, ""),
+        CopyKind::ChatFirst => {
+            source.chat_first = true;
+            source.layout = Layout { windows: std::mem::take(&mut source.layout.windows), ..Layout::chat_first() };
+            (format!("{} Chat-first Preview", source.name), " — select Switch to try it")
+        }
+    };
     match app.profiles.store.create_from(&name, &source, slug) {
-        Ok(created) => { profiles::refresh_rows(app); app.notify(format!("Created profile {created}")); }
+        Ok(created) => {
+            profiles::refresh_rows(app);
+            app.notify(format!("Created profile {created}{hint}"));
+        }
         Err(error) => app.notify(format!("Can't create profile: {error}")),
     }
 }
@@ -230,8 +339,96 @@ pub fn view(app: &App) -> Element<'_, Message> {
     scroll(column![
         profiles_body(app),
         section(None, "New profile", new_body(app)),
+        section(None, "Workspace layout", workspace_body(app)),
         discard_banner(app),
     ].spacing(sp(SpaceRole::M)))
+}
+
+fn default_pins(pins: &[String]) -> bool {
+    pins.iter().map(String::as_str).eq(Profile::DEFAULT_ACTIVITY_PINS)
+}
+
+fn activity_kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
+    shell::workbench::ACTIONS.iter().map(|&(id, title, icon)| (Cow::Borrowed(id), title, Some(icon)))
+        .chain(shell::tiles::kinds(app))
+}
+
+#[derive(Clone, PartialEq)]
+struct PinChoice<'a> {
+    id: Cow<'a, str>,
+    title: &'a str,
+    icon: Option<Icon>,
+}
+
+impl fmt::Display for PinChoice<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.title, self.id)
+    }
+}
+
+fn presentation_control(
+    name: &'static str,
+    compact: &'static str,
+    detailed: &'static str,
+    current: TilePresentation,
+    on: fn(TilePresentation) -> Msg,
+) -> Element<'static, Message> {
+    use TilePresentation::{Compact, Detailed, Preset};
+    let choices = row([("Follow preset", Preset), (compact, Compact), (detailed, Detailed)].into_iter().map(|(label, style)| {
+        radio(label, style, Some(current), move |style| own(on(style))).into()
+    })).spacing(sp(SpaceRole::M)).wrap();
+    column![plain(name, TextRole::Label), choices].spacing(sp(SpaceRole::Xs)).into()
+}
+
+pub(crate) fn activity_pins_view(app: &App) -> Element<'_, Message> {
+    let profile = &app.profiles.profile;
+    use ActivityBarPlacement::{Auto, Bottom, Hidden, Left, Right, Top};
+    let placements = row([
+        ("Automatic", Auto), ("Left", Left), ("Right", Right),
+        ("Top", Top), ("Bottom", Bottom), ("Hidden", Hidden),
+    ].into_iter().map(|(name, placement)| {
+        radio(name, placement, Some(profile.activity_bar), |placement| own(Msg::SetActivityBar(placement))).into()
+    })).spacing(sp(SpaceRole::M)).wrap();
+    let pins = &profile.activity_pins;
+    let mut choices: Vec<_> = activity_kinds(app).map(|(id, title, icon)| PinChoice { id, title, icon }).collect();
+    let mut rows = column(pins.iter().enumerate().map(|(i, id)| {
+        let (title, icon) = choices.iter().find(|kind| kind.id.as_ref() == id.as_str())
+            .map_or(("Unavailable shortcut", None), |kind| (kind.title, kind.icon));
+        let name = column![plain(title, TextRole::Body), label(id.as_str(), TextRole::Caption, Tone::Muted)];
+        let name = row![icon.map(|icon| tinted(icon, TextRole::Body, Tone::Muted)), name]
+            .spacing(sp(SpaceRole::S)).align_y(Alignment::Center).width(Fill);
+        let controls = row![
+            form::reorder(i, pins.len(), &|from, to| own(Msg::MoveActivityPin(from, to))),
+            icon_button(Icon::X, "Remove shortcut", Some(own(Msg::RemoveActivityPin(i)))),
+        ].align_y(Alignment::Center);
+        container(row![name, controls].spacing(sp(SpaceRole::S)).align_y(Alignment::Center))
+            .width(Fill).padding(sp(SpaceRole::S)).style(style::container(Surface::Card)).into()
+    })).spacing(sp(SpaceRole::Xs));
+    if pins.is_empty() {
+        rows = rows.push(label("No activity bar shortcuts.", TextRole::Body, Tone::Muted));
+    }
+    choices.retain(|choice| !pins.iter().any(|pin| pin.as_str() == choice.id.as_ref()));
+    let add = if choices.is_empty() {
+        label("All available shortcuts are pinned.", TextRole::Caption, Tone::Muted).into()
+    } else {
+        form::pick(choices, None, "Add a shortcut…", |choice: PinChoice<'_>| own(Msg::AddActivityPin(choice.id.into_owned())))
+    };
+    let reset = action("Reset shortcuts", ButtonKind::Ghost, (!default_pins(pins)).then(|| own(Msg::ResetActivityPins)));
+    scroll(column![
+        section_header("Activity bar placement", []),
+        placements,
+        form::check(profile.activity_labels, "Show text labels on the activity bar", |show| own(Msg::SetActivityLabels(show))),
+        form::check(profile.compact_sessions, "Collapse the sessions sidebar in narrow windows", |compact| own(Msg::SetCompactSessions(compact))),
+        section_header("Tile appearance", []),
+        presentation_control("Transcript", "Quiet", "Detailed", profile.transcript_style, Msg::SetTranscriptStyle),
+        presentation_control("Composer", "Compact", "Full controls", profile.composer_style, Msg::SetComposerStyle),
+        presentation_control("Sidebar", "Compact", "Directory", profile.sidebar_style, Msg::SetSidebarStyle),
+        form::check(profile.show_single_tab, "Show tab headers on single-tile panes", |show| own(Msg::SetSingleTabHeaders(show))),
+        section_header("Activity bar shortcuts", [reset.into()]),
+        label("Choose which views and actions appear on the activity bar for this profile. Use the arrows to change their order.", TextRole::Caption, Tone::Muted),
+        add,
+        rows,
+    ].spacing(sp(SpaceRole::S)))
 }
 
 fn profiles_body(app: &App) -> Element<'_, Message> {
@@ -245,7 +442,7 @@ fn profiles_body(app: &App) -> Element<'_, Message> {
 
 fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Message> {
     let active = slug == app.profiles.slug;
-    let title = row![plain(name, TextRole::Body)];
+    let title = row![plain(name, TextRole::Body)].spacing(sp(SpaceRole::Xs));
     let title = if active { title.push(badge("Active", Tone::Ok)) } else { title };
     if let Some((renaming, draft)) = &app.profile_ui.renaming {
         if renaming == slug {
@@ -257,13 +454,14 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     }
     let mut actions = vec![action("Duplicate", ButtonKind::Ghost, Some(own(Msg::Duplicate(slug.to_owned())))).into()];
     if !active { actions.insert(0, action("Switch", ButtonKind::Secondary, Some(own(Msg::Switch(slug.to_owned())))).into()); }
+    actions.push(action("Make chat-first preview", ButtonKind::Ghost, Some(own(Msg::PreviewChatFirst(slug.to_owned())))).into());
     actions.push(action("Rename", ButtonKind::Ghost, Some(own(Msg::AskRename(slug.to_owned())))).into());
     if !active { actions.push(action("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(slug.to_owned())))).into()); }
-    let mut row = row![title.width(Fill), row(actions).spacing(sp(SpaceRole::S))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    let mut body = column![title, row(actions).spacing(sp(SpaceRole::S)).wrap()].spacing(sp(SpaceRole::Xs));
     if app.profile_ui.confirming_delete.as_ref().is_some_and(|c| c == slug) {
-        row = row.push(confirm(format!("Delete profile {name}?"), "Delete", "Cancel", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
+        body = body.push(confirm(format!("Delete profile {name}?"), "Delete", "Cancel", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
     }
-    container(row).padding(sp(SpaceRole::S)).style(style::container(if active { Surface::Raised } else { Surface::Card })).into()
+    container(body).padding(sp(SpaceRole::S)).width(Fill).style(style::container(if active { Surface::Raised } else { Surface::Card })).into()
 }
 
 fn new_body(app: &App) -> Element<'_, Message> {
@@ -271,6 +469,18 @@ fn new_body(app: &App) -> Element<'_, Message> {
         .spacing(sp(SpaceRole::S))
         .align_y(Alignment::Center)
         .into()
+}
+
+fn workspace_body(app: &App) -> Element<'_, Message> {
+    let arrange = if app.shell.arranging_tiles { "Finish arranging tiles" } else { "Arrange tiles" };
+    column![
+        label("Open a tile from Panels, then choose Arrange tiles to move or resize it.", TextRole::Caption, Tone::Muted),
+        row![
+            action(arrange, ButtonKind::Secondary, Some(Message::Run("layout.arrange.toggle".into()))),
+            action("Appearance…", ButtonKind::Ghost, Some(Message::Run("appearance.open".into()))),
+            action("Custom buttons…", ButtonKind::Ghost, Some(Message::Run("tab.buttons".into()))),
+        ].spacing(sp(SpaceRole::S)).wrap(),
+    ].spacing(sp(SpaceRole::S)).into()
 }
 
 fn discard_banner(app: &App) -> Element<'_, Message> {
@@ -287,7 +497,6 @@ mod tests {
     use crate::app::tests::TestApp;
     use iced::Size;
     use omgui_contracts::harness::UrlOpener;
-    use omgui_settings::app::Profile;
     use omgui_util::error::{Errc, Result, fail};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -307,6 +516,65 @@ mod tests {
     }
 
     #[test]
+    fn activity_shortcuts_edit_and_reset_only_the_active_profile_while_locked() {
+        use omgui_settings::app::{Bar, Place};
+        use shell::windows::{Overlay, SettingsTab};
+
+        let mut test = App::test("fake");
+        let other = Profile { activity_pins: vec!["usage".into()], ..Profile::default() };
+        let store = test.app.profiles.store.clone();
+        store.create("Other", &other).unwrap();
+        profiles::refresh_rows(&mut test.app);
+        test.app.profiles.profile.activity_pins = vec!["chat".into(), "action.settings".into(), "terminal".into()];
+        test.app.profiles.profile.bars.push(Bar { id: "review".into(), place: Place::Tile, buttons: Vec::new() });
+        test.app.shell.layout_locked = true;
+        let layout = test.app.shell.tiles.to_layout();
+
+        test.command("activity.pins.open");
+        assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Workspace)));
+        test.send(own(Msg::SetActivityBar(ActivityBarPlacement::Right)));
+        test.send(own(Msg::SetActivityLabels(false)));
+        test.send(own(Msg::SetCompactSessions(false)));
+        test.send(own(Msg::SetTranscriptStyle(TilePresentation::Compact)));
+        test.send(own(Msg::SetComposerStyle(TilePresentation::Detailed)));
+        test.send(own(Msg::SetSidebarStyle(TilePresentation::Compact)));
+        test.send(own(Msg::SetSingleTabHeaders(false)));
+        test.send(own(Msg::AddActivityPin("bar.review".into())));
+        test.send(own(Msg::AddActivityPin("bar.review".into())));
+        test.send(own(Msg::AddActivityPin("bar.missing".into())));
+        test.send(own(Msg::MoveActivityPin(3, 0)));
+        test.send(own(Msg::RemoveActivityPin(2)));
+        test.send(own(Msg::AddActivityPin("action.configs".into())));
+        let edited = ["bar.review", "chat", "terminal", "action.configs"];
+        assert_eq!(test.app.profiles.profile.activity_pins, edited);
+        assert_eq!(test.app.shell.tiles.to_layout(), layout, "editing shortcuts does not edit the pane layout");
+
+        test.command("profile.other");
+        assert_eq!(test.app.profiles.profile.activity_pins, ["usage"]);
+        assert_eq!(test.app.profiles.profile.activity_bar, ActivityBarPlacement::Hidden);
+        assert_eq!(test.app.profiles.profile.transcript_style, TilePresentation::Preset);
+        assert!(test.app.profiles.profile.show_single_tab);
+        test.command("profile.default");
+        assert_eq!(test.app.profiles.profile.activity_pins, edited);
+
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 600.0), activity_pins_view(&test.app));
+        ui.click("Reset shortcuts").unwrap();
+        for message in ui.into_messages() { test.send(message); }
+
+        test.command("profile.other");
+        assert_eq!(test.app.profiles.profile.activity_pins, ["usage"]);
+        let saved = store.load("default").unwrap();
+        assert_eq!(saved.activity_pins, Profile::DEFAULT_ACTIVITY_PINS);
+        assert_eq!(saved.activity_bar, ActivityBarPlacement::Right);
+        assert!(!saved.activity_labels);
+        assert!(!saved.compact_sessions);
+        assert_eq!(saved.transcript_style, TilePresentation::Compact);
+        assert_eq!(saved.composer_style, TilePresentation::Detailed);
+        assert_eq!(saved.sidebar_style, TilePresentation::Compact);
+        assert!(!saved.show_single_tab);
+    }
+
+    #[test]
     fn profiles_tile_creates_from_current_and_switches() {
         let mut test = App::test("fake");
         let slug = test.app.profiles.store.create("Other", &Profile { name: "Other".into(), ..Default::default() }).unwrap();
@@ -323,7 +591,7 @@ mod tests {
     #[test]
     fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette() {
         let mut test = App::test("fake");
-        for slug in ["new", "import", "export"] {
+        for slug in ["new", "import", "export", "preview-chat-first"] {
             let name = format!("Legacy {slug}");
             test.app.profiles.store.save(slug, &Profile { name: name.clone(), ..Profile::default() }).unwrap();
             profiles::refresh_rows(&mut test.app);
@@ -333,6 +601,78 @@ mod tests {
             test.command(row.id.as_str());
             assert_eq!(test.app.profiles.slug, slug);
         }
+    }
+
+    #[test]
+    fn chat_first_preview_copies_live_profile_without_touching_source_or_trust() {
+        use omgui_settings::app::{Bar, Button, Origin, Place};
+        use shell::windows::{Detached, Msg as Window};
+
+        let mut test = App::test("fake");
+        let store = test.app.profiles.store.clone();
+        let script_path = store.dir("default").join("scripts/review.rhai");
+        std::fs::create_dir_all(script_path.parent().unwrap()).unwrap();
+        std::fs::write(&script_path, r#"notify("Reviewed");"#).unwrap();
+        let button = Button {
+            id: "review".into(), label: "Review".into(), icon: None, tooltip: None,
+            keys: Some("ctrl+shift+r".into()), icon_only: false, steps: Vec::new(),
+            script: None, file: Some("review.rhai".into()),
+        };
+        let bar = Bar { id: "review-tools".into(), place: Place::Composer, buttons: vec![button.id.clone()] };
+        test.app.profiles.profile.origin = Origin::Imported;
+        test.app.profiles.profile.bars.push(bar);
+        profiles::edit_button(&mut test.app, None, button, &["review-tools".into()]).unwrap();
+        test.send(Message::Shell(shell::Msg::Window(Window::Detach("files".into()))));
+        test.app.services.config.edit(|config| config.approved_scripts.insert("existing-approval".into())).unwrap();
+        let config = std::fs::read(test.app.services.config.path()).unwrap();
+        let source_bytes = std::fs::read(store.path("default")).unwrap();
+        let detached = test.app.shell.windows.detached.clone();
+        assert!(detached.iter().any(|(_, what)| matches!(what, Detached::Tab(tab) if tab == "files")));
+        let live = profiles::snapshot(&test.app);
+
+        tap(&mut test, "Make chat-first preview");
+        let slug = "default-chat-first-preview";
+        assert_eq!(test.app.profiles.slug, "default");
+        assert_eq!(std::fs::read(test.app.services.config.path()).unwrap(), config);
+        assert_eq!(std::fs::read(store.path("default")).unwrap(), source_bytes);
+        assert_eq!(test.app.shell.windows.detached, detached);
+        assert_eq!(std::fs::read(store.dir(slug).join("scripts/review.rhai")).unwrap(), std::fs::read(script_path).unwrap());
+        let copy = store.load(slug).unwrap();
+        assert_eq!(copy, Profile {
+            name: "Default Chat-first Preview".into(), chat_first: true,
+            layout: Layout { windows: live.layout.windows.clone(), ..Layout::chat_first() }, ..live
+        });
+
+        test.command("profile.default-chat-first-preview");
+        assert_eq!(test.app.profiles.slug, slug);
+        assert_eq!(test.app.shell.windows.detached, detached, "the same native window survives the switch");
+        assert!(test.app.profiles.programs["review"].is_ok());
+        profiles::rename_active(&mut test.app, "Custom preview");
+        test.command("profile.default");
+        let saved = store.load(slug).unwrap();
+        assert_eq!(saved, Profile { name: "Custom preview".into(), ..copy });
+    }
+
+    #[test]
+    fn chat_first_preview_of_inactive_profile_copies_that_profiles_windows() {
+        let mut test = App::test("fake");
+        let store = test.app.profiles.store.clone();
+        let windows = vec![omgui_settings::app::WindowTab { tab: "usage".into(), width: 480.0, height: 320.0 }];
+        let source = Profile {
+            name: "Work".into(),
+            layout: Layout { windows: windows.clone(), ..Layout::default() },
+            ..Profile::default()
+        };
+        store.save("work", &source).unwrap();
+        profiles::refresh_rows(&mut test.app);
+
+        test.send(own(Msg::PreviewChatFirst("work".into())));
+        assert_eq!(test.app.profiles.slug, "default");
+        assert_eq!(store.load("work").unwrap(), source);
+        assert_eq!(store.load("work-chat-first-preview").unwrap(), Profile {
+            name: "Work Chat-first Preview".into(), chat_first: true,
+            layout: Layout { windows, ..Layout::chat_first() }, ..source
+        });
     }
 
     #[test]

@@ -12,12 +12,22 @@ fn appearance(theme: &str, overrides: &str) -> Appearance { Appearance { theme: 
 #[test]
 fn builtins_meet_wcag_aa_and_resolve_by_name() {
     use ColorRole::*;
-    let lum = |c: Color| [c.r, c.g, c.b].map(|v| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }).iter().zip([0.2126, 0.7152, 0.0722]).map(|(v, w)| v * w).sum::<f32>();
+    let lum = |rgb: [f32; 3]| rgb.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }).iter().zip([0.2126, 0.7152, 0.0722]).map(|(v, w)| v * w).sum::<f32>();
+    let rgb = |c: Color| [c.r, c.g, c.b];
+    let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
     for v in Variant::ALL {
         let t = builtin_tokens(*v);
-        for (fg, bg) in [(Text, Ground), (Text2, Ground), (Text3, Ground), (Warn, Ground), (Text3, Side), (Text3, Card), (OnAccent, Accent), (Side, Text)] {
-            let (a, b) = (lum(t.color(fg)), lum(t.color(bg)));
-            assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{v}: {fg} on {bg}");
+        for (fg, bg) in [(Text, Ground), (Text2, Ground), (Text3, Ground), (Warn, Ground), (Text3, Side), (Text3, Card), (OnAccent, Accent), (Text, Selected), (Info, Ground)] {
+            assert!(ratio(lum(rgb(t.color(fg))), lum(rgb(t.color(bg)))) >= 4.5, "{v}: {fg} on {bg}");
+        }
+        for (fg, fill) in [(OnDangerFill, DangerFill), (OnWarnFill, WarnFill)] {
+            let fill = t.color(fill);
+            let under = rgb(t.color(Card));
+            let painted = std::array::from_fn(|i| rgb(fill)[i] * fill.a + under[i] * (1.0 - fill.a));
+            assert!(ratio(lum(rgb(t.color(fg))), lum(painted)) >= 4.5, "{v}: {fg} on its status fill");
+        }
+        for bg in [Ground, Side, Card] {
+            assert!(ratio(lum(rgb(t.color(Focus))), lum(rgb(t.color(bg)))) >= 3.0, "{v}: focus on {bg}");
         }
     }
     for (theme, preferred, want, errors) in [("light", Variant::Dark, Variant::Light, 0), ("system", Variant::Light, Variant::Light, 0), ("neon", Variant::Dark, Variant::Dark, 1)] {
@@ -74,7 +84,7 @@ fn fonts_scales_and_line_height_apply() {
     let (t, errors) = resolve(&appearance("dark", "scale.text = 9\nline.height = 9"), Variant::Dark);
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(t.text(TextRole::Body), 14.0);
-    assert_eq!((t.text_scale, t.line_height), (1.0, 1.3));
+    assert_eq!((t.text_scale, t.line_height), (1.0, astryx::LINE_HEIGHT));
 }
 
 fn write_theme(dir: &Path, id: &str, body: &str) {
@@ -174,7 +184,21 @@ fn save_as_theme_slug_clash_appends_number() {
 
 fn key(component: &'static str, part: &'static str) -> StyleKey { StyleKey { component, part } }
 
-fn border(t: &TokenSet, role: ColorRole, width: f32, radius: RadiusRole) -> iced::Border { iced::Border { color: t.color(role), width, radius: t.radius(radius).into() } }
+#[test]
+fn activity_bar_inherits_existing_recipes_but_can_be_styled_independently() {
+    let (t, errors) = resolve(&appearance("dark", r#"
+        style.container.side.base.bg = "accent"
+        style.button.row.hover.bg = "warn"
+        style.button.activity.selected.bg = "ok"
+        layout.activity.width = 96
+    "#), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(t.layout(LayoutRole::ActivityWidth), 96.0);
+    assert_eq!(t.look(key("container", "activity"), StyleState::Base).bg, Some(t.color(ColorRole::Accent)));
+    assert_eq!(t.look(key("button", "activity"), StyleState::Hover).bg, Some(t.color(ColorRole::Warn)));
+    assert_eq!(t.look(key("button", "activity"), StyleState::Selected).bg, Some(t.color(ColorRole::Ok)));
+    assert_ne!(t.look(key("button", "row"), StyleState::Selected).bg, Some(t.color(ColorRole::Ok)));
+}
 
 #[test]
 fn new_recipe_keys_parse_and_apply() {
@@ -214,7 +238,8 @@ fn new_recipe_keys_parse_and_apply() {
     assert_eq!(t.look(key("meter", "warn"), StyleState::Base).border.radius, t.radius(RadiusRole::Pill).into());
     assert_eq!(t.look(key("meter", "danger"), StyleState::Base).bg, Some(c(ColorRole::Danger).scale_alpha(0.5)));
     let popup = t.look(key("container", "popup"), StyleState::Base);
-    assert_eq!((popup.shadow.blur_radius, popup.shadow.offset.y, popup.shadow.color), (8.0, 16.0, c(ColorRole::Shadow)));
+    let builtin_popup = builtin_tokens(Variant::Dark).look(key("container", "popup"), StyleState::Base);
+    assert_eq!((popup.shadow.blur_radius, popup.shadow.offset, popup.shadow.color), (8.0, builtin_popup.shadow.offset, c(ColorRole::Shadow)));
     let primary = t.look(ButtonKind::Primary.key(), StyleState::Base);
     assert_eq!(primary.border.color, c(ColorRole::Accent));
     assert_eq!(primary.border.width, 2.0);
@@ -236,77 +261,11 @@ fn new_recipe_keys_parse_and_apply() {
 }
 
 #[test]
-fn themes_without_new_keys_keep_todays_looks() {
-    use ColorRole as C;
-    use StyleState::*;
-    let (t, errors) = resolve(&appearance("dark", r##"color.accent = "#123456""##), Variant::Dark);
-    assert!(errors.is_empty(), "{errors:?}");
-    let look = |bg: Option<C>, fg: Option<C>, b: iced::Border| Look { bg: bg.map(|r| t.color(r)), fg: fg.map(|r| t.color(r)), border: b, ..Look::default() };
-    let radius_only = |r: f32| iced::Border { radius: r.into(), ..iced::Border::default() };
-    let chip = RadiusRole::Chip;
-    let field = [
-        (Base, look(Some(C::Side), Some(C::Text), border(&t, C::Line, 1.0, chip))),
-        (Hover, look(Some(C::Side), Some(C::Text), border(&t, C::LineStrong, 1.0, chip))),
-        (Focused, look(Some(C::Side), Some(C::Text), border(&t, C::Accent, 1.0, chip))),
-        (Disabled, look(Some(C::Side), Some(C::Text), border(&t, C::Line, 1.0, chip))),
-    ];
-    for part in ["input", "pick"] {
-        for (state, want) in field {
-            assert_eq!(t.look(key(part, "field"), state), want, "{part} {state}");
-        }
-    }
-    let cases = [
-        (key("check", "box"), Base, look(None, Some(C::OnAccent), border(&t, C::LineStrong, 1.0, chip))),
-        (key("check", "box"), Hover, look(None, Some(C::OnAccent), border(&t, C::Text3, 1.0, chip))),
-        (key("check", "box"), Selected, look(Some(C::Accent), Some(C::OnAccent), border(&t, C::Accent, 1.0, chip))),
-        (key("scrollbar", "scroller"), Base, look(Some(C::LineStrong), None, radius_only(4.0))),
-        (key("scrollbar", "scroller"), Hover, look(Some(C::Text3), None, radius_only(4.0))),
-        (key("scrollbar", "scroller"), Pressed, look(Some(C::Text3), None, radius_only(4.0))),
-        (key("slider", "rail"), Base, Look::default()),
-        (key("progress", "track"), Base, Look::default()),
-        (key("progress", "fill"), Base, Look::default()),
-        (key("meter", "track"), Base, look(Some(C::LineStrong), None, radius_only(t.radius(RadiusRole::Dot)))),
-        (key("meter", "fill"), Base, look(Some(C::Accent), None, radius_only(t.radius(RadiusRole::Dot)))),
-        (key("meter", "warn"), Base, look(Some(C::Warn), None, radius_only(t.radius(RadiusRole::Dot)))),
-        (key("meter", "danger"), Base, look(Some(C::Danger), None, radius_only(t.radius(RadiusRole::Dot)))),
-    ];
-    for (k, state, want) in cases {
-        assert_eq!(t.look(k, state), want, "{k:?} {state}");
-    }
-    let handle = t.look(key("slider", "handle"), Base);
-    assert_eq!(handle, Look::default(), "slider recipe defaults are empty; widgets overlay iced defaults");
-    let popup = t.look(key("container", "popup"), Base);
-    assert_eq!(popup.shadow, iced::Shadow { color: t.color(C::Shadow), offset: iced::Vector::new(0.0, 16.0), blur_radius: 40.0 });
-    // Pre-existing recipes: no shadow (except the popup), no padding, 1px borders where a border is set.
-    // Fallback recipes (`editor.field`, `editor.bare`, `input.bare`) resolve through their parent; checked separately.
-    for (k, states) in &t.styles {
-        if matches!(k.part, "bare") || *k == key("editor", "field") {
-            continue;
-        }
-        for state in StyleState::ALL {
-            let l = t.look(*k, *state);
-            assert_eq!((l.padding_x, l.padding_y), (None, None), "{k:?} {state}");
-            if *k != key("container", "popup") { assert_eq!(l.shadow, iced::Shadow::default(), "{k:?} {state}") }
-            let bordered = states.0[0].and_then(|s| s.border).is_some() || states.0[*state as usize].and_then(|s| s.border).is_some();
-            assert_eq!(l.border.width, if bordered { 1.0 } else { 0.0 }, "{k:?} {state}");
-        }
-    }
-    for k in [key("editor", "field"), key("editor", "bare"), key("input", "bare")] {
-        assert_eq!(t.look(k, StyleState::Base), t.look(key("input", "field"), StyleState::Base), "{k:?} falls back to the effective input recipe");
-    }
-    let primary_hover = t.look(ButtonKind::Primary.key(), Hover);
-    assert_eq!(primary_hover, Look { bg: Some(t.color(C::Text).scale_alpha(t.alpha(AlphaRole::Hover))), ..look(None, Some(C::Side), radius_only(t.radius(RadiusRole::Row))) });
-    assert_eq!(t.look(ButtonKind::Secondary.key(), Base), look(None, Some(C::Text), border(&t, C::LineStrong, 1.0, RadiusRole::Row)));
-    assert_eq!(t.look(ButtonKind::Row { selected: false }.key(), Pressed), look(Some(C::Selected), Some(C::Text), radius_only(t.radius(RadiusRole::Row))));
-}
-
-#[test]
 fn syntax_roles_follow_terminal_colours_until_set() {
     use ColorRole as C;
     let t = builtin_tokens(Variant::Dark);
-    for (syntax, follows) in [(C::SyntaxComment, C::Text3), (C::SyntaxKeyword, C::Term5), (C::SyntaxString, C::Term2), (C::SyntaxConstant, C::Warn), (C::SyntaxNumber, C::Warn)] {
-        assert_eq!(t.color(syntax), t.color(follows), "{syntax}");
-    }
+    assert_ne!(t.color(C::SyntaxVariable), t.color(C::Term1), "Neutral variables are not terminal red");
+    assert_ne!(t.color(C::SyntaxNumber), t.color(C::Warn), "Neutral numbers are not status yellow");
     assert_eq!(syntax_color(Color::from_rgb8(0xd0, 0x87, 0x70), &t), t.color(C::SyntaxNumber), "base16-ocean base09 maps to syntax.number");
     assert_eq!(syntax_color(Color::from_rgb8(0xab, 0x79, 0x67), &t), t.color(C::SyntaxConstant), "ocean constant keeps its pixel");
     let (t, errors) = resolve(&appearance("dark", r##"color."term.5" = "#010203""##), Variant::Dark);
@@ -317,11 +276,11 @@ fn syntax_roles_follow_terminal_colours_until_set() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.color(C::SyntaxKeyword), Color::from_rgb8(255, 0, 0));
     assert_eq!(t.color(C::SyntaxString), t.color(C::Term2), "other syntax roles still follow");
-    assert_eq!(t.color(C::SyntaxFunction), t.color(C::Term4));
+    assert_eq!(t.color(C::SyntaxFunction), builtin_tokens(Variant::Dark).color(C::SyntaxFunction));
     let (t, errors) = resolve(&appearance("dark", r##"color."syntax.number" = "#010203""##), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.color(C::SyntaxNumber), Color::from_rgb8(1, 2, 3));
-    assert_eq!(t.color(C::SyntaxConstant), t.color(C::Warn), "constant still follows warn");
+    assert_eq!(t.color(C::SyntaxConstant), builtin_tokens(Variant::Dark).color(C::SyntaxConstant));
 }
 
 #[test]
@@ -343,7 +302,7 @@ fn font_tables_set_weight_style_and_stretch() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(t.font(TextRole::Heading), Font { family: Family::Name("Georgia"), weight: Weight::Semibold, style: Style::Italic, stretch: Stretch::Normal });
     assert_eq!(font_name(t.font(TextRole::Heading)), Some("Georgia"));
-    assert_eq!(font_name(t.font(TextRole::Body)), None);
+    assert_eq!(t.font(TextRole::Body), crate::kit::fonts::DEFAULT);
     let (t, errors) = resolve(&appearance("dark", "font.body.weight = \"heavy\"\nfont.title.weight = 1000\nfont.label.style = \"slanted\"\nfont.caption.stretch = \"wide\"\nfont.body.size = 3\nfont.nope = \"Inter\""), Variant::Dark);
     assert_eq!(errors.len(), 6, "{errors:?}");
     assert_eq!(t.text, builtin_tokens(Variant::Dark).text);
@@ -369,7 +328,7 @@ terminal = 1.3
 line.prose = 1.9
 "##), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (1.3, 1.1, 1.9));
+    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (astryx::LINE_HEIGHT, 1.1, 1.9));
 }
 
 #[test]
@@ -388,12 +347,12 @@ fn editor_recipe_overrides_input_fieldwise() {
     assert_eq!(base.border.radius, t.radius(RadiusRole::Pill).into());
     let focused = t.look(key("editor", "field"), StyleState::Focused);
     assert_eq!(focused.bg, Some(t.color(ColorRole::Card)));
-    assert_eq!(focused.border.color, t.color(ColorRole::Accent), "unset fields inherit the effective input recipe");
+    assert_eq!(focused.border.color, t.color(ColorRole::Focus), "unset fields inherit the effective input recipe");
     assert_eq!(focused.border.radius, t.radius(RadiusRole::Pill).into());
     let input = t.look(key("input", "field"), StyleState::Focused);
     assert_eq!(input.bg, Some(t.color(ColorRole::Raised)), "editor overrides must not change the input");
-    assert_eq!(input.border.radius, t.radius(RadiusRole::Chip).into());
-    assert_eq!(t.look(key("editor", "field"), StyleState::Hover).border.color, t.color(ColorRole::Line), "default hover falls back to the editor base, not the input recipe's hover border");
+    assert_eq!(input.border.radius, t.radius(RadiusRole::Row).into());
+    assert_eq!(t.look(key("editor", "field"), StyleState::Hover).border.color, t.color(ColorRole::ControlBorder), "default hover falls back to the editor base, not the input recipe's hover border");
 }
 
 #[test]
@@ -483,11 +442,11 @@ fn save_preserves_cross_layer_precedence() {
     "##);
     let (set_before, errors) = resolve(&before, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(set_before.color(ColorRole::Accent), Color::from_rgba8(0x6f, 0xbf, 0x73, 0.5), "uses theme-layer ok and preserves alpha");
+    assert_eq!(set_before.color(ColorRole::Accent), builtin_tokens(Variant::Dark).color(ColorRole::Ok).scale_alpha(0.5), "uses theme-layer ok and preserves alpha");
     let (slug, after) = save_as_theme(dir.path(), "Prec Save", &before, Variant::Dark, true, false).unwrap();
     let saved: toml::Table = toml::from_str(&fs::read_to_string(dir.path().join(format!("{slug}.toml"))).unwrap()).unwrap();
     assert!(after.overrides.is_empty(), "{:?}", after.overrides);
-    assert_eq!(override_value(&saved, "font.title"), Some(&toml::Value::String("Inter".into())));
+    assert_eq!(override_value(&saved, "font.title.family").and_then(toml::Value::as_str), Some("Inter"));
     assert_eq!(override_value(&saved, "font.ui"), None);
     let (set_after, errors) = resolve(&after, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
@@ -655,8 +614,8 @@ fn export_table_round_trips() {
     assert!(errors.is_empty(), "{errors:?}");
     let first = t.export_table();
     assert_eq!(override_value(&first, "color.line.strong"), Some(&toml::Value::String(hex_string(t.color(ColorRole::LineStrong)))));
-    assert_eq!(override_value(&first, "color.syntax.string"), Some(&toml::Value::String(hex_string(t.color(ColorRole::Term2)))));
-    assert_eq!(override_value(&first, "font.body"), Some(&toml::Value::String("default".into())));
+    assert_eq!(override_value(&first, "color.syntax.string"), Some(&toml::Value::String(hex_string(t.color(ColorRole::SyntaxString)))));
+    assert_eq!(override_value(&first, "font.body").and_then(toml::Value::as_str), Some("Figtree"));
     assert_eq!(override_value(&first, "font.heading.weight"), Some(&toml::Value::String("semibold".into())));
     assert_eq!(override_value(&first, "style.button.ghost.hover.bg"), Some(&toml::Value::String("danger@tint".into())));
     assert_eq!(override_value(&first, "style.meter.fill.base.bg"), Some(&toml::Value::String("ok@0.5".into())));

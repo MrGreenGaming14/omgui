@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, container, row, scrollable, space, tooltip};
+use iced::widget::{Column, button, container, row, space, tooltip};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, Op, attr};
 
@@ -11,7 +11,7 @@ use crate::kit::icons::{Icon, icon};
 use crate::kit::style::{self as kit, ButtonKind, Tone};
 use crate::kit::text::format_duration;
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts};
-use crate::kit::widgets::{badge, code, label, plain, text_button, tip};
+use crate::kit::widgets::{badge, code, label, plain, scrollable, text_button, tip};
 use crate::sessions::{self, Change};
 
 const TAIL_LINES: usize = 200;

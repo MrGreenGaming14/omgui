@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use omgui_contracts::harness::{CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
+use futures::future::join_all;
+use omgui_contracts::harness::{Availability, CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
 use omgui_settings::models::keys::{self, KeySource};
@@ -15,6 +16,7 @@ use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, OrCode, Result, fail};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::{Instant, timeout, timeout_at};
 
 pub const OMP: &str = "omp";
 
@@ -29,6 +31,14 @@ pub struct Parts {
     pub files: FilesSource,
     pub validator: Arc<dyn SettingsValidator>,
     pub harnesses: Vec<Arc<dyn HarnessAccount>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionAccount {
+    pub provider: String,
+    pub service: String,
+    pub account: Option<String>,
+    pub credential_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +161,43 @@ impl Backend {
             entries.push(ProviderEntry { removal, key: ProviderKey::new(harness.id(), harness.id()), name: harness.name().into(), harness_name: harness.name().into(), auth });
         }
         entries
+    }
+
+    pub async fn subscription_accounts(&self) -> Vec<SubscriptionAccount> {
+        let native = join_all(self.0.parts.harnesses.iter().map(|harness| async move {
+            let Ok(SignInState::SignedIn { method: SignInMethod::Subscription, account }) =
+                timeout(Availability::PROBE_TIMEOUT, harness.sign_in_state()).await else { return None };
+            Some(SubscriptionAccount {
+                provider: format!("native:{}", harness.id()),
+                service: format!("{} (native)", harness.name()),
+                account,
+                credential_id: None,
+            })
+        }));
+        let (mut subscriptions, native) = tokio::join!(self.omp_subscription_accounts(), native);
+        subscriptions.extend(native.into_iter().flatten());
+        subscriptions
+    }
+
+    async fn omp_subscription_accounts(&self) -> Vec<SubscriptionAccount> {
+        let deadline = Instant::now() + Availability::PROBE_TIMEOUT;
+        let rpc = &self.0.parts.rpc;
+        let Ok(Ok(providers)) = timeout_at(deadline, rpc.get_login_providers()).await else { return Vec::new() };
+        let accounts = join_all(providers.into_iter().filter(|provider| provider.authenticated).map(|provider| async move {
+            let Ok(Ok(accounts)) = timeout_at(deadline, rpc.get_logout_accounts(&provider.id)).await else { return None };
+            Some((provider, accounts))
+        })).await;
+        accounts.into_iter().flatten().flat_map(|(provider, accounts)| {
+            // The active flag marks the preferred credential, not the only usable one.
+            accounts.into_iter().filter_map(move |account| {
+                (account.provider == provider.id && account.kind == "oauth").then(|| SubscriptionAccount {
+                    provider: account.provider,
+                    service: provider.name.clone(),
+                    account: (!account.label.trim().is_empty()).then_some(account.label),
+                    credential_id: Some(account.credential_id),
+                })
+            })
+        }).collect()
     }
 
     async fn api_key_rows(&self) -> Vec<ProviderEntry> {
@@ -441,6 +488,107 @@ fn catalog(available: &[rpc::ModelInfo], config: &OmpConfig, names: &HashMap<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct InventoryRpc { discovery_fails: bool }
+
+    #[async_trait::async_trait]
+    impl OmpRpc for InventoryRpc {
+        async fn get_login_providers(&self) -> Result<Vec<LoginProvider>> {
+            if self.discovery_fails {
+                return fail(Errc::Io, "synthetic discovery failure");
+            }
+            let provider = |id: &str, name: &str, authenticated| LoginProvider { id: id.into(), name: name.into(), available: false, authenticated };
+            Ok(vec![provider("failing", "Failing", true), provider("anthropic", "Anthropic", true), provider("signed-out", "Signed out", false)])
+        }
+
+        async fn get_logout_accounts(&self, provider_id: &str) -> Result<Vec<rpc::LogoutAccount>> {
+            let account = |credential_id, provider: &str, label: &str, kind: &str, active| {
+                rpc::LogoutAccount { credential_id, provider: provider.into(), label: label.into(), detail: "not an account label".into(), kind: kind.into(), active }
+            };
+            match provider_id {
+                "failing" => fail(Errc::Io, "synthetic account lookup failure"),
+                "anthropic" => Ok(vec![
+                    account(7, "anthropic", "alice@example.org", "oauth", true),
+                    account(8, "anthropic", "bob@example.org", "oauth", false),
+                    account(9, "anthropic", "", "oauth", false),
+                    account(10, "anthropic", "API credential", "api_key", true),
+                    account(11, "other", "incorrect provider", "oauth", true),
+                ]),
+                "signed-out" => Ok(vec![account(12, "signed-out", "unavailable account", "oauth", true)]),
+                _ => unreachable!(),
+            }
+        }
+
+        async fn get_available_models(&self) -> Result<Vec<rpc::ModelInfo>> { unreachable!() }
+        async fn logout(&self, _: &str, _: i64) -> Result<Option<String>> { unreachable!() }
+    }
+
+    struct InventoryHarness(&'static str, &'static str, SignInState);
+
+    #[async_trait::async_trait]
+    impl HarnessAccount for InventoryHarness {
+        fn id(&self) -> &'static str { self.0 }
+        fn name(&self) -> &'static str { self.1 }
+        async fn sign_in_state(&self) -> SignInState { self.2.clone() }
+        fn login(&self, _: LoginKind) -> Result<Box<dyn LoginStrategy>> { unreachable!() }
+        fn logout_command(&self) -> Option<CommandSpec> { unreachable!() }
+        fn efforts(&self) -> &'static [&'static str] { unreachable!() }
+        fn config_path(&self) -> Option<std::path::PathBuf> { unreachable!() }
+        fn read_model(&self) -> Result<omgui_contracts::harness::ModelSettings> { unreachable!() }
+        fn write_model(&self, _: &omgui_contracts::harness::ModelSettings) -> Result<()> { unreachable!() }
+    }
+
+    impl OmpProviderAccount for InventoryHarness {
+        fn login_provider(&self, _: LoginProvider) -> Result<Box<dyn LoginStrategy>> { unreachable!() }
+    }
+
+    struct InventoryValidator;
+
+    #[async_trait::async_trait]
+    impl SettingsValidator for InventoryValidator {
+        async fn check_config(&self, _: &str, _: &[(String, serde_json::Value)]) -> Result<()> { unreachable!() }
+        async fn check_models(&self, _: &str) -> Result<()> { unreachable!() }
+    }
+
+    fn test_inventory(discovery_fails: bool, harnesses: Vec<Arc<dyn HarnessAccount>>) -> Backend {
+        Backend::new(Parts {
+            rpc: Arc::new(InventoryRpc { discovery_fails }),
+            omp_account: Arc::new(InventoryHarness(OMP, OMP, SignInState::SignedOut)),
+            validator: Arc::new(InventoryValidator),
+            files: FilesSource::Fixed(OmpFiles::new("")),
+            harnesses,
+        })
+    }
+
+    #[tokio::test]
+    async fn subscription_inventory_includes_secondary_oauth_and_only_native_subscriptions() {
+        let signed_in = |method, account: Option<&str>| SignInState::SignedIn { method, account: account.map(str::to_owned) };
+        let backend = test_inventory(false, vec![
+            Arc::new(InventoryHarness("unavailable", "Unavailable", SignInState::Unknown { reason: "synthetic probe failure".into() })),
+            Arc::new(InventoryHarness("claude-code", "Claude Code", signed_in(SignInMethod::Subscription, Some("alice@example.org")))),
+            Arc::new(InventoryHarness("api-key", "API Key", signed_in(SignInMethod::ApiKey, None))),
+            Arc::new(InventoryHarness("oauth-token", "OAuth Token", signed_in(SignInMethod::OAuthToken, None))),
+            Arc::new(InventoryHarness("signed-out", "Signed out", SignInState::SignedOut)),
+        ]);
+        let accounts = backend.subscription_accounts().await;
+        let rows: Vec<_> = accounts.iter().map(|a| (a.provider.as_str(), a.service.as_str(), a.account.as_deref(), a.credential_id)).collect();
+        assert_eq!(rows, [
+            ("anthropic", "Anthropic", Some("alice@example.org"), Some(7)),
+            ("anthropic", "Anthropic", Some("bob@example.org"), Some(8)),
+            ("anthropic", "Anthropic", None, Some(9)),
+            ("native:claude-code", "Claude Code (native)", Some("alice@example.org"), None),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn subscription_inventory_keeps_native_sign_ins_when_omp_discovery_fails() {
+        let backend = test_inventory(true, vec![
+            Arc::new(InventoryHarness("codex", "Codex", SignInState::SignedIn { method: SignInMethod::Subscription, account: None })),
+        ]);
+        assert_eq!(backend.subscription_accounts().await, [SubscriptionAccount {
+            provider: "native:codex".into(), service: "Codex (native)".into(), account: None, credential_id: None,
+        }]);
+    }
 
     #[test]
     fn command_confirmation_identifies_the_target_when_the_cli_reports_it() {

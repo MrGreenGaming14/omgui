@@ -33,6 +33,7 @@ icons! {
     SlidersHorizontal = "sliders-horizontal", Sparkles = "sparkles", Square = "square", Terminal = "terminal",
     TriangleAlert = "triangle-alert", Wrench = "wrench", X = "x",
     Play = "play", Zap = "zap", Eye = "eye", GripVertical = "grip-vertical",
+    Panels = "panels", Layout = "layout",
 }
 
 /// Icon handles for one theme generation. Rebuilt only when `generation()`

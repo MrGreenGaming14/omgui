@@ -20,6 +20,11 @@ jobs:
           cache-on-failure: true
       - run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
       - run: LINT_ENFORCE=1 bash scripts/lint-ui-literals.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts && npm run theme:check
       - name: Install OMP for bridge integration tests
         shell: bash
         run: |

@@ -5,7 +5,7 @@ mod tab;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use iced::widget::{Button, button, column, container, row, rule, scrollable, space, svg::Svg, text};
+use iced::widget::{Button, button, column, container, row, rule, space, svg::Svg, text};
 use iced::{Center, Element, Fill, Padding, Subscription, Task, Theme};
 use omgui_contracts::harness::SessionConfig;
 use omgui_contracts::surface::{SurfaceMode, SurfaceUri};
@@ -21,7 +21,7 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole, Variant, builtin_tokens, pad_x, sp, text_size, tokens};
-use crate::kit::widgets::{Tab, action, badge, field, label, plain, row_button, section, tab_scroll, tab_strip};
+use crate::kit::widgets::{Tab, action, badge, field, label, plain, row_button, scrollable, section, tab_scroll, tab_strip};
 use crate::sessions::{self, Change, Target};
 use crate::watch::{PtrKey, watch};
 use crate::tools::Shared;
@@ -399,8 +399,11 @@ fn strip<'a>(s: &'a State, active: Option<&str>) -> Element<'a, Message> {
 fn launcher_view(s: &State) -> Element<'_, Message> {
     let status: Option<Element<'_, Message>> = match (&s.error, &s.pending) {
         (Some(error), _) => {
-            let error = row![tinted(Icon::TriangleAlert, TextRole::Body, Tone::Danger), label(error, TextRole::Label, Tone::Danger)].spacing(sp(Sp::S));
-            Some(container(error).padding(field_padding()).width(Fill).style(style::container(Surface::ErrorBox)).into())
+            let glyph = crate::kit::icons::icon(Icon::TriangleAlert, text_size(TextRole::Body)).style(|theme, _| iced::widget::svg::Style {
+                color: style::surface(&crate::kit::theme::for_theme(theme), Surface::ErrorBox).text_color,
+            });
+            let error = row![glyph, plain(error, TextRole::Label)].spacing(sp(Sp::S));
+            Some(container(error).padding(style::surface_padding(Surface::ErrorBox, field_padding())).width(Fill).style(style::container(Surface::ErrorBox)).into())
         }
         (None, pending) => pending.as_ref().map(|pending| hint(format!("{pending}…")).into()),
     };

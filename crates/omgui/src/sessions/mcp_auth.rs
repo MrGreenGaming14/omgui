@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::widget::{column, container, row, scrollable};
+use iced::widget::{column, container, row};
 use iced::{Center, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Feature, HarnessSession, McpAuthChallenge, McpAuthStatus, SessionState};
@@ -10,7 +10,7 @@ use omgui_util::error::Result;
 use crate::app::{App, Message};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use crate::kit::widgets::{action, field, label};
+use crate::kit::widgets::{action, field, label, scrollable};
 use super::{Change, Session};
 
 #[derive(Default)]
@@ -250,5 +250,5 @@ pub(crate) fn view<'a>(app: &App, session: &'a Session, id: &SessionId) -> Optio
             ].spacing(space).align_y(Center).into()
         })).spacing(space)
     };
-    Some(container(scrollable(panel).style(style::scrollbar)).padding(space).width(Fill).max_height(170).style(style::container(Surface::Card)).into())
+    Some(container(scrollable(panel)).padding(space).width(Fill).max_height(170).style(style::container(Surface::Card)).into())
 }

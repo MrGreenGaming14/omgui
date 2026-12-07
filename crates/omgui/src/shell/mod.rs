@@ -1,4 +1,5 @@
 pub(crate) mod button_bars;
+pub(crate) mod chat_first;
 pub mod keymap;
 pub mod palette;
 pub mod picker;
@@ -8,11 +9,12 @@ pub mod windows;
 #[cfg(windows)]
 pub mod tray;
 pub mod workspace;
+pub(crate) mod workbench;
 
 use iced::keyboard::{self, key::Named};
 use iced::theme::Mode;
 use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::{button, column, container, mouse_area, opaque, row, rule, scrollable, space, stack, text, tooltip};
+use iced::widget::{button, column, container, mouse_area, opaque, row, rule, space, stack, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Padding, Subscription, Task, Theme, mouse};
 use omgui_settings::app::{Appearance, Config, Place, ThemeRef};
 use omgui_util::error::Error;
@@ -23,7 +25,7 @@ use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::text::{EllipsisMode, ellipsize_text, measure_text_width};
 use crate::kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, Variant, pad_x, resolve, set_active, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{icon_button, label, tab_scroll, width_responsive};
+use crate::kit::widgets::{icon_button, label, scrollable, tab_scroll, width_responsive};
 use crate::{chat, decisions, panels, profiles, sessions, settings};
 use keymap::{Keymap, Platform};
 use windows::{Detached, Overlay, Windows};
@@ -50,6 +52,7 @@ pub struct Shell {
     pub(crate) font_notice_dismissed: Option<String>,
     pub(crate) layout_locked: bool,
     pub ask: Option<Ask>,
+    pub(crate) arranging_tiles: bool,
     pub screen: Option<&'static str>,
     pub tiles: tiles::Tiles,
     pub palette: palette::State,
@@ -102,6 +105,7 @@ impl Shell {
             font_notice_dismissed: None,
             layout_locked: false,
             ask: None,
+            arranging_tiles: false,
             screen: None,
             tiles: tiles::Tiles::default(),
             palette: palette::State::new(),
@@ -129,6 +133,7 @@ impl Shell {
     pub(crate) fn set_layout_locked(&mut self, locked: bool) {
         self.layout_locked = locked;
         if locked {
+            self.arranging_tiles = false;
             self.tiles.menu = None;
             tiles::drag::cancel(&mut self.tiles.drag);
         }
@@ -171,7 +176,11 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
         app.notify(format!("Unlock the tile layout to add the {id} tab"));
         return Task::none();
     }
-    app.shell.tiles.open(id, true);
+    if app.profiles.profile.chat_first {
+        app.shell.tiles.reattach(id);
+    } else {
+        app.shell.tiles.open(id, true);
+    }
     Task::none()
 }
 
@@ -195,6 +204,10 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
 
 pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
+    if app.profiles.profile.chat_first {
+        app.shell.screen = None;
+        return open_tab(app, &id);
+    }
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
         return windows::update(app, windows::Msg::Show(id));
@@ -437,6 +450,9 @@ fn escape(app: &mut App) -> Task<Message> {
     if windows.overlay.take().is_some() {
         return Task::none();
     }
+    if app.shell.arranging_tiles {
+        return tiles::update(app, tiles::Msg::ToggleArrange);
+    }
     if !app.shell.layout_locked && app.shell.tiles.restore() {
         return Task::none();
     }
@@ -486,7 +502,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ].align_y(Alignment::Center);
         container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])
     });
-    let frame = column![settings::profiles::import_notice(app), font_notice, tiles::view(app)].height(Fill);
+    let notice = (!app.shell.tiles.rendered("chat") && !app.shell.windows.is_detached("chat")).then(|| notice_view(app)).flatten();
+    let arrange = app.shell.arranging_tiles.then(|| tiles::arrange_bar(app));
+    let frame = column![settings::profiles::import_notice(app), font_notice, notice, arrange, workbench::view(app)].height(Fill);
     // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
     let mut layers = stack![frame].width(Fill).height(Fill);
     if let Some(overlay) = app.shell.windows.overlay {
@@ -500,6 +518,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {
+    if app.profiles.profile.chat_first {
+        return chat_first::chat(app, false, None);
+    }
     let s = &app.shell;
     let strip = s.workspace.project_tabs.then(|| column![workspace::strip(app), rule::horizontal(1).style(style::rule)]);
     let split = s.tiles.find("composer").is_some() || s.windows.is_detached("composer");
@@ -515,17 +536,18 @@ pub fn chat_tile(app: &App) -> Element<'_, Message> {
         Some(ask) => column![ground, ask_view(ask)].into(),
         None => ground,
     };
-    let ground = match &s.notice {
-        Some(notice) => {
-            let body = row![
-                label(notice.as_str(), T::Caption, Tone::Muted).width(Fill),
-                icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
-            ].align_y(Alignment::Center);
-            column![ground, container(body).padding([sp(Sp::Xs), sp(Sp::Xl)])].into()
-        }
-        None => ground,
-    };
+    let ground = column![ground, notice_view(app)];
     column![strip, topbar(app), container(ground).style(style::container(Surface::Ground)).width(Fill).height(Fill)].into()
+}
+
+fn notice_view(app: &App) -> Option<Element<'_, Message>> {
+    app.shell.notice.as_deref().map(|notice| {
+        let body = row![
+            label(notice, T::Caption, Tone::Muted).width(Fill),
+            icon_button(Icon::X, "Dismiss notice", Some(shell(Msg::DismissNotice))),
+        ].align_y(Alignment::Center);
+        container(body).padding([sp(Sp::Xs), sp(if app.profiles.profile.chat_first { Sp::Gutter } else { Sp::Xl })]).into()
+    })
 }
 
 fn ask_view(ask: &Ask) -> Element<'_, Message> {

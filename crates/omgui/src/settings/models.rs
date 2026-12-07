@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use iced::event::{self, Event};
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::{Column, Space, button, column, container, row, rule, scrollable, slider, space, stack};
+use iced::widget::{Column, Space, button, column, container, row, rule, slider, space, stack};
 use iced::{Alignment, Background, Border, Element, Fill, Subscription, Task, Theme};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{HarnessModel, LoginUpdate, ModelSelection, SessionConfig};
@@ -26,7 +26,7 @@ use crate::commands::Command;
 use crate::kit::icons::Icon;
 use crate::kit::style::{self, ButtonKind, Surface, Tone};
 use crate::kit::theme::{ColorRole, LayoutRole, SpaceRole, TextRole, for_theme, pad_x, pad_y, sp, text_size, width};
-use crate::kit::widgets::{Tab, field, icon_button, label, status, tab_strip, two_line_row};
+use crate::kit::widgets::{Tab, field, icon_button, label, scrollable, status, tab_strip, two_line_row};
 use crate::sessions::{Change, Target};
 use crate::shell::{self, picker::{Choice, picker, picker_with}};
 
@@ -159,7 +159,7 @@ fn harness_id(app: &App) -> &str {
 }
 
 fn has_roles(app: &App, harness: &str) -> bool { app.services.harnesses.traits(harness).has_roles }
-fn active_key(app: &App) -> Option<String> { app.sessions.active().and(app.sessions.active.as_ref()).map(ToString::to_string) }
+fn active_key(app: &App) -> Option<&str> { app.sessions.active().and(app.sessions.active.as_ref()).map(SessionId::as_str) }
 
 fn pending<R>(app: &App, session: Option<&str>, f: impl FnOnce(&mut Option<Pending>) -> R) -> Option<R> {
     match session {
@@ -167,6 +167,12 @@ fn pending<R>(app: &App, session: Option<&str>, f: impl FnOnce(&mut Option<Pendi
         Some(id) => app.sessions.get(id).map(|s| f(&mut s.model_pick.borrow_mut())),
     }
 }
+
+fn selected<R>(app: &App, f: impl FnOnce(&Pending) -> Option<R>) -> Option<R> {
+    let harness = harness_id(app);
+    pending(app, active_key(app), |p| p.as_ref().filter(|p| p.harness == harness).and_then(f)).flatten()
+}
+
 fn model_ref(model: &HarnessModel) -> ModelRef { ModelRef::parse(&model.id).filter(|parsed| parsed.provider == model.provider).unwrap_or_else(|| ModelRef::new(&model.provider, &model.id)) }
 fn short_model_name(name: &str) -> String { name.strip_prefix("Claude ").filter(|rest| !rest.trim().is_empty()).unwrap_or(name).to_owned() }
 
@@ -177,7 +183,7 @@ pub(crate) fn recorded(dom: &Dom) -> Option<(NodeId, Current)> {
 }
 
 pub fn current(app: &App) -> Current {
-    if let Some((model, role)) = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.model.clone())).flatten() {
+    if let Some((model, role)) = selected(app, |p| p.model.clone()) {
         return Current { model: Some(model), role };
     }
     match app.sessions.active() {
@@ -192,12 +198,9 @@ pub fn current(app: &App) -> Current {
 
 struct ModelChoice { id: String, name: String, provider: String, role: Option<String> }
 
-fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, Option<String>) {
+fn model_state(app: &App) -> (Vec<ModelChoice>, Option<String>) {
     let current = current(app);
-    let session = app.sessions.active();
     let harness = harness_id(app);
-    let pending_effort = pending(app, active_key(app).as_deref(), |p| p.as_ref().and_then(|p| p.effort.clone())).flatten();
-    let effort = pending_effort.or_else(|| session.and_then(|s| s.dom.root()?.str_attr(attr::EFFORT).map(str::to_owned)));
     let has_roles = has_roles(app, harness);
     let roles = if has_roles { app.models.roles.as_deref().unwrap_or_default() } else { &[] };
     let role_of = |id: &str| roles.iter().find(|role| role.model.selector() == id).map(|role| role.role.clone());
@@ -213,41 +216,78 @@ fn composer_state(app: &App) -> (Vec<ModelChoice>, Option<String>, Vec<String>, 
             }
         }
     }
-    let mut efforts = current.model.as_ref().and_then(|id| listed.iter().find(|model| &model.id == id)).map(|model| model.efforts.clone()).unwrap_or_default();
-    if efforts.is_empty() && session.is_none() && has_roles && current.model.is_some() {
+    (options, current.model)
+}
+
+fn effort_state(app: &App) -> (Vec<String>, Option<String>) {
+    let current = current(app).model;
+    let session = app.sessions.active();
+    let harness = harness_id(app);
+    let listed = app.models.listed.get(harness).map_or(&[][..], Vec::as_slice);
+    let effort = selected(app, |p| p.effort.clone()).or_else(|| session.and_then(|s| s.dom.root()?.str_attr(attr::EFFORT).map(str::to_owned)));
+    let mut efforts = current.as_ref().and_then(|id| listed.iter().find(|model| &model.id == id)).map(|model| model.efforts.clone()).unwrap_or_default();
+    if efforts.is_empty() && session.is_none() && has_roles(app, harness) && current.is_some() {
         efforts = PRE_SESSION_EFFORTS.map(str::to_owned).to_vec();
     }
     if let Some(effort) = effort.as_ref().filter(|effort| !efforts.contains(effort)) {
         efforts.push(effort.clone());
     }
-    (options, current.model, efforts, effort)
+    (efforts, effort)
 }
 
-pub fn models(app: &App) -> Vec<String> { composer_state(app).0.into_iter().map(|o| o.name).collect() }
+pub fn models(app: &App) -> Vec<String> { model_state(app).0.into_iter().map(|o| o.name).collect() }
 
-pub fn efforts(app: &App) -> Vec<String> { composer_state(app).2 }
+pub fn efforts(app: &App) -> Vec<String> { effort_state(app).0 }
 
 pub fn model_label(app: &App) -> String {
-    let (options, current, ..) = composer_state(app);
+    let (options, current) = model_state(app);
     options.into_iter().find(|o| current.as_ref() == Some(&o.id)).map_or_else(|| "Model".to_owned(), |o| short_model_name(&o.name))
 }
 
-pub fn model_chip(app: &App) -> Option<Element<'_, Message>> {
-    let (options, current, ..) = composer_state(app);
+pub(crate) fn has_model_choices(app: &App) -> bool {
+    // An existing session can always open the catalog, settings or sign-in.
+    if app.sessions.active().is_some() || current(app).model.is_some() { return true; }
+    let harness = harness_id(app);
+    let Some(listed) = app.models.listed.get(harness).filter(|listed| !listed.is_empty()) else { return false };
+    listed.len() <= COMPOSER_MODELS || (has_roles(app, harness) && app.models.roles.iter().flatten().any(|role| {
+        let id = role.model.selector();
+        listed.iter().any(|model| model.id == id)
+    }))
+}
+
+pub(crate) fn model_choices(app: &App) -> Option<(String, Vec<Choice>)> {
+    let (options, current) = model_state(app);
     let actions = if app.sessions.active().is_some() { &ACTIONS[..] } else { &[] };
     if options.is_empty() && actions.is_empty() {
         return None;
     }
+    let shown = options.iter().find(|o| current.as_ref() == Some(&o.id)).map_or_else(|| "Model".to_owned(), |o| short_model_name(&o.name));
     let choices = options.into_iter().enumerate().map(|(i, o)| {
         let detail = o.role.as_ref().map_or_else(|| o.provider.clone(), |role| format!("{} · {role}", o.provider));
         Choice { label: o.name, detail: Some(detail), current: current.as_ref() == Some(&o.id), on: Some(Message::Run(format!("composer.model.{i}"))) }
     });
     let actions = actions.iter().map(|(name, page)| Choice { label: (*name).to_owned(), detail: None, current: false, on: Some(own(Msg::Show(*page))) });
-    Some(picker(app, "model", Icon::Sparkles, model_label(app), false, false, choices.chain(actions).collect()))
+    Some((shown, choices.chain(actions).collect()))
+}
+
+pub fn model_chip(app: &App) -> Option<Element<'_, Message>> {
+    let (shown, choices) = model_choices(app)?;
+    Some(picker(app, "model", Icon::Sparkles, shown, false, false, choices))
+}
+
+pub(crate) fn effort_dropdown(app: &App) -> Option<Element<'_, Message>> {
+    let (levels, effort) = effort_state(app);
+    if levels.is_empty() { return None }
+    let shown = capitalized(effort.as_deref().unwrap_or("Effort"));
+    let choices = levels.into_iter().map(|level| Choice {
+        label: capitalized(&level), detail: None, current: effort.as_ref() == Some(&level),
+        on: Some(Message::Run(format!("composer.effort.{level}"))),
+    }).collect();
+    Some(picker(app, "effort", Icon::Brain, shown, true, false, choices))
 }
 
 pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
-    let (_, _, levels, effort) = composer_state(app);
+    let (levels, effort) = effort_state(app);
     if levels.is_empty() {
         return None;
     }
@@ -285,11 +325,14 @@ pub fn effort_chip(app: &App) -> Option<Element<'_, Message>> {
 }
 
 fn defer(app: &App, session: Option<String>, harness: String, change: impl FnOnce(&mut Pending)) {
-    pending(app, session.as_deref(), |p| change(p.get_or_insert_with(|| Pending { harness, ..Pending::default() })));
+    pending(app, session.as_deref(), |p| {
+        p.take_if(|p| p.harness != harness);
+        change(p.get_or_insert_with(|| Pending { harness, ..Pending::default() }));
+    });
 }
 
 pub fn pick_model(app: &mut App, index: usize) -> Task<Message> {
-    match composer_state(app).0.into_iter().nth(index) {
+    match model_state(app).0.into_iter().nth(index) {
         Some(option) => choose(app, option.id, option.role),
         None => Task::none(),
     }
@@ -343,7 +386,7 @@ pub fn pick_role(app: &mut App, role: String) -> Task<Message> {
         Err(error) => return Task::done(Message::Notice(error.to_string())),
     };
     let effort = candidate.thinking().map(str::to_owned);
-    Task::done(own(Msg::PendingRole { session: active_key(app), harness: harness_id(app).to_owned(), role, model, effort }))
+    Task::done(own(Msg::PendingRole { session: active_key(app).map(str::to_owned), harness: harness_id(app).to_owned(), role, model, effort }))
 }
 
 fn list_models(app: &App) -> Task<Message> {
@@ -475,7 +518,7 @@ impl Picker {
             column![label(title, TextRole::Caption, Tone::Muted)].extend(rows).spacing(sp(SpaceRole::Xs) / 2.0).into()
         });
         let empty = self.rows.is_empty().then(|| label("No models match", TextRole::Label, Tone::Muted));
-        let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar);
+        let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth));
         let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", None)].align_y(Alignment::Center);
         let body = container(column![head, search, list].spacing(sp(SpaceRole::S))).padding(style::surface_padding(Surface::Popup, sp(SpaceRole::S))).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
         container(body).center_x(Fill).padding(pad_y(SpaceRole::Xl)).into()

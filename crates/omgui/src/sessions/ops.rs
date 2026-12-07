@@ -5,7 +5,7 @@ use iced::Task;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_contracts::session::SessionSummary;
-use omgui_core::{Dom, DomWriter, Draft, NodeId, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, NodeId, PatchSink, SessionMode, attr};
 use omgui_session::library::Library;
 use omgui_util::error::{Errc, Error};
 
@@ -65,6 +65,12 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
         let label = app.services.harnesses.label(&harness).to_owned();
         return refuse(app, None, format!("{label} is unavailable"), prompt);
     };
+    let mode = from_center.then(|| chat::launch_mode(app, &harness)).flatten();
+    if mode == Some(SessionMode::Plan) && let Some(reason) = super::plan::launch_plan_block(app, &harness) {
+        return refuse(app, None, reason.to_owned(), prompt);
+    }
+    let native_mode = super::plan::native(app, &harness);
+    let app_plan = !native_mode && mode == Some(SessionMode::Plan);
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
@@ -81,11 +87,20 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
     app.sessions.starting = Some(id.clone());
     let attempt = crate::script::session_starting(app);
     app.shell.notice = None;
-    let (config, events) = session_config(app, &id, &harness, false, None);
+    let (mut config, events) = session_config(app, &id, &harness, false, None);
+    if native_mode && mode.is_some() { config.mode = mode; }
     let access = crate::settings::harness::configured_access(app, &harness).cloned();
     let updater = crate::settings::updates::installation(app, &harness);
     Task::perform(launch_session(updater, config, async move |config| {
-        adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from)
+        let binding = adapter.start(config, writer.clone()).await?;
+        if app_plan {
+            let dom = writer.with_dom(Dom::clone);
+            if let Err(error) = omgui_session::plan::begin(&dom, writer.as_ref()) {
+                let _ = binding.shutdown().await;
+                return Err(Error::new(error.code, format!("Can't start in Plan mode: {error}")));
+            }
+        }
+        Ok(Arc::from(binding))
     }), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
     })
@@ -315,7 +330,7 @@ pub(crate) fn send_recovered(app: &mut App, id: SessionId, prompt: Prompt) -> Ta
 
 fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Option<super::rewind::Delivery>) -> Task<Message> {
     let Some(session) = app.sessions.get(id.as_str()) else { return start(app, Some(prompt)) };
-    if let Some(reason) = session.binding_send_block() {
+    if let Some(reason) = session.binding_send_block().or_else(|| super::plan::send_block(app, session)) {
         if session.restart_for_access && let Some(retire) = retire_for_access(app, &id) {
             let send = send_prompt(app, id, prompt, delivery);
             return Task::batch([retire, send]);
@@ -324,6 +339,9 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             Some(delivery) => delivery.reject_before_send(app, &id, reason.to_owned()),
             None => refuse(app, Some(&id), reason.to_owned(), Some(prompt)),
         };
+    }
+    if session.mode() == SessionMode::Plan && session.plan.is_none() {
+        super::plan::restore(app, &id);
     }
     let session = app.sessions.get_mut(id.as_str()).expect("the session remains open");
     session.sent = true;
@@ -741,6 +759,13 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     }
     // A permission change can arrive after the launch captured its config.
     let stale_access = access.as_ref() != crate::settings::harness::configured_access(app, harness.harness());
+    let center_mode = (how == How::New && chat::pending_center_send(app))
+        .then(|| chat::launch_mode(app, harness.harness())).flatten();
+    if stale_access && center_mode.is_some() {
+        let reason = "Access changed while starting. Send the draft again to use the new access.".to_owned();
+        let failure = start_failed(app, id, how, prompt, Error::new(Errc::Rejected, reason.clone()));
+        return (Task::batch([release(harness), failure]), Err(reason));
+    }
     let Some(session) = app.sessions.get_mut(id.as_str()) else {
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
@@ -760,6 +785,10 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         Task::perform(async move { harness.btw_history().await.map_err(|error| error.msg) }, move |result| own(Msg::BtwHistory { token, session: session.clone(), result }))
     });
     session.dom = session.with_journal(Dom::clone);
+    if let Some(mode) = center_mode {
+        chat::clear_launch_mode(app);
+        if mode == SessionMode::Plan { super::plan::restore(app, &id); }
+    }
     let follow = match how {
         How::New if chat::pending_center_send(app) => app.sessions.active.is_none(),
         How::Resumed => false,

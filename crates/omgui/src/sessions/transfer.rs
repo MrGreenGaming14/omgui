@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use iced::widget::{column, container, row, scrollable, text, text_input};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Fill, Length, Task};
 use omgui_bus::SessionId;
 use omgui_harness::native::{self, NativeSession};
@@ -8,9 +8,9 @@ use omgui_util::time::ago;
 
 use crate::app::{App, Message};
 use crate::commands::Command;
-use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
-use crate::kit::widgets::{badge, card, label, section_header, text_button};
+use crate::kit::widgets::{badge, card, input, label, scrollable, section_header, text_button};
 use crate::services::Harnesses;
 
 
@@ -128,7 +128,7 @@ pub fn view_screen(app: &App) -> Element<'_, Message> {
     let now = omgui_util::time::now_ms();
     let heading = |s| label(s, TextRole::Heading, Tone::Normal);
     let hint = |s: String| label(s, TextRole::Caption, Tone::Muted);
-    let input = |placeholder, value, on: fn(String) -> Msg| text_input(placeholder, value).on_input(move |s| own(on(s))).padding(sp(SpaceRole::S)).style(style::input);
+    let input = |placeholder, value, on: fn(String) -> Msg| input(placeholder, value, TextRole::Body, sp(SpaceRole::S)).on_input(move |s| own(on(s)));
     let header = section_header("Import and export sessions", [text_button("Rescan", ButtonKind::Secondary, Some(own(Msg::Refresh))), text_button("Done", ButtonKind::Secondary, Some(own(Msg::Close)))]);
     let import = text_button("Import", ButtonKind::Primary, (!state.path.trim().is_empty()).then_some(own(Msg::ImportPath)));
     let picker = column![

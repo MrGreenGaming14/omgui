@@ -113,6 +113,7 @@ impl App {
     }
 
     pub fn build(services: Services) -> (Self, Task<Message>) {
+        crate::kit::fonts::load_builtin();
         let config_stamp = services.config.stamp();
         let (saved, config_error) = match services.config.load() {
             Ok(config) => (config, None),
@@ -122,7 +123,7 @@ impl App {
         let mut theme_notices = crate::kit::theme::scan_themes(&themes);
         let active = saved.active_project.clone().filter(|active| active.cwd.is_dir());
         let (project, cwd) = active.map_or_else(|| (None, services.workspace.clone()), |active| (Some(active.name), active.cwd));
-        let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved);
+        let (profiles, profile_notice) = profiles::State::load(&services.dirs.data, &saved, config_stamp.is_none());
         let (mut shell, setup) = Shell::new(&saved);
         shell.themes_stamp = crate::kit::theme::themes_stamp(&themes);
         (shell.workspace.project, shell.workspace.cwd) = (project, cwd);
@@ -310,7 +311,7 @@ fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("session.new", "New session", "Commands", |app, _| sessions::start(app, None)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
+    Command::new("session.new", "New session", "Commands", |app, _| shell::sidebar::new_session(app)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
     Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
     Command::new("tile.close", "Close active tile", "Commands", |app, _| {
         let Some(pane) = app.shell.tiles.focus.filter(|&pane| app.shell.tiles.can_close(pane)) else { return Task::none() };
@@ -330,6 +331,9 @@ pub const COMMANDS: &[Command] = &[
     Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
     Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
     Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, tiles::Msg::Reset)),
+    Command::new("layout.arrange.toggle", "", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleArrange))
+        .each(|app| vec![(String::new(), (if app.shell.arranging_tiles { "Finish arranging tiles" } else { "Arrange tiles" }).to_owned())]),
+    Command::new("tile.arrange.", "", "Arrange tiles", tiles::arrange_command).each(tiles::arrange_commands),
     Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, tiles::Msg::ToggleLock))
         .keys(&[(C('l'), PRIMARY.union(SHIFT))])
         .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
@@ -337,6 +341,9 @@ pub const COMMANDS: &[Command] = &[
     Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
+    Command::new("panel.catalog", "Open panel chooser", "Commands", |app, _| tiles::open_catalog(app))
+        .keys(&[(C('p'), PRIMARY.union(SHIFT))]),
+    Command::new(tiles::REVEAL_COMMAND, "", "Panels", tiles::reveal).hidden(),
     Command::new(shell::TAB_COMMAND, "", "Commands", shell::open_tab)
         .each(|app| tiles::kinds(app).filter(|(id, ..)| id.as_ref() != "agents").map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
     Command::new("theme.", "", "Theme", |app, theme| {
@@ -355,7 +362,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
     Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
     Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
-    Command::new("sidebar.search", "Search sessions", "Commands", |_, _| operation::focus(shell::sidebar::SEARCH_ID)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
+    Command::new("sidebar.search", "Search sessions", "Commands", |app, _| shell::sidebar::focus_search(app)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
     Command::new("focus.next", "Focus the next field", "Commands", |_, _| operation::focus_next()).keys(&[(N(Named::Tab), NONE)]),
     Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
     Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| shell::update(app, shell::Msg::Palette(shell::palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),

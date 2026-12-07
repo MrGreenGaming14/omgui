@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 
-use iced::widget::{column, radio, row, text_editor};
+use iced::widget::{column, row, text_editor};
 use iced::{Element, Task};
-use omgui_settings::app::{Bar, Button, Place, valid_control_id};
+use omgui_settings::app::{Bar, Button, PINNED_COMPOSER_BAR, Place, valid_control_id};
 
 use crate::app::{App, Message};
 use crate::kit::icons::Icon;
-use crate::kit::style::{self, ButtonKind, Tone};
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, tokens, width};
-use crate::kit::widgets::{self as form, action, label, two_line_row};
+use crate::kit::style::{ButtonKind, Tone};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{self as form, action, editor_field, label, radio, two_line_row};
 use crate::shell::keymap::parse_key;
 use crate::{profiles, script};
 
@@ -62,7 +62,7 @@ pub enum Msg {
     Label(String), Id(String), Icon(Option<&'static str>), IconOnly(bool), Tooltip(String), Keys(String),
     Source(Source), Step(String), AddStep, RemoveStep(usize), MoveStep(usize, usize),
     Script(text_editor::Action), File(String), Member(String, bool),
-    BarId(String), BarPlace(Placement), AddBar, RemoveBar(String), MoveBar(String, Placement),
+    BarId(String), BarPlace(Placement), AddBar, AddPinnedBar, RemoveBar(String), MoveBar(String, Placement),
 }
 
 fn own(msg: Msg) -> Message { Message::Buttons(msg) }
@@ -176,6 +176,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             };
             if state.bar_error.is_none() { profiles::mark_dirty(app); }
         }
+        Msg::AddPinnedBar => {
+            if !profile.bars.iter().any(|bar| bar.id == PINNED_COMPOSER_BAR) {
+                profile.bars.push(Bar { id: PINNED_COMPOSER_BAR.into(), place: Place::Composer, buttons: Vec::new() });
+                profiles::mark_dirty(app);
+            }
+        }
         Msg::RemoveBar(id) => {
             if let Some(index) = profile.bars.iter().position(|b| b.id == id) {
                 profile.bars.remove(index);
@@ -237,17 +243,22 @@ fn editor<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
     let icon = row![form::pick(Icon::NAMES, icon, "No icon", |v| own(Msg::Icon(Some(v)))),
         action("Clear icon", ButtonKind::Ghost, b.icon.as_ref().map(|_| own(Msg::Icon(None))))].spacing(sp(SpaceRole::S));
     let mode = row([("Steps", Source::Steps), ("Script", Source::Script), ("File", Source::File)].into_iter().map(|(name, mode)| {
-        radio(name, mode, Some(draft.source), |v| own(Msg::Source(v))).text_size(text_size(TextRole::Label)).into()
+        radio(name, mode, Some(draft.source), |v| own(Msg::Source(v))).into()
     })).spacing(sp(SpaceRole::M)).wrap();
     let source = match draft.source {
         Source::Steps => form::list_editor(&b.steps, String::clone, |i| own(Msg::RemoveStep(i)), Some(&|from, to| own(Msg::MoveStep(from, to))),
             &draft.step, |v| own(Msg::Step(v)), own(Msg::AddStep)),
-        Source::Script => text_editor(&draft.script).placeholder("Rhai script").font(tokens().font(TextRole::Mono)).size(text_size(TextRole::Body))
-            .height(width(LayoutRole::ListWidth)).padding(sp(SpaceRole::S)).style(style::editor).on_action(|a| own(Msg::Script(a))).into(),
+        Source::Script => editor_field(&draft.script, TextRole::Body, TextRole::Mono, sp(SpaceRole::S)).placeholder("Rhai script")
+            .height(width(LayoutRole::ListWidth)).on_action(|a| own(Msg::Script(a))).into(),
         Source::File => field("File", "Relative to scripts/", &draft.file, Msg::File),
     };
     let bars = column(app.profiles.profile.bars.iter().map(|bar| {
-        form::check(draft.bars.contains(&bar.id), bar.id.as_str(), |on| own(Msg::Member(bar.id.clone(), on)))
+        let caption = if app.profiles.profile.chat_first && bar.id == PINNED_COMPOSER_BAR && bar.place == Place::Composer {
+            "Pinned composer"
+        } else {
+            bar.id.as_str()
+        };
+        form::check(draft.bars.contains(&bar.id), caption, |on| own(Msg::Member(bar.id.clone(), on)))
     })).spacing(sp(SpaceRole::Xs));
     let program = draft.saved.as_ref().and_then(|id| app.profiles.programs.get(id));
     let compile_error = program.and_then(|r| r.as_ref().err());
@@ -272,7 +283,14 @@ fn bars_view(app: &App) -> Element<'_, Message> {
         row![label(bar.id.as_str(), TextRole::Body, Tone::Normal), pick,
             action("Remove bar", ButtonKind::Ghost, Some(own(Msg::RemoveBar(bar.id.clone()))))].spacing(sp(SpaceRole::S)).wrap().into()
     }));
-    form::section(None, "Bars", bars.push(field("Bar id", "bar-id", &state.bar_id, Msg::BarId))
+    let pin_setup = app.profiles.profile.chat_first.then(|| {
+        let missing = !app.profiles.profile.bars.iter().any(|bar| bar.id == PINNED_COMPOSER_BAR);
+        column![
+            label("The pinned Composer bar stays beside the editor. Other Composer bars appear in More.", TextRole::Caption, Tone::Muted),
+            missing.then(|| action("Add pinned composer bar", ButtonKind::Secondary, Some(own(Msg::AddPinnedBar)))),
+        ].spacing(sp(SpaceRole::S))
+    });
+    form::section(None, "Bars", bars.push(pin_setup).push(field("Bar id", "bar-id", &state.bar_id, Msg::BarId))
         .push(row![form::pick(Placement::ALL, Some(state.bar_place), "Placement", |v| own(Msg::BarPlace(v))),
             action("Add bar", ButtonKind::Secondary, Some(own(Msg::AddBar)))].spacing(sp(SpaceRole::S)))
         .push(feedback(state.bar_error.as_deref())).spacing(sp(SpaceRole::S)))
@@ -291,6 +309,28 @@ mod tests {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), view(&test.app));
         ui.click(caption).unwrap();
         for message in ui.into_messages() { test.send(message); }
+    }
+
+    #[test]
+    fn composer_pin_preserves_membership_in_other_bars() {
+        let mut test = App::test("fake");
+        test.app.profiles.profile.chat_first = true;
+        send(&mut test, Msg::BarId("tools".into()));
+        send(&mut test, Msg::BarPlace(Placement::Composer));
+        send(&mut test, Msg::AddBar);
+        tap(&mut test, "Add pinned composer bar");
+        send(&mut test, Msg::New);
+        send(&mut test, Msg::Label("Review".into()));
+        send(&mut test, Msg::Step("notify: Reviewed".into()));
+        send(&mut test, Msg::AddStep);
+        send(&mut test, Msg::Member("tools".into(), true));
+        tap(&mut test, "Pinned composer");
+        assert_eq!(test.app.profiles.profile.bars[1], Bar {
+            id: PINNED_COMPOSER_BAR.into(), place: Place::Composer, buttons: vec!["review".into()],
+        });
+        tap(&mut test, "Pinned composer");
+        assert!(test.app.profiles.profile.bars[1].buttons.is_empty());
+        assert_eq!(test.app.profiles.profile.bars[0].buttons, ["review"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod validate;
 
 pub use button_validation::valid_control_id;
 
-pub use profile::{Axis, Bar, Button, HiddenStack, Layout, Origin, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, WindowTab, valid_slug};
+pub use profile::{ActivityBarPlacement, Axis, Bar, Button, HiddenStack, Layout, Origin, PINNED_COMPOSER_BAR, Place, Profile, ProfileStamp, ProfileStamps, ProfileStore, Tile, TilePresentation, WindowTab, valid_slug};
 pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings,
     McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, ThemeRef, UnattendedSettings, UpdaterSettings,

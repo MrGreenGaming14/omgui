@@ -9,6 +9,9 @@ mod tab;
 mod x11;
 #[cfg(target_os = "linux")]
 mod xvfb;
+#[cfg(all(test, unix))]
+#[path = "../../../../experiments/astryx-workspace/exercise.rs"]
+mod astryx_workspace;
 
 pub use chrome::{BrowserConfig, VIRTUAL_DISPLAY_UNAVAILABLE, browser_label, chrome_candidates, find_chrome, find_xvfb};
 pub use server::BrowserServer;

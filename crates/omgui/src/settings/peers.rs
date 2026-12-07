@@ -3,7 +3,7 @@ mod panel;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, row, scrollable, text_editor};
+use iced::widget::{button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts::harness::{Answer, Prompt};
@@ -17,8 +17,8 @@ use crate::commands::Command;
 use crate::kit::icons::{Icon, tinted};
 use crate::kit::style::{self, ButtonKind, Tone};
 use crate::kit::text::format_bytes;
-use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size as ts, tokens, width};
-use crate::kit::widgets::{card, icon_button, label, text_button};
+use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
+use crate::kit::widgets::{card, editor_field, icon_button, label, scrollable, text_button};
 use crate::sessions::{self, Change};
 use crate::shell;
 use crate::watch::watch;
@@ -489,7 +489,7 @@ pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> { (i
 pub fn view_screen(app: &App) -> Element<'_, Message> {
     match &app.peers.folder {
         Some(browser) => browser_view(browser).map(own),
-        None => sessions::remote::view(app).unwrap_or_else(|| iced::widget::Space::new().into()),
+        None => sessions::remote::view(app).unwrap_or_else(|| app.peers.panel.view().map(own)),
     }
 }
 
@@ -533,7 +533,7 @@ fn browser_view(b: &Browser) -> Element<'_, Msg> {
             let bar = row![tinted(Icon::FileText, TextRole::Body, Tone::Muted), label(file.path.as_str(), TextRole::Label, Tone::Normal).width(Fill), state, icon_button(Icon::X, "Close file", Some(Msg::CloseFile))];
             let body: Element<'_, Msg> = match &file.preview {
                 Preview::Text(content) => {
-                    let editor = text_editor(content).size(ts(TextRole::Label)).font(tokens().font(TextRole::Mono)).height(Fill).padding(sp(SpaceRole::S));
+                    let editor = editor_field(content, TextRole::Label, TextRole::Mono, sp(SpaceRole::S)).height(Fill);
                     if editable { editor.on_action(Msg::EditFile).into() } else { editor.into() }
                 }
                 Preview::Binary(size) => container(label(format!("Binary file, {}; no text preview", format_bytes(*size as u64)), TextRole::Label, Tone::Muted)).center(Fill).into(),

@@ -27,12 +27,15 @@ pub(crate) struct RowCtx<'a> {
     pub expanded_entries: &'a HashSet<NodeId>,
 }
 
-pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a, Message> {
+pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -> Element<'a, Message> {
     let node = cx.node;
     match item.kind {
-        ItemKind::User => user(cx),
-        ItemKind::Assistant => assistant(cx),
+        ItemKind::User => user(cx, quiet),
+        ItemKind::Assistant => assistant(cx, quiet),
         ItemKind::System => {
+            if quiet && let Some(summary) = routine_notice(node) {
+                return note(cx, summary.to_owned(), false);
+            }
             let tone = if node.str_attr(attr::STATUS).and_then(MessageStatus::parse) == Some(MessageStatus::Error) {
                 Tone::Danger
             } else if node.str_attr(attr::KIND).and_then(MessageKind::parse) == Some(MessageKind::Warning) {
@@ -64,17 +67,8 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Elem
             };
             note(cx, label, false)
         }
-        ItemKind::Activity => activity(item, cx, apps),
-        ItemKind::Todo => {
-            let (mark, done) = match node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending) {
-                TodoState::Pending => ("☐", false),
-                TodoState::InProgress => ("◐", false),
-                TodoState::Done => ("☑", true),
-                TodoState::Cancelled => ("☒", true),
-            };
-            let tone = if done { Tone::Muted } else { Tone::Normal };
-            inline([label(mark, T::Body, tone).into(), label(node.text.as_str(), T::Body, tone).into()])
-        }
+        ItemKind::Activity => activity(item, cx, apps, quiet),
+        ItemKind::Todo => todos(item, cx, quiet),
         ItemKind::Surface => {
             let name = node.str_attr(attr::NAME).or_else(|| node.str_attr(attr::URI)).unwrap_or_default();
             inline([muted("Surface").into(), code(name, T::Label).into(), muted(node.str_attr(attr::MODE).unwrap_or_default()).into()])
@@ -91,6 +85,63 @@ pub(crate) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Elem
     }
 }
 
+fn routine_notice(node: &Node) -> Option<&'static str> {
+    if node.str_attr(attr::STATUS).and_then(MessageStatus::parse) != Some(MessageStatus::Done)
+        || node.str_attr(attr::KIND).and_then(MessageKind::parse) == Some(MessageKind::Warning)
+    {
+        return None;
+    }
+    match node.str_attr(attr::BY) {
+        Some("retry") => Some("Retry completed"),
+        Some("fallback") => Some("Fallback completed"),
+        Some("ttsr") => Some("Rule triggered"),
+        _ => None,
+    }
+}
+
+fn todo_state(node: &Node) -> TodoState {
+    node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending)
+}
+
+fn finished(state: TodoState) -> bool { matches!(state, TodoState::Done | TodoState::Cancelled) }
+
+fn todo_row(node: &Node, state: TodoState) -> Element<'_, Message> {
+    let mark = match state {
+        TodoState::Pending => "☐",
+        TodoState::InProgress => "◐",
+        TodoState::Done => "☑",
+        TodoState::Cancelled => "☒",
+    };
+    let tone = if finished(state) { Tone::Muted } else { Tone::Normal };
+    inline([label(mark, T::Body, tone).into(), label(node.text.as_str(), T::Body, tone).into()])
+}
+
+fn todos<'a>(item: &'a Item, cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
+    let entries = || item.entries.iter().filter_map(|id| cx.dom.get(*id)).map(|node| (node, todo_state(node)));
+    if !quiet {
+        return column(entries().map(|(node, state)| todo_row(node, state))).spacing(PADDING).into();
+    }
+    let mut hidden = 0;
+    let mut cancelled = 0;
+    let active = column(entries().filter_map(|(node, state)| {
+        if !finished(state) { return Some(todo_row(node, state)); }
+        hidden += 1;
+        cancelled += usize::from(state == TodoState::Cancelled);
+        None
+    })).spacing(sp(Sp::Xs));
+    if hidden == 0 { return active.into(); }
+    let summary = match (hidden, cancelled) {
+        (1, 0) => "1 completed task".to_owned(),
+        (1, 1) => "1 cancelled task".to_owned(),
+        (n, 0) => format!("{n} completed tasks"),
+        (n, c) if c == n => format!("{n} cancelled tasks"),
+        (n, _) => format!("{n} finished tasks"),
+    };
+    let details = cx.expanded.then(|| column(entries().filter(|(_, state)| finished(*state))
+        .map(|(node, state)| todo_row(node, state))).spacing(sp(Sp::Xs)).into());
+    active.push(foldable(vec![muted(summary).into()], Message::Toggle(item.key), details)).into()
+}
+
 pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
     let lines = (cx.node.text.len() / CHARS_PER_LINE + 1) as f32;
     match item.kind {
@@ -100,7 +151,12 @@ pub(crate) fn estimate(item: &Item, cx: &RowCtx<'_>) -> f32 {
             None => LINE * (cx.node.text.bytes().filter(|b| *b == b'\n').count() + cx.node.text.len() / CHARS_PER_LINE + 1) as f32,
         },
         ItemKind::Thinking | ItemKind::Compaction if cx.expanded => ROW + LINE * lines,
-        ItemKind::Todo | ItemKind::Surface => LINE,
+        ItemKind::Todo => {
+            let active = item.entries.iter().filter_map(|id| cx.dom.get(*id)).filter(|node| !finished(todo_state(node))).count();
+            let rows = if cx.expanded { item.entries.len() } else { active + usize::from(item.entries.len() > active) };
+            ROW * rows as f32
+        }
+        ItemKind::Surface => LINE,
         ItemKind::Decision => 6.0 * LINE,
         ItemKind::Activity if cx.expanded => {
             let range = cx.activity.unwrap().range(item.entries.len());
@@ -312,35 +368,41 @@ fn foldable<'a>(parts: Vec<Element<'a, Message>>, toggle: Message, body: Option<
 }
 
 fn block(body: &str, left_out: usize, error: bool) -> Element<'_, Message> {
-    let body = code(body, T::Mono);
-    let mut col = column![if error { body.style(text::danger) } else { body }].spacing(sp(Sp::Xs));
+    let body = if error { label(body, T::Mono, Tone::Danger) } else { code(body, T::Mono) };
+    let mut col = column![body].spacing(sp(Sp::Xs));
     if left_out > 0 {
         col = col.push(muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
     }
     container(col).padding(kit::surface_padding(Surface::Well, [sp(Sp::S), sp(Sp::M)])).width(Fill).style(kit::container(Surface::Well)).into()
 }
 
-fn user<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
+fn author<'a>(name: &'static str, cx: &RowCtx<'_>) -> Element<'a, Message> {
+    let arrow = if cx.expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+    let body = row![label(name, T::Label, Tone::Muted), icons::tinted(arrow, T::Caption, Tone::Muted)].align_y(Vertical::Center).spacing(sp(Sp::Xs));
+    button(body).padding(Padding::ZERO).style(kit::button(ButtonKind::Ghost)).on_press(Message::Toggle(cx.node.id)).into()
+}
+
+pub(super) fn user<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let body = selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body));
     let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
-    let actions = row![
+    let actions = (!quiet || cx.expanded).then(|| row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
         copy_button("Copy message", move || value.to_owned()),
-    ].spacing(sp(Sp::Xs));
-    let message = column![bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
+    ].spacing(sp(Sp::Xs)));
+    let message = column![quiet.then(|| author("You", cx)), bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
     container(container(message).max_width(ts(T::Body) * 40.0)).align_right(Fill).into()
 }
 
-fn assistant<'a>(cx: &RowCtx<'a>) -> Element<'a, Message> {
+pub(super) fn assistant<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
         Some(streamed) => prose::view(streamed, value, cx.look),
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
-    let col = column![body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
-    let col = col.push((!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned())));
+    let col = column![quiet.then(|| author("Assistant", cx)), body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
+    let col = col.push((!value.is_empty() && (!quiet || cx.expanded)).then(|| copy_button("Copy message", move || value.to_owned())));
     col.push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
@@ -375,7 +437,7 @@ impl ActivitySummary {
     }
 }
 
-fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a, Message> {
+fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -> Element<'a, Message> {
     let toggle = Message::Toggle(item.key);
     if !item.mixed && cx.node.kind == ElementKind::Job {
         return job(cx.node, toggle, cx.expanded);
@@ -407,21 +469,21 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId]) -> Element<'a,
                     job(node, toggle, expanded)
                 } else {
                     let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
-                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node, apps)))
+                    activity_row(&summary, toggle, expanded.then(|| call_details(cx.dom, node, apps)), false)
                 }
             });
         }
         body.into()
     });
-    activity_row(summary, toggle, body)
+    activity_row(summary, toggle, body, quiet && !cx.expanded)
 }
 
-fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>) -> Element<'a, Message> {
+fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>, hide_timing: bool) -> Element<'a, Message> {
     let ActivitySummary { icon, ref label, status: (status, duration_ms, failed) } = *summary;
     let mut parts = vec![glyph(icon, failed > 0), muted(label.clone()).into()];
     match (status, duration_ms) {
         (Status::Running, _) => parts.push(muted(Status::Running.word()).into()),
-        (_, Some(ms)) => parts.push(muted(format_duration(ms)).into()),
+        (_, Some(ms)) if !hide_timing => parts.push(muted(format_duration(ms)).into()),
         _ => {}
     }
     if failed > 0 {

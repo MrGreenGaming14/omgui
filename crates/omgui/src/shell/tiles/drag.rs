@@ -179,10 +179,7 @@ fn release(app: &mut App) -> Task<Message> {
         return Task::none();
     }
     let Some((target, zone)) = hover else {
-        if tiles.can_close(from) && let Some(id) = tiles.close(from, index) {
-            return windows::detach(app, Detached::Tab(id));
-        }
-        return Task::none();
+        return windows::detach(app, Detached::Tab(tab.id));
     };
     if tiles.grid.get(target).is_none() { return Task::none(); }
     match zone {
@@ -200,15 +197,7 @@ fn release(app: &mut App) -> Task<Message> {
         }
         Zone::Center | Zone::Tab(_) => {
             let insert = match zone { Zone::Tab(i) => i, _ => tiles.grid.get(target).unwrap().tabs.len() };
-            let id = if from == target {
-                tiles.grid.get_mut(from).unwrap().tabs.remove(index)
-            } else {
-                tiles.close(from, index).expect("validated source tab")
-            };
-            let stack = tiles.grid.get_mut(target).unwrap();
-            let insert = insert.min(stack.tabs.len());
-            stack.tabs.insert(insert, id);
-            tiles.select(target, insert);
+            tiles.move_tab(from, index, target, insert);
         }
     }
     tiles.drag.sizes.retain(|pane, _| tiles.grid.get(*pane).is_some());
@@ -440,7 +429,10 @@ mod tests {
         send(&mut test, [Msg::Release]);
         assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"], 0));
         send(&mut test, outside.into_iter().chain([Msg::Release]));
-        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat"], 0));
+        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"], 0));
         assert!(test.app.shell.windows.is_detached("files"));
+        test.send(super::super::windows_msg(windows::Msg::ReattachTab("files".into())));
+        assert_eq!(test.app.shell.tiles.to_layout().main, stack(&["chat", "files"], 1));
+        assert!(!test.app.shell.windows.is_detached("files"));
     }
 }

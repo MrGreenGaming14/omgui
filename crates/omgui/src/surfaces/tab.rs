@@ -1,12 +1,12 @@
 use super::pixel::{ACCEPTED, Framebuffer, KeyInput, LatencyMeter, Placement, Viewer, encoding_name, fit};
 use super::{body, document_palette, hint, warning};
-use crate::kit::widgets::{badge, plain};
+use crate::kit::widgets::{badge, plain, scrollable};
 use crate::kit::Tone;
 use crate::kit::style::{self, ButtonKind, Surface as Look};
 use crate::kit::theme::{SpaceRole as Sp, TextRole, pad_x, sp};
 use futures::Stream;
 use iced::widget::image::Handle;
-use iced::widget::{button, canvas, column, container, image, row, scrollable, space, stack, text};
+use iced::widget::{button, canvas, column, container, image, row, scrollable::{Direction, Scrollbar}, space, stack, text};
 use iced::{Center, ContentFit, Element, Fill, Point, Size, Task};
 use omgui_contracts::surface::{Document, Encoding, Frame, Input, InputEvent, Modifiers, MouseButton, Rect, StreamInfo, Surface, SurfaceInfo, SurfaceMode, SurfaceUri};
 use omgui_surfaces::{docs::{Fonts, Format, Paged, RenderOpts, open_pages}, pixels::{Decoder, STILL_ENCODINGS, image_size}};
@@ -321,10 +321,9 @@ impl DocumentMode {
             Doc::Image { handle, size } => page(size, Some(handle)),
             Doc::Pages { sizes, rendered, .. } => column(sizes.iter().zip(rendered).map(|(size, p)| page(size, p.as_ref().map(|(_, h)| h)))).spacing(sp(Sp::S)).into(),
         };
-        let both = scrollable::Direction::Both { vertical: scrollable::Scrollbar::default(), horizontal: scrollable::Scrollbar::default() };
+        let both = Direction::Both { vertical: Scrollbar::default(), horizontal: Scrollbar::default() };
         scrollable(content)
             .direction(both)
-            .style(style::scrollbar)
             .on_scroll(|v| Message::DocumentScrolled { top: v.absolute_offset().y, viewport: v.bounds().size() })
             .width(Fill)
             .height(Fill)

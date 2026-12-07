@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Space, column, container, row, scrollable, text_editor};
+use iced::widget::{Space, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_mcp::bridge;
 use omgui_models::service::Backend;
@@ -9,10 +9,10 @@ use omgui_settings::models::agents::{self, AgentDefinition, AgentFile, AgentSour
 use omgui_settings::models::selector::THINKING_LEVELS;
 use omgui_util::error::{Errc, Error, Result};
 
-use crate::kit::widgets::{action, check, confirm, editor, errors, field, label, pick, section_header, two_line_row};
+use crate::kit::widgets::{action, check, confirm, editor, errors, field, label, pick, scrollable, section_header, two_line_row};
 use crate::app::{App, Message};
 use crate::commands::Command;
-use crate::kit::style::{self, ButtonKind, Tone};
+use crate::kit::style::{ButtonKind, Tone};
 use crate::kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 
 use omgui_harness::omp::HARNESS as OMP;
@@ -379,7 +379,7 @@ impl State {
             list = list.push(two_line_row(file.definition.name(), detail, self.editing.as_ref() == Some(&file.path), own(Msg::Pick(index))));
         }
         let list = container(scrollable(list).height(Fill)).width(width(LayoutRole::NavWidth));
-        let form = scrollable(container(self.form(app)).padding(crate::kit::theme::pad_x(SpaceRole::M))).style(style::scrollbar).width(Fill).height(Fill);
+        let form = scrollable(container(self.form(app)).padding(crate::kit::theme::pad_x(SpaceRole::M))).width(Fill).height(Fill);
         row![list, form].spacing(sp(SpaceRole::L)).height(Fill).into()
     }
 
