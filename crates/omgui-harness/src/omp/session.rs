@@ -98,10 +98,6 @@ impl OmpAdapterConfig {
         if let Some(file) = resume {
             arg("--resume", file.into());
         }
-        if !session.mcp_servers.is_empty() {
-            let dir = write_mcp_plugin(&self.state_dir, id, &session.mcp_servers)?;
-            opts.args.extend(["--plugin-dir".into(), dir.into_os_string()]);
-        }
         if session.delegated_access == Some(AccessLevel::ReadOnly) {
             opts.args.extend(["--no-tools", "--no-extensions", "--no-lsp", "--no-skills", "--no-prewalk", "--no-rules", "--no-context-files", "--no-title"].map(OsString::from));
         } else if !session.disabled_tools.is_empty() {
@@ -111,6 +107,14 @@ impl OmpAdapterConfig {
             opts.args.push(format!("--thinking={effort}").into());
         }
         Ok(opts)
+    }
+
+    fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
+        let mut options = self.spawn_options(session, resume)?;
+        if session.mcp_servers.is_empty() { return Ok((options, None)); }
+        let plugin = PluginDir::create(&self.state_dir, &session.mcp_servers)?;
+        options.args.extend(["--plugin-dir".into(), plugin.path().as_os_str().to_os_string()]);
+        Ok((options, Some(plugin)))
     }
 
     async fn add_goal_default(&self, session: &SessionConfig, options: &mut SpawnOptions) -> Result<()> {
@@ -337,20 +341,58 @@ fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Writes the session's MCP servers as an omp plugin directory (`--plugin-dir`). `set_host_tools` registers
-/// tools in the root RPC session only, so native `task` subagents reach these MCP tools through omp's proxies.
-fn write_mcp_plugin(state_dir: &Path, id: &str, servers: &[McpServerSpec]) -> Result<PathBuf> {
-    let mut entries = serde_json::Map::new();
-    for server in servers {
-        let transport = match &server.transport {
-            McpTransport::Http { url, headers } => json!({"type": "http", "url": url, "headers": headers}),
-            McpTransport::Stdio { command, args, env } => json!({"type": "stdio", "command": command, "args": args, "env": env}),
+/// A per-server omp MCP timeout above `task_wait`'s 25-minute cap plus omp's 30 s argument margin. The
+/// `OMP_MCP_TIMEOUT_MS` environment variable overrides every per-server timeout when it is set.
+const MCP_TIMEOUT_MS: u64 = 1_560_000;
+
+/// A per-launch omp plugin directory (`--plugin-dir`) holding the session's MCP servers. `set_host_tools`
+/// registers tools in the root RPC session only, so native `task` subagents reach these MCP tools through
+/// omp's proxies. Dropping it removes the bearer token from disk with the session or a failed launch.
+///
+/// omp names a plugin's MCP tools `mcp__<plugin>_<server>_<tool>` and hashes names over 64 characters, so the
+/// directory name stays short: `omgui-<8 hex>` (see `omgui_ui_tools::tools::interop::interop_tool`).
+struct PluginDir { root: PathBuf }
+
+impl PluginDir {
+    fn create(state_dir: &Path, servers: &[McpServerSpec]) -> Result<Self> {
+        let parent = state_dir.join("mcp");
+        let mut builder = std::fs::DirBuilder::new();
+        // Windows: the app's per-user state directory inherits a user-only ACL, so the token stays private.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(true).create(&parent)?;
+        builder.recursive(false);
+        // The leaf is created exclusively, so a name another launch already holds is never shared or removed.
+        let root = loop {
+            let root = parent.join(format!("omgui-{}", omgui_util::text::random_hex(4)));
+            match builder.create(&root) {
+                Ok(()) => break root,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
         };
-        entries.insert(server.name.clone(), transport);
+        // Own the directory before writing the token, so a failed write still removes it.
+        let dir = Self { root };
+        let mut entries = serde_json::Map::new();
+        for server in servers {
+            let transport = match &server.transport {
+                McpTransport::Http { url, headers } => json!({"type": "http", "url": url, "headers": headers}),
+                McpTransport::Stdio { command, args, env } => json!({"type": "stdio", "command": command, "args": args, "env": env}),
+            };
+            let mut transport = transport.as_object().cloned().unwrap_or_default();
+            transport.insert("timeout".into(), MCP_TIMEOUT_MS.into());
+            entries.insert(server.name.clone(), Json::Object(transport));
+        }
+        let content = serde_json::to_vec_pretty(&json!({"mcpServers": entries}))?;
+        omgui_util::fs::write_atomic(&dir.root.join(".mcp.json"), &content, Some(0o600))?;
+        Ok(dir)
     }
-    let dir = state_dir.join("mcp").join(id);
-    omgui_util::fs::write_json_atomic(&dir.join(".mcp.json"), &json!({"mcpServers": entries}))?;
-    Ok(dir)
+
+    fn path(&self) -> &Path { &self.root }
+}
+
+impl Drop for PluginDir {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
 #[derive(Clone, Debug)]
@@ -377,7 +419,7 @@ impl OmpAdapter {
             LaunchSource::Reopen { file, .. } => (Some(file), None),
             LaunchSource::PrepareRewind { file, native_id } => (Some(file), Some(native_id)),
         };
-        let mut options = self.config.spawn_options(&config, resume)?;
+        let (mut options, mcp_plugin) = self.config.spawn_options_with_mcp(&config, resume)?;
         let policy_file = if let Some(access) = config.delegated_access {
             if !config.mcp_servers.is_empty() {
                 return fail(Errc::Unsupported, "target_access_unsupported");
@@ -563,7 +605,7 @@ impl OmpAdapter {
             drop(events);
             reader.finish(reason).await
         });
-        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, _policy_file: policy_file })
+        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
     }
 }
 
@@ -861,6 +903,7 @@ pub struct OmpSession {
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     live_voice: bool,
     _policy_file: Option<tempfile::NamedTempFile>,
+    _mcp_plugin: Option<PluginDir>,
 }
 
 struct ShellJob<'a> {
@@ -1485,13 +1528,24 @@ mod tests {
             }}],
             ..Default::default()
         };
-        let options = config.spawn_options(&session, None).unwrap();
+        let (options, plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
+        let plugin = plugin.expect("a per-launch MCP plugin directory");
         let pair = options.args.windows(2).find(|pair| pair[0] == "--plugin-dir").expect("--plugin-dir");
-        let plugin = PathBuf::from(&pair[1]);
-        let mcp: Json = serde_json::from_slice(&std::fs::read(plugin.join(".mcp.json")).unwrap()).unwrap();
+        assert_eq!(PathBuf::from(&pair[1]), plugin.path());
+        let mcp: Json = serde_json::from_slice(&std::fs::read(plugin.path().join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["loa"]["type"], "http");
         assert_eq!(mcp["mcpServers"]["loa"]["url"], "http://127.0.0.1:9/loa");
         assert_eq!(mcp["mcpServers"]["loa"]["headers"]["Authorization"], "Bearer token");
+        assert_eq!(mcp["mcpServers"]["loa"]["timeout"], 1_560_000);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(plugin.path()).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(plugin.path().join(".mcp.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let root = plugin.path().to_owned();
+        drop(plugin);
+        assert!(!root.exists(), "dropping the session removes the bearer token from disk");
     }
 
     #[test]
