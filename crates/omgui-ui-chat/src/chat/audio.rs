@@ -7,7 +7,7 @@ use iced::futures::stream;
 use iced::widget::{button, column, progress_bar, row};
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{
+use omgui_contracts_harness::{
     AudioCommand, AudioEvent, AudioResponse, Feature,
     HarnessSession, LivePhase, LiveRole, SessionState,
 };

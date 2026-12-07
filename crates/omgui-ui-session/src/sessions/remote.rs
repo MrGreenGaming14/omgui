@@ -6,7 +6,7 @@ use omgui_p2p::{RemoteSession, RemoteView};
 use omgui_trust::Action;
 
 use iced::{Element, Task};
-use omgui_contracts::harness::Answer;
+use omgui_contracts_harness::Answer;
 use omgui_ui_core::app::{App, Message};
 
 const PREFIX: &str = "peer:";

@@ -1,7 +1,7 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use iced::widget::{button, column, container, radio, row, scrollable, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
-use omgui_contracts::harness::SessionConfig;
+use omgui_contracts_harness::SessionConfig;
 use omgui_settings::models::selector::Selector;
 use omgui_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBlock, Rules, Workflow, WorkflowSnapshot};
 use omgui_util::error::{Errc, Error, Result};

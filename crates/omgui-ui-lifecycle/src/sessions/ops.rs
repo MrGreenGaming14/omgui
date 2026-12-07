@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use iced::Task;
 use iced::futures::FutureExt as _;
 use omgui_bus::{Listing, SessionId, SessionWriter};
-use omgui_contracts::harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
+use omgui_contracts_harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
 use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, attr};
 use omgui_util::error::{Errc, Error};
 
@@ -344,8 +344,8 @@ pub(super) fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message
     send_prompt(app, id, prompt, None)
 }
 
-pub fn reserve_notice(app: &mut App, id: &SessionId) -> Result<omgui_contracts::harness::NoticeSender, Task<Message>> {
-    use omgui_contracts::harness::NoticeAdmission;
+pub fn reserve_notice(app: &mut App, id: &SessionId) -> Result<omgui_contracts_harness::NoticeSender, Task<Message>> {
+    use omgui_contracts_harness::NoticeAdmission;
     let session = app.sessions_mut().get_mut(id.as_str()).ok_or_else(Task::none)?;
     if session.waiting_to_notify || session.binding_send_block().is_some() { return Err(Task::none()); }
     let harness = session.live_harness().cloned().ok_or_else(Task::none)?;
@@ -361,7 +361,7 @@ pub fn reserve_notice(app: &mut App, id: &SessionId) -> Result<omgui_contracts::
 }
 
 /// The interop queue has already reserved this parent's turn. Keep notice failures out of the editor.
-pub fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt, send: omgui_contracts::harness::NoticeSender) -> Task<Message> {
+pub fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt, send: omgui_contracts_harness::NoticeSender) -> Task<Message> {
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     let Some(harness) = session.live_harness().cloned() else { return Task::none() };
     session.sent = true;
@@ -422,7 +422,7 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     match delivery {
         Some(mut delivery) => {
             delivery.delegated_send = delegated_send;
-            use omgui_contracts::harness::RecoveredInput;
+            use omgui_contracts_harness::RecoveredInput;
             let input = match shell {
                 Some((command, exclude)) => RecoveredInput::Shell { command, exclude },
                 None => RecoveredInput::Prompt(prompt),
@@ -845,7 +845,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.report(&format!("Can't close session {id}"), close.finish(delete)) == Some(true) {
                 if delete {
                     app.sessions_mut().stored.remove(id);
-                } else if let Some(stored) = writer.with_dom(|dom| omgui_contracts::session::SessionSummary::from_dom(dom).map(|summary| Stored::of(dom, summary))) {
+                } else if let Some(stored) = writer.with_dom(|dom| omgui_contracts_base::session::SessionSummary::from_dom(dom).map(|summary| Stored::of(dom, summary))) {
                     app.sessions_mut().stored.insert(id.clone(), stored);
                 }
                 shell::sidebar::reorder(app);
@@ -1088,7 +1088,7 @@ pub fn read_turns(app: &mut App, ids: Vec<SessionId>) -> Task<Message> {
             let seqs = library.turn_seqs(id.as_str()).unwrap_or_default();
             let lines = closed.then(|| {
                 let dom = library.load(id.as_str()).ok();
-                seqs.iter().map(|&(node, seq)| (node, seq, dom.as_ref().and_then(|dom| omgui_contracts::session::turn_prompt(dom, node)).unwrap_or_default())).collect()
+                seqs.iter().map(|&(node, seq)| (node, seq, dom.as_ref().and_then(|dom| omgui_contracts_base::session::turn_prompt(dom, node)).unwrap_or_default())).collect()
             });
             (id, seqs, lines)
         }).collect()
@@ -1117,7 +1117,7 @@ mod tests {
 
     #[tokio::test]
     async fn rewind_launch_holds_the_installation_until_the_adapter_is_ready() {
-        use omgui_contracts::harness::SessionConfig;
+        use omgui_contracts_harness::SessionConfig;
         use omgui_updater::{TurnGate, Updater, UpdaterConfig, default_products};
 
         let root = tempfile::tempdir().unwrap();

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use omgui_contracts::harness::{CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
+use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginControl, LoginKind, LoginStrategy, LoginUpdate, SignInMethod, SignInState};
 use omgui_settings::models::config::OmpConfig;
 use omgui_settings::models::files::{OmpFiles, OmpFilesResolver, SettingsValidator};
 use omgui_settings::models::keys::{self, KeySource};

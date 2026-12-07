@@ -1,6 +1,6 @@
 //! Saved agent graphs: the data model (fixed by the contract), TOML loading and load-time checks.
 
-use omgui_contracts::harness::AccessLevel;
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_settings::app::{JAM_MAX_DEPTH, JamSettings};
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use serde::{Deserialize, Serialize};

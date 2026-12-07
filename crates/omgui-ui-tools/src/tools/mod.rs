@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, Feature, McpServerSpec, McpTransport, SessionConfig};
-use omgui_contracts::tools::ToolSpec;
+use omgui_contracts_harness::{Answer, Feature, SessionConfig};
+use omgui_contracts_account::{McpServerSpec, McpTransport};
+use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{NodeId, attr};
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_mcp::import::{self, Found, ImportReport, Outcome};
@@ -805,7 +806,7 @@ pub fn plugins_cwd_changed(app: &mut App) -> Task<Message> { plugins::cwd_change
 #[cfg(test)]
 mod tests {
     use super::page::{self, Draft};
-    use omgui_contracts::harness::McpTransport;
+    use omgui_contracts_account::McpTransport;
 
     #[test]
     fn server_and_host_forms_save_domain_specs() {

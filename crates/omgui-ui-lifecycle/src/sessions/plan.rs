@@ -1,7 +1,7 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts::harness::{Answer, Feature, Prompt};
+use omgui_contracts_harness::{Answer, Feature, Prompt};
 use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode, answer, attr};
 use omgui_session::plan::{self as plan_mode, Outcome, Verdict};
 

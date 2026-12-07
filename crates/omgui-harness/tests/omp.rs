@@ -1,5 +1,7 @@
-use omgui_contracts::agent_run::{Activity, RunDetails};
-use omgui_contracts::harness::{AccessLevel, Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, HarnessAccount, LivePhase, LiveRole, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState, UrlOpener};
+use omgui_contracts_base::agent_run::{Activity, RunDetails};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
 use omgui_harness::omp::account::{OmpAccount, OmpLaunch, OmpService};

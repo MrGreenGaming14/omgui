@@ -1,0 +1,12 @@
+[package]
+name = "omgui-contracts-account"
+description = "Shared shapes: harness accounts and sign-in, MCP server specs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-util.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+omgui-workspace-hack.workspace = true

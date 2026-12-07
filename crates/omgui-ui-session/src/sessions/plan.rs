@@ -1,7 +1,7 @@
 use omgui_bus::SessionId;
 use omgui_core::NodeId;
 use iced::{Element, Task};
-use omgui_contracts::harness::Answer;
+use omgui_contracts_harness::Answer;
 use omgui_ui_core::app::{App, Message};
 
 #[derive(Clone, Debug)]

@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use libtest_mimic::{Arguments, Trial};
-use omgui_contracts::harness::McpTransport;
-use omgui_contracts::tools::{CallCtx, OutputBlock, ToolOutput};
+use omgui_contracts_account::McpTransport;
+use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput};
 use omgui_mcp::import::{self, App, Outcome, Source};
 use omgui_mcp::model::{CallToolRequestParams, ResourceContents};
 use omgui_mcp::{Backoff, Event, Manager, Options, Registry, ServerSpec, Status, allow_all};
@@ -264,7 +264,7 @@ async fn host_tools_route_calls_through_the_filter() {
     assert_eq!(tools[3].description, "[fake] Returns the current vault code.");
     assert_eq!(tools[3].input_schema["type"], "object");
 
-    let call = |name: &'static str, args: serde_json::Value| omgui_contracts::tools::call(&tools, CallCtx::default(), name, args);
+    let call = |name: &'static str, args: serde_json::Value| omgui_contracts_base::tools::call(&tools, CallCtx::default(), name, args);
     assert_eq!(call("fake__echo", json!({"text": "hi"})).await.unwrap(), ToolOutput::text("hi"));
     let picture = call("fake__picture", json!({})).await.unwrap();
     assert_eq!(picture.blocks[0], OutputBlock::Text("a picture".into()));

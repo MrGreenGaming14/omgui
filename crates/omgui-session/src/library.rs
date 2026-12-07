@@ -1,6 +1,6 @@
 use super::no_session;
 use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
-use omgui_contracts::harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
+use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use omgui_contracts::harness::{AccessLevel, Capabilities};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::Capabilities;
 use omgui_core::{Draft, PatchSink, attr};
 use omgui_jam::run::{NodeState, Run};
 use omgui_ui_core::app::{App, Message};

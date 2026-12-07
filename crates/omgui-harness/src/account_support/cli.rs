@@ -1,5 +1,5 @@
 use super::process;
-use omgui_contracts::harness::{CommandSpec, LoginControl, LoginStrategy, LoginUpdate};
+use omgui_contracts_account::{CommandSpec, LoginControl, LoginStrategy, LoginUpdate};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{self, UnboundedSender, unbounded_channel};
 

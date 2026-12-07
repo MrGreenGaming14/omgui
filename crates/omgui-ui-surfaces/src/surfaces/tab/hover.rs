@@ -1,7 +1,7 @@
 //! Coalesce only consecutive pending button-up moves. The wheel pump leaves the
 //! first non-wheel event in this queue until it can be delivered.
 
-use omgui_contracts::surface::{Input, InputEvent};
+use omgui_contracts_base::surface::{Input, InputEvent};
 use omgui_util::LockExt;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -97,7 +97,7 @@ impl Drop for Receiver {
 mod tests {
     use super::*;
     use futures::FutureExt;
-    use omgui_contracts::surface::MouseButton;
+    use omgui_contracts_base::surface::MouseButton;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::task::{Context, Poll, Wake, Waker};
 

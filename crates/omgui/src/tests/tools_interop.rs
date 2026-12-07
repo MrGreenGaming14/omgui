@@ -9,18 +9,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts::harness::AccessLevel;
+use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobStatus, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use serde_json::{Value as Json, json};
-use omgui_contracts::harness::{Prompt, SessionConfig};
-use omgui_contracts::tools::CallCtx;
+use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_contracts_base::tools::CallCtx;
 use omgui_util::LockExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change};
 use omgui_ui_tools::tools::interop::*;
-use omgui_contracts::harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, LaunchReviewFile, McpTransport};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, LaunchReviewFile};
+use omgui_contracts_account::McpTransport;
 use omgui_harness::testing::ScriptedAdapter;
 
 fn call(writer: &SessionWriter, args: &Json) -> NodeId {
@@ -198,10 +199,10 @@ async fn wait_returns_the_terminal_answer_or_upgrades_on_timeout() {
     assert!(matches!(request.operation, Operation::Wake(id, state) if id == "child" && Arc::ptr_eq(&state, &delivery)));
 }
 
-type ToolFuture = std::pin::Pin<Box<dyn Future<Output = omgui_util::error::Result<omgui_contracts::tools::ToolOutput>> + Send>>;
+type ToolFuture = std::pin::Pin<Box<dyn Future<Output = omgui_util::error::Result<omgui_contracts_base::tools::ToolOutput>> + Send>>;
 
 /// Polls a tool call once, inside the app runtime its timers need.
-fn poll_tool(test: &crate::app::tests::TestApp, call: &mut ToolFuture) -> Option<omgui_contracts::tools::ToolOutput> {
+fn poll_tool(test: &crate::app::tests::TestApp, call: &mut ToolFuture) -> Option<omgui_contracts_base::tools::ToolOutput> {
     use iced::futures::FutureExt;
     let _entered = test.runtime.enter();
     call.as_mut().now_or_never().map(|result| result.unwrap())
@@ -239,7 +240,7 @@ fn finish_parent_turn(test: &mut crate::app::tests::TestApp, writer: &SessionWri
     });
 }
 
-fn wait_tool<'a>(tools: &'a [omgui_contracts::tools::ToolSpec]) -> &'a omgui_contracts::tools::ToolSpec {
+fn wait_tool<'a>(tools: &'a [omgui_contracts_base::tools::ToolSpec]) -> &'a omgui_contracts_base::tools::ToolSpec {
     tools.iter().find(|tool| tool.name == "task_wait").expect("task_wait is registered")
 }
 
@@ -368,7 +369,7 @@ fn task_wait_clamps_its_timeout_to_25_minutes() {
 
 #[test]
 fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_owners() {
-    use omgui_contracts::harness::{Feature, SessionState};
+    use omgui_contracts_harness::{Feature, SessionState};
     use crate::app::tests::TestBinding;
 
     for native in [true, false] {

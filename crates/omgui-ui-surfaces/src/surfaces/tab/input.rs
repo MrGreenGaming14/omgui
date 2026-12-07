@@ -1,6 +1,6 @@
 use super::{Message, hover};
 use futures::{SinkExt, Stream, future::{BoxFuture, MaybeDone, maybe_done}};
-use omgui_contracts::surface::{Input, InputEvent, Surface};
+use omgui_contracts_base::surface::{Input, InputEvent, Surface};
 use omgui_util::error::Result;
 use std::{collections::VecDeque, future::{Future, poll_fn}, pin::Pin, sync::Arc, task::Poll};
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
-use omgui_contracts::harness::McpTransport;
+use omgui_contracts_account::McpTransport;
 use omgui_harness::plugins::{self as harness, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
 use omgui_mcp::import::Outcome;
 use omgui_mcp::{ServerSpec, Status};

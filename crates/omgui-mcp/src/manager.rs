@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use omgui_contracts::surface::SurfaceUri;
+use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::StderrTail;
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Filter;
 use crate::spec::ServerSpec;
-use omgui_contracts::harness::McpTransport;
+use omgui_contracts_account::McpTransport;
 
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
 

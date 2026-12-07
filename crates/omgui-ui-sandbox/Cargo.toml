@@ -11,7 +11,8 @@ omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-util.workspace = true
 iced.workspace = true
-omgui-contracts.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-harness.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-p2p = { path = "../omgui-p2p" }
