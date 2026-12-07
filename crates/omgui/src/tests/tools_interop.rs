@@ -1063,25 +1063,32 @@ fn mcp_call(test: &mut crate::app::tests::TestApp, transport: &Interop, spec: &M
             continue;
         }
         assert!(std::time::Instant::now() < deadline, "the MCP call didn't finish");
-        test.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        test.pump_feeds();
     }
 }
 
 #[test]
-fn an_mcp_delegate_call_hangs_under_its_running_root_call() {
-    let mut test = crate::app::tests::TestApp::test("claude");
-    target(&mut test.app);
-    let parent = test.session("Parent prompt");
-    let (transport, spec) = loa_transport(&mut test, &parent);
-    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
-    let args = json!({"harness":"omp","task":"Review under the call","mode":"async"});
-    let call = call_named(&writer, "mcp__loa_delegate", &args);
-    let value = mcp_call(&mut test, &transport, &spec, "delegate", args);
-    assert!(!value.get("code").is_some(), "the MCP delegate call failed: {value}");
-    writer.with_dom(|dom| {
-        let job = dom.children_of_kind(call, ElementKind::Job).next().expect("the child hangs under the running root call");
-        assert_eq!(job.str_attr(attr::SESSION), value["id"].as_str());
-    });
+fn an_mcp_delegate_call_hangs_under_its_running_root_call_in_either_mode() {
+    for mode in ["async", "wait"] {
+        let mut test = crate::app::tests::TestApp::test("claude");
+        target(&mut test.app);
+        let parent = test.session("Parent prompt");
+        let (transport, spec) = loa_transport(&mut test, &parent);
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+        let args = json!({"harness":"omp","task":"Review under the call","mode":mode});
+        let call = call_named(&writer, "mcp__omgui_0a1b2c3d_loa_delegate", &args);
+        let value = mcp_call(&mut test, &transport, &spec, "delegate", args);
+        let id = value["id"].as_str().unwrap_or_else(|| panic!("{mode} delegation failed: {value}"));
+        writer.with_dom(|dom| {
+            let job = dom.children_of_kind(call, ElementKind::Job).next().expect("the child hangs under the running root call");
+            assert_eq!(job.str_attr(attr::SESSION), Some(id));
+        });
+        let expected = result(id, JobStatus::Done, "ok", false);
+        let value = if mode == "async" {
+            mcp_call(&mut test, &transport, &spec, "task_wait", json!({"id":id}))
+        } else { value };
+        assert_eq!(value, expected, "{mode} returns the child's result");
+    }
 }
 
 #[test]
@@ -1101,13 +1108,22 @@ fn an_omp_worker_mcp_delegate_call_nests_under_the_running_task_call() {
 }
 
 #[test]
-fn an_mcp_delegate_call_without_any_running_call_is_refused() {
+fn an_mcp_delegate_call_with_only_shell_or_finished_calls_is_refused() {
     let mut test = crate::app::tests::TestApp::test("claude");
-    target(&mut test.app);
+    let target = target(&mut test.app);
     let parent = test.session("Parent prompt");
     let (transport, spec) = loa_transport(&mut test, &parent);
-    let value = mcp_call(&mut test, &transport, &spec, "delegate", json!({"harness":"omp","task":"No caller","mode":"async"}));
-    assert_eq!(value["code"], "parent_call_pending", "nothing to attribute the child to: {value}");
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    let args = json!({"harness":"omp","task":"No caller","mode":"async"});
+    let finished = call_named(&writer, "mcp__omgui_0a1b2c3d_loa_delegate", &args);
+    writer.commit(Draft::set(finished, attr::STATUS, CallStatus::Done)).unwrap();
+    for name in ["mcp__omgui_0a1b2c3d_loa_delegate", "mcp__omgui_ffffffff_loa_delegate"] {
+        let shell = call_named(&writer, "bash", &json!({"command":format!("{name} 'No caller' omp --mode async")}));
+        let value = mcp_call(&mut test, &transport, &spec, "delegate", args.clone());
+        assert_eq!(value["code"], "parent_call_pending", "no live direct call: {value}");
+        writer.commit(Draft::set(shell, attr::STATUS, CallStatus::Done)).unwrap();
+    }
+    assert!(target.seen().prompts.is_empty(), "the unmatched calls did not launch a child");
 }
 
 #[test]
