@@ -71,6 +71,7 @@ pub enum Msg {
     SetTranscriptStyle(TilePresentation),
     SetComposerStyle(TilePresentation),
     SetSidebarStyle(TilePresentation),
+    SetUsageSummary(bool),
     SetSingleTabHeaders(bool),
     AddActivityPin(String),
     RemoveActivityPin(usize),
@@ -182,6 +183,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::SetTranscriptStyle(style) => set_profile_option(app, |p| &mut p.transcript_style, style),
         Msg::SetComposerStyle(style) => set_profile_option(app, |p| &mut p.composer_style, style),
         Msg::SetSidebarStyle(style) => set_profile_option(app, |p| &mut p.sidebar_style, style),
+        Msg::SetUsageSummary(show) => set_profile_option(app, |p| &mut p.show_usage_summary, show),
         Msg::SetSingleTabHeaders(show) => set_profile_option(app, |p| &mut p.show_single_tab, show),
         Msg::AddActivityPin(id) => {
             if !app.profiles().profile.activity_pins.contains(&id)
@@ -418,6 +420,7 @@ pub fn activity_pins_view(app: &App) -> Element<'_, Message> {
         presentation_control("Transcript", "Quiet", "Detailed", profile.transcript_style, Msg::SetTranscriptStyle),
         presentation_control("Composer", "Compact", "Full controls", profile.composer_style, Msg::SetComposerStyle),
         presentation_control("Sidebar", "Compact", "Directory", profile.sidebar_style, Msg::SetSidebarStyle),
+        form::check(profile.show_usage_summary, "Show highest usage in the compact sidebar", |show| own(Msg::SetUsageSummary(show))),
         form::check(profile.show_single_tab, "Show tab headers on single-tile panes", |show| own(Msg::SetSingleTabHeaders(show))),
         section_header("Activity bar shortcuts", [reset.into()]),
         label("Choose which views and actions appear on the activity bar for this profile. Use the arrows to change their order.", TextRole::Caption, Tone::Muted),

@@ -205,6 +205,8 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "TilePresentation::is_preset")]
     pub sidebar_style: TilePresentation,
     #[serde(default = "super::schema::yes")]
+    pub show_usage_summary: bool,
+    #[serde(default = "super::schema::yes")]
     pub show_single_tab: bool,
     #[serde(default)]
     pub activity_bar: ActivityBarPlacement,
@@ -248,6 +250,7 @@ impl Profile {
             transcript_style: TilePresentation::Preset,
             composer_style: TilePresentation::Preset,
             sidebar_style: TilePresentation::Preset,
+            show_usage_summary: true,
             show_single_tab: true,
             activity_bar: ActivityBarPlacement::default(),
             activity_labels: true,

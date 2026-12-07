@@ -6,6 +6,8 @@ The session list, Chat, Composer, and Side Questions are ordinary tiles. A works
 
 Projects appear above Sessions in the sidebar. **Usage** shows 5-hour and 7-day meters; a dash means the provider did not report that window. Expand Usage to see providers, then expand a provider to see its accounts. Usage masks email addresses in the sidebar and full report. If no email is available, it uses a display name or “Email unavailable.” Select **Details** or an account to open the full report.
 
+To hide the cross-provider summary, turn off **Show highest usage in the compact sidebar** under **Settings → Workspace → Tile appearance**. The setting is on by default and saved per profile. Provider and account meters stay unchanged.
+
 The footer also offers **Commands**, **Updates**, **Configs**, and **Settings**. When the sidebar collapses, open **Sessions** to reach the same controls. Side Questions is available from **Panels**, without a dedicated Chat button. There is no separate activity rail by default. To add one, open **Settings → Workspace**, choose a position, and pin tiles, actions, or custom button bars. **Automatic** places it on the left in wide chat-first windows and above narrow ones. Hiding it never removes tiles or keyboard shortcuts.
 
 Chat, Composer and Sidebar each have their own presentation override. For example, keep the quiet transcript, show the full composer, and use the project directory sidebar. Turn off single-tile tab headers for a quieter editing surface; stacked tabs and the layout editor remain available.
