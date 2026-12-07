@@ -447,6 +447,8 @@ pub fn set_prompt_predictions(app: &mut App, on: bool, alternatives: bool) {
 
 pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
+    Command::new("composer.steer.", "", "", composer::steer_active).slash_only()
+        .when(composer::can_steer_active).slash(composer::STEER, composer::STEER_ABOUT),
     Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
         app.shell.screen = None;
         let Some(conv) = app.sessions().active.clone().and_then(|id| app.chat().convs.get(&Some(id))) else {

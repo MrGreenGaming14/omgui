@@ -466,6 +466,36 @@ fn commands_slash_names_and_windows_route() {
 }
 
 #[test]
+fn enter_queues_during_a_running_turn_unless_the_prompt_explicitly_steers() {
+    use omgui_core::{Draft, ElementKind, PatchSink, TurnStatus, attr};
+
+    let capabilities = omgui_contracts_harness::Capabilities::builder().queue_mid_turn().build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().unwrap(), Arc::new(NoBrowser));
+    let id = test.session("Start");
+    let writer = test.app.sessions().get(&id).unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+    let offered = |app: &App| omgui_ui_core::commands::slash_rows(app).any(|(_, name, _)| name == "steer");
+    test.until("steering becomes available", offered);
+
+    test.prompt("Wait until the next turn");
+    assert_eq!(test.harness.seen().prompts, ["Start"]);
+    test.prompt("/steer Adjust this turn");
+    assert_eq!(test.harness.seen().prompts, ["Start", "Adjust this turn"]);
+
+    writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+    test.until("the session is idle again", |app| !app.sessions().active().unwrap().busy());
+    assert_eq!(test.harness.seen().prompts, ["Start", "Adjust this turn", "Wait until the next turn"]);
+    assert!(!offered(&test.app));
+
+    test.prompt("/steer Do not start a turn");
+    assert_eq!(test.composer(), "/steer Do not start a turn");
+    assert_eq!(test.harness.seen().prompts.len(), 3);
+    assert!(test.notice().contains("only steer a running turn"));
+}
+
+#[test]
 fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
     let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
