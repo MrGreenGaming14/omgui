@@ -6,6 +6,7 @@ use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Availability, LaunchReviewFile, SessionConfig, unsupported};
 use omgui_contracts_account::{CommandSpec, HarnessAccount, LoginKind, LoginStrategy, ModelSettings, SignInMethod, SignInState};
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Value as Json, json};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -224,7 +225,8 @@ impl Antigravity {
     /// The sign-in probe sends no prompt, so it takes no run slot and attaches no guard: it never reads or
     /// writes the shared STOP, cooldown or runs.log. `agy acp --login` is likewise ungated.
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
-        let command = CommandSpec::new(&self.program, ["acp"]).command();
+        let mut command = CommandSpec::new(&self.program, ["acp"]).command();
+        track_tokio(&mut command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;
         let query = async {
             rpc.request_as(rpc.next_id().into(), "initialize", acp::initialize_params(json!({}))).await?;

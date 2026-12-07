@@ -25,10 +25,15 @@ pub(crate) fn quit(app: &mut App) -> Task<Message> {
     });
     let harnesses: Vec<_> = app.sessions().open.values().filter_map(|session| session.harness.clone()).collect();
     let (mcp, netd) = (app.services.node.mcp.clone(), app.services.netd.clone());
+    let terminals = cfg!(target_os = "linux") && omgui_ui_terminal::terminal::close_for_quit(app);
     Task::future(async move {
         let sessions = futures::future::join_all(harnesses.iter().map(|harness| tokio::time::timeout(GRACE, harness.shutdown())));
-        let _ = tokio::join!(sessions, tokio::time::timeout(GRACE, mcp.shutdown()));
+        let terminal_grace = async {
+            if terminals { tokio::time::sleep(Duration::from_secs(1)).await; }
+        };
+        let _ = tokio::join!(sessions, tokio::time::timeout(GRACE, mcp.shutdown()), terminal_grace);
         netd.shutdown().await;
+        omgui_util::workload::shutdown();
     }).discard().chain(iced::exit())
 }
 

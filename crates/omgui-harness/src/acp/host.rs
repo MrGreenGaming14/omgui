@@ -1,6 +1,7 @@
 use crate::kit::RpcError;
 use crate::kit::proc::TailBuffer;
 use omgui_util::LockExt;
+use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -161,6 +162,7 @@ impl Host {
         let mut command = omgui_util::exec::command_with_env(Path::new(&request.command), env.iter().map(|var| (var.name.as_str(), var.value.as_str())));
         command.args(request.args.unwrap_or_default()).current_dir(&cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let start_failed = |e| fail(INTERNAL, format!("can't run `{}`: {e}", request.command));
+        track_tokio(&mut command, Owner::Job("ACP tool process".into())).map_err(start_failed)?;
         #[cfg(windows)]
         let (mut child, stdout, stderr) = {
             let mut command = process_wrap::tokio::CommandWrap::from(command);

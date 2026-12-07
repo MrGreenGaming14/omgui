@@ -20,6 +20,16 @@ Use **Open Agents tab** (Alt+A) for the current session's subagents. Open **Deta
 
 Use **Open Background Jobs tab** for shell jobs reported by the active session. Expand a row to see available output, and check its status and exit code rather than assuming output means success. **Stop** and **Cancel** appear only when the job offers a stop path; cancelling a shell job can interrupt the turn that runs it. Neither tile is a list of every process on your computer.
 
+## Process Manager
+
+Choose **Open Process Manager tab** in the command palette or **Process Manager** from a pane’s **+** menu. The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills.
+
+On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The kernel can kill workload processes at the hard memory limit.
+
+**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. For sustained memory pressure with a clear culprit, the app can request a graceful interrupt of an active session without consulting a model.
+
+**Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
+
 ## Jams
 
 Put the word `jammin` in a prompt to start a **jam** for that session. It is highlighted while you type. A jam gives the session, every agent it delegates to (at any depth) and you one shared board. Agents read it and post to it with the `board_*` tools, so they can see each other's work without sending messages up and down the delegation tree. The **Jam** chip in the composer bar shows the most urgent thing first: approvals waiting, then unread posts and mentions of you. Click it to go where you're needed, or use its menu (**Open board**, **Next mention**, **Open graph**, **Mark all read**). In the palette, use **Open Jam board** or **Open Jam graph**.

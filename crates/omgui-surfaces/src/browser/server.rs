@@ -14,6 +14,8 @@ use futures::StreamExt;
 use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+#[cfg(target_os = "linux")]
+use omgui_util::workload::{self, Owner};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,6 +41,35 @@ impl VirtualDisplay {
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(target_os = "linux")]
 const DISPLAY_FPS: u32 = 60;
+
+#[cfg(target_os = "linux")]
+const CHROMIUM_CGROUP: &str = "_OMGUI_CHROMIUM_CGROUP";
+#[cfg(target_os = "linux")]
+const CHROMIUM_BINARY: &str = "_OMGUI_CHROMIUM_BINARY";
+
+#[cfg(target_os = "linux")]
+pub fn bootstrap_chromium() -> std::io::Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io;
+    use std::os::unix::{ffi::OsStringExt, process::CommandExt};
+
+    let Some(group) = std::env::var_os(CHROMIUM_CGROUP) else { return Ok(()) };
+    let binary = std::env::var_os(CHROMIUM_BINARY)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing Chromium bootstrap executable"))?;
+    let decode = |value: std::ffi::OsString| {
+        STANDARD.decode(value.into_encoded_bytes())
+            .map(std::ffi::OsString::from_vec)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+    };
+    let binary = decode(binary)?;
+    let group = decode(group)?;
+    workload::join_terminal(Path::new(&group))?;
+    Err(std::process::Command::new(binary)
+        .args(std::env::args_os().skip(1))
+        .env_remove(CHROMIUM_CGROUP)
+        .env_remove(CHROMIUM_BINARY)
+        .exec())
+}
 
 pub(crate) struct Instance {
     browser: tokio::sync::Mutex<Browser>,
@@ -92,7 +123,25 @@ impl Instance {
             builder = builder.with_head().disable_default_args().env("DISPLAY", display.display()).args(HEADED_ARGS);
             builder = builder.args(["ozone-platform=x11", "kiosk", "window-position=0,0", "no-default-browser-check"]);
         }
+        #[cfg(target_os = "linux")]
+        let enrollment = workload::enroll(Owner::Job(if app { "MCP app browser".into() } else { "Browser surface".into() }))?;
+        #[cfg(target_os = "linux")]
+        if let Some(group) = &enrollment {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+            let canonical = tokio::fs::canonicalize(&config.executable).await?;
+            let executable = if canonical.ends_with("snap") { std::path::absolute(&config.executable)? } else { canonical };
+            let launcher = profile.path().join("workload-launch");
+            let desktop = std::process::id();
+            let script = format!("#!/bin/sh\n[ \"$PPID\" = {desktop} ] || exit 1\nexec /proc/{desktop}/exe \"$@\"\n");
+            omgui_util::fs::write_atomic(&launcher, script.as_bytes(), Some(0o700))?;
+            builder = builder.chrome_executable(launcher)
+                .env(CHROMIUM_BINARY, STANDARD.encode(executable.as_os_str().as_encoded_bytes()))
+                .env(CHROMIUM_CGROUP, STANDARD.encode(group.cgroup_procs().as_os_str().as_encoded_bytes()));
+        }
         let (browser, mut handler) = Browser::launch(builder.build().or_code(Errc::InvalidArgument)?).await.map_err(cdp)?;
+        #[cfg(target_os = "linux")]
+        drop(enrollment);
         let handler = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(error) = event {

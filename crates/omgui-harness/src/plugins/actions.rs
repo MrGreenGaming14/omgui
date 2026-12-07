@@ -1198,6 +1198,7 @@ fn spawn_child(program: &Path, args: &[String], cwd: &Path) -> std::io::Result<C
     let mut command = tokio::process::Command::new(program);
     command.args(args).current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    omgui_util::workload::track_tokio(&mut command, omgui_util::workload::Owner::Job("Plugin action".into()))?;
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]

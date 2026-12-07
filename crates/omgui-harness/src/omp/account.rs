@@ -13,6 +13,7 @@ use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
@@ -43,6 +44,7 @@ impl OmpLaunch {
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
+        track(&mut command, Owner::Job("OMP config path".into())).context("enrolling OMP config path")?;
         let out = command.output().with_context(|| format!("running {} config path", executable.display()))?;
         let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if !out.status.success() || dir.is_empty() {

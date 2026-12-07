@@ -7,6 +7,7 @@ use omgui_contracts_base::tools::{CallCtx, OutputBlock, ToolOutput, ToolSpec};
 use omgui_contracts_harness::{GoalInfo, GoalOp};
 use omgui_util::LockExt;
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track_tokio};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -677,7 +678,10 @@ impl RpcClient {
         let (ready_tx, ready_rx) = oneshot::channel();
         let audio = broadcast::Sender::new(AUDIO_CAPACITY);
         let inbound = OmpInbound { audio: audio.clone(), events, ready: Mutex::new(Some(ready_tx)), tools: opts.host_tools.clone(), ctx: opts.ctx.clone() };
-        let rpc = StdioRpc::spawn(opts.command(), OmpFrames::default(), Arc::new(inbound)).map_err(|error| fail("spawn", error))?;
+        let mut command = opts.command();
+        let owner = if opts.ctx.session_id.is_empty() { Owner::Job("OMP RPC".into()) } else { Owner::Session(opts.ctx.session_id.clone()) };
+        track_tokio(&mut command, owner).map_err(|error| fail("spawn", RpcError::Io(error)))?;
+        let rpc = StdioRpc::spawn(command, OmpFrames::default(), Arc::new(inbound)).map_err(|error| fail("spawn", error))?;
         let ready = match tokio::time::timeout(opts.ready_timeout, ready_rx).await {
             Ok(Ok(ready)) => ready,
             Ok(Err(_)) => return Err(fail("ready", rpc.closed().await)),

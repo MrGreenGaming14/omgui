@@ -15,6 +15,7 @@ use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -314,6 +315,7 @@ fn is_allow(value: &Json) -> bool {
 
 async fn access_probe(mut command: tokio::process::Command, args: &[&str]) -> Option<Vec<u8>> {
     command.args(args);
+    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).ok()?;
     let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command)).await.ok()?.ok()?;
     result.status.success().then_some(result.stdout)
 }

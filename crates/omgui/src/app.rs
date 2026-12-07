@@ -13,7 +13,7 @@ use omgui_ui_core::app::{App, Message, Routed};
 use omgui_ui_core::services::Services;
 use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
 use crate::shell::tiles;
-use crate::shell;
+use crate::{process_manager, shell};
 use omgui_ui_core::shell::Shell;
 use omgui_ui_chat::chat;
 use omgui_ui_decisions::decisions;
@@ -251,6 +251,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(omgui_ui_surfaces::editor::State::default());
     app.insert_state(panels::diff::State::default());
     app.insert_state(usage::State::default());
+    app.insert_state(process_manager::State::default());
     app.insert_state(screens::appearance::State::default());
     app.harness_mut().access = saved.harness.approval_modes;
     app.decisions_mut().policy = saved.unattended;
@@ -275,6 +276,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         terminal::boot(&mut app),
         panels::files::boot(&mut app),
         usage::boot(&mut app),
+        process_manager::boot(),
         // Before the profile boots so its theme refresh sees the theme fonts as loading.
         omgui_ui_core::shell::load_theme_fonts(&mut app, &mut theme_notices),
         profiles::boot(&mut app),
@@ -329,6 +331,7 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         sandbox::subscription(app),
         surfaces::subscription(app),
         usage::subscription(app),
+        process_manager::subscription(),
         profile_tiles::subscription(app),
     ])
 }

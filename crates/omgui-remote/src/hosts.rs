@@ -7,6 +7,7 @@ use std::sync::RwLock;
 use omgui_settings::app::RemoteHost;
 
 use omgui_util::exec::NoWindow;
+use omgui_util::workload::{Owner, track};
 use crate::audit::Action;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,7 +138,10 @@ impl OpenSshCli {
         let mut args = vec!["-F".to_owned(), config];
         args.extend(user.into_iter().flat_map(|u| ["-l".to_owned(), u.to_owned()]));
         args.extend(port.into_iter().flat_map(|p| ["-p".to_owned(), p.to_string()]));
-        let output = std::process::Command::new(&self.program).no_window().arg("-G").args(&args).arg("--").arg(host).output();
+        let mut command = std::process::Command::new(&self.program);
+        command.no_window().arg("-G").args(&args).arg("--").arg(host);
+        track(&mut command, Owner::Job("OpenSSH configuration".into()))?;
+        let output = command.output();
         let output = output.map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::new(
                 Errc::NotFound,

@@ -10,6 +10,7 @@ use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -139,6 +140,8 @@ impl ClaudeAdapter {
         }
         let mut mapper = mapper.with_endpoint(&config).await;
         mapper.configure_context(&config);
+        track_tokio(&mut command, Owner::Session(config.session_id.clone()))
+            .map_err(|error| (startup_error(RpcError::Io(error), !resume.is_empty(), None), None))?;
         let shared = Shared::new(config, mapper);
         let rpc = Arc::new(StdioRpc::spawn(command, ClaudeControl::default(), shared.clone())
             .map_err(|error| (startup_error(error, !resume.is_empty(), None), None))?);

@@ -1,6 +1,7 @@
 use omgui_settings::app::SandboxSettings;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::{NoWindow, run_checked, shell_quote, which};
+use omgui_util::workload::{Owner, track_tokio};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -92,6 +93,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub(crate) fn process(provider: &'static str, mut command: Command, mode: WorkspaceMode, teardown: Option<(std::process::Command, Option<&'static str>)>) -> Result<Self> {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        track_tokio(&mut command, Owner::Job(format!("Sandbox ({provider})")))?;
         let mut child = command.spawn()?;
         let channel = Channel { reader: Box::new(child.stdout.take().expect("piped stdout")), writer: Box::new(child.stdin.take().expect("piped stdin")) };
         Ok(Self { channel: Some(channel), mode, child: Some(child), teardown, provider })
@@ -277,6 +279,9 @@ async fn docker_probe(m: Machine) -> (Availability, String) {
     };
     let mut command = Command::from(self::docker(&docker));
     command.args(["version", "--format", "{{.Server.Version}}"]);
+    if let Err(error) = track_tokio(&mut command, Owner::Job("Docker availability".into())) {
+        return (Unavailable, format!("The Docker daemon is not reachable: {error}"));
+    }
     match tokio::time::timeout(Duration::from_secs(5), run_checked(command)).await {
         Ok(Ok(version)) => (Ready, format!("Docker {}, default image {}", version.trim(), m.config.docker_image)),
         Ok(Err(error)) => (Unavailable, format!("The Docker daemon is not reachable: {error}")),
@@ -335,8 +340,9 @@ async fn ssh_start(m: Machine, spec: SandboxSpec) -> Result<Sandbox> {
     };
     let cleanup = format!("rm -rf -- {q_dir}");
     let binary = tokio::fs::read(&local_stub).await?;
-    let mut upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")))
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let mut upload = Command::from(remote(format!("umask 077 && mkdir -p -- {q_root} && cat > {q_stub} && chmod 700 -- {q_stub}")));
+    track_tokio(&mut upload, Owner::Job("SSH sandbox upload".into()))?;
+    let mut upload = upload.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
     let written = upload.stdin.take().expect("piped stdin").write_all(&binary).await;
     let output = upload.wait_with_output().await?;
     if !output.status.success() || written.is_err() {

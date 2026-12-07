@@ -517,11 +517,14 @@ async fn codex_available(program: &Path, cwd: &Path) -> Listing {
 
 #[cfg(feature = "codex")]
 async fn codex_output(program: &Path, cwd: &Path, args: &[&str], timeout: std::time::Duration, timed_out: &str, unsupported: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    use omgui_util::workload::{Owner, track_tokio};
     use std::io::ErrorKind;
     use tokio::process::Command;
 
     let mut cmd = Command::new(omgui_util::exec::resolve(program));
     cmd.args(args).current_dir(cwd);
+    track_tokio(&mut cmd, Owner::Job("Codex plugin discovery".into()))
+        .map_err(|error| format!("Could not run Codex plugin discovery: {error}"))?;
     match tokio::time::timeout(timeout, omgui_util::exec::output(&mut cmd)).await {
         Err(_) => Err(timed_out.into()),
         Ok(Err(err)) if err.kind() == ErrorKind::NotFound => Err("Codex executable not found.".into()),

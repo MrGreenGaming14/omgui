@@ -7,6 +7,7 @@ use omgui_contracts_base::surface::SurfaceUri;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use omgui_util::exec::StderrTail;
+use omgui_util::workload::{Owner, track_tokio};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation, JsonObject, ReadResourceRequestParams, Resource,
     ResourceContents, Tool,
@@ -447,6 +448,7 @@ async fn connect<H: ClientHandler>(spec: &ServerSpec, handler: H, http: &reqwest
         McpTransport::Stdio { command: program, args, env } => {
             let mut command = omgui_util::exec::command_with_env(std::path::Path::new(program), env.iter());
             command.args(args);
+            track_tokio(&mut command, Owner::Job(format!("MCP: {}", spec.name))).map_err(|e| failed(format!("can't run `{program}`: {e}")))?;
             #[cfg_attr(not(any(unix, windows)), expect(unused_mut))]
             let mut command = process_wrap::tokio::CommandWrap::from(command);
             #[cfg(unix)]

@@ -7,6 +7,7 @@ pub mod text;
 pub mod time;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod workload;
 
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 

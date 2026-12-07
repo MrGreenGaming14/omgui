@@ -3,6 +3,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+pub fn private_temp_dir(prefix: &str) -> io::Result<impl AsRef<Path> + use<>> {
+    tempfile::Builder::new().prefix(prefix).tempdir()
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     let target = if linked { fs::canonicalize(path)? } else { path.to_path_buf() };

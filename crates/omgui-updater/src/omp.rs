@@ -3,6 +3,7 @@ use omgui_harness::omp::OneShot;
 use omgui_harness::omp::rpc::{CancellationResult, Command, RpcClient, SessionState, SpawnOptions};
 use crate::gates::{Adapters, Ask, ConfigSchema, ContractFailure, ToolSchema, USED_TOOLS};
 use omgui_util::error::{Context, Errc, Error, Result, fail};
+use omgui_util::workload::{Owner, track_tokio};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -143,6 +144,7 @@ async fn config_keys(executable: PathBuf) -> Result<ConfigSchema> {
     let dir = workdir()?;
     let mut cmd = tokio::process::Command::new(omgui_util::exec::resolve(&executable));
     cmd.args(["config", "list", "--json"]).current_dir(dir.path());
+    track_tokio(&mut cmd, Owner::Job("OMP configuration check".into())).context("config list")?;
     let stdout = timed(omgui_util::exec::run_checked(cmd)).await.context("config list")?;
     parse_config_list(stdout.as_bytes())
 }

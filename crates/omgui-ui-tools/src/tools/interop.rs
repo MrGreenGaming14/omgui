@@ -23,6 +23,7 @@ use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::{LockExt, time::now_ms};
+use omgui_util::workload::{Owner, track};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -951,10 +952,16 @@ pub fn repository_checkout(source: &Path, dir: &str) -> Result<PathBuf, String> 
 #[doc(hidden)]
 pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
-pub fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
+fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::Command {
     use omgui_util::exec::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
+    command
+}
+
+pub fn git(cwd: &Path, args: &[&str], path: Option<&Path>) -> Result<String, String> {
+    let mut command = git_command(cwd, args, path);
+    track(&mut command, Owner::Job("Delegated session worktree".into())).map_err(|error| format!("worktree_unavailable: {error}"))?;
     let output = command.output().map_err(|error| format!("worktree_unavailable: {error}"))?;
     if !output.status.success() { return Err(format!("worktree_unavailable: {}", String::from_utf8_lossy(&output.stderr).trim())); }
     String::from_utf8(output.stdout).map_err(|error| format!("worktree_unavailable: {error}"))
@@ -989,7 +996,7 @@ impl Worktree {
 
 impl Drop for Worktree {
     fn drop(&mut self) {
-        if !self.keep { let _ = git(&self.source, &["worktree", "remove", "--"], Some(&self.root)); }
+        if !self.keep { let _ = git_command(&self.source, &["worktree", "remove", "--"], Some(&self.root)).output(); }
     }
 }
 
