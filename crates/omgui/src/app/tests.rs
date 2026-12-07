@@ -890,8 +890,11 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     assert_ne!(test.notice(), rename_notice);
     assert!(test.app.sessions().active().unwrap().running());
 
-    test.prompt("send during drain one");
-    test.prompt("send during drain two");
+    let id = test.app.sessions().active.clone().unwrap();
+    for text in ["send during drain one", "send during drain two"] {
+        let send = sessions::send(&mut test.app, id.clone(), Prompt { text: text.into(), ..Prompt::default() });
+        test.run(send);
+    }
     test.until("the queued slash runs after the final result", |app| {
         app.shell.notice.as_deref() == Some(rename_notice) && app.sessions().active().is_some_and(|session| {
             sessions::turns(&session.dom).count() == 4 && !session.busy()
