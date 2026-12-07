@@ -2,7 +2,7 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::path::PathBuf;
 use std::time::Duration;
 use iced::widget::{Space, column, container, row, scrollable, text, tooltip};
-use iced::{Alignment, Element, Fill, Shrink, Subscription, Task};
+use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_util::time::{ago, now_ms};
 use omgui_util::workload::{Owner, track_tokio};
 use serde_json::Value;
@@ -10,8 +10,8 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::text::capitalized;
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
-use omgui_ui_kit::widgets::{badge, card, icon_button, label, meter as bar, section_header, text_button, tip};
+use omgui_ui_kit::theme::{ColorRole as C, LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, tokens, width};
+use omgui_ui_kit::widgets::{card, icon_button, label, meter as bar, section_header, text_button, tip};
 
 const REFRESH: Duration = Duration::from_secs(300);
 const SIDEBAR_PROVIDERS: usize = 5;
@@ -143,7 +143,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 pub fn sidebar(app: &App, open: Message) -> Element<'_, Message> {
     let heading = row![
         text_button("Usage", ButtonKind::Flat, Some(open.clone())),
-        badge("5-hour", Tone::Muted),
+        quota_chip("5-hour"),
         Space::new().width(Fill),
         text_button("Details", ButtonKind::Ghost, Some(open)),
     ].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
@@ -154,16 +154,19 @@ pub fn sidebar(app: &App, open: Message) -> Element<'_, Message> {
         Some(Ok(usage)) if usage.providers.is_empty() => label("No signed-in providers", T::Caption, Tone::Muted).into(),
         Some(Ok(usage)) => column(sidebar_providers(usage).into_iter().flatten().map(sidebar_provider)).spacing(sp(Sp::S)).into(),
     };
-    column![heading, scrollable(body).height(Shrink)].spacing(sp(Sp::S)).width(Fill).into()
+    column![heading, body].spacing(sp(Sp::S)).width(Fill).into()
+}
+fn quota_chip(text: &str) -> iced::widget::Container<'_, Message> {
+    container(label(text, T::Caption, Tone::Muted).wrapping(text::Wrapping::None))
+        .padding(pad_x(Sp::Xs))
+        .clip(true)
+        .style(style::fill(C::Raised, tokens().radius(RadiusRole::Pill)))
 }
 fn sidebar_provider(summary: FiveHour<'_>) -> Element<'_, Message> {
     let mut name = row![label(summary.provider.name.as_str(), T::Label, Tone::Normal)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
     if summary.provider.accounts.len() > 1 {
         if let Some(quota) = summary.quota {
-            let account = container(label(quota.account.label.as_str(), T::Caption, Tone::Muted).wrapping(text::Wrapping::None))
-                .max_width(width(LayoutRole::LabelColumn) / 2.0)
-                .padding(style::surface_padding(Surface::Badge, [0.0, sp(Sp::Xs)]))
-                .style(style::container(Surface::Badge));
+            let account = quota_chip(&quota.account.label).max_width(width(LayoutRole::LabelColumn) / 2.0);
             name = name.push(tip(account, quota.account.label.as_str(), tooltip::Position::Bottom));
         }
     }
@@ -172,9 +175,7 @@ fn sidebar_provider(summary: FiveHour<'_>) -> Element<'_, Message> {
     };
     let value = label(format!("{:.0}% used", f64::from(quota.fraction) * 100.0), T::Caption, warn(quota.fraction));
     let meter = tip(bar(quota.fraction), quota.limit.label.as_str(), tooltip::Position::Bottom);
-    let scope = (summary.reported > 1).then(|| {
-        label(format!("Highest 5-hour · {}", quota.limit.label), T::Caption, Tone::Muted)
-    });
+    let scope = (summary.reported > 1).then(|| label("Highest reported", T::Caption, Tone::Muted));
     column![
         row![name.width(Fill), value].spacing(sp(Sp::Xs)).align_y(Alignment::Center),
         scope,
