@@ -115,6 +115,13 @@ impl OmpAdapterConfig {
         if session.mcp_servers.is_empty() { return Ok((options, None)); }
         let plugin = PluginDir::create(&self.state_dir, &session.mcp_servers)?;
         options.args.extend(["--plugin-dir".into(), plugin.path().as_os_str().to_os_string()]);
+        if session.mcp_servers.iter().any(|server| server.name == "loa") {
+            // OMGUI binds a delegation to the exact running tool call and its typed input. OMP's
+            // command and eval presentations journal only the outer bash/eval call (#852).
+            let direct_tools = plugin.path().join("direct-tools.yml");
+            omgui_util::fs::write_atomic(&direct_tools, br#"{"tools":{"commands":false},"mcp":{"evalNamespaces":false}}"#, Some(0o600))?;
+            options.args.extend(["--config".into(), direct_tools.into_os_string()]);
+        }
         Ok((options, Some(plugin)))
     }
 
@@ -1539,6 +1546,8 @@ mod tests {
         assert_eq!(mcp["mcpServers"]["loa"]["url"], "http://127.0.0.1:9/loa");
         assert_eq!(mcp["mcpServers"]["loa"]["headers"]["Authorization"], "Bearer token");
         assert_eq!(mcp["mcpServers"]["loa"]["timeout"], 1_560_000);
+        let presentation: Json = serde_json::from_str(overlays(&options.args).last().unwrap()).unwrap();
+        assert_eq!(presentation, json!({"tools":{"commands":false},"mcp":{"evalNamespaces":false}}));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1548,6 +1557,12 @@ mod tests {
         let root = plugin.path().to_owned();
         drop(plugin);
         assert!(!root.exists(), "dropping the session removes the bearer token from disk");
+
+        let mut session = session;
+        session.mcp_servers[0].name = "user-mcp".into();
+        let (options, _plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
+        assert_eq!(overlays(&options.args), overlays(&config.spawn_options(&session, None).unwrap().args),
+            "a session with only user MCP servers keeps its own tool presentation");
     }
 
     #[test]
