@@ -49,6 +49,10 @@ pub struct Delegate {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: Option<String>,
+    /// Access to grant the child: `read-only`, `ask` (every action asks), `edits` (file reads and writes
+    /// inside the child's workspace are pre-approved; anything else asks) or `full` (edits plus the
+    /// configured build/test commands, which run the repository's own code with your OS privileges; an
+    /// allow-listed npx runner may download its package from npm when it isn't installed locally).
     pub access: Option<String>,
     #[serde(default)]
     pub isolation: Isolation,
@@ -219,7 +223,7 @@ impl Interop {
             }
         }).read_only();
         let send = self.send.clone();
-        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions.", move |ctx, args: Delegate| {
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions. Access `edits` pre-approves only file reads and writes inside the child’s workspace; `full` also runs the repository’s configured build and test commands with your OS privileges, and an allow-listed npx runner may download its package from npm when it isn’t installed locally.", move |ctx, args: Delegate| {
             let send = send.clone();
             async move {
                 let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
@@ -541,6 +545,7 @@ fn start_job(
         private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+        delegated_commands: policy.commands(&args.harness),
         ..Default::default()
     };
     let text = make_prompt(app, &id, role)?;

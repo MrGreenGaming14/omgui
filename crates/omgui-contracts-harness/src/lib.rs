@@ -195,6 +195,9 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
+    /// Command prefixes a delegated child may run without asking, from the harness's interop settings.
+    /// `None` leaves the harness defaults in place; an empty list allows no commands.
+    pub delegated_commands: Option<Vec<String>>,
     /// The original caller's working directory for delegated policy, not the worker's checkout.
     /// Only filled from local OMP lineage; this path does not itself grant tool access.
     pub delegation_source_cwd: Option<PathBuf>,
