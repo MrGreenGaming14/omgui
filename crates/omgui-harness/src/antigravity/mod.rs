@@ -15,27 +15,36 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
+pub(crate) mod policy;
+mod rate;
+pub(crate) mod usage;
+
+pub use rate::{RateGuard, default_dir};
+
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
 pub(crate) const AUTH_REQUIRED: &str = "-32000";
 
 /// A delegated child runs in agy's Ask mode: an isolated strict-permission settings folder makes agy ask
 /// through `session/request_permission` before every write, command and MCP call, and a private `TEMP`
-/// keeps its unasked temp writes out of the user's folders (#800).
+/// keeps its unasked temp writes out of the user's folders (#800). At Edits and Full the app answers a
+/// request itself when `policy` proves it stays inside the child's workspace (#842).
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch,
     probe: Probe::Handshake,
-    delegation_access: &[AccessLevel::Ask],
+    delegation_access: &[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full],
     launch_review,
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
         mapper.attach_scratch(config);
+        mapper.attach_usage(usage::Recorder::for_config(config));
         Ok(mapper)
     },
     resume_mapper: |dom, config| {
         let mut mapper = (acp::DIALECT.resume_mapper)(dom, config)?;
         mapper.attach_scratch(config);
+        mapper.attach_usage(usage::Recorder::for_config(config));
         Ok(mapper)
     },
     ..acp::DIALECT
@@ -161,6 +170,16 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
     Ok(())
 }
 
+/// The newest agy release family the delegated auto-approval policy was verified against.
+/// Raise it only after re-running `scripts/agy-probe` against the new release and re-checking every payload.
+pub(crate) const VERIFIED_MAX: (u64, u64, u64) = (1, 6, 0);
+
+/// Whether agy's version still falls inside the range the auto-approval policy was verified against.
+/// A newer release keeps the strict gate but runs every delegated session at Ask policy.
+pub(crate) fn auto_approval_verified(version: Option<&str>) -> bool {
+    version.and_then(parse_version).is_some_and(|found| found < VERIFIED_MAX)
+}
+
 /// `agy_acp_server_1.5.25+build` or `v1.5.25`: an optional letter/underscore/hyphen prefix, the dotted version and
 /// optional `+build` metadata, with surrounding whitespace removed. A prerelease or any other suffix is `None`.
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
@@ -203,6 +222,8 @@ impl Antigravity {
         Self { program: program.into() }
     }
 
+    /// The sign-in probe sends no prompt, so it takes no run slot and attaches no guard: it never reads or
+    /// writes the shared STOP, cooldown or runs.log. `agy acp --login` is likewise ungated.
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
         let mut command = CommandSpec::new(&self.program, ["acp"]).command();
         track_tokio(&mut command, Owner::Job("Antigravity sign-in status".into())).map_err(RpcError::Io)?;

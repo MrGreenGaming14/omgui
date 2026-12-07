@@ -30,7 +30,7 @@ pub enum RpcError {
     #[error("RPC protocol error: {0}")]
     Protocol(String),
     #[error("the harness rejected `{command}`: {message}")]
-    Command { command: String, message: String, code: Option<String> },
+    Command { command: String, message: String, code: Option<String>, data: Option<String> },
     #[error("the harness didn't become ready within {0:?}")]
     StartTimeout(Duration),
     #[error("the RPC client is closed")]
@@ -157,7 +157,7 @@ pub fn v1_result(msg: &Json) -> Result<Json> {
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
     match msg["success"].as_bool() {
         Some(true) => Ok(msg.get("data").cloned().unwrap_or(Json::Null)),
-        _ => Err(RpcError::Command { command: text("command"), message: text("error"), code: msg["code"].as_str().map(str::to_owned) }),
+        _ => Err(RpcError::Command { command: text("command"), message: text("error"), code: msg["code"].as_str().map(str::to_owned), data: None }),
     }
 }
 

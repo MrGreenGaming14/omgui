@@ -236,6 +236,11 @@ impl InteropSettings {
 
     pub fn target(&self, harness: &str) -> bool { self.enabled && self.allows(harness, false) }
 
+    /// Command prefixes a delegated target may run without asking; `None` keeps the harness defaults.
+    pub fn commands(&self, harness: &str) -> Option<Vec<String>> {
+        self.harness.get(harness).and_then(|policy| policy.commands.clone())
+    }
+
     /// The per-harness setting for injection or targeting, ignoring the global switch.
     pub fn allows(&self, harness: &str, injection: bool) -> bool {
         let set = self.harness.get(harness).and_then(|policy| if injection { policy.inject } else { policy.target });
@@ -258,6 +263,10 @@ pub struct InteropHarness {
     pub inject: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<bool>,
+    /// Command prefixes a delegated child may run without asking (for example `"npm run *"`).
+    /// `None` uses the harness defaults and an empty list allows none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

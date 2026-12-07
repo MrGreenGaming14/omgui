@@ -66,6 +66,24 @@ pub enum Probe {
     Handshake,
 }
 
+/// Per-launch safeguards for a harness that shares account state with other clients, such as Antigravity's
+/// `agy-run` wrapper. Only the adapter that is built with a guard consults it, so other harnesses are unaffected.
+#[async_trait]
+pub trait LaunchGuard: Send + Sync + 'static {
+    /// A guard for one child. The adapter keeps the prototype, so per-launch state (whether this child
+    /// reached setup, whether its startup failure was already handled) never leaks into the next launch.
+    fn child(&self) -> Arc<dyn LaunchGuard>;
+    /// Refuse or delay this launch; called before the harness process is spawned.
+    async fn before_launch(&self) -> Result<()>;
+    /// Setup finished. Later stderr belongs to the session and must not write account state.
+    fn started(&self) {}
+    /// A JSON-RPC error response from the harness. This, not ordinary output, carries account and rate signals.
+    fn rpc_error(&self, _error: &RpcError) {}
+    /// The process exited. Only a guard that never saw `started` may read `stderr` here; a session's
+    /// shutdown must not rescan old output.
+    fn closed(&self, _status: Option<std::process::ExitStatus>, _stderr: &str) {}
+}
+
 pub struct Dialect<M: 'static> {
     pub harness: &'static str,
     pub framing: &'static dyn Framing,
@@ -96,6 +114,7 @@ struct Shared<M: 'static> {
     writer: OnceLock<Writer<&'static dyn Framing>>,
     next: AtomicU64,
     closing: AtomicBool,
+    guard: Option<Arc<dyn LaunchGuard>>,
 }
 
 fn report(result: Result<()>, harness: &str) {
@@ -188,10 +207,16 @@ impl<M: Send + 'static> Inbound for Shared<M> {
     }
 
     async fn on_response(&self, id: &str, result: &rpc::Result<Json>) {
+        if let (Some(guard), Err(error)) = (&self.guard, result) {
+            guard.rpc_error(error);
+        }
         self.inbound(Frame::Response(id, result), result.as_ref().unwrap_or(&Json::Null));
     }
 
-    async fn on_closed(&self, _: Option<std::process::ExitStatus>, _: &str) {
+    async fn on_closed(&self, status: Option<std::process::ExitStatus>, stderr: &str) {
+        if let Some(guard) = &self.guard {
+            guard.closed(status, stderr);
+        }
         self.close();
     }
 }
@@ -319,11 +344,18 @@ pub struct EngineAdapter<M: 'static> {
     pub args: Vec<String>,
     pub missing: Option<String>,
     learned: Mutex<Option<Capabilities>>,
+    guard: Option<Arc<dyn LaunchGuard>>,
 }
 
 impl<M: Send + 'static> EngineAdapter<M> {
     pub fn new(dialect: &'static Dialect<M>, program: impl Into<PathBuf>) -> Self {
-        Self { dialect, program: program.into(), args: Vec::new(), missing: None, learned: Mutex::default() }
+        Self { dialect, program: program.into(), args: Vec::new(), missing: None, learned: Mutex::default(), guard: None }
+    }
+
+    /// Attach the safeguards consulted for every session launch (not for availability probes).
+    pub fn with_guard(mut self, guard: Arc<dyn LaunchGuard>) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     async fn open(&self, config: &SessionConfig, start: &Start<'_>, sink: Arc<dyn PatchSink>) -> Result<(Engine<M>, Option<String>)> {
@@ -334,20 +366,34 @@ impl<M: Send + 'static> EngineAdapter<M> {
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
         (dialect.launch)(&mut cmd, config, start)?;
+        // Availability and sign-in probes don't take a turn, so they skip admission and attach no guard at
+        // all: a probe must never read or write the shared STOP, cooldown or runs.log.
+        let guard = match (&self.guard, start) {
+            (Some(prototype), start) if !matches!(start, Start::Probe) => Some(prototype.child()),
+            _ => None,
+        };
+        if let Some(guard) = &guard {
+            guard.before_launch().await?;
+        }
         let mut mapper = match start {
             Start::Resume(dom) | Start::Fork(dom) => (dialect.resume_mapper)(dom, config)?,
             Start::Probe | Start::New => (dialect.new_mapper)(insert_root(&DomWriter::new(&*sink), dialect.harness, config)?, config)?,
         };
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
         let (writer, next, closing) = (OnceLock::new(), AtomicU64::new(1), AtomicBool::new(false));
-        let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing });
+        let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing, guard: guard.clone() });
         let owner = if matches!(start, Start::Probe) { Owner::Job(format!("{} availability", dialect.harness)) } else { Owner::Session(config.session_id.clone()) };
         track_tokio(&mut cmd, owner).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", RpcError::Io(error)))?;
         let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone()).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
         let _ = shared.writer.set(link.writer());
         let engine = Engine { shared, link: Arc::new(link) };
         match (dialect.setup)(engine.clone(), config, start).await {
-            Ok(answer) => Ok((engine, answer)),
+            Ok(answer) => {
+                if let Some(guard) = &guard {
+                    guard.started();
+                }
+                Ok((engine, answer))
+            }
             Err(error) => {
                 let _ = engine.shutdown().await;
                 Err(error)

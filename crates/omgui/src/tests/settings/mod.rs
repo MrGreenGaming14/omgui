@@ -2,6 +2,7 @@
 
 mod appearance;
 mod buttons;
+mod interop;
 mod models;
 mod peers;
 mod profiles;
