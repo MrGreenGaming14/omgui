@@ -1,7 +1,7 @@
 use omgui_ui_core::shell::sidebar::*;
 use omgui_ui_session::sessions::StateAccess as _;
 
-use iced::widget::{Column, Responsive, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
+use iced::widget::{Column, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Shrink, Task};
 use omgui_contracts_base::session::SessionSummary;
 
@@ -10,7 +10,7 @@ use omgui_ui_kit::icons::{Icon, painted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{action, button_icon, button_label, field, label, new_session, plain, sidebar_list, spinner, tip};
+use omgui_ui_kit::widgets::{action, button_icon, button_label, field, height_responsive, label, new_session, plain, scrollbar_width, sidebar_list, spinner, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -157,10 +157,10 @@ fn window(msg: Window) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Wi
 pub fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    Responsive::new(move |available| {
-        let usage_height = (available.height >= width(LayoutRole::MinHeight) * 2.0).then_some(available.height * 0.4);
+    height_responsive(move |height| {
+        let usage_height = (height >= width(LayoutRole::MinHeight) * 2.0).then_some(height * 0.4);
         contents(app, usage_height)
-    }).into()
+    })
 }
 
 fn contents(app: &App, usage_max_height: Option<f32>) -> Element<'_, Message> {
@@ -215,7 +215,11 @@ fn contents(app: &App, usage_max_height: Option<f32>) -> Element<'_, Message> {
         omgui_ui_usage::usage::sidebar(app, window(Window::OpenUsage)),
     ].spacing(sp(Sp::Xs));
     let (lists, usage) = match usage_max_height {
-        Some(height) => (lists, Some(container(scrollable(usage).height(Shrink)).max_height(height))),
+        Some(height) => {
+            let rail = scrollable::Scrollbar::new().width(scrollbar_width()).scroller_width(scrollbar_width()).spacing(sp(Sp::Xs));
+            let scroll = scrollable(usage).direction(scrollable::Direction::Vertical(rail)).style(style::scrollbar).height(Shrink);
+            (lists, Some(container(scroll).max_height(height)))
+        }
         None => (lists.push(usage), None),
     };
     let hidden_bar = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
