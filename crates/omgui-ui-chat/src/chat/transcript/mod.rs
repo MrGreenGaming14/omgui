@@ -105,6 +105,8 @@ pub struct State {
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
+    /// Activity rows opened because their turn was running; they fold when it finishes, and a user fold sticks meanwhile.
+    live: HashSet<NodeId>,
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
@@ -133,6 +135,7 @@ impl Default for State {
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
+            live: HashSet::new(),
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
@@ -219,6 +222,7 @@ impl State {
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
+        self.live.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
         let Some(session) = self.session else { return };
@@ -510,10 +514,14 @@ impl State {
             if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
                 self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
             }
-            self.reestimate(dom, item.key);
+            if self.live.contains(&item.key) && self.expanded.contains(&item.key) && item.mixed {
+                self.open_thoughts(dom, start - 1, last_entries);
+            }
+            self.reestimate(dom, self.items[start - 1].key);
         }
         for index in start..self.items.len() {
             self.prepare_row(dom, index);
+            self.open_live(dom, index);
             let height = self.projected_height(dom, &self.items[index]);
             self.heights.get_mut().push(height);
             self.pos.insert(self.items[index].key, index);
@@ -588,6 +596,7 @@ impl State {
         let (start, added) = (range.start, fresh.len());
         self.items.splice(range.clone(), fresh);
         (start..start + added).for_each(|index| self.prepare_row(dom, index));
+        for index in start..start + added { self.open_live(dom, index); }
         let heights: Vec<f32> = self.items[start..start + added].iter().map(|r| self.projected_height(dom, r)).collect();
         self.heights.get_mut().splice(range, heights);
         for (index, row) in self.items.iter().enumerate().skip(start) {
@@ -611,8 +620,37 @@ impl State {
         }
     }
 
+    /// Activity in a running turn opens as it arrives, following its newest page, so thoughts stream in view.
+    fn open_live(&mut self, dom: &Dom, index: usize) {
+        let item = &self.items[index];
+        if item.kind != ItemKind::Activity || !dom.get(item.top).is_some_and(Node::is_open_turn) || !self.live.insert(item.key) { return }
+        self.expanded.insert(item.key);
+        self.activities.entry(item.key).or_default().page = usize::MAX;
+        if item.mixed { self.open_thoughts(dom, index, 0) }
+    }
+
+    fn open_thoughts(&mut self, dom: &Dom, index: usize, from: usize) {
+        self.expanded_entries.extend(self.items[index].entries[from..].iter().copied().filter(|id| dom.get(*id).is_some_and(Node::is_thinking)));
+    }
+
+    /// A finished turn folds the rows it opened while running.
+    fn settle(&mut self, dom: &Dom, turn: NodeId) {
+        let Some(range) = self.span_range(turn) else { return };
+        for index in range {
+            let key = self.items[index].key;
+            if !self.live.remove(&key) { continue }
+            self.expanded.remove(&key);
+            for id in &self.items[index].entries { self.expanded_entries.remove(id); }
+            if let Some(activity) = self.activities.get_mut(&key) { activity.page = 0; }
+            self.reestimate(dom, key);
+        }
+    }
+
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
+        if node.kind == ElementKind::Turn && name == attr::STATUS && !node.is_open_turn() {
+            self.settle(dom, id);
+        }
         if node.kind == ElementKind::Session && name == attr::HARNESS {
             for activity in self.activities.values_mut() { activity.summary.take(); }
         }
@@ -991,5 +1029,41 @@ mod tests {
         assert_eq!(state.items.iter().map(|item| item.key).collect::<Vec<_>>(), [message, notice]);
         assert!(hidden.iter().chain([&empty_rules]).all(|id| dom.get(*id).is_some()), "suppressed ext nodes stay in the DOM");
         assert_eq!(ext_summary(dom.get(message).unwrap()).as_deref(), Some("Remember the tests"));
+    }
+
+    #[test]
+    fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
+        use omgui_core::{Draft, MessageKind, TurnStatus, Value};
+        let mut dom = Dom::new();
+        let session = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, vec![(attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()), (attr::NODE, "local".into()), (attr::CREATED, 0i64.into())], ""), 0).unwrap().node;
+        let mut state = State::default();
+        state.load(&dom);
+        let insert = |dom: &mut Dom, state: &mut State, parent, kind, attrs: Vec<(&'static str, Value)>| {
+            let patch = dom.commit(Draft::insert(parent, kind, attrs, ""), 0).unwrap();
+            state.apply(&patch, dom);
+            patch.node
+        };
+        let thinking = || vec![(attr::ROLE, Value::from(Role::Assistant.as_str())), (attr::KIND, MessageKind::Thinking.as_str().into())];
+        let call = || vec![(attr::TOOL, Value::from("read"))];
+        let turn = insert(&mut dom, &mut state, session, ElementKind::Turn, vec![(attr::STATUS, TurnStatus::Running.as_str().into())]);
+        let first = insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(state.expanded.contains(&first), "a thought in a running turn opens");
+        apply_draft(&mut dom, &mut state, Draft::append(first, "streaming"));
+        insert(&mut dom, &mut state, turn, ElementKind::Call, call());
+        let second = insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(state.expanded.contains(&first) && state.expanded_entries.contains(&second), "later thoughts in the run open too");
+
+        insert(&mut dom, &mut state, turn, ElementKind::Message, vec![(attr::ROLE, Value::from(Role::Assistant.as_str()))]);
+        let folded = insert(&mut dom, &mut state, turn, ElementKind::Call, call());
+        let _ = state.update(Message::Toggle(folded));
+        insert(&mut dom, &mut state, turn, ElementKind::Message, thinking());
+        assert!(!state.expanded.contains(&folded), "a row the user folded stays folded while the turn runs");
+
+        state.load(&dom);
+        assert!(state.expanded.contains(&first), "reopening a running session shows its live activity");
+        apply_draft(&mut dom, &mut state, Draft::set(turn, attr::STATUS, TurnStatus::Done.as_str()));
+        assert!(state.expanded.is_empty() && state.expanded_entries.is_empty(), "a finished turn folds its activity");
+        state.load(&dom);
+        assert!(state.expanded.is_empty(), "finished turns load folded");
     }
 }
