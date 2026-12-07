@@ -23,6 +23,7 @@ pub use rate::{RateGuard, default_dir};
 
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
+pub const APPROVAL_MODES: &[&str] = &["default", "accept-edits", "auto"];
 pub(crate) const AUTH_REQUIRED: &str = "-32000";
 
 /// A delegated child runs in agy's Ask mode: an isolated strict-permission settings folder makes agy ask
@@ -32,6 +33,7 @@ pub(crate) const AUTH_REQUIRED: &str = "-32000";
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch,
+    approval_mode: |m, ceiling| if ceiling { m.caller_mode.clone() } else { m.mode_id().map(str::to_owned) },
     probe: Probe::Handshake,
     delegation_access: &[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full],
     launch_review,

@@ -76,8 +76,9 @@ impl ScriptedAdapter {
     fn session(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, root: NodeId) -> Box<dyn HarnessSession> {
         let inert: ToolRun = Arc::new(|_, _| -> std::pin::Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send>> { Box::pin(async { fail(Errc::Closed, "a recorded tool doesn't run") }) });
         let host_tools = config.host_tools.iter().map(|tool| ToolSpec { run: Arc::clone(&inert), ..tool.clone() }).collect();
+        let approval_mode = config.approval_mode.clone();
         self.seen.locked().configs.push(SessionConfig { host_tools, ..config });
-        Box::new(ScriptedSession { adapter: self.clone(), sink, root, waiting: Mutex::new(None) })
+        Box::new(ScriptedSession { adapter: self.clone(), sink, root, waiting: Mutex::new(None), approval_mode })
     }
 }
 
@@ -117,6 +118,7 @@ struct ScriptedSession {
     sink: Arc<dyn PatchSink>,
     root: NodeId,
     waiting: Mutex<Option<NodeId>>,
+    approval_mode: Option<String>,
 }
 
 impl ScriptedSession {
@@ -135,6 +137,8 @@ impl ScriptedSession {
 
 #[async_trait]
 impl HarnessSession for ScriptedSession {
+    fn delegation_approval_mode(&self) -> Option<String> { self.approval_mode.clone() }
+
     async fn send(&self, prompt: Prompt) -> Result<()> {
         self.adapter.seen.locked().prompts.push(prompt.text.clone());
         let started: [(&str, Value); 2] = [(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, now_ms().into())];

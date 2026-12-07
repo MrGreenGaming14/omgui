@@ -65,7 +65,7 @@ fn wait_node(test: &mut TestApp, root: &str, label: &str) -> String {
 }
 
 fn tool(test: &mut TestApp, child: &str, name: &str, args: Value) -> ToolOutput {
-    let spec = test.app.tools().interop.tools(test.app.services.config.clone()).into_iter().find(|tool| tool.name == name).unwrap();
+    let spec = test.app.tools().interop.tools().into_iter().find(|tool| tool.name == name).unwrap();
     let caller = CallCtx { session_id: child.into(), ..Default::default() };
     let called = test.runtime.spawn((spec.run)(caller, args));
     test.until(&format!("{name} replies"), |_| called.is_finished());

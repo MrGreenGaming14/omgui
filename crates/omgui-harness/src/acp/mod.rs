@@ -31,6 +31,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     setup,
     decode,
     command,
+    approval_mode: |_, _| None,
     models: |offered| Ok(offered_models(&offered)),
     ledger: |m| &mut m.ledger,
     quit: None,
@@ -200,20 +201,30 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
     }
     let delegated = config.delegated_access.is_some();
     let Some(current) = modes["currentModeId"].as_str() else { return if delegated { ask_unsupported(&[]) } else { Ok(()) } };
+    let approval = config.approval_mode.as_deref().filter(|mode| {
+        !delegated && e.harness() == antigravity::HARNESS && antigravity::APPROVAL_MODES.contains(mode)
+    });
     let available = modes["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned));
-    let target = e.with(|m, w| {
+    let (target, explicit) = e.with(|m, w| {
         m.modes = available.collect();
         m.initial_mode = Some(current.to_owned());
         m.mode_changed(w, current)?;
         if delegated {
-            return Ok(Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())));
+            return Ok((Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())), false));
         }
-        Ok(config.mode.map(|mode| m.native_mode(mode)))
+        if config.mode != Some(omgui_core::SessionMode::Plan)
+            && let Some(approval) = approval.filter(|mode| m.modes.iter().any(|offered| offered == mode))
+        {
+            // Only launch settings may raise the ceiling. Publish it only once setup succeeds.
+            m.caller_mode = Some(approval.to_owned());
+            return Ok((Some(Some(approval.to_owned())), true));
+        }
+        Ok((config.mode.map(|mode| m.native_mode(mode)), false))
     })?;
     match target {
         Some(None) if delegated => e.with(|m, _| ask_unsupported(&m.modes)),
         Some(None) => Err(unsupported(HARNESS, "the configured mode")),
-        Some(Some(target)) if target != current => {
+        Some(Some(target)) if explicit || target != current => {
             switch(e, "mode", &target).await?;
             e.with(|m, w| m.mode_changed(w, &target))
         }
@@ -371,7 +382,10 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                 let target = target.ok_or_else(|| unsupported(HARNESS, "set_mode"))?;
                 if current.as_deref() != Some(target.as_str()) {
                     switch(&e, "mode", &target).await?;
-                    e.with(|m, w| m.mode_changed(w, &target))?;
+                    e.with(|m, w| {
+                        m.clamp_caller_mode(Some(&target));
+                        m.mode_changed(w, &target)
+                    })?;
                 }
             }
             Cmd::Models => return e.with(|m, _| {

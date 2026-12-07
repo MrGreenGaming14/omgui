@@ -146,6 +146,7 @@ pub struct Windows {
     pub interop_limits: [Option<String>; 3],
     /// The harness whose "Inject session tools" awaits the terms confirmation.
     pub interop_inject_pending: Option<String>,
+    pub interop_caller_pending: bool,
     pub jam_draft: jams::Draft,
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
@@ -293,6 +294,8 @@ pub enum Msg {
     InteropHarness { harness: String, injection: bool, enabled: bool },
     /// The answer to the warning shown before session tools turn on for a harness.
     InteropInjectAnswer { harness: String, confirmed: bool },
+    InteropCallerMode(bool),
+    InteropCallerAnswer(bool),
     EditInteropLimit(InteropLimit, String),
     SaveInteropLimits,
     EditJam(jams::Edit),

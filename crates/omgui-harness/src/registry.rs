@@ -102,7 +102,7 @@ pub static HARNESSES: &[Harness] = &[
         icon: "harness.antigravity",
         program: "agy (from PATH)",
         executable: crate::antigravity::EXECUTABLE,
-        traits: PLAIN,
+        traits: HarnessTraits { approval_modes: crate::antigravity::APPROVAL_MODES, ..PLAIN },
         build: |env, exe| {
             let adapter = crate::kit::EngineAdapter::new(&crate::antigravity::DIALECT, exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into()));
             if env.agy_rate_dir.as_os_str().is_empty() {
