@@ -742,6 +742,7 @@ fn delegation_source_cwd(app: &App, parent: &str) -> Option<PathBuf> {
 
 pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
     config.delegation_source_cwd = parent.as_deref().and_then(|parent| delegation_source_cwd(app, parent));
+    config.delegated_commands = app.services.config.load().ok().and_then(|settings| settings.interop.commands(target.harness));
     for name in session_settings(app, config).disabled_tools {
         if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
     }

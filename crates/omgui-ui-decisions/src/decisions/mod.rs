@@ -220,10 +220,18 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
     let focused = app.shell.screen.is_none() && omgui_ui_session::sessions::subagents::decision_session(app) == Some(key)
         && cards(session).and_then(|c| c.focused(view_only)) == Some(node);
     let t = tokens();
-    let by = card.decision.by.as_deref().map(|by| omgui_ui_session::sessions::remote::peer_name(app, by));
+    let by = card.decision.by.as_deref().map(|by| answerer(app, by));
     let cx = Cx { focused, view_only, by, markdown: kit::markdown(&t) };
     let key = key.to_owned();
     card.view(&cx).map(move |m| own(Msg::Card(key.clone(), m)))
+}
+
+/// Who answered a decision: the app's delegated Antigravity policy, or a node/peer's display name.
+fn answerer(app: &App, by: &str) -> String {
+    if by == "antigravity-policy" {
+        return "Antigravity policy".to_owned();
+    }
+    omgui_ui_session::sessions::remote::peer_name(app, by)
 }
 
 pub fn focused(app: &App) -> bool {

@@ -1283,7 +1283,7 @@ fn add_antigravity_with(app: &mut App, files: &Arc<Mutex<Vec<LaunchReviewFile>>>
     // A focused window keeps the decisions feature from posting Windows toasts, whose COM calls stall the test runtime.
     app.shell.windows.focused.get_or_insert(iced::window::Id::unique());
     let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build())
-        .with_delegation_access(&[AccessLevel::Ask]);
+        .with_delegation_access(&[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full]);
     let adapter = RevisableAdapter { inner: agy.clone(), files: Arc::clone(files), next: Arc::new(Mutex::new(next)) };
     app.services.harnesses.add_adapter(Arc::new(adapter), "antigravity", true, None, None);
     agy
@@ -1337,6 +1337,32 @@ fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     let config = agy.seen().configs[0].clone();
     assert_eq!(config.delegated_access, Some(AccessLevel::Ask));
     assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness(&child)));
+}
+
+#[test]
+fn antigravity_lists_edits_and_full_and_passes_the_command_list() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let agy = add_antigravity(&mut test.app, &files);
+    test.send(Message::from(omgui_ui_session::harness::Msg::Access("yolo".into())));
+    let parent = test.session("Lead the write");
+    test.app.edit_config("interop", |config| {
+        config.interop.allow("antigravity", false, true);
+        config.interop.harness.get_mut("antigravity").unwrap().commands = Some(vec!["echo hello".into()]);
+    });
+    let agy_target = targets(&mut test, &parent).into_iter().find(|target| target["harness"] == "antigravity").expect("Antigravity is a target");
+    assert_eq!(agy_target["access"], json!(["ask", "edits", "full"]));
+
+    let args = json!({"harness":"antigravity","task":"Write the note","access":"edits"});
+    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+    call(&writer, &args);
+    let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
+    test.send(message);
+    let Reply::Delegate(Ok((child, _, _))) = recv.try_recv().unwrap() else { panic!("expected a delegation") };
+    test.until("the delegated child starts", |app| app.sessions().get(&child).is_some());
+    let config = agy.seen().configs[0].clone();
+    assert_eq!(config.delegated_access, Some(AccessLevel::Edits));
+    assert_eq!(config.delegated_commands, Some(vec!["echo hello".to_owned()]));
 }
 
 #[test]
