@@ -33,6 +33,7 @@ fn antigravity_session_tools_need_the_terms_confirmation() {
     assert_eq!(test.app.shell.windows.interop_inject_pending.as_deref(), Some("antigravity"));
     {
         let mut ui = render(&test.app);
+        ui.find("Read-only Antigravity allows safe workspace reads and refuses edits, commands, MCP calls and repositories with startup files.").expect("the read-only policy caption");
         ui.find(crate::shell::windows::INJECT_WARNING).expect("the terms warning");
     }
 

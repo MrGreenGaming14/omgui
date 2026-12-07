@@ -889,6 +889,7 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         if harness.id == "antigravity" {
             controls = controls
                 .push(label("Delegation to Antigravity uses your Antigravity plan. Repository hooks and MCP servers are shown before a task starts.", TextRole::Caption, Tone::Muted))
+                .push(label("Read-only Antigravity allows safe workspace reads and refuses edits, commands, MCP calls and repositories with startup files.", TextRole::Caption, Tone::Muted))
                 .push(iced::widget::checkbox(config.interop.follows_caller_mode(&harness.id)).label("Let Antigravity delegate at its approval level")
                     .font(tokens().font(TextRole::Body)).on_toggle_maybe(enabled.then_some(|value| own(Msg::InteropCallerMode(value)))));
             if enabled && app.shell.windows.interop_caller_pending {

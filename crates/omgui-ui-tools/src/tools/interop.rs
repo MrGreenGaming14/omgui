@@ -243,7 +243,7 @@ impl Interop {
             }
         }).read_only();
         let send = self.send.clone();
-        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions. Access `edits` pre-approves only file reads and writes inside the child’s workspace; `full` also runs the repository’s configured build and test commands with your OS privileges, and an allow-listed npx runner may download its package from npm when it isn’t installed locally.", move |ctx, args: Delegate| {
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
             let send = send.clone();
             async move {
                 let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
@@ -660,7 +660,7 @@ fn start_job(
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
     // Review the folder the child will actually start in: `dir` moves it to another checkout of the repository.
     let review_cwd = dir.and_then(|dir| repository_checkout(&cwd, dir).ok()).unwrap_or_else(|| cwd.clone());
-    let review = adapter.launch_review(&review_cwd).map_err(|_| "launch_review_failed")?;
+    let review = child_launch_review(adapter.as_ref(), &review_cwd, access)?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
@@ -893,6 +893,14 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     Ok(ancestors)
 }
 
+fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Path, access: AccessLevel) -> Result<Vec<LaunchReviewFile>, &'static str> {
+    if access == AccessLevel::ReadOnly && adapter.harness() == "antigravity" {
+        omgui_harness::antigravity::check_read_only_startup(cwd).map_err(|_| "read_only_startup_files")?;
+        return Ok(Vec::new());
+    }
+    adapter.launch_review(cwd).map_err(|_| "launch_review_failed")
+}
+
 /// `approved` are the launch-review files the user approved (empty when there were none). The child's
 /// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
 /// slip in startup files the user didn't see.
@@ -917,12 +925,12 @@ fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &s
                 }
                 None
             };
-            let found = adapter.launch_review(&config.cwd).map_err(|_| "launch_review_failed")?;
+            let access = config.delegated_access.ok_or("target_access_unsupported")?;
+            let found = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
             if !same_launch_review(&found, &approved) {
                 return Err("launch_review_changed".into());
             }
             let id = config.session_id.clone();
-            let access = config.delegated_access.ok_or("target_access_unsupported")?;
             let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
             let harness = adapter.start(config, Arc::clone(&writer) as Arc<dyn PatchSink>).await.map_err(|error| error.to_string())?;
             if let Err(error) = record_lineage(&writer, &parent, call, &title, access) {
