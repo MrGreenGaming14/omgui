@@ -116,6 +116,10 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             let info = &init["agentInfo"];
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
+                e.with(|m, _| {
+                    m.usage_version(info["version"].as_str());
+                    Ok(())
+                })?;
                 if config.delegated_access.is_some_and(|access| access >= AccessLevel::Edits) && !antigravity::auto_approval_verified(info["version"].as_str()) {
                     let version = info["version"].as_str().unwrap_or("newer than verified");
                     let notice = format!("agy {version} is newer than the app's auto-approval policy was verified against; every write and command asks you first");

@@ -1,6 +1,7 @@
 use super::HARNESS;
 use super::host::Host;
 use crate::antigravity::policy::{Decision, Policy, PolicyRequest};
+use crate::antigravity::usage::Recorder;
 use crate::kit::TurnLedger;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
@@ -165,6 +166,8 @@ pub struct AcpMapper {
     replay: bool,
     pub(super) host: Arc<Host>,
     pub(super) scratch: Option<Scratch>,
+    /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
+    pub(super) usage: Option<Recorder>,
     /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
     /// Answers some permission requests itself; only a delegated Antigravity child ever gets one (#842).
@@ -174,12 +177,24 @@ pub struct AcpMapper {
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false, policy: Policy::default() }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
     pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
         self.scratch = Scratch::for_config(config);
+    }
+
+    /// Reports this session's model usage after each turn, when the harness can say what it used.
+    pub(crate) fn attach_usage(&mut self, usage: Option<Recorder>) {
+        self.usage = usage;
+    }
+
+    /// Tells the usage recorder which harness version writes its database, once `initialize` reports it.
+    pub(crate) fn usage_version(&mut self, version: Option<&str>) {
+        if let Some(usage) = self.usage.as_mut() {
+            usage.set_version(version);
+        }
     }
 
     /// Applies the delegated auto-approval policy. Called only once the version, ask-first mode and native
@@ -374,6 +389,10 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
+        // The turn's tokens are already spent, whatever ended it; a usage problem must never fail it.
+        if let Some(usage) = self.usage.as_mut() {
+            usage.turn_end(self.native.as_deref(), self.model.as_deref());
+        }
         Ok(frames)
     }
 
@@ -678,5 +697,67 @@ mod tests {
         let dom = sink.dom();
         let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
         assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
+    }
+
+    fn usage_recorder(temp: &std::path::Path) -> Recorder {
+        let conversations = temp.join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        // One model call: field 9 holding input 7, output 3 and thinking 1.
+        let connection = rusqlite::Connection::open(conversations.join("native-1.db")).unwrap();
+        connection
+            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB); INSERT INTO steps (idx, status, metadata) VALUES (0, 3, x'4a080805100718034801')")
+            .unwrap();
+        drop(connection);
+        std::fs::create_dir_all(temp.join("agent").join("tokenmunchers")).unwrap();
+        let mut recorder = Recorder::at(conversations, temp.join("usage-cursor.json"), Some(temp.join("agent")), None);
+        recorder.set_version(Some("1.5.25"));
+        recorder
+    }
+
+    fn usage_lines(temp: &std::path::Path) -> Vec<Json> {
+        std::fs::read_to_string(temp.join("agent").join("tokenmunchers").join("external-usage.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn turn_mapper<'a>(temp: &std::path::Path, w: &'a DomWriter<'_>) -> AcpMapper {
+        let root = insert_root(w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp).unwrap());
+        mapper.load("native-1");
+        mapper.attach_usage(Some(usage_recorder(temp)));
+        mapper.prompt(w, "p1".into(), &Prompt::default()).unwrap();
+        mapper
+    }
+
+    #[test]
+    fn a_finished_turn_reports_the_usage_its_harness_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "end_turn" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
+
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["id"], "native-1:0");
+        assert_eq!(written[0]["model"], "gemini-3.1-pro");
+        assert_eq!((&written[0]["input_tokens"], &written[0]["output_tokens"], &written[0]["cache_read_tokens"]), (&json!(7), &json!(3), &json!(0)));
+    }
+
+    #[test]
+    fn a_cancelled_turn_still_reports_its_finished_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "cancelled" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
+
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1, "a cancelled turn's finished model call was still charged");
+        assert_eq!(written[0]["id"], "native-1:0");
     }
 }
