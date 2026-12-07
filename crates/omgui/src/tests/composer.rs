@@ -181,16 +181,17 @@ fn releasing_the_final_queued_prompt_keeps_an_image_reachable_by_redo() {
 fn a_follow_up_edited_to_steer_returns_to_the_draft_when_the_turn_ends() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let key = Some(SessionId::from(test.session("first")));
+    test.send(own(&key, Message::Edit(Action::Edit(Edit::Paste(Arc::new("/ren".into()))))));
     let state = composer(&mut test.app, &key).unwrap();
-    state.set_text("An existing draft");
     state.queue.push("/steer Change direction".into(), vec!["notes.txt".into()]);
     state.queue.push("Next follow-up".into(), Vec::new());
 
     let task = release(&mut test.app, &key);
     test.run(task);
     assert_eq!(test.harness.seen().prompts, ["first", "Next follow-up"]);
+    test.send(own(&key, Message::PopupAccept(Some(0))));
     let state = composer(&mut test.app, &key).unwrap();
-    assert_eq!(state.draft(), "/steer Change direction\n\nAn existing draft");
+    assert_eq!(state.draft(), "/steer Change direction\n\n/ren");
     assert_eq!(state.files, [PathBuf::from("notes.txt")]);
 }
 

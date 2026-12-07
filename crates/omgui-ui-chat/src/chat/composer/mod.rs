@@ -775,6 +775,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
         app.notify(STEER_UNAVAILABLE);
         let Some(state) = composer(app, key).filter(|_| queued) else { return Task::none() };
         extend_files(&mut state.files, attached);
+        (state.popup, state.dismissed) = (None, None);
         let restored = state.give_back(text);
         if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
         return Task::batch([restored, release(app, key)]);
