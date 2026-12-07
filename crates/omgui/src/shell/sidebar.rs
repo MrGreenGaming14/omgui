@@ -385,7 +385,7 @@ fn footer(app: &App) -> Element<'_, Message> {
 fn compact_footer(app: &App, in_picker: bool, usage_height: f32) -> Element<'_, Message> {
     let choose = |message| if in_picker { picker::picked(message) } else { message };
     let quiet = ButtonKind::Ghost;
-    let usage = usage::compact(app, choose(window(Window::OpenUsage)), usage_height);
+    let usage = usage::compact(app, choose(window(Window::OpenUsage)), usage_height, app.profiles().profile.show_usage_summary);
     let chord = app.shell.keymap.chord_for(&CommandId::from_static("palette.toggle"))
         .map(|chord| label(chord.label(app.shell.keymap.platform()), T::Caption, Tone::Muted));
     let cmd = line(row![tinted(Icon::Search, T::Body, Tone::Muted), label("Commands", T::Label, Tone::Normal).width(Fill), chord]);

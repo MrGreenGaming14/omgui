@@ -63,22 +63,25 @@ fn entry<'a>(id: String, title: impl Into<Element<'a, Message>>, values: [Option
     container(control(content, on)).id(id).into()
 }
 
-fn root<'a>(values: [Option<f32>; 2], open: bool, details: &Message) -> Element<'a, Message> {
+fn root<'a>(summary: Option<[Option<f32>; 2]>, open: bool, details: &Message) -> Element<'a, Message> {
     let heading = row![
         tinted(Icon::Gauge, T::Body, Tone::Normal),
         label("Usage", T::Heading, Tone::Normal).width(Fill),
         chevron(open),
     ].spacing(sp(Sp::S)).align_y(Alignment::Center);
-    let heading = tip(heading, "Highest reported usage per window", tooltip::Position::Top);
+    let heading: Element<'_, Message> = if summary.is_some() {
+        tip(heading, "Highest reported usage per window", tooltip::Position::Top)
+    } else {
+        heading.into()
+    };
     let toggle = Message::from(Msg::ToggleSidebar);
-    let lanes = meters(values);
+    let lanes = summary.map(meters);
     let content: Element<'_, Message> = if open {
         let head = row![control(heading, toggle), text_button("Details", ButtonKind::Ghost, Some(details.clone()))]
             .spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-        let lanes = container(lanes).padding(Padding { top: 0., ..entry_padding() });
-        column![head, lanes].into()
+        column![head].push(lanes.map(|lanes| container(lanes).padding(Padding { top: 0., ..entry_padding() }))).into()
     } else {
-        control(column![heading, lanes].spacing(sp(Sp::Xs)), toggle).into()
+        control(column![heading].push(lanes).spacing(sp(Sp::Xs)), toggle).into()
     };
     container(content).id("usage-sidebar-root").into()
 }
@@ -103,10 +106,11 @@ fn provider<'a>(p: &'a Provider, open: bool, details: &Message) -> Element<'a, M
     column![summary, branch].spacing(sp(Sp::Xs)).into()
 }
 
-pub fn compact(app: &App, details: Message, available_height: f32) -> Element<'_, Message> {
+pub fn compact(app: &App, details: Message, available_height: f32, show_summary: bool) -> Element<'_, Message> {
     let state = app.usage();
     let providers: &[Provider] = state.usage.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[], |usage| usage.providers.as_slice());
-    let root = root(peaks(providers.iter().flat_map(|p| &p.accounts)), state.sidebar_open, &details);
+    let summary = show_summary.then(|| peaks(providers.iter().flat_map(|p| &p.accounts)));
+    let root = root(summary, state.sidebar_open, &details);
     if !state.sidebar_open { return root; }
 
     let rows = column(providers.iter().map(|p| provider(p, state.expanded_providers.contains(&p.id), &details)))

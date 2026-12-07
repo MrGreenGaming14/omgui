@@ -53,6 +53,7 @@ fn activity_shortcuts_edit_and_reset_only_the_active_profile_while_locked() {
         Msg::SetTranscriptStyle(TilePresentation::Compact),
         Msg::SetComposerStyle(TilePresentation::Detailed),
         Msg::SetSidebarStyle(TilePresentation::Compact),
+        Msg::SetUsageSummary(false),
         Msg::SetSingleTabHeaders(false),
         Msg::AddActivityPin("bar.review".into()),
         Msg::AddActivityPin("bar.review".into()),
@@ -72,6 +73,7 @@ fn activity_shortcuts_edit_and_reset_only_the_active_profile_while_locked() {
     assert_eq!(profile.activity_pins, ["usage"]);
     assert_eq!(profile.activity_bar, ActivityBarPlacement::Hidden);
     assert_eq!(profile.transcript_style, TilePresentation::Preset);
+    assert!(profile.show_usage_summary);
     assert!(profile.show_single_tab);
     test.command("profile.default");
     assert_eq!(test.app.profiles().profile.activity_pins, edited);
@@ -90,6 +92,7 @@ fn activity_shortcuts_edit_and_reset_only_the_active_profile_while_locked() {
     assert_eq!(saved.transcript_style, TilePresentation::Compact);
     assert_eq!(saved.composer_style, TilePresentation::Detailed);
     assert_eq!(saved.sidebar_style, TilePresentation::Compact);
+    assert!(!saved.show_usage_summary);
     assert!(!saved.show_single_tab);
 }
 
