@@ -300,7 +300,7 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
         Frame::Request(_, method, params) => {
             if m.delegated && client_action_refused(method) {
-                let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()) };
+                let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()), data: None };
                 return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
             }
             let (host, method, params) = (m.host.clone(), method.to_owned(), params.clone());

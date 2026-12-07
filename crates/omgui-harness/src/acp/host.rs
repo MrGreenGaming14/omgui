@@ -53,7 +53,7 @@ struct TerminalRef {
 }
 
 fn fail(code: i64, message: impl Into<String>) -> RpcError {
-    RpcError::Command { command: "request".into(), message: message.into(), code: Some(code.to_string()) }
+    RpcError::Command { command: "request".into(), message: message.into(), code: Some(code.to_string()), data: None }
 }
 
 fn io_error(path: &str, err: &io::Error) -> RpcError {

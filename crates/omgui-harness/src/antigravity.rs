@@ -205,6 +205,8 @@ impl Antigravity {
         Self { program: program.into() }
     }
 
+    /// The sign-in probe sends no prompt, so it takes no run slot and attaches no guard: it never reads or
+    /// writes the shared STOP, cooldown or runs.log. `agy acp --login` is likewise ungated.
     async fn probe(&self) -> crate::kit::rpc::Result<SignInState> {
         let command = CommandSpec::new(&self.program, ["acp"]).command();
         let rpc = StdioRpc::spawn(command, DIALECT.framing, Arc::new(StatusProbe))?;

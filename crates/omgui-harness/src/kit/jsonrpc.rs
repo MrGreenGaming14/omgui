@@ -52,6 +52,7 @@ impl Framing for JsonRpc2 {
                         command: "request".to_owned(),
                         message: error.get("message").and_then(Json::as_str).unwrap_or("error").to_owned(),
                         code: error.get("code").map(Json::to_string),
+                        data: error.get("data").filter(|data| !data.is_null()).map(Json::to_string),
                     }),
                     None => Ok(msg.get_mut("result").map_or(Json::Null, Json::take)),
                 };

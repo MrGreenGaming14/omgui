@@ -30,7 +30,7 @@ pub enum RpcError {
     #[error("RPC protocol error: {0}")]
     Protocol(String),
     #[error("the harness rejected `{command}`: {message}")]
-    Command { command: String, message: String, code: Option<String> },
+    Command { command: String, message: String, code: Option<String>, data: Option<String> },
     #[error("the harness didn't become ready within {0:?}")]
     StartTimeout(Duration),
     #[error("the RPC client is closed")]
@@ -157,7 +157,7 @@ pub fn v1_result(msg: &Json) -> Result<Json> {
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
     match msg["success"].as_bool() {
         Some(true) => Ok(msg.get("data").cloned().unwrap_or(Json::Null)),
-        _ => Err(RpcError::Command { command: text("command"), message: text("error"), code: msg["code"].as_str().map(str::to_owned) }),
+        _ => Err(RpcError::Command { command: text("command"), message: text("error"), code: msg["code"].as_str().map(str::to_owned), data: None }),
     }
 }
 
@@ -326,12 +326,7 @@ pub struct StdioRpc<F: Framing> {
 
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
-        Self::spawn_with_stderr(cmd, framing, inbound, Arc::new(|_| {}))
-    }
-
-    /// Like `spawn`, and also hands every stderr line to `on_stderr` while the child runs.
-    pub fn spawn_with_stderr(cmd: Command, framing: F, inbound: Arc<dyn Inbound>, on_stderr: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Self> {
-        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped_with(cmd, on_stderr)?;
+        let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(line) = lines.recv().await {

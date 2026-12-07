@@ -252,19 +252,13 @@ pub struct StderrTail(Arc<Mutex<VecDeque<String>>>, tokio::sync::watch::Receiver
 
 impl StderrTail {
     pub fn spawn(r: impl AsyncRead + Unpin + Send + 'static, lines: usize) -> Self {
-        Self::spawn_with(r, lines, |_| {})
-    }
-
-    /// Like `spawn`, and also hands every complete line to `on_line` as it arrives.
-    pub fn spawn_with(r: impl AsyncRead + Unpin + Send + 'static, lines: usize, on_line: impl Fn(&str) + Send + 'static) -> Self {
         let (done, closed) = tokio::sync::watch::channel(false);
         let tail = Self(Arc::default(), closed);
         let ring = tail.0.clone();
         tokio::spawn(async move {
             let (mut reader, mut line) = (BufReader::new(r), Vec::new());
             while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-                let text = push(&ring, &line, lines);
-                on_line(&text);
+                push(&ring, &line, lines);
                 line.clear();
             }
             done.send_replace(true);
@@ -294,14 +288,12 @@ impl StderrTail {
     pub async fn closed(&self) { let _ = self.1.clone().wait_for(|done| *done).await; }
 }
 
-fn push(ring: &Mutex<VecDeque<String>>, line: &[u8], lines: usize) -> String {
-    let text = String::from_utf8_lossy(line).trim_end().to_owned();
+fn push(ring: &Mutex<VecDeque<String>>, line: &[u8], lines: usize) {
     let mut ring = ring.locked();
     if ring.len() >= lines.max(1) {
         ring.pop_front();
     }
-    ring.push_back(text.clone());
-    text
+    ring.push_back(String::from_utf8_lossy(line).trim_end().to_owned());
 }
 
 pub fn shell_quote(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }

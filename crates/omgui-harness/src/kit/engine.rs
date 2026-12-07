@@ -69,14 +69,18 @@ pub enum Probe {
 /// `agy-run` wrapper. Only the adapter that is built with a guard consults it, so other harnesses are unaffected.
 #[async_trait]
 pub trait LaunchGuard: Send + Sync + 'static {
+    /// A guard for one child. The adapter keeps the prototype, so per-launch state (whether this child
+    /// reached setup, whether its startup failure was already handled) never leaks into the next launch.
+    fn child(&self) -> Arc<dyn LaunchGuard>;
     /// Refuse or delay this launch; called before the harness process is spawned.
     async fn before_launch(&self) -> Result<()>;
-    /// An error the harness returned over RPC while the session runs.
+    /// Setup finished. Later stderr belongs to the session and must not write account state.
+    fn started(&self) {}
+    /// A JSON-RPC error response from the harness. This, not ordinary output, carries account and rate signals.
     fn rpc_error(&self, _error: &RpcError) {}
-    /// One complete line of the harness's stderr, as it arrives.
-    fn stderr_line(&self, _line: &str) {}
-    /// The harness exited; `stderr` is the text kept for the exit report, not only the tail.
-    fn closed(&self, _stderr: &str) {}
+    /// The process exited. Only a guard that never saw `started` may read `stderr` here; a session's
+    /// shutdown must not rescan old output.
+    fn closed(&self, _status: Option<std::process::ExitStatus>, _stderr: &str) {}
 }
 
 pub struct Dialect<M: 'static> {
@@ -208,9 +212,9 @@ impl<M: Send + 'static> Inbound for Shared<M> {
         self.inbound(Frame::Response(id, result), result.as_ref().unwrap_or(&Json::Null));
     }
 
-    async fn on_closed(&self, _: Option<std::process::ExitStatus>, stderr: &str) {
+    async fn on_closed(&self, status: Option<std::process::ExitStatus>, stderr: &str) {
         if let Some(guard) = &self.guard {
-            guard.closed(stderr);
+            guard.closed(status, stderr);
         }
         self.close();
     }
@@ -361,7 +365,13 @@ impl<M: Send + 'static> EngineAdapter<M> {
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
         (dialect.launch)(&mut cmd, config, start)?;
-        if !matches!(start, Start::Probe) && let Some(guard) = &self.guard {
+        // Availability and sign-in probes don't take a turn, so they skip admission and attach no guard at
+        // all: a probe must never read or write the shared STOP, cooldown or runs.log.
+        let guard = match (&self.guard, start) {
+            (Some(prototype), start) if !matches!(start, Start::Probe) => Some(prototype.child()),
+            _ => None,
+        };
+        if let Some(guard) = &guard {
             guard.before_launch().await?;
         }
         let mut mapper = match start {
@@ -370,19 +380,17 @@ impl<M: Send + 'static> EngineAdapter<M> {
         };
         let state = watch::Sender::new((dialect.ledger)(&mut mapper).state());
         let (writer, next, closing) = (OnceLock::new(), AtomicU64::new(1), AtomicBool::new(false));
-        let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing, guard: self.guard.clone() });
-        let on_stderr: Arc<dyn Fn(&str) + Send + Sync> = match &self.guard {
-            Some(guard) => {
-                let guard = guard.clone();
-                Arc::new(move |line| guard.stderr_line(line))
-            }
-            None => Arc::new(|_| {}),
-        };
-        let link = StdioRpc::spawn_with_stderr(cmd, dialect.framing, shared.clone(), on_stderr).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
+        let shared = Arc::new(Shared { dialect, mapper: Mutex::new(mapper), sink, state, writer, next, closing, guard: guard.clone() });
+        let link = StdioRpc::spawn(cmd, dialect.framing, shared.clone()).map_err(|error| super::rpc::startup_error(dialect.harness, "spawn", error))?;
         let _ = shared.writer.set(link.writer());
         let engine = Engine { shared, link: Arc::new(link) };
         match (dialect.setup)(engine.clone(), config, start).await {
-            Ok(answer) => Ok((engine, answer)),
+            Ok(answer) => {
+                if let Some(guard) = &guard {
+                    guard.started();
+                }
+                Ok((engine, answer))
+            }
             Err(error) => {
                 let _ = engine.shutdown().await;
                 Err(error)

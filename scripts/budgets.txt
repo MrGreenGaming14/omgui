@@ -3,7 +3,7 @@
 #   budget <target> <lines>
 #   map    <crate dir> <target>     (a crate dir with no map line is its own target)
 
-budget omgui-util          908
+budget omgui-util          900
 budget omgui-core         1300
 budget omgui-contracts    1133
 map    omgui-contracts-base    omgui-contracts
@@ -13,7 +13,7 @@ budget omgui-bus          1457
 budget omgui-settings     4383
 budget omgui-session      1216
 budget omgui-models        750
-budget omgui-harness     13054
+budget omgui-harness     13372
 budget omgui-mcp          2400
 budget omgui-remote       2500
 budget omgui-sandbox      2450
