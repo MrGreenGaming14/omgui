@@ -79,9 +79,16 @@ fn root<'a>(summary: Option<[Option<f32>; 2]>, open: bool, details: &Message) ->
     let content: Element<'_, Message> = if open {
         let head = row![control(heading, toggle), text_button("Details", ButtonKind::Ghost, Some(details.clone()))]
             .spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-        column![head].push(lanes.map(|lanes| container(lanes).padding(Padding { top: 0., ..entry_padding() }))).into()
+        match lanes {
+            Some(lanes) => column![head, container(lanes).padding(Padding { top: 0., ..entry_padding() })].into(),
+            None => head.into(),
+        }
     } else {
-        control(column![heading].push(lanes).spacing(sp(Sp::Xs)), toggle).into()
+        let body = match lanes {
+            Some(lanes) => column![heading, lanes].spacing(sp(Sp::Xs)).into(),
+            None => heading,
+        };
+        control(body, toggle).into()
     };
     container(content).id("usage-sidebar-root").into()
 }
