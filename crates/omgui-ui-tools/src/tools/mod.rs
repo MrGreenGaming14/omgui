@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
 use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, SessionConfig};
+use omgui_contracts_harness::{Answer, Feature, SessionConfig};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{NodeId, attr};
@@ -324,14 +324,16 @@ fn edit_hosts(app: &mut App, change: impl FnOnce(&mut BTreeMap<String, RemoteHos
 fn set_tools(app: &mut App, tools: &[ToolId], enabled: bool) {
     if tools.is_empty() { return }
     let project = app.tools().project.clone().unwrap_or_default();
-    app.edit_config("tool toggles", |config| {
+    if app.edit_config("tool toggles", |config| {
         let settings = config.projects.entry(project).or_default();
         for (server, tool) in tools {
             let off = if server.is_empty() { &mut settings.disabled_tools } else { settings.disabled_mcp_tools.entry(server.clone()).or_default() };
             if enabled { off.remove(tool) } else { off.insert(tool.clone()) };
         }
         settings.disabled_mcp_tools.retain(|_, off| !off.is_empty());
-    });
+    }).is_some() {
+        app.notify("Tool settings saved; new chats use them");
+    }
     refresh_projects(app);
 }
 
@@ -702,7 +704,9 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let settings = session_settings(app, base);
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
-    if interop_inject(app, target.harness) { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
+    // A main omp session reaches interop through the `loa` MCP server, which its native `task` subagents inherit.
+    let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.tools().interop.host.is_some();
+    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
     tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }
@@ -738,6 +742,7 @@ fn delegation_source_cwd(app: &App, parent: &str) -> Option<PathBuf> {
 
 pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
     config.delegation_source_cwd = parent.as_deref().and_then(|parent| delegation_source_cwd(app, parent));
+    config.delegated_commands = app.services.config.load().ok().and_then(|settings| settings.interop.commands(target.harness));
     for name in session_settings(app, config).disabled_tools {
         if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
     }

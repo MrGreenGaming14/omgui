@@ -17,8 +17,7 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId};
-use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig};
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig, UsageParent};
 use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::SMALL_MODEL;
 
@@ -208,11 +207,26 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         ..SessionConfig::default()
     };
     if let Some(access) = attr(attr::DELEGATED_ACCESS) {
+        // A reopened child still belongs to the parent recorded in its journal; usage goes to that session,
+        // which may no longer be open in this app.
+        let read = |dom: &Dom| {
+            dom.root().and_then(|root| Some(UsageParent {
+                session_id: root.str_attr(attr::NATIVE_ID)?.to_owned(),
+                session_file: root.str_attr(omgui_core::schema::native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
+            }))
+        };
+        let usage_parent = attr(attr::PARENT_SESSION).map(str::to_owned).and_then(|parent| match app.sessions().get(&parent) {
+            Some(session) => session.with_journal(|dom| read(dom)),
+            None => match app.services.library.live(&parent) {
+                Some(live) => live.writer.with_dom(|dom| read(dom)),
+                None => app.services.library.load(&parent).ok().and_then(|dom| read(dom.as_ref())),
+            },
+        });
         let mut config = SessionConfig {
             delegated_access: Some(omgui_contracts_base::delegation::AccessLevel::parse(access).unwrap_or(omgui_contracts_base::delegation::AccessLevel::ReadOnly)),
             approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
             private_dir: Some(app.services.dirs.delegated_harness(target.session.as_str())),
-            named: true, ..base
+            named: true, usage_parent, ..base
         };
         omgui_ui_session::hooks::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
         return config;
@@ -221,8 +235,8 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
     let mut c = SessionConfig { mode, ..base.clone() };
     omgui_ui_session::hooks::contribute(app, &mut c, target);
-    let host: Vec<ToolSpec> = omgui_ui_session::hooks::host_tools(app, &base, target).collect();
-    c.host_tools.extend(host);
+    c.host_tools.extend(omgui_ui_session::hooks::host_tools(app, &base, target));
+    c.host_tools.retain(|tool| !c.disabled_tools.contains(&tool.name));
     c
 }
 

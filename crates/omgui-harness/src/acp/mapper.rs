@@ -1,5 +1,7 @@
 use super::HARNESS;
 use super::host::Host;
+use crate::antigravity::policy::{Decision, Policy, PolicyRequest};
+use crate::antigravity::usage::Recorder;
 use crate::kit::TurnLedger;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::schema::TEXT;
@@ -36,6 +38,7 @@ struct ToolCall {
     kind: Option<String>,
     status: Option<ToolCallStatus>,
     content: Option<Vec<Json>>,
+    locations: Option<Json>,
     raw_input: Option<Json>,
     raw_output: Option<Json>,
 }
@@ -58,6 +61,7 @@ struct PermissionOption {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PermissionRequest {
+    session_id: Option<String>,
     tool_call: ToolCall,
     options: Vec<PermissionOption>,
 }
@@ -162,19 +166,46 @@ pub struct AcpMapper {
     replay: bool,
     pub(super) host: Arc<Host>,
     pub(super) scratch: Option<Scratch>,
+    /// Reports the model usage of this session's harness, when it can be read; only Antigravity has one.
+    pub(super) usage: Option<Recorder>,
     /// A delegated child may read the client's files but never write them or run client terminals.
     pub(super) delegated: bool,
+    /// Answers some permission requests itself; only a delegated Antigravity child ever gets one (#842).
+    pub(super) policy: Policy,
 }
 
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, delegated: false }
+        Self { ledger, turn, model, native: None, mode_id: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
     pub(crate) fn attach_scratch(&mut self, config: &SessionConfig) {
         self.scratch = Scratch::for_config(config);
+    }
+
+    /// Reports this session's model usage after each turn, when the harness can say what it used.
+    pub(crate) fn attach_usage(&mut self, usage: Option<Recorder>) {
+        self.usage = usage;
+    }
+
+    /// Tells the usage recorder which harness version writes its database, once `initialize` reports it.
+    pub(crate) fn usage_version(&mut self, version: Option<&str>) {
+        if let Some(usage) = self.usage.as_mut() {
+            usage.set_version(version);
+        }
+    }
+
+    /// Applies the delegated auto-approval policy. Called only once the version, ask-first mode and native
+    /// session id are established; before that the mapper keeps asking (#842).
+    pub(crate) fn arm_policy(&mut self, config: &SessionConfig) {
+        self.policy = Policy::for_config(config);
+    }
+
+    /// Records why a session runs at Ask policy; the policy itself stays disarmed.
+    pub(crate) fn unverified_notice(&self, w: &DomWriter, notice: &str) -> Result<()> {
+        w.ext(self.root(), HARNESS, "notice", notice).map(drop)
     }
 
     pub(crate) fn adopt(&mut self, dom: &Dom) {
@@ -358,6 +389,10 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
+        // The turn's tokens are already spent, whatever ended it; a usage problem must never fail it.
+        if let Some(usage) = self.usage.as_mut() {
+            usage.turn_end(self.native.as_deref(), self.model.as_deref());
+        }
         Ok(frames)
     }
 
@@ -515,6 +550,21 @@ impl AcpMapper {
             Ok(request) => request,
             Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": crate::kit::jsonrpc::INVALID_PARAMS, "message": e.to_string() } })]),
         };
+        // Auto-approval only applies to this session's own requests, and only once the native id exists.
+        let ours = self.native.as_deref().is_some_and(|native| request.session_id.as_deref() == Some(native));
+        let decision = if ours {
+            self.policy.classify(self.host.root(), &PolicyRequest {
+                name: request.tool_call.name.as_deref(),
+                args: request.tool_call.raw_input.as_ref().filter(|value| !value.is_null()),
+                locations: request.tool_call.locations.as_ref(),
+            })
+        } else {
+            Decision::AskUser
+        };
+        let auto = match (&decision, request.options.iter().find(|option| option.kind == OptionKind::AllowOnce)) {
+            (Decision::Approve { rule, reason }, Some(option)) => Some((*rule, reason.clone(), option.option_id.clone())),
+            _ => None,
+        };
         let title = request.tool_call.title.clone();
         let input = request.tool_call.raw_input.as_ref().filter(|v| !v.is_null()).map(Json::to_string);
         let content = request.tool_call.content.clone().unwrap_or_default();
@@ -528,15 +578,26 @@ impl AcpMapper {
         let request_id = rpc_id.as_str().map_or_else(|| rpc_id.to_string(), str::to_owned);
         let offered = |a: &&str| options.iter().any(|o| canonical(o.kind) == *a);
         let canonical = [answer::ALLOW_ONCE, answer::ALLOW_SESSION, answer::DENY].into_iter().filter(offered).map(Value::from).collect();
-        let mut attrs = vec![(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into())];
+        let mut attrs = vec![(attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, if auto.is_some() { DecisionStatus::Answered } else { DecisionStatus::Waiting }.into())];
         attrs.extend([(attr::OPTIONS, Value::List(canonical)), (X_OPTION_IDS, list(|o| o.option_id.clone())), (X_OPTION_KINDS, list(|o| o.kind.as_str().to_owned()))]);
         attrs.extend([(attr::REQUEST_ID, request_id.into()), (attr::CREATED, w.now().into())]);
         attrs.extend(call.map(|call| (attr::CALL, Value::from(call))));
         attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+        // The settled decision is the audit record: who answered and why, next to the call it allowed.
+        if let Some((rule, reason, option_id)) = &auto {
+            attrs.push((attr::ANSWER, Value::List(vec![answer::ALLOW_ONCE.into()])));
+            attrs.push((attr::BY, "antigravity-policy".into()));
+            attrs.push((attr::REASON, format!("Auto-approved: {reason} (rule: {rule})").into()));
+            attrs.push((attr::ENDED, w.now().into()));
+            attrs.push((X_OPTION, option_id.as_str().into()));
+        }
         let node = w.insert(parent, E::Decision, attrs, input.unwrap_or_default())?;
         for mut item in content {
             item.sort_all_objects();
             w.ext(node, HARNESS, "tool_call_content", item)?;
+        }
+        if let Some((_, _, option_id)) = auto {
+            return Ok(vec![respond(rpc_id, json!({ "outcome": { "optionId": option_id, "outcome": "selected" } }))]);
         }
         if let Some(turn) = self.turn_node() {
             w.set(turn, attr::STATUS, TurnStatus::Waiting)?;
@@ -636,5 +697,67 @@ mod tests {
         let dom = sink.dom();
         let remaining: Vec<_> = dom.children_of_kind(root, E::Todo).map(|todo| (todo.id, todo.text.as_str())).collect();
         assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
+    }
+
+    fn usage_recorder(temp: &std::path::Path) -> Recorder {
+        let conversations = temp.join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        // One model call: field 9 holding input 7, output 3 and thinking 1.
+        let connection = rusqlite::Connection::open(conversations.join("native-1.db")).unwrap();
+        connection
+            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB); INSERT INTO steps (idx, status, metadata) VALUES (0, 3, x'4a080805100718034801')")
+            .unwrap();
+        drop(connection);
+        std::fs::create_dir_all(temp.join("agent").join("tokenmunchers")).unwrap();
+        let mut recorder = Recorder::at(conversations, temp.join("usage-cursor.json"), Some(temp.join("agent")), None);
+        recorder.set_version(Some("1.5.25"));
+        recorder
+    }
+
+    fn usage_lines(temp: &std::path::Path) -> Vec<Json> {
+        std::fs::read_to_string(temp.join("agent").join("tokenmunchers").join("external-usage.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn turn_mapper<'a>(temp: &std::path::Path, w: &'a DomWriter<'_>) -> AcpMapper {
+        let root = insert_root(w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp).unwrap());
+        mapper.load("native-1");
+        mapper.attach_usage(Some(usage_recorder(temp)));
+        mapper.prompt(w, "p1".into(), &Prompt::default()).unwrap();
+        mapper
+    }
+
+    #[test]
+    fn a_finished_turn_reports_the_usage_its_harness_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "end_turn" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
+
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["id"], "native-1:0");
+        assert_eq!(written[0]["model"], "gemini-3.1-pro");
+        assert_eq!((&written[0]["input_tokens"], &written[0]["output_tokens"], &written[0]["cache_read_tokens"]), (&json!(7), &json!(3), &json!(0)));
+    }
+
+    #[test]
+    fn a_cancelled_turn_still_reports_its_finished_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "cancelled" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
+
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1, "a cancelled turn's finished model call was still charged");
+        assert_eq!(written[0]["id"], "native-1:0");
     }
 }

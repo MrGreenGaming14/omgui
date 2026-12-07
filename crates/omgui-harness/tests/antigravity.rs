@@ -1,8 +1,9 @@
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{AvailabilityStatus, SessionConfig};
+use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
 use omgui_contracts_account::{SignInMethod, SignInState};
 use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
 use omgui_harness::antigravity::{self, HARNESS};
+use omgui_harness::kit::EngineAdapter;
 use omgui_harness::registry;
 use omgui_harness::testing::{FakeProcess, WatchSink};
 use omgui_util::error::{Errc, Error};
@@ -83,23 +84,22 @@ async fn account_status_comes_from_session_list() {
 }
 
 #[tokio::test]
-async fn delegated_children_must_ask_and_bring_a_private_folder() {
+async fn delegated_children_ask_edits_or_full_and_need_a_private_folder() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "").unwrap();
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask].as_slice());
-    let private = dir.path().join("private");
-    for access in [AccessLevel::ReadOnly, AccessLevel::Edits, AccessLevel::Full] {
-        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), private_dir: Some(private.clone()), ..Default::default() };
-        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("unsupported delegated access");
-        assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full].as_slice());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::ReadOnly), ..Default::default() };
+    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("read-only is not an enforced delegated level");
+    assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+    assert!(fake.args().is_empty());
+    for access in [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full] {
+        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
+        assert_eq!(error.code, Errc::Unsupported);
+        assert!(error.msg.starts_with("target_access_unsupported"), "{}", error.msg);
         assert!(fake.args().is_empty());
     }
-    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Ask), ..Default::default() };
-    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
-    assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.starts_with("target_access_unsupported"), "{}", error.msg);
-    assert!(fake.args().is_empty());
 }
 
 const DELEGATED_SCRIPT: &str = r#"< initialize init
@@ -386,4 +386,456 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             assert_eq!(fake.args()[0], "acp");
         }
     }
+}
+
+const RUN_SCRIPT: &str = r#"STDERR
+< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1"}}
+"#;
+
+fn guarded_adapter(fake: &FakeProcess, state: &Path, gap: std::time::Duration) -> Arc<dyn Adapter> {
+    Arc::new(
+        EngineAdapter::new(&antigravity::DIALECT, fake.executable().to_owned())
+            .with_guard(Arc::new(antigravity::RateGuard::with_timing(state, gap, std::time::Duration::from_secs(900)))),
+    )
+}
+
+fn interactive_config(dir: &Path) -> SessionConfig {
+    SessionConfig { session_id: "app-1".into(), cwd: dir.to_owned(), ..Default::default() }
+}
+
+fn log_lines(state: &Path) -> Vec<String> {
+    std::fs::read_to_string(state.join("runs.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+async fn wait_until(path: &Path, what: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !path.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what} at {}", path.display());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_account_refuses_a_launch_before_spawning_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses the launch");
+    assert_eq!(error.code, Errc::Rejected);
+    let stop = state.join("STOP").display().to_string();
+    assert!(error.msg.contains("Antigravity is stopped after a possible account problem") && error.msg.contains(&stop), "{}", error.msg);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+}
+
+#[tokio::test]
+async fn a_stopped_account_refuses_a_delegated_launch_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let config = delegated_config(dir.path(), &dir.path().join("private"));
+    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses a delegated launch");
+    assert_eq!(error.code, Errc::Rejected);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+}
+
+#[tokio::test]
+async fn a_future_cooldown_refuses_and_a_past_one_launches() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let future = omgui_util::time::now_secs() + 600;
+    std::fs::write(state.join("cooldown"), future.to_string()).unwrap();
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a future cooldown refuses the launch");
+    assert_eq!(error.code, Errc::Busy);
+    assert!(error.msg.contains("paused after repeated rate limiting"), "{}", error.msg);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+
+    std::fs::write(state.join("cooldown"), (omgui_util::time::now_secs() - 1).to_string()).unwrap();
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.expect("a past cooldown allows the launch").shutdown().await.unwrap();
+    assert_eq!(fake.args(), ["acp"]);
+    assert_eq!(log_lines(&state).len(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_stderr_echoes_never_write_stop() {
+    let script = RUN_SCRIPT.replace("STDERR", "stderr the README says the terms of service were updated\n");
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    let stderr_seen = std::time::Instant::now();
+    while !state.join("runs.log").exists() || stderr_seen.elapsed() < std::time::Duration::from_millis(300) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!state.join("STOP").exists(), "a README excerpt in stderr is not an account problem");
+    session.shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "shutdown must not rescan the session's stderr");
+}
+
+#[tokio::test]
+async fn a_stop_cleared_during_a_session_stays_cleared() {
+    let script = RUN_SCRIPT.replace("STDERR", "");
+    let script = format!("{script}stderr ERROR: account is suspended\n");
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    // The wrapper (or another process) may write STOP while this session runs; the user clears it.
+    std::fs::write(state.join("STOP"), "written by the wrapper").unwrap();
+    std::fs::remove_file(state.join("STOP")).unwrap();
+    session.shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "closing a session must not rescan its stderr");
+}
+
+#[tokio::test]
+async fn an_account_problem_before_setup_finishes_writes_stop() {
+    let script = "stderr ERROR: your account is suspended\nexit 1\n";
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the process exits before setup");
+    assert!(matches!(error.code, Errc::Closed | Errc::Rejected), "{error:?}");
+    wait_until(&state.join("STOP"), "STOP after a startup account problem").await;
+    assert!(!std::fs::read_to_string(state.join("STOP")).unwrap().is_empty(), "STOP records when it was written");
+}
+
+#[tokio::test]
+async fn a_later_startup_crash_still_writes_stop_on_the_same_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "a successful session writes no STOP");
+
+    // The same adapter and guard prototype now launches a child whose startup fails.
+    std::fs::write(dir.path().join("script"), "stderr ERROR: your account is suspended\nexit 1\n").unwrap();
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the second startup fails");
+    wait_until(&state.join("STOP"), "STOP after the second child's startup crash").await;
+}
+
+#[tokio::test]
+async fn json_rpc_errors_write_the_shared_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let before = omgui_util::time::now_secs();
+    let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"error":{"code":429,"message":"quota exceeded"}}
+"#;
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
+    wait_until(&state.join("cooldown"), "a cooldown after a 429 response").await;
+    let cooldown: u64 = std::fs::read_to_string(state.join("cooldown")).unwrap().trim().parse().unwrap();
+    assert!((before + 850..=before + 950).contains(&cooldown), "cooldown {cooldown} should be about 900 seconds after {before}");
+    assert!(!state.join("STOP").exists(), "rate limiting is not an account problem");
+
+    for (error, stop) in [
+        (r#"{"code":-32001,"message":"failed","data":{"reason":"terms of service"}}"#, true),
+        (r#"{"code":-32001,"message":"your account is locked"}"#, true),
+        (r#"{"code":-32002,"message":"resource has been exhausted"}"#, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("agy-rate");
+        let script = script.replace(r#"{"code":429,"message":"quota exceeded"}"#, error);
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
+        let written = state.join(if stop { "STOP" } else { "cooldown" });
+        wait_until(&written, "the shared state write").await;
+        assert_eq!(state.join("STOP").exists(), stop, "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_probe_with_stop_present_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let harness = registry::find(HARNESS).unwrap();
+    let env = registry::HarnessEnv { agy_rate_dir: state.clone(), ..Default::default() };
+    let adapter = (harness.build)(&env, Some(fake.executable().to_owned()));
+    let availability = adapter.availability().await;
+    assert_eq!(availability.status, AvailabilityStatus::Ready, "{availability:?}");
+    assert!(!state.join("runs.log").exists(), "a probe takes no run slot");
+    assert_eq!(std::fs::read_to_string(state.join("STOP")).unwrap(), "2026-01-01", "a probe doesn't rewrite STOP");
+    assert_eq!(fake.args(), ["acp"]);
+}
+
+#[tokio::test]
+async fn each_launch_is_logged_and_a_quick_second_launch_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(3));
+    let before = omgui_util::time::now_secs() as i64;
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    let first = log_lines(&state);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let epoch: i64 = first[0].split_whitespace().next().unwrap().parse().unwrap();
+    assert!(first[0].ends_with(" omgui"));
+    assert!((before..=before + 30).contains(&epoch), "the log keeps the wrapper's epoch-seconds format: {first:?}");
+
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    let lines = log_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let second: i64 = lines[1].split_whitespace().next().unwrap().parse().unwrap();
+    assert!(second >= epoch + 3, "the second start is at least one gap after the first: {lines:?}");
+}
+
+#[tokio::test]
+async fn two_launches_are_serialized_by_the_state_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    let (first, second) = tokio::join!(
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let lines = log_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let epochs: Vec<i64> = lines.iter().map(|line| line.split_whitespace().next().unwrap().parse().unwrap()).collect();
+    assert!(epochs[1] >= epochs[0] + 2, "the second launch waits for the gap: {lines:?}");
+    assert!(!state.join("lock").exists(), "the lock is released");
+    first.shutdown().await.unwrap();
+    second.shutdown().await.unwrap();
+}
+
+/// Seed a start that happened now, so the next launch must wait out the gap without depending on how long
+/// a real session's setup takes under load.
+fn seed_recent_start(state: &Path) {
+    std::fs::create_dir_all(state).unwrap();
+    std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util::time::now_secs())).unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_created_during_the_wait_blocks_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    seed_recent_start(&state);
+    let write_stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::write(state.join("STOP"), "written while waiting").unwrap();
+    };
+    let (waited, ()) = tokio::join!(adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())), write_stop);
+    let error = waited.err().expect("STOP written during the wait blocks the launch");
+    assert_eq!(error.code, Errc::Rejected);
+    assert_eq!(log_lines(&state).len(), 1, "the blocked launch is not logged");
+    assert!(!state.join("lock").exists(), "the lock is released");
+}
+
+#[tokio::test]
+async fn a_cancelled_waiter_appends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    seed_recent_start(&state);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(400), adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default()))).await;
+    assert!(waited.is_err(), "the waiting launch never finishes before the timeout drops it");
+    assert_eq!(log_lines(&state).len(), 1, "a cancelled waiter writes no run line");
+    assert!(!state.join("lock").exists(), "cancelling releases the lock");
+}
+
+const POLICY_SCRIPT: &str = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"VERSION"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+< session/prompt prompt
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Policy probe","name":"NAME","kind":"KIND","rawInput":ARGS}}}
+> {"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"t1","title":"Policy probe","name":"NAME","kind":"KIND","rawInput":ARGS},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< p1
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+
+fn policy_script(version: &str, name: &str, kind: &str, args: &serde_json::Value) -> String {
+    POLICY_SCRIPT.replace("VERSION", version).replace("NAME", name).replace("KIND", kind).replace("ARGS", &args.to_string())
+}
+
+type PolicySession = (FakeProcess, Arc<WatchSink>, Box<dyn omgui_contracts_harness::HarnessSession>);
+
+async fn policy_session(dir: &Path, access: AccessLevel, version: &str, name: &str, kind: &str, args: &serde_json::Value) -> PolicySession {
+    let fake = FakeProcess::install(dir, &policy_script(version, name, kind, args)).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.to_owned(), delegated_access: Some(access), private_dir: Some(dir.join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    (fake, sink, session)
+}
+
+fn waiting_decision(dom: &omgui_core::Dom) -> Option<NodeId> {
+    dom.iter().find(|node| node.kind == K::Decision && node.str_attr(attr::STATUS) == Some("waiting")).map(|node| node.id)
+}
+
+fn turn_done(dom: &omgui_core::Dom) -> bool {
+    dom.iter().any(|node| node.kind == K::Turn && node.str_attr(attr::STATUS) == Some("done"))
+}
+
+fn reply(fake: &FakeProcess, id: &str) -> Option<serde_json::Value> {
+    fake.received().into_iter().find(|frame| frame["id"] == id)
+}
+
+async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sink: &WatchSink) {
+    let decision = sink.inner.with_dom(|dom| waiting_decision(dom)).expect("a waiting decision");
+    let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
+    session.answer(decision, answer).await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_auto_approves_a_workspace_write_with_a_settled_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn's end", turn_done).await;
+    let reply = reply(&fake, "p1").expect("the app answers the permission itself");
+    assert_eq!(reply["result"]["outcome"], json!({ "optionId": "allow", "outcome": "selected" }));
+    let dom = sink.inner.dom();
+    assert!(waiting_decision(&dom).is_none(), "nothing waits for the user");
+    let decision = dom.iter().find(|node| node.kind == K::Decision).expect("the audit record");
+    assert_eq!(decision.str_attr(attr::STATUS), Some("answered"));
+    assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
+    assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core::answer::ALLOW_ONCE]);
+    assert!(decision.str_attr(attr::REASON).is_some_and(|reason| reason.contains("Auto-approved") && reason.contains("workspace-write")), "{:?}", decision.str_attr(attr::REASON));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_asks_about_a_write_outside_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": outside.path().join("escape.txt"), "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "an outside write waits for the user");
+    answer_allow(session.as_ref(), &sink).await;
+    sink.until("the turn's end", turn_done).await;
+    assert_eq!(reply(&fake, "p1").unwrap()["result"]["outcome"]["optionId"], "allow");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_asks_before_running_a_command_but_full_answers_the_allow_list() {
+    let args = json!({ "CommandLine": "cargo test", "WaitMsBeforeAsync": 100 });
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "run_command", "execute", &args).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "Edits never runs commands on its own");
+    answer_allow(session.as_ref(), &sink).await;
+    sink.until("the turn's end", turn_done).await;
+    session.shutdown().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "run_command", "execute", &args).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn's end", turn_done).await;
+    assert_eq!(reply(&fake, "p1").unwrap()["result"]["outcome"]["optionId"], "allow");
+    let dom = sink.inner.dom();
+    let decision = dom.iter().find(|node| node.kind == K::Decision).expect("the audit record");
+    assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
+    assert!(decision.str_attr(attr::REASON).is_some_and(|reason| reason.contains("allow-list")), "{:?}", decision.str_attr(attr::REASON));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_asks_about_an_mcp_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "mcp_probe_create_marker", "other", &json!({ "path": dir.path().join("marker") })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "an MCP tool always waits for the user");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_release_newer_than_verified_runs_at_ask_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.6.0", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    let notice = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Ext && node.str_attr(attr::TYPE) == Some("notice")).map(|node| node.text.clone()));
+    let notice = notice.expect("the session explains the demotion");
+    assert!(notice.contains("1.6.0") && notice.contains("verified"), "{notice}");
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "a newer release asks even for a workspace write");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ask_access_never_auto_approves_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Ask, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "Ask asks");
+    session.shutdown().await.unwrap();
+}
+
+const EARLY_SCRIPT: &str = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"},"agentCapabilities":{}}}
+> {"jsonrpc":"2.0","id":"early","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"t1","title":"Policy probe","name":"write_file","kind":"edit","rawInput":ARGS},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+"#;
+
+#[tokio::test]
+async fn a_permission_before_the_session_is_established_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = EARLY_SCRIPT.replace("ARGS", &json!({ "Path": inside, "Content": "hi" }).to_string());
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    sink.until("the early permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "early").is_none(), "auto-approval must not answer before the native session id exists");
+    let decision = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Decision).map(|node| node.id)).unwrap();
+    assert_eq!(sink.inner.dom().get(decision).unwrap().str_attr(attr::STATUS), Some("waiting"));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_permission_for_another_session_id_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = policy_script("1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" }))
+        .replace(r#""method":"session/request_permission","params":{"sessionId":"native-1""#,
+                 r#""method":"session/request_permission","params":{"sessionId":"other-1""#);
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "a request for another session id must not be answered");
+    session.shutdown().await.unwrap();
 }

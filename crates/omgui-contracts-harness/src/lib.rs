@@ -183,6 +183,15 @@ pub enum SessionEvent {
     NativeTitleReady,
 }
 
+/// The OMP session that started a delegated child, for attributing the child's model usage to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageParent {
+    /// OMP's own session id (`native_id` on the parent's root).
+    pub session_id: String,
+    /// OMP's session file for that session, when the parent runs on omp.
+    pub session_file: Option<PathBuf>,
+}
+
 #[derive(Clone, Default)]
 pub struct SessionConfig {
     pub session_id: String,
@@ -195,12 +204,17 @@ pub struct SessionConfig {
     pub mode: Option<SessionMode>,
     pub approval_mode: Option<String>,
     pub delegated_access: Option<AccessLevel>,
+    /// Command prefixes a delegated child may run without asking, from the harness's interop settings.
+    /// `None` leaves the harness defaults in place; an empty list allows no commands.
+    pub delegated_commands: Option<Vec<String>>,
     /// The original caller's working directory for delegated policy, not the worker's checkout.
     /// Only filled from local OMP lineage; this path does not itself grant tool access.
     pub delegation_source_cwd: Option<PathBuf>,
     /// An app-owned folder for a delegated child's private harness state (settings, scratch files).
     /// The adapter may create anything inside it and keeps it between launches of the same child.
     pub private_dir: Option<PathBuf>,
+    /// The OMP session a delegated child belongs to; model usage the child's harness reports is attributed to it.
+    pub usage_parent: Option<UsageParent>,
     pub approval_selection: Option<String>,
     pub context: Option<String>,
     pub instructions: Option<String>,

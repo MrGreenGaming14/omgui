@@ -19,6 +19,7 @@ pub enum Feature {
     SessionExtras,
     LiveVoice,
     McpAuth,
+    McpPluginDirs,
     SubagentTranscripts,
     FastMode,
     NativeTitles,
