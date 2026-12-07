@@ -7,7 +7,7 @@ use iced::widget::{container, rich_text, row, span};
 use iced::{Color, Element, Font, Length, Padding, Subscription, font};
 use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_ui_kit::style::Tone;
-use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
+use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, tokens};
 use omgui_ui_kit::widgets::{label, spinner};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -110,7 +110,7 @@ pub(super) fn view<'a>(title: String, trailer: Option<String>, phase: u8) -> Ele
     let palette = [t.color(ColorRole::ShimmerBase), t.color(ColorRole::ShimmerMid), t.color(ColorRole::ShimmerPeak)];
     let spans: Vec<Span<'a, (), Font>> = sweep(&title, progress, t.motion.shimmer_band, palette, reduced).into_iter().map(|(range, color)| span(title[range].to_owned()).color(color)).collect();
     let bold = Font { weight: font::Weight::Semibold, ..t.font(T::Label) };
-    let heading = rich_text(spans).size(ts(T::Label)).font(bold).wrapping(Wrapping::None);
+    let heading = rich_text(spans).size(t.text(T::Label)).font(bold).line_height(t.line_height).wrapping(Wrapping::None);
     let trailer = trailer.map(|trailer| label(trailer, T::Caption, Tone::Muted).wrapping(Wrapping::None));
     let line = row![spinner, heading].push(trailer).spacing(sp(Sp::S)).align_y(Center);
     container(line).width(Length::Fill).clip(true).padding(Padding { bottom: 0.0, ..Padding::new(sp(Sp::M)) }).into()

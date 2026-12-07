@@ -6,7 +6,6 @@ mod instance;
 use std::path::Path;
 use std::process::ExitCode;
 
-use iced::Font;
 use omgui::app;
 use omgui_ui_core::app::App;
 use omgui_ui_core::services::Dirs;
@@ -69,7 +68,7 @@ fn main() -> ExitCode {
     let daemon = iced::daemon(move || app::boot(dirs.clone(), warnings.clone()), app::update, app::view_window)
         .title(app::title)
         .theme(|app: &App, _| app::theme(app))
-        .default_font(Font::with_name("Noto Sans"));
+        .default_font(omgui_ui_kit::fonts::DEFAULT);
     #[cfg(target_os = "linux")]
     let daemon = {
         let listener = instance.listener.clone();

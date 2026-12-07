@@ -3,19 +3,28 @@
 pub mod drag;
 pub mod state;
 
-pub use state::{Stack, Tiles};
+pub use state::{ChatFirstGrid, Stack, Tiles};
 
 use iced::mouse;
-use iced::widget::pane_grid::{self, Pane};
+use iced::widget::pane_grid::{self, Direction, Pane};
 
 pub const MIN_RATIO: f32 = 0.05;
 
 pub const MAX_RATIO: f32 = 0.95;
 
+pub const SIDE_QUESTIONS: &str = "btw";
+
 /// The id prefix of per-file editor tabs, which are session-only and left out of saved layouts.
 pub const EDITOR_PREFIX: &str = "editor:";
 
 pub fn is_editor_tab(id: &str) -> bool { id.starts_with(EDITOR_PREFIX) }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Add,
+    Split(Direction),
+    Replace,
+}
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -24,8 +33,17 @@ pub enum Msg {
     Select(Pane, usize),
     Close(Pane, usize),
     Menu(Pane, Option<pane_grid::Direction>),
+    EditMenu(Pane, Edit),
     DismissMenu(Pane),
     AddKind(Pane, String),
+    EditKind(Pane, Edit, String),
+    HidePane(Pane),
+    RestoreHidden,
+    RevealHidden(String),
+    MoveTile(Pane, Direction),
+    ReorderTile(Pane, usize),
+    SwapPane(Pane, Direction),
+    ToggleArrange,
     Maximize(Pane),
     Reset,
     ToggleDock,
@@ -38,8 +56,9 @@ pub enum Msg {
 /// are dropped so stale or cached gestures cannot rearrange panes.
 pub fn edits_layout(msg: &Msg) -> bool {
     matches!(msg,
-        Msg::Drag(_) | Msg::Close(..) | Msg::Menu(..) | Msg::AddKind(..)
-        | Msg::Maximize(..) | Msg::Reset | Msg::ToggleDock | Msg::Resize(..))
+        Msg::Drag(_) | Msg::Close(..) | Msg::Menu(..) | Msg::EditMenu(..) | Msg::AddKind(..) | Msg::EditKind(..)
+        | Msg::HidePane(..) | Msg::RestoreHidden | Msg::RevealHidden(..) | Msg::MoveTile(..) | Msg::ReorderTile(..)
+        | Msg::SwapPane(..) | Msg::ToggleArrange | Msg::Maximize(..) | Msg::Reset | Msg::ToggleDock | Msg::Resize(..))
 }
 
 /// The ids of the tiles currently shown: the active tab of every visible

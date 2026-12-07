@@ -44,6 +44,7 @@ pub(super) fn requested<'a>(config: &'a SessionConfig, saved: Option<&LaunchPerm
     let saved = saved.filter(|p| p.selection == config.approval_selection.as_deref().unwrap_or_default() && p.configured == configured.unwrap_or_default());
     match config.mode {
         Some(SessionMode::Plan) => Some("plan"),
+        Some(SessionMode::Normal) if configured == Some("plan") => Some("default"),
         None if saved.is_some_and(|p| p.mode == "plan") => Some("plan"),
         _ if saved.is_some() && configured == Some("plan") => Some("default"),
         _ => configured,

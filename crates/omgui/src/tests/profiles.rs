@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use omgui_settings::app::{Bar, Button, ConfigStore, Layout, Origin, Place, ThemeRef, Tile, WindowTab};
+use omgui_settings::app::{Bar, Button, Config, ConfigStore, Layout, Origin, Place, ThemeRef, Tile, WindowTab};
 
 use omgui_ui_profiles::profiles::*;
 use crate::app::sync_config;
@@ -90,20 +90,40 @@ fn with_other(test: &mut TestApp) -> ProfileStore {
 }
 
 #[test]
+fn new_install_seeds_a_chat_first_grid_with_an_optional_right_inspector() {
+    let data = tempfile::tempdir().unwrap();
+    let saved = Config::default();
+    let (state, notice) = State::load(data.path(), &saved, true);
+    assert!(notice.is_none());
+    let profile = state.store.load("default").unwrap();
+    assert!(profile.chat_first);
+    let Tile::Split { split, ratio, a, b } = profile.layout.main else { panic!("expected a split") };
+    assert_eq!((split, ratio), (omgui_settings::app::Axis::Row, 272.0 / 1280.0));
+    assert_eq!(*a, Tile::Stack { tabs: vec!["sidebar".into()], active: 0 });
+    assert_eq!(*b, Tile::Stack { tabs: vec!["chat".into()], active: 0 });
+    let [inspector] = profile.layout.hidden.as_slice() else { panic!("expected one hidden inspector") };
+    assert_eq!(inspector.tabs, ["btw"]);
+    assert_eq!(inspector.beside, "chat");
+    assert!(inspector.after);
+}
+
+#[test]
 fn legacy_table_seeds_only_a_missing_default_directory() {
     let data = tempfile::tempdir().unwrap();
     let config = ConfigStore::in_dir(data.path());
     fs::write(config.path(), "version = 1\n[theme]\nname = 'dark'\n").unwrap();
     let saved = config.load().unwrap();
-    let (state, notice) = State::load(data.path(), &saved);
+    let (state, notice) = State::load(data.path(), &saved, false);
     assert_eq!(notice, None);
     assert_eq!(state.store.load("default").unwrap().appearance.theme.as_str(), "dark");
+    assert!(!state.profile.chat_first);
+    assert_eq!(state.profile.layout, Layout::default());
     config.edit(|config| config.project_tabs = true).unwrap();
     assert!(config.load().unwrap().legacy_theme.is_none());
 
     let path = state.store.path("default");
     fs::remove_file(&path).unwrap();
-    let (state, notice) = State::load(data.path(), &saved);
+    let (state, notice) = State::load(data.path(), &saved, false);
     assert!(state.broken);
     assert_eq!(state.slug, "default");
     assert_eq!(state.profile, Profile::default());
@@ -581,8 +601,9 @@ steps = "notify"
 "#).unwrap();
     let before = fs::read(&path).unwrap();
     let saved = config.load().unwrap();
-    let (state, notice) = State::load(data.path(), &saved);
+    let (state, notice) = State::load(data.path(), &saved, true);
     assert!(!state.broken);
+    assert!(!state.profile.chat_first, "an existing legacy profile is never reseeded");
     assert_eq!(state.profile.buttons.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["ok"]);
     assert!(notice.unwrap_or_default().contains("Button #1 `bad` skipped"));
     assert_eq!(fs::read(&path).unwrap(), before, "load alone never writes");

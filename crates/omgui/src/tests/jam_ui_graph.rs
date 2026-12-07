@@ -29,13 +29,29 @@ fn tile(app: &App, size: Size) -> Simulator<'_, Message> {
         container(chip).width(Fill).padding([sp(S::Xs), sp(S::M)]).style(style::container(Surface::Side))])
 }
 
+fn interact(test: &mut TestApp, size: Size, action: impl FnOnce(&mut Simulator<'_, Message>)) {
+    let mut ui = tile(&test.app, size);
+    action(&mut ui);
+    for message in ui.into_messages() { test.send(message); }
+}
+
 fn click(test: &mut TestApp, size: Size, label: &str) {
-    let messages = {
-        let mut ui = tile(&test.app, size);
+    interact(test, size, |ui| { ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}")); });
+}
+
+fn click_outline(test: &mut TestApp, size: Size, label: &str) {
+    interact(test, size, |ui| {
+        let row = ui.find(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        if row.visible_bounds().is_none() {
+            // Wheel over the outline, not the fixed banners or the details pane.
+            let pane = ui.find(Id::from("jam.graph.outline")).unwrap().visible_bounds().unwrap();
+            ui.point_at(pane.center());
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: pane.center_y() - row.bounds().center_y() },
+            })]);
+        }
         ui.click(label).unwrap_or_else(|e| panic!("{label}: {e:?}"));
-        ui.into_messages()
-    };
-    for message in messages { test.send(message); }
+    });
 }
 
 fn input(test: &mut TestApp, field: &str, value: &str) {
@@ -173,7 +189,7 @@ pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
 
 fn select_in_canvas(test: &mut TestApp, label: &str) {
     click(test, WIDE, "Outline");
-    click(test, WIDE, label);
+    click_outline(test, WIDE, label);
     click(test, WIDE, "Canvas");
 }
 
@@ -192,6 +208,12 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     assert!(narrow.find(REVIEW_CWD).is_ok());
     drop(narrow);
     click(&mut test, NARROW, "‹ Outline");
+    let short_narrow = Size::new(NARROW.width, 420.0);
+    click_outline(&mut test, short_narrow, "review");
+    interact(&mut test, short_narrow, |ui| {
+        assert!(ui.find("review").unwrap().visible_bounds().is_some());
+        ui.click("‹ Outline").unwrap();
+    });
     capture(&test, WIDE, "10-graph-wide");
     select_in_canvas(&mut test, "fix");
     capture(&test, WIDE, "11-graph-agent-node");
@@ -225,13 +247,14 @@ fn graph_wide_and_narrow_show_one_review_and_the_selected_run_details() {
     input(&mut test, "Id", "perf");
     input(&mut test, "Command", "make perf");
     click(&mut test, WIDE, "Outline");
-    click(&mut test, WIDE, "docs");
+    click_outline(&mut test, WIDE, "docs");
     click(&mut test, WIDE, "Delete");
-    click(&mut test, WIDE, "check");
+    click_outline(&mut test, WIDE, "check");
     click(&mut test, WIDE, "Connect");
-    click(&mut test, WIDE, "perf");
+    click_outline(&mut test, WIDE, "perf");
     click(&mut test, WIDE, "Canvas");
     capture(&test, WIDE, "17-graph-edit");
+    assert!(tile(&test.app, WIDE).find("Edge  check → perf").is_ok());
     assert!(tile(&test.app, WIDE).find("On which outcome of check?").is_ok());
     assert!(tile(&test.app, WIDE).find("1 problem block Apply").is_ok());
     let cwd = test.app.sessions().get(&root).unwrap().cwd_attr().unwrap();
@@ -286,7 +309,7 @@ fn running_agent_nodes_show_their_board_status_until_they_finish() {
     click(&mut test, WIDE, "Outline");
     assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
     capture(&test, WIDE, "29-graph-live-status-outline");
-    click(&mut test, WIDE, "fix");
+    click_outline(&mut test, WIDE, "fix");
     assert!(tile(&test.app, WIDE).find("Rerunning stop-bit tests").is_ok());
     click(&mut test, WIDE, "Canvas");
     capture(&test, WIDE, "30-graph-live-status-canvas");
@@ -329,7 +352,7 @@ outcomes = ["done"]
 
     // The narrow tile shows either Outline or details, never both. Clicking
     // the caption also checks that it belongs to the row that opens the detail.
-    click(&mut test, NARROW, "1/3 done");
+    click_outline(&mut test, NARROW, "1/3 done");
     {
         let mut ui = tile(&test.app, NARROW);
         assert!(ui.find("‹ Outline").is_ok());
@@ -339,7 +362,7 @@ outcomes = ["done"]
     }
     click(&mut test, NARROW, "‹ Outline");
     for (path, status) in workers {
-        click(&mut test, NARROW, status);
+        click_outline(&mut test, NARROW, status);
         {
             let mut ui = tile(&test.app, NARROW);
             assert!(ui.find("‹ Outline").is_ok());
@@ -396,21 +419,21 @@ fn graph_shows_model_selectors_on_canvas_outline_and_status() {
     click(&mut test, WIDE, "Outline");
     for (id, _, model, detail) in cases {
         assert!(tile(&test.app, WIDE).find(model).is_ok(), "{id}: {model}");
-        click(&mut test, WIDE, id);
+        click_outline(&mut test, WIDE, id);
         assert!(tile(&test.app, WIDE).find(detail).is_ok(), "{id}: {detail}");
     }
 
     run.defaults.model = Some("@plan".into());
     run.defaults.effort = Some("medium".into());
     save(&mut test, &root, &run);
-    click(&mut test, WIDE, "fallback");
+    click_outline(&mut test, WIDE, "fallback");
     {
         let mut ui = tile(&test.app, WIDE);
         assert!(ui.find("@plan (from jam settings)").is_ok());
         assert!(ui.find("medium").is_ok());
     }
 
-    click(&mut test, WIDE, "explicit");
+    click_outline(&mut test, WIDE, "explicit");
     assert!(tile(&test.app, WIDE).find("high").is_ok());
 
     run.start();
@@ -459,14 +482,14 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     click(&mut test, WIDE, "Edit graph");
     click(&mut test, WIDE, "Outline");
     click(&mut test, WIDE, "+ Agent");
-    click(&mut test, WIDE, "first");
+    click_outline(&mut test, WIDE, "first");
     click(&mut test, WIDE, "Connect");
-    click(&mut test, WIDE, "node-1");
+    click_outline(&mut test, WIDE, "node-1");
     assert!(tile(&test.app, WIDE).find("On which outcome of first?").is_ok());
     key(&mut test, Key::Character("s".into()), Modifiers::CTRL);
     assert!(read_run(&test, &root).loaded.top().edges.is_empty());
     click(&mut test, WIDE, "ok");
-    click(&mut test, WIDE, "node-1");
+    click_outline(&mut test, WIDE, "node-1");
     let mut models = vec!["omp default".to_owned()];
     models.extend(hooks::delegation_model_roles(&test.app, &root).into_iter().map(|role| format!("@{role}")));
     models.extend(hooks::delegation_models(&test.app, "omp"));
@@ -486,7 +509,7 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     assert_eq!(agent.model.as_deref(), Some("@slow"));
     assert_eq!(agent.effort.as_deref(), Some("high"));
     assert_eq!(agent.access.as_deref(), Some("edits"));
-    click(&mut test, WIDE, "node-1");
+    click_outline(&mut test, WIDE, "node-1");
     let mut ui = tile(&test.app, WIDE);
     assert!(ui.find("Requested access").is_ok());
     assert!(ui.find("edits").is_ok());

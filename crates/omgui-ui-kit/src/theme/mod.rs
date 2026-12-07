@@ -1,3 +1,4 @@
+mod astryx;
 mod builtin;
 pub mod contrast;
 pub mod inspector;
@@ -42,11 +43,14 @@ roles! {
         SyntaxType = "syntax.type", SyntaxFunction = "syntax.function", SyntaxKeyword = "syntax.keyword",
         SyntaxSupport = "syntax.support", SyntaxNumber = "syntax.number", SyntaxConstant = "syntax.constant",
         ShimmerBase = "shimmer.base", ShimmerPeak = "shimmer.peak", ShimmerMid = "shimmer.mid", Loader = "loader", Done = "done",
+        Focus = "focus", Info = "info", ControlBorder = "line.control", Pressed = "pressed",
+        DangerFill = "danger.fill", OnDangerFill = "on.danger.fill", WarnFill = "warn.fill",
+        OnWarnFill = "on.warn.fill", DisabledText = "text.disabled",
     }
     TextRole { Title = "title", Heading = "heading", Body = "body", Label = "label", Caption = "caption", Mono = "mono" }
     LineRole { Prose = "prose", Terminal = "terminal", Code = "code" }
     SpaceRole { Xs = "xs", S = "s", M = "m", L = "l", Xl = "xl", Gutter = "gutter" }
-    RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot" }
+    RadiusRole { Pill = "pill", Chip = "chip", Row = "row", Card = "card", Dot = "dot", Composer = "composer" }
     AlphaRole { Muted = "muted", Disabled = "disabled", Tint = "tint", Hover = "hover" }
     LayoutRole {
         ComposerWidth = "composer.width", NavWidth = "nav.width", ListWidth = "list.width",
@@ -56,6 +60,8 @@ roles! {
         DetachWidth = "detach.width", DetachHeight = "detach.height", TallHeight = "tall.height",
         MinWidth = "min.width", MinHeight = "min.height", BarHeight = "bar.height", ScrollbarWidth = "scrollbar.width",
         TodosHeight = "todos.height",
+        ActivityWidth = "activity.width", ActivityIconWidth = "activity.icon.width",
+        TileBarHeight = "tile.bar.height",
     }
 }
 
@@ -70,7 +76,7 @@ omgui_util::str_enum! {
     }
 }
 
-const _: () = assert!(ColorRole::COUNT <= 64, "explicit colour bits live in a u64");
+const _: () = assert!(ColorRole::COUNT <= u128::BITS as usize, "explicit colour bits live in a u128");
 
 impl ColorRole {
     pub fn term(n: usize) -> Self { Self::ALL[Self::Term0 as usize + n.min(15)] }
@@ -78,18 +84,25 @@ impl ColorRole {
     /// The `n`th (1-based, cycling) image-chip colour in the composer.
     pub fn chip(n: u32) -> Self { Self::ALL[Self::Chip1 as usize + (n.saturating_sub(1) as usize % 5)] }
 
-    /// Roles that follow another role until a theme sets them: syntax colours track the terminal palette,
-    /// shimmer roles track the text/accent palette, the spinner follows accent and the done mark follows ok.
+    /// Custom syntax follows a related terminal or text role when a user sets it.
+    /// Otherwise the built-in Neutral syntax token remains in effect.
+    fn syntax_source(self) -> Option<Self> {
+        Some(match self {
+            Self::SyntaxComment => Self::Text3,
+            Self::SyntaxVariable => Self::Term1,
+            Self::SyntaxString => Self::Term2,
+            Self::SyntaxType => Self::Term3,
+            Self::SyntaxFunction => Self::Term4,
+            Self::SyntaxKeyword => Self::Term5,
+            Self::SyntaxSupport => Self::Term6,
+            Self::SyntaxNumber | Self::SyntaxConstant => Self::Warn,
+            _ => return None,
+        })
+    }
+
+    /// The shimmer, spinner and done mark follow semantic roles unless explicitly set.
     pub fn fallback(self) -> Option<Paint> {
         Some(match self {
-            Self::SyntaxComment => Paint::Role(Self::Text3),
-            Self::SyntaxVariable => Paint::Role(Self::Term1),
-            Self::SyntaxString => Paint::Role(Self::Term2),
-            Self::SyntaxType => Paint::Role(Self::Term3),
-            Self::SyntaxFunction => Paint::Role(Self::Term4),
-            Self::SyntaxKeyword => Paint::Role(Self::Term5),
-            Self::SyntaxSupport => Paint::Role(Self::Term6),
-            Self::SyntaxNumber | Self::SyntaxConstant => Paint::Role(Self::Warn),
             Self::ShimmerBase => Paint::Role(Self::Text2),
             Self::ShimmerPeak => Paint::Role(Self::Accent),
             Self::ShimmerMid => Paint::Alpha(Self::ShimmerPeak, AlphaRole::Muted),

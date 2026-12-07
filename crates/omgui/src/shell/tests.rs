@@ -1,4 +1,6 @@
 use omgui_ui_core::app::Message;
+use crate::app::tests::TestApp;
+use omgui_ui_core::shell::{sidebar::SEARCH_ID, tiles::Tiles, windows::{ConfigsTab, Msg as WindowMsg, SettingsTab}};
 
 use super::*;
 
@@ -94,7 +96,7 @@ fn sidebar_rail_reserves_space_only_in_the_list_viewport() {
 #[test]
 fn a_session_that_finishes_in_the_background_is_marked_done_until_opened() {
     use omgui_core::{DomWriter, ElementKind, TurnStatus, attr};
-    use omgui_ui_session::sessions::{Session, StateAccess as _};
+    use omgui_ui_session::sessions::Session;
 
     let open = |id: &str| Message::Shell(Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::OpenSession(id.to_owned())));
     let mut test = crate::app::tests::TestApp::test("omp");
@@ -134,4 +136,162 @@ fn a_session_that_finishes_in_the_background_is_marked_done_until_opened() {
     test.send(open(&first));
     test.until("first is active again", |app| app.sessions().is_active(&first));
     assert!(!test.app.shell.sidebar.done.contains(&first), "opening the session clears its mark");
+}
+
+#[test]
+fn workspace_controls_survive_removing_chat_and_never_resurrect_it_to_show_settings() {
+    use omgui_settings::app::Layout;
+    let mut test = TestApp::test("omp");
+    test.app.profiles_mut().profile.chat_first = true;
+    test.app.shell.tiles = Tiles::from_layout(&Layout::chat_first());
+    let (pane, index) = test.app.shell.tiles.find("chat").unwrap();
+    test.app.shell.tiles.close(pane, index).unwrap();
+    let mut ui = iced_test::Simulator::new(view(&test.app));
+    ui.click("Settings").unwrap();
+    for m in ui.into_messages().collect::<Vec<_>>() { test.send(m); }
+    assert!(matches!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General))));
+    assert!(!test.app.shell.tiles.contains("chat"));
+    test.send(shell(Msg::Window(WindowMsg::OpenSettings(SettingsTab::Updates))));
+    assert!(matches!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Updates))));
+    assert!(!test.app.shell.tiles.contains("screen.updates"));
+    test.send(shell(Msg::Window(WindowMsg::CloseOverlay)));
+    let task = show_screen(&mut test.app, "projects");
+    test.run(task);
+    assert!(test.app.shell.tiles.rendered("screen.projects"));
+    assert!(shows(&test.app, "New project"));
+    assert!(!test.app.shell.tiles.contains("chat"));
+    test.command("panel.reveal.chat");
+    assert!(test.app.shell.tiles.rendered("chat"));
+}
+
+#[test]
+fn workbench_edges_and_icon_only_mode_move_controls_not_tiles() {
+    use omgui_settings::app::ActivityBarPlacement::*;
+    let mut test = TestApp::test("omp");
+    test.app.profiles_mut().profile.activity_pins = vec!["action.configs".into(), "action.settings".into()];
+    test.app.profiles_mut().profile.activity_labels = false;
+    let size = iced::Size::new(1080., 740.);
+    for placement in [Left, Right, Top, Bottom, Hidden] {
+        test.app.profiles_mut().profile.activity_bar = placement;
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view(&test.app));
+        let marker = ui.find(iced::widget::Id::new("activity:action.settings"));
+        if placement == Hidden { assert!(marker.is_err()); continue; }
+        let center = marker.unwrap().bounds().center();
+        match placement {
+            Left => assert!(center.x < size.width * 0.15),
+            Right => assert!(center.x > size.width * 0.85),
+            Top => assert!(center.y < size.height * 0.15),
+            Bottom => assert!(center.y > size.height * 0.85),
+            _ => unreachable!(),
+        }
+        ui.click(iced::widget::Id::new("activity:action.configs")).unwrap();
+        for m in ui.into_messages().collect::<Vec<_>>() { test.send(m); }
+        assert!(matches!(test.app.shell.windows.overlay, Some(Overlay::Configs(ConfigsTab::Models))));
+        test.send(shell(Msg::Window(WindowMsg::CloseOverlay)));
+    }
+    test.command("activity.pins.open");
+    assert!(matches!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Workspace))));
+}
+
+#[test]
+fn sidebar_utilities_replace_the_stock_rail_and_open_the_same_commands_when_collapsed() {
+    use omgui_settings::app::{ActivityBarPlacement, Layout, TilePresentation};
+    use omgui_ui_usage::usage;
+
+    let mut test = TestApp::test("omp");
+    let profile = &mut test.app.profiles_mut().profile;
+    profile.chat_first = true;
+    profile.sidebar_style = TilePresentation::Compact;
+    profile.activity_bar = ActivityBarPlacement::Hidden;
+    test.app.shell.tiles = Tiles::from_layout(&Layout::chat_first());
+    let data = usage::parse(r#"{"reports":[{"provider":"openai-codex","limits":[{"window":{"id":"5h"},"amount":{"usedFraction":1}}]}]}"#).unwrap();
+    test.send(Message::from(usage::Msg::Loaded(Ok(data))));
+    fn render(app: &App, width: f32) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 800.), view(app))
+    }
+    for w in [1280., 360.] {
+        macro_rules! click { ($target:expr) => {{
+            let mut ui = render(&test.app, w);
+            ui.click($target).unwrap();
+            for m in ui.into_messages().collect::<Vec<_>>() { test.send(m); }
+        }}; }
+        if w < 400. { click!("Sessions"); }
+        {
+            let mut ui = render(&test.app, w);
+            for label in ["Commands", "Updates", "Configs", "Settings", "Usage", "5h 100%", "7d —"] {
+                assert!(ui.find(label).is_ok(), "missing {label} at {w}");
+            }
+            assert!(ui.find("OpenAI Codex").is_err(), "Usage should start collapsed at {w}");
+            assert!(ui.find(iced::widget::Id::new("activity:action.panels")).is_err());
+        }
+        click!("Commands");
+        assert!(test.app.shell.palette.is_open());
+        assert!(test.app.shell.picker.is_none());
+        test.command("palette.toggle");
+    }
+}
+
+#[test]
+fn projects_and_sessions_share_search_and_navigation_without_duplicate_session_rows() {
+    use omgui_projects::model::ProjectSettings;
+    use omgui_ui_settings::settings::projects::{self, Msg as Project};
+    use omgui_settings::app::{Layout, TilePresentation};
+
+    let mut test = TestApp::test("omp");
+    test.app.profiles_mut().profile.chat_first = true;
+    test.app.profiles_mut().profile.sidebar_style = TilePresentation::Compact;
+    test.app.shell.tiles = Tiles::from_layout(&Layout::chat_first());
+    for project in ["Design Studio", "Terminal Tools"] {
+        let path = test.app.services.dirs.data.join("projects").join(format!("{}.json", project.replace(' ', "%20")));
+        omgui_util::fs::write_json_atomic(&path, &ProjectSettings::default()).unwrap();
+    }
+    test.send(Message::from(Project::RefreshCatalogue));
+    test.send(Message::from(Project::Activate("Design Studio".into())));
+    let node = test.app.services.node.key.clone();
+    let rows = [("design-review", "Journal review", Some("Design Studio")), ("standalone", "Release notes", None)].map(|(id, title, project)| {
+        let summary = omgui_contracts_base::session::SessionSummary {
+            id: id.into(), title: title.into(), project: project.map(str::to_owned), node: node.clone(), waiting: false, updated: 0,
+        };
+        (omgui_bus::SessionId::from(id), sessions::Stored {
+            summary, parent: None, forked_at: None, harness: None, model: None,
+            delegated: false, attached_delegation: false, turns: None,
+        })
+    });
+    test.send(Message::from(sessions::Msg::Stored { rows: rows.into(), problems: Vec::new(), empty: Vec::new() }));
+
+    fn render(app: &App, width: f32) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(width, 800.), view(app))
+    }
+    for (width, narrow) in [(1280., false), (620., true)] {
+        if narrow {
+            let mut ui = render(&test.app, width);
+            assert!(ui.find("Projects").is_err(), "the narrow header hasn't opened its picker");
+            ui.click("Sessions").unwrap();
+            for msg in ui.into_messages() { test.send(msg); }
+        }
+        let mut ui = render(&test.app, width);
+        let projects = ui.find("Projects").unwrap().bounds();
+        let selected = ui.find("Design Studio").unwrap().bounds();
+        let other = ui.find("Terminal Tools").unwrap().bounds();
+        let session = ui.find("Journal review").unwrap().bounds();
+        assert!(projects.y < selected.y && selected.y < other.y && other.y < session.y, "the first session row must not be nested under the selected project at {width}px");
+        if !narrow {
+            let sessions = ui.find("Sessions").unwrap().bounds();
+            assert!(other.y < sessions.y && sessions.y < session.y);
+        }
+    }
+
+    let mut ui = render(&test.app, 620.);
+    ui.click(iced::widget::Id::new(SEARCH_ID)).unwrap();
+    ui.typewrite("studio");
+    for msg in ui.into_messages() { test.send(msg); }
+    let mut ui = render(&test.app, 620.);
+    assert!(ui.find("Terminal Tools").is_err() && ui.find("Release notes").is_err());
+    assert!(ui.find("Journal review").is_ok(), "the project name also matches its sessions");
+    ui.click("Design Studio").unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(messages.iter().any(|message| matches!(message, Message::Shell(Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::OpenProject(project))) if project == "Design Studio")));
+    for msg in messages { test.send(msg); }
+    assert_eq!(projects::shown(&test.app), Some("Design Studio"));
+    assert!(test.app.shell.picker.is_none(), "selecting a project dismisses the picker");
 }

@@ -31,10 +31,20 @@ impl ConfigsTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SettingsTab { General, Peers, Harnesses, Interop, Jams, Updates }
+pub enum SettingsTab { General, Workspace, Appearance, Profiles, Buttons, Peers, Harnesses, Interop, Jams, Updates }
 
-pub const SETTINGS: [(SettingsTab, &str, Option<&str>); 6] =
-    [(SettingsTab::General, "General", None), (SettingsTab::Peers, "Peers & sharing", None), (SettingsTab::Harnesses, "Harnesses", None), (SettingsTab::Interop, "Interop", None), (SettingsTab::Jams, "Jams", None), (SettingsTab::Updates, "Updates", None)];
+pub const SETTINGS: [(SettingsTab, &str, Option<&str>); 10] = [
+    (SettingsTab::General, "General", None),
+    (SettingsTab::Workspace, "Workspace", None),
+    (SettingsTab::Appearance, "Appearance", None),
+    (SettingsTab::Profiles, "Profiles", None),
+    (SettingsTab::Buttons, "Buttons", None),
+    (SettingsTab::Peers, "Peers & sharing", None),
+    (SettingsTab::Harnesses, "Harnesses", None),
+    (SettingsTab::Interop, "Interop", None),
+    (SettingsTab::Jams, "Jams", None),
+    (SettingsTab::Updates, "Updates", None),
+];
 
 #[derive(Debug, Clone, Copy)]
 pub enum InteropLimit { Depth, Children, Live }

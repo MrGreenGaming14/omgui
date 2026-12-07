@@ -15,7 +15,7 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
-use omgui_ui_kit::widgets::{Tab, badge, card, label, tab_scroll, tab_strip};
+use omgui_ui_kit::widgets::{Tab, badge, card, label, plain, tab_scroll, tab_strip};
 use omgui_ui_session::sessions::{self, Change, Session};
 
 #[derive(Clone, Debug)]
@@ -381,7 +381,7 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     } else {
         None
     };
-    let error_box = |error: &'a str| container(label(error, T::Caption, Tone::Danger)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::container(Surface::ErrorBox)).width(Fill);
+    let error_box = |error: &'a str| container(plain(error, T::Caption)).padding(style::surface_padding(Surface::ErrorBox, [sp(Sp::Xs), sp(Sp::S)])).style(style::container(Surface::ErrorBox)).width(Fill);
     let empty = |text: &'a str| -> Element<'a, Message> { container(label(text, T::Label, Tone::Muted)).center(Fill).into() };
     let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
         .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);

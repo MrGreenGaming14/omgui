@@ -1,7 +1,7 @@
 use crate::tools::StateAccess as _;
 use std::collections::BTreeMap;
 
-use iced::widget::{Column, button, checkbox, column, container, pick_list, responsive, row, rule, scrollable, space, text, text_input};
+use iced::widget::{Column, button, column, container, responsive, row, rule, scrollable::{Direction, Scrollbar}, space, text};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
 use omgui_contracts_account::McpTransport;
 use omgui_harness::plugins::{self as harness, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
@@ -15,8 +15,8 @@ use super::{Limits, Msg, OMP, Section, Server, ServerAction, State, ToolId, Tool
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{Field, Form, code, dot, form_view, label, list_editor, plain, spinner, tab_scroll};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, pad_y, sp, tokens, width};
+use omgui_ui_kit::widgets::{Field, Form, checkbox, code, dot, form_view, input, label, list_editor, plain, scrollable, select, spinner, tab_scroll};
 
 const COLLAPSE_AT: usize = 8;
 const PREVIEW: usize = 6;
@@ -157,10 +157,10 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
     let thin = sp(Sp::Xs) / 2.0;
     let tabs = tab_scroll(tabs.spacing(sp(Sp::L)));
     let projects = matches!(t.section, Section::Builtin | Section::Servers).then(|| {
-        let pick = pick_list(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p))).placeholder("Choose a project");
-        pick.text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).width(width(LayoutRole::LabelColumn)).style(style::pick)
+        select(t.projects.as_slice(), t.project.clone(), |p| m(Msg::Project(p)), T::Caption,
+            |pick| pick.placeholder("Choose a project").width(width(LayoutRole::LabelColumn)))
     });
-    let search = text_input("Filter tools, plugins, servers and hosts", &t.filter).on_input(|f| m(Msg::Filter(f))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
+    let search = input("Filter tools, plugins, servers and hosts", &t.filter, T::Label, [sp(Sp::Xs), sp(Sp::S)]).on_input(|f| m(Msg::Filter(f))).width(Fill);
     let header = column![tabs, row![search, projects].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::S));
     let body = match t.section {
         Section::Builtin => {
@@ -173,8 +173,8 @@ fn layout(app: &App, wide: bool) -> Element<'_, Message> {
         Section::Peers => peers_view(t, groups.into_iter().filter_map(|(_, _, tools)| tools.ok()).flatten().map(|x| x.name).collect(), servers),
     };
     let w = sp(Sp::Xs);
-    let body = scrollable(container(body).padding(Padding::ZERO.top(w).bottom(sp(Sp::M)).right(sp(Sp::S)))).direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(w).scroller_width(w).spacing(w)));
-    column![container(header).padding(Padding::ZERO.right(sp(Sp::S))), body.style(style::scrollbar).height(Fill)].spacing(sp(Sp::M)).padding(Padding::ZERO.top(sp(Sp::S)).right(thin).left(sp(Sp::M))).into()
+    let body = scrollable(container(body).padding(Padding::ZERO.top(w).bottom(sp(Sp::M)).right(sp(Sp::S)))).direction(Direction::Vertical(Scrollbar::new().width(w).scroller_width(w).spacing(w)));
+    column![container(header).padding(Padding::ZERO.right(sp(Sp::S))), body.height(Fill)].spacing(sp(Sp::M)).padding(Padding::ZERO.top(sp(Sp::S)).right(thin).left(sp(Sp::M))).into()
 }
 
 fn block_header<'a>(t: &State, key: &str, title: String, count: usize, trailing: Option<Element<'a, Message>>) -> Element<'a, Message> {
@@ -212,7 +212,7 @@ fn tool_row(t: &State, id: ToolId, info: &ToolInfo) -> Element<'static, Message>
     let toggle = { let id = id.clone(); move |on| m(Msg::Toggle(vec![id.clone()], on)) };
     let dots = (!info.details.is_empty()).then(|| row(info.details.iter().map(|d| dot(detail_tone(d.availability)))).spacing(sp(Sp::Xs)).align_y(Alignment::Center));
     let line = row![
-        checkbox(t.enabled(&id)).size(ts(T::Body)).style(style::check).on_toggle(toggle),
+        checkbox(t.enabled(&id), T::Label).on_toggle(toggle),
         label(info.name.clone(), T::Label, Tone::Normal).wrapping(text::Wrapping::None),
         clipped(label(info.description.clone(), T::Caption, Tone::Muted).wrapping(text::Wrapping::None)),
         dots,
@@ -294,7 +294,7 @@ fn import_view(t: &State) -> Option<Element<'_, Message>> {
         };
         let app = match e.found.app { omgui_mcp::import::App::Claude => ".claude", omgui_mcp::import::App::Cursor => ".cursor", omgui_mcp::import::App::Codex => ".codex" };
         let source = clipped(label(format!("{app} {}", e.found.file.display()), T::Caption, Tone::Faint).wrapping(text::Wrapping::None));
-        let line = row![checkbox(e.selected).size(ts(T::Body)).style(style::check).on_toggle(move |on| m(Msg::ImportSelect(i, on))), label(e.found.name.as_str(), T::Label, Tone::Normal).wrapping(text::Wrapping::None), source, status];
+        let line = row![checkbox(e.selected, T::Label).on_toggle(move |on| m(Msg::ImportSelect(i, on))), label(e.found.name.as_str(), T::Label, Tone::Normal).wrapping(text::Wrapping::None), source, status];
         container(line.spacing(sp(Sp::S)).align_y(Alignment::Center)).padding(row_pad()).width(Fill).into()
     });
     let submit = primary("Import selected", entries.iter().any(|e| e.selected).then_some(Msg::ImportSubmit));
@@ -326,7 +326,7 @@ fn host_view<'a>(t: &'a State, alias: &'a str, host: &'a RemoteHost, wide: bool)
     let name = row![plain(alias, T::Label).font(bold()).wrapping(text::Wrapping::None), target].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let head: Element<'a, Message> = if wide { column![row![name, actions].spacing(sp(Sp::S)).align_y(Alignment::Center), summary].into() } else { column![name, summary, actions].into() };
     let editor = t.limits.as_ref().filter(|l| l.alias == alias).map(|l| {
-        let check = |on, s, index| checkbox(on).label(s).size(ts(T::Body)).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).spacing(sp(Sp::S)).style(style::check).on_toggle(move |v| m(Msg::Limit(index, v)));
+        let check = |on, s, index| checkbox(on, T::Caption).label(s).on_toggle(move |v| m(Msg::Limit(index, v)));
         let paths = list_editor(&l.host.allowed_paths, Clone::clone, |i| m(Msg::RemovePath(i)), None, &l.path, |p| m(Msg::LimitPath(p)), m(Msg::AddPath));
         let flags = row![check(l.host.read_only, "Read only", 0), check(l.host.commands, "Commands allowed", 1)].spacing(sp(Sp::L));
         let error = l.error.map(|e| label(e, T::Caption, Tone::Danger));
@@ -343,7 +343,7 @@ impl std::fmt::Display for PeerChoice { fn fmt(&self, f: &mut std::fmt::Formatte
 fn peers_view<'a>(t: &'a State, builtin: Vec<String>, servers: Vec<(&'a Server, Vec<&'a ToolInfo>)>) -> Element<'a, Message> {
     let choices: Vec<PeerChoice> = std::iter::once(PeerChoice(None, "All peers".to_owned())).chain(t.peers.iter().map(|p| PeerChoice(Some(p.key.clone()), p.name.clone()))).collect();
     let selected = choices.iter().find(|c| c.0 == t.peer_filter).cloned();
-    let pick = pick_list(choices, selected, |c| m(Msg::PeerFilter(c.0))).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::pick);
+    let pick = select(choices, selected, |c| m(Msg::PeerFilter(c.0)), T::Caption, |pick| pick);
     let header = row![label("Tools each peer's grant allows", T::Caption, Tone::Muted).width(Fill), pick].spacing(sp(Sp::S)).align_y(Alignment::Center);
     let peers: Vec<_> = t.peers.iter().filter(|p| t.peer_filter.as_ref().is_none_or(|k| &p.key == k)).collect();
     if peers.is_empty() { return column![header, card([note_row("No peers")])].spacing(sp(Sp::S)).into(); }
@@ -378,7 +378,7 @@ impl std::fmt::Display for ComponentChoice {
 }
 
 fn filter_pick<'a, C: Clone + PartialEq + std::fmt::Display + 'static>(options: Vec<C>, selected: Option<C>, on: impl Fn(C) -> Msg + 'a) -> Element<'a, Message> {
-    pick_list(options, selected, move |choice| m(on(choice))).text_size(ts(T::Caption)).font(tokens().font(T::Caption)).padding([sp(Sp::Xs), sp(Sp::S)]).style(style::pick).into()
+    select(options, selected, move |choice| m(on(choice)), T::Caption, |pick| pick)
 }
 
 fn plugin_filters(app: &App) -> Element<'_, Message> {
@@ -466,7 +466,7 @@ fn plugin_marketplace<'a>(app: &'a App, id: &'static str) -> Option<Element<'a, 
     if id != "omp" { return None }
     let form = &app.tools().plugins.marketplace;
     if form.open {
-        let input = text_input("owner/repo, git URL, .json URL or local path", &form.source).on_input(|source| m(Msg::PluginsMarketplaceSource(source))).size(ts(T::Label)).font(tokens().font(T::Label)).style(style::input).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill);
+        let input = input("owner/repo, git URL, .json URL or local path", &form.source, T::Label, [sp(Sp::Xs), sp(Sp::S)]).on_input(|source| m(Msg::PluginsMarketplaceSource(source))).width(Fill);
         let mut rows: Vec<Element<'a, Message>> = vec![plain("Add marketplace", T::Label).into(), input.into()];
         if let Some(error) = &form.error { rows.push(label(error.as_str(), T::Caption, Tone::Danger).into()); }
         let preview = app.tools().plugins.action.running.is_none().then_some(Msg::PluginsMarketplaceSubmit);
@@ -699,7 +699,7 @@ fn plugin_result(outcome: &harness::Outcome) -> Element<'_, Message> {
     ];
     if let Some(code) = outcome.code { rows.push(label(format!("Exit {code}"), T::Caption, if outcome.ok { Tone::Muted } else { Tone::Danger }).into()); }
     if !outcome.stderr.is_empty() {
-        let stderr = scrollable(container(code(outcome.stderr.as_str(), T::Caption)).padding(sp(Sp::Xs))).style(style::scrollbar).height(Shrink);
+        let stderr = scrollable(container(code(outcome.stderr.as_str(), T::Caption)).padding(sp(Sp::Xs))).height(Shrink);
         rows.push(container(stderr).max_height(width(LayoutRole::MinHeight)).width(Fill).into());
     }
     if outcome.ok {
@@ -722,7 +722,7 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
         let how = row![clipped(label(outcome, T::Caption, if ok { Tone::Ok } else { Tone::Danger }).wrapping(text::Wrapping::None)), label(e.session_id.as_str(), T::Caption, Tone::Faint)].spacing(sp(Sp::S));
         column![(i > 0).then(|| rule::horizontal(1).style(style::rule)), what, how].spacing(sp(Sp::Xs) / 2.0).into()
     });
-    let log = scrollable(container(Column::with_children(entries).spacing(sp(Sp::Xs))).padding(Padding::ZERO.right(sp(Sp::S)))).style(style::scrollbar).height(Shrink);
+    let log = scrollable(container(Column::with_children(entries).spacing(sp(Sp::Xs))).padding(Padding::ZERO.right(sp(Sp::S)))).height(Shrink);
     column![header, container(log).max_height(width(LayoutRole::MinHeight))].spacing(sp(Sp::Xs)).into()
 }
 

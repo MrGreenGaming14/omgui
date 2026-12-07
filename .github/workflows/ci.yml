@@ -26,6 +26,7 @@ concurrency:
 #        │           ├─ build (lib, rest) ────────────────────┴─ test 1/3, 2/3, 3/3
 #        │           └─ package ───────────────────────────────────────────────┘
 #        ├─ hakari ────────────────────────────────────────────────────────────┘
+#        ├─ theme ─────────────────────────────────────────────────────────────┘
 #        └─ warm (pull requests with a usable warm seed, instead of linux and windows)
 #             go (netd, race, lint) · rust (linux 2 + remote-video, windows 4) · package
 # Each OS runs ci-platform.yml independently. build publishes nextest archives
@@ -33,6 +34,8 @@ concurrency:
 # hakari checks the cargo-hakari workspace-hack crate (#666) in parallel; it
 # gates only publish, so its toolchain install and `cargo fetch` stay off the
 # critical path.
+# theme checks the generated Astryx tokens; the Linux lib tests check the
+# rendered PNG hashes in both stock and warm CI.
 # A pull request runs ci-warm.yml instead of linux and windows when setup finds
 # a seed: the newest successful warm-seed.yml run of main, an ancestor of the
 # base with the same Cargo.lock and unexpired artifacts. Its jobs compile only
@@ -172,6 +175,18 @@ jobs:
       - name: Test scripts/warm-ci.py
         run: python3 scripts/warm-ci-test.py
 
+  theme:
+    needs: setup
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run theme:check
+
   linux:
     needs: setup
     if: needs.setup.outputs.seed-run == ''
@@ -208,7 +223,7 @@ jobs:
   # attestations naming .github/workflows/nightly.yml@refs/heads/main, and a
   # called workflow's certificate names the called file, not this one.
   publish:
-    needs: [setup, hakari, linux, windows]
+    needs: [setup, hakari, theme, linux, windows]
     if: needs.setup.outputs.channel != ''
     permissions:
       contents: write

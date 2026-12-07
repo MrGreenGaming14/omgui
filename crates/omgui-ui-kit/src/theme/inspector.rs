@@ -93,6 +93,8 @@ impl<'a> Dependencies<'a> {
     fn color(&self, color: ColorRole, out: &mut String) {
         if let Some(layer) = self.colors[color as usize] {
             self.note(out, "color", color.as_str(), Some(layer));
+        } else if let Some(source) = color.syntax_source() && let Some(layer) = self.colors[source as usize] {
+            self.note(out, "color", source.as_str(), Some(layer));
         } else if let Some(fallback) = color.fallback() {
             self.paint(fallback, out);
         } else {
@@ -282,13 +284,33 @@ mod tests {
             padding_y = 4
         "##).unwrap();
         let key = StyleKey { component: "button", part: "secondary" };
-        let fields = inspect_layers(&resolved(&chain, &overrides), &chain, &overrides, key, StyleState::Pressed.into());
+        let set = resolved(&chain, &overrides);
+        let fields = inspect_layers(&set, &chain, &overrides, key, StyleState::Hover.into());
         expect(&fields, "bg", "#11223366", "Parent theme: root · button.secondary.hover\ncolor.accent: Active theme: active\nalpha.hover: Parent theme: middle");
         expect(&fields, "fg", "#aabbcc", "Active theme: active · button.secondary.hover");
         expect(&fields, "border_width", "2 px", "Parent theme: root · button.secondary.hover");
         expect(&fields, "padding_x", "12 px", "Active theme: active · button.secondary.base\nscale.space: Profile override");
         expect(&fields, "padding_y", "6 px", "Profile override · button.secondary.hover\nscale.space: Profile override");
-        expect(&fields, "border", "#4a4945", "Built-in (dark) · button.secondary.base\ncolor.line.strong: Built-in (dark)");
+        expect(&fields, "border", &hex_string(set.color(ColorRole::ControlBorder)),
+            "Built-in (dark) · button.secondary.base\ncolor.line.control: Built-in (dark)");
+    }
+
+    #[test]
+    fn syntax_color_reports_the_terminal_override_only_when_it_supplies_the_color() {
+        let chain = [theme("paper", r##"
+            [style.button.secondary.base]
+            fg = "syntax.keyword"
+        "##, None)];
+        let key = StyleKey { component: "button", part: "secondary" };
+        let overrides = toml::from_str(r##"color."term.5" = "#5f4a90""##).unwrap();
+        let with_override = inspect_layers(&resolved(&chain, &overrides), &chain, &overrides, key, StyleState::Base.into());
+        expect(&with_override, "fg", "#5f4a90", "Active theme: paper · button.secondary.base\ncolor.term.5: Profile override");
+
+        let overrides = toml::Table::new();
+        let set = resolved(&chain, &overrides);
+        let from_builtin = inspect_layers(&set, &chain, &overrides, key, StyleState::Base.into());
+        expect(&from_builtin, "fg", &hex_string(set.color(ColorRole::SyntaxKeyword)),
+            "Active theme: paper · button.secondary.base\ncolor.syntax.keyword: Built-in (dark)");
     }
 
     #[test]

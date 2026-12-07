@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::FutureExt;
-use iced::widget::{button, column, container, row, scrollable, space, text_input, toggler};
+use iced::widget::{button, column, container, row, space};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::SessionConfig;
@@ -21,8 +21,8 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size, tokens, width};
-use omgui_ui_kit::widgets::{Field, Tab, badge, card, label, tab_strip, text_button};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, width};
+use omgui_ui_kit::widgets::{Field, Tab, badge, card, input, label, scrollable, tab_strip, text_button, toggler};
 use omgui_ui_session::sessions::{self, Change, Target};
 use omgui_ui_session::tool_info::{PROVIDERS, ToolInfo, kind_label};
 use omgui_ui_core::watch::{PtrKey, watch};
@@ -300,7 +300,7 @@ fn runs_view(app: &App) -> Element<'_, Message> {
     let selected = s.selected.and_then(|run| s.runs.get(run));
     let patch = selected.and_then(|entry| match &entry.state {
         RunState::Finished { patch: Some(patch), .. } if !patch.is_empty() => {
-            let body = scrollable(container(omgui_ui_kit::patch::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).style(style::scrollbar).width(Fill).height(Fill);
+            let body = scrollable(container(omgui_ui_kit::patch::patch_view(patch, usize::MAX)).padding(sp(Sp::S))).width(Fill).height(Fill);
             Some(container(body).padding(pad_x(Sp::S)).height(Fill))
         }
         _ => None,
@@ -366,10 +366,10 @@ fn settings_view(s: &State) -> Element<'_, Message> {
         let fields = SETTINGS.iter().filter(|setting| setting.kind == kind).map(|setting| {
             let Field { key, label: title, placeholder } = setting.field;
             let name = container(label(title, T::Label, Tone::Muted)).width(width(LayoutRole::LabelColumn));
-            let input = text_input(placeholder, &s.draft.values[key]).on_input(move |v| Message::from(Msg::Edit(key, v))).on_submit(Message::from(Msg::Save)).font(tokens().font(T::Body)).style(style::input).padding(sp(Sp::S));
+            let input = input(placeholder, &s.draft.values[key], T::Body, sp(Sp::S)).on_input(move |v| Message::from(Msg::Edit(key, v))).on_submit(Message::from(Msg::Save));
             row![name, input].spacing(sp(Sp::M)).align_y(Alignment::Center).into()
         });
-        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").text_size(text_size(T::Label)).font(tokens().font(T::Label)).on_toggle(|on| Message::from(Msg::Network(on))));
+        let network = (kind == SandboxKind::Docker).then(|| toggler(s.draft.network).label("Containers may use the network").on_toggle(|on| Message::from(Msg::Network(on))));
         provider(s, kind, column(fields).push(network).spacing(sp(Sp::S)))
     });
     let changed = s.draft.config() != *s.service.config();

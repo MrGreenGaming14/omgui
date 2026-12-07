@@ -2,15 +2,15 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, row, scrollable, text_input};
+use iced::widget::{column, container, row};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{BtwRecord, BtwTurn, HarnessSession};
 
 use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::style::{self as kit, ButtonKind, Tone};
-use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{badge, card, label, text_button};
+use omgui_ui_kit::style::{ButtonKind, Tone};
+use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
+use omgui_ui_kit::widgets::{badge, card, input, label, scrollable, text_button};
 use omgui_ui_core::shell;
 
 #[derive(Clone, Debug)]
@@ -140,7 +140,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let Some(session) = app.sessions().active() else { return need_omp() };
     let can_ask = !session.btw_running();
     let mut head = column![row![
-        text_input("Ask a side question about this session", &session.btw_draft).on_input(|text| own(Msg::Typed(text))).on_submit(own(Msg::Ask)).size(ts(T::Label)).font(tokens().font(T::Label)).style(kit::input).padding([sp(Sp::S), sp(Sp::M)]).width(Fill),
+        input("Ask a side question about this session", &session.btw_draft, T::Label, [sp(Sp::S), sp(Sp::M)]).on_input(|text| own(Msg::Typed(text))).on_submit(own(Msg::Ask)).width(Fill),
         text_button("Ask", ButtonKind::Primary, can_ask.then(|| own(Msg::Ask))),
     ].spacing(sp(Sp::S)).align_y(Alignment::Center)].spacing(sp(Sp::Xs)).width(Fill);
     if let Some(target) = &session.btw_target {

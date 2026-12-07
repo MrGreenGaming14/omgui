@@ -99,8 +99,9 @@ impl StyleKey {
         Some(match (self.component, self.part) {
             ("editor", "field") | ("input", "bare") => Self { component: "input", part: "field" },
             ("editor", "bare") => Self { component: "editor", part: "field" },
-            ("button", "new_session") => Self { component: "button", part: "row" },
+            ("button", "new_session" | "activity") => Self { component: "button", part: "row" },
             ("tile", "tab") => Self { component: "button", part: "tab" },
+            ("container", "activity") => Self { component: "container", part: "side" },
             _ => return None,
         })
     }
@@ -209,7 +210,7 @@ pub struct TokenSet {
     pub text_scale: f32,
     pub space_scale: f32,
     /// Bit `r as usize` is set once a theme or override sets `color.<r>`; unset roles with a fallback follow it.
-    pub explicit_colors: u64,
+    pub explicit_colors: u128,
     /// Font files shipped by the source theme folder (`fonts/`), absolute; empty for built-in and flat themes.
     pub fonts: Vec<PathBuf>,
     /// `[window.ground]` layer; None until a theme sets any ground key.
@@ -223,10 +224,15 @@ const LINE_RANGE: std::ops::RangeInclusive<f32> = 0.8..=3.0;
 
 impl TokenSet {
     pub fn color(&self, r: ColorRole) -> Color {
-        match r.fallback() {
-            Some(p) if !self.is_explicit(r) => self.paint(p),
-            _ => self.colors[r as usize],
+        if !self.is_explicit(r) {
+            if let Some(source) = r.syntax_source().filter(|source| self.is_explicit(*source)) {
+                return self.colors[source as usize];
+            }
+            if let Some(paint) = r.fallback() {
+                return self.paint(paint);
+            }
         }
+        self.colors[r as usize]
     }
     /// `ground` unless `window.plain`.
     pub fn active_ground(&self) -> Option<&GroundSpec> {
@@ -1035,7 +1041,7 @@ impl FontPatch {
         if let Some(fam) = &self.family {
             font.family = match fam.as_str() {
                 "default" if mono => Family::Monospace,
-                "default" => Family::SansSerif,
+                "default" => crate::fonts::DEFAULT.family,
                 name => family(name).family,
             };
         }

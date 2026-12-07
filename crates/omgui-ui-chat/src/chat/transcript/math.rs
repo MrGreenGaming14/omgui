@@ -1,8 +1,8 @@
 use super::Message;
 use iced::widget::{container, svg};
-use iced::{Color, Element, Fill, Padding};
+use iced::{Color, Fill, Padding};
 use omgui_ui_kit::theme::TextRole as T;
-use omgui_ui_kit::widgets::plain;
+use omgui_ui_kit::widgets::{NativeElement, typed_plain};
 use pulldown_cmark::{Event, Options, Parser};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};
@@ -111,17 +111,17 @@ fn render_uncached(latex: &str, display: bool, font_size: f32, color: Color) -> 
     Some(Rendered { handle: svg::Handle::from_memory(doc.into_bytes()), width, height })
 }
 
-pub fn view_inline<'a>(latex: &str, font_size: f32, color: Color) -> Element<'a, Message> {
+pub(super) fn view_inline<'a>(latex: &str, font_size: f32, color: Color) -> NativeElement<'a, Message> {
     match render(latex, false, font_size, color) {
         Some(r) => svg(r.handle).width(r.width).height(r.height).into(),
-        None => plain(format!("${latex}$"), T::Body).size(font_size).into(),
+        None => typed_plain(format!("${latex}$"), T::Body).size(font_size).into(),
     }
 }
 
-pub fn view_display<'a>(latex: &str, font_size: f32, color: Color) -> Element<'a, Message> {
-    let inner: Element<'a, Message> = match render(latex, true, font_size * 1.15, color) {
+pub(super) fn view_display<'a>(latex: &str, font_size: f32, color: Color) -> NativeElement<'a, Message> {
+    let inner: NativeElement<'a, Message> = match render(latex, true, font_size * 1.15, color) {
         Some(r) => svg(r.handle).width(r.width).height(r.height).into(),
-        None => plain(format!("$${latex}$$"), T::Body).size(font_size).into(),
+        None => typed_plain(format!("$${latex}$$"), T::Body).size(font_size).into(),
     };
     container(inner).width(Fill).center_x(Fill).padding(Padding::ZERO.top(4.0).bottom(4.0)).into()
 }

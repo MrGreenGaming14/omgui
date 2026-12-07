@@ -1,5 +1,6 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::harness::StateAccess as _;
+use omgui_ui_session::harness::{clear_launch_mode, launch_mode};
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
@@ -7,7 +8,7 @@ use iced::Task;
 use iced::futures::FutureExt as _;
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts_harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
-use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, attr};
+use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, SessionMode, attr};
 use omgui_util::error::{Errc, Error};
 
 use super::{Change, Feed, How, Msg, Session, Source, Spawn, Started, Stored, Target, TurnRows, apply, derive, hooks, new_session_id, react, turns};
@@ -62,6 +63,12 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
         let label = app.services.harnesses.label(&harness).to_owned();
         return refuse(app, None, format!("{label} is unavailable"), prompt);
     };
+    let mode = from_center.then(|| launch_mode(app, &harness)).flatten();
+    if mode == Some(SessionMode::Plan) && let Some(reason) = super::plan::launch_plan_block(app, &harness) {
+        return refuse(app, None, reason.to_owned(), prompt);
+    }
+    let native_mode = super::plan::native(app, &harness);
+    let app_plan = !native_mode && mode == Some(SessionMode::Plan);
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
@@ -78,13 +85,22 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
     app.sessions_mut().starting = Some(id.clone());
     let attempt = omgui_ui_session::hooks::session_starting(app);
     app.shell.notice = None;
-    let (config, events) = session_config(app, &id, &harness, false, None);
+    let (mut config, events) = session_config(app, &id, &harness, false, None);
+    if native_mode && mode.is_some() { config.mode = mode; }
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = omgui_ui_session::hooks::installation(app, &harness);
     Task::perform(launch_session(updater, config, async move |config| {
-        adapter.start(config, writer as Arc<dyn PatchSink>).await.map(Arc::from)
+        let binding = adapter.start(config, writer.clone()).await?;
+        if app_plan {
+            let dom = writer.with_dom(Dom::clone);
+            if let Err(error) = omgui_session::plan::begin(&dom, writer.as_ref()) {
+                let _ = binding.shutdown().await;
+                return Err(Error::new(error.code, format!("Can't start in Plan mode: {error}")));
+            }
+        }
+        Ok(Arc::from(binding))
     }), move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: mode, result })
     })
 }
 
@@ -122,7 +138,7 @@ fn spawn_with(app: &mut App, spawn: Spawn, how: How) -> Task<Message> {
         if renaming { return Err(Error::new(Errc::Busy, "Wait for the project rename to finish")); }
         launch_session(updater, config, async move |config| start(config).await.map_err(|e| Error::new(Errc::Io, e))).await
     }, move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: None, result })
     })
 }
 
@@ -347,14 +363,15 @@ pub(super) fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message
 
 pub fn reserve_notice(app: &mut App, id: &SessionId) -> Result<omgui_contracts_harness::NoticeSender, Task<Message>> {
     use omgui_contracts_harness::NoticeAdmission;
-    let session = app.sessions_mut().get_mut(id.as_str()).ok_or_else(Task::none)?;
+    let session = app.sessions().get(id.as_str()).ok_or_else(Task::none)?;
     if session.waiting_to_notify || session.binding_send_block().is_some() { return Err(Task::none()); }
     let harness = session.live_harness().cloned().ok_or_else(Task::none)?;
+    if super::plan::prepare_send(app, id).is_some() { return Err(Task::none()); }
     let binding = Arc::downgrade(&harness);
     match harness.reserve_notice() {
         NoticeAdmission::Ready(send) => Ok(send),
         NoticeAdmission::Wait(ready) => {
-            session.waiting_to_notify = true;
+            if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.waiting_to_notify = true; }
             let id = id.clone();
             Err(Task::perform(ready, move |()| own(Msg::NoticeReady(id.clone(), binding.clone()))))
         }
@@ -387,8 +404,9 @@ fn is_native_command(dom: &omgui_core::Dom, text: &str) -> bool { omgui_ui_sessi
 
 fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Option<omgui_ui_session::sessions::rewind::Delivery>) -> Task<Message> {
     let Some(session) = app.sessions().get(id.as_str()) else { return start(app, Some(prompt)) };
-    if let Some(reason) = session.binding_send_block() {
-        if session.restart_for_access && let Some(retire) = retire_for_access(app, &id) {
+    let restart_for_access = session.restart_for_access;
+    if let Some(reason) = session.binding_send_block().or_else(|| super::plan::prepare_send(app, &id)) {
+        if restart_for_access && let Some(retire) = retire_for_access(app, &id) {
             let send = send_prompt(app, id, prompt, delivery);
             return Task::batch([retire, send]);
         }
@@ -516,7 +534,7 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
         } else { dom };
         adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from)
     }), move |result| {
-        own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), access: access.clone(), result })
+        own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: None, result })
     });
     Task::batch([retire, resumed])
 }
@@ -787,12 +805,12 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if !dictated && !omgui_ui_session::hooks::audio_owns(app, &harness) { return restart }
             Task::batch([restart, release_closed(omgui_ui_session::hooks::audio_released(app), harness)])
         }
-        Msg::Started { id, attempt, how, prompt, events, access, result } => {
+        Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result } => {
             if !omgui_ui_session::hooks::current_session_attempt(app, attempt) {
                 return result.map_or_else(|_| Task::none(), release);
             }
             let started_id = id.clone();
-            omgui_ui_session::hooks::session_started(app, &id, move |app| started(app, started_id, how, prompt, events, access, result))
+            omgui_ui_session::hooks::session_started(app, &id, move |app| started(app, started_id, how, prompt, events, access, launch_mode, result))
         }
         Msg::DraftSent { session, delivery, shell, rename, result } => {
             let completed_control = rename.is_some_and(|operation| super::title::finish(&operation, app, &session));
@@ -923,7 +941,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
     Task::batch(tasks)
 }
 
-fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, access: Option<omgui_settings::app::ApprovalPreference>, result: Started) -> (Task<Message>, Result<(), String>) {
+fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, access: Option<omgui_settings::app::ApprovalPreference>, chosen_mode: Option<SessionMode>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions_mut().starting = None;
     let hooks = app.sessions_mut().starting_hooks.take();
     if how == How::Delegated && !omgui_ui_session::hooks::starting_delegation(app, id.as_str()) {
@@ -959,6 +977,14 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     }
     // A permission change can arrive after the launch captured its config.
     let stale_access = how != How::Delegated && !app.sessions().get(id.as_str()).is_some_and(Session::is_delegated) && access.as_ref() != omgui_ui_session::harness::configured_access(app, harness.harness());
+    if stale_access && chosen_mode.is_some() {
+        let reason = "Access changed while starting. Send the draft again to use the new access.".to_owned();
+        let failure = start_failed(app, id, how, prompt, Error::new(Errc::Rejected, reason.clone()));
+        return (Task::batch([release(harness), failure]), Err(reason));
+    }
+    if chosen_mode.is_some() && launch_mode(app, harness.harness()) == chosen_mode {
+        clear_launch_mode(app);
+    }
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else {
         return (release(harness), Err(format!("Session {id} is no longer open")));
     };
@@ -986,6 +1012,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         let first_prompt = prompt.map_or_else(Task::none, |prompt| send(app, id, prompt));
         return (Task::batch([loaded, first_prompt]), Ok(()));
     }
+    if chosen_mode == Some(SessionMode::Plan) { super::plan::restore(app, &id); }
     let follow = match how {
         How::New if omgui_ui_session::hooks::pending_center_send(app) => app.sessions().active.is_none(),
         How::Resumed => false,

@@ -54,6 +54,7 @@ impl Rename {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Search(String),
+    FocusSearchAtWidth(f32),
     OpenPeers,
     ToggleMachines,
     PickMachine(NodeFilter),

@@ -9,7 +9,7 @@ use omgui_ui_profiles::screens::profiles::*;
 use crate::app::tests::TestApp;
 use iced::Size;
 use omgui_contracts_account::UrlOpener;
-use omgui_settings::app::Profile;
+use omgui_settings::app::{ActivityBarPlacement, Layout, Profile, TilePresentation};
 use omgui_util::error::{Errc, Result, fail};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,71 @@ fn notice(test: &TestApp) -> &str { test.app.shell.notice.as_deref().unwrap_or_d
 fn opener_app() -> (TestApp, Arc<Mutex<Vec<PathBuf>>>) {
     let opened = Arc::new(Mutex::new(Vec::new()));
     (crate::app::tests::TestApp::test_with_opener("fake", Arc::new(CapturingOpener(Arc::clone(&opened)))), opened)
+}
+
+#[test]
+fn activity_shortcuts_edit_and_reset_only_the_active_profile_while_locked() {
+    use omgui_settings::app::{Bar, Place};
+    use omgui_ui_core::shell::{tiles::is_editor_tab, windows::{Overlay, SettingsTab}};
+
+    let mut test = TestApp::test("fake");
+    let other = Profile { activity_pins: vec!["usage".into()], ..Profile::default() };
+    let store = test.app.profiles().store.clone();
+    store.create("Other", &other).unwrap();
+    profiles::refresh_rows(&mut test.app);
+    let profile = &mut test.app.profiles_mut().profile;
+    profile.activity_pins = vec!["chat".into(), "action.settings".into(), "terminal".into()];
+    profile.bars.push(Bar { id: "review".into(), place: Place::Tile, buttons: Vec::new() });
+    test.app.shell.layout_locked = true;
+    let layout = test.app.shell.tiles.to_layout(is_editor_tab);
+
+    test.command("activity.pins.open");
+    assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Workspace)));
+    for msg in [
+        Msg::SetActivityBar(ActivityBarPlacement::Right),
+        Msg::SetActivityLabels(false),
+        Msg::SetCompactSessions(false),
+        Msg::SetTranscriptStyle(TilePresentation::Compact),
+        Msg::SetComposerStyle(TilePresentation::Detailed),
+        Msg::SetSidebarStyle(TilePresentation::Compact),
+        Msg::SetSingleTabHeaders(false),
+        Msg::AddActivityPin("bar.review".into()),
+        Msg::AddActivityPin("bar.review".into()),
+        Msg::AddActivityPin("bar.missing".into()),
+        Msg::MoveActivityPin(3, 0),
+        Msg::RemoveActivityPin(2),
+        Msg::AddActivityPin("action.configs".into()),
+    ] {
+        test.send(own(msg));
+    }
+    let edited = ["bar.review", "chat", "terminal", "action.configs"];
+    assert_eq!(test.app.profiles().profile.activity_pins, edited);
+    assert_eq!(test.app.shell.tiles.to_layout(is_editor_tab), layout, "editing shortcuts does not edit the pane layout");
+
+    test.command("profile.other");
+    let profile = &test.app.profiles().profile;
+    assert_eq!(profile.activity_pins, ["usage"]);
+    assert_eq!(profile.activity_bar, ActivityBarPlacement::Hidden);
+    assert_eq!(profile.transcript_style, TilePresentation::Preset);
+    assert!(profile.show_single_tab);
+    test.command("profile.default");
+    assert_eq!(test.app.profiles().profile.activity_pins, edited);
+
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 900.0), activity_pins_view(&test.app));
+    ui.click("Reset shortcuts").unwrap();
+    for message in ui.into_messages() { test.send(message); }
+
+    test.command("profile.other");
+    assert_eq!(test.app.profiles().profile.activity_pins, ["usage"]);
+    let saved = store.load("default").unwrap();
+    assert_eq!(saved.activity_pins, Profile::DEFAULT_ACTIVITY_PINS);
+    assert_eq!(saved.activity_bar, ActivityBarPlacement::Right);
+    assert!(!saved.activity_labels);
+    assert!(!saved.compact_sessions);
+    assert_eq!(saved.transcript_style, TilePresentation::Compact);
+    assert_eq!(saved.composer_style, TilePresentation::Detailed);
+    assert_eq!(saved.sidebar_style, TilePresentation::Compact);
+    assert!(!saved.show_single_tab);
 }
 
 #[test]
@@ -95,7 +160,7 @@ fn profiles_command_reveals_tab_from_general_settings() {
 #[test]
 fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette() {
     let mut test = crate::app::tests::TestApp::test("fake");
-    for slug in ["new", "import", "export"] {
+    for slug in ["new", "import", "export", "preview-chat-first"] {
         let name = format!("Legacy {slug}");
         test.app.profiles().store.save(slug, &Profile { name: name.clone(), ..Profile::default() }).unwrap();
         profiles::refresh_rows(&mut test.app);
@@ -105,6 +170,79 @@ fn legacy_profiles_with_reserved_command_slugs_can_still_switch_from_the_palette
         test.command(row.id.as_str());
         assert_eq!(test.app.profiles().slug, slug);
     }
+}
+
+#[test]
+fn chat_first_preview_copies_live_profile_without_touching_source_or_trust() {
+    use omgui_settings::app::{Bar, Button, Origin, Place};
+    use omgui_ui_core::shell::{self, windows::{Detached, Msg as Window}};
+    use std::fs;
+
+    let mut test = TestApp::test("fake");
+    let store = test.app.profiles().store.clone();
+    let script_path = store.dir("default").join("scripts/review.rhai");
+    fs::create_dir_all(script_path.parent().unwrap()).unwrap();
+    fs::write(&script_path, r#"notify("Reviewed");"#).unwrap();
+    let button = Button {
+        id: "review".into(), label: "Review".into(), icon: None, tooltip: None,
+        keys: Some("ctrl+shift+r".into()), icon_only: false, steps: Vec::new(),
+        script: None, file: Some("review.rhai".into()),
+    };
+    let profile = &mut test.app.profiles_mut().profile;
+    profile.origin = Origin::Imported;
+    profile.bars.push(Bar { id: "review-tools".into(), place: Place::Composer, buttons: vec![button.id.clone()] });
+    profiles::edit_button(&mut test.app, None, button, &["review-tools".into()]).unwrap();
+    test.send(Message::Shell(shell::Msg::Window(Window::Detach("files".into()))));
+    test.app.services.config.edit(|config| config.approved_scripts.insert("existing-approval".into())).unwrap();
+    let config = fs::read(test.app.services.config.path()).unwrap();
+    let source_bytes = fs::read(store.path("default")).unwrap();
+    let detached = test.app.shell.windows.detached.clone();
+    assert!(detached.iter().any(|(_, what)| matches!(what, Detached::Tab(tab) if tab == "files")));
+    let live = profiles::snapshot(&test.app);
+
+    tap(&mut test, "Make chat-first preview");
+    let slug = "default-chat-first-preview";
+    assert_eq!(test.app.profiles().slug, "default");
+    assert_eq!(fs::read(test.app.services.config.path()).unwrap(), config);
+    assert_eq!(fs::read(store.path("default")).unwrap(), source_bytes);
+    assert_eq!(test.app.shell.windows.detached, detached);
+    assert_eq!(fs::read(store.dir(slug).join("scripts/review.rhai")).unwrap(), fs::read(script_path).unwrap());
+    let copy = store.load(slug).unwrap();
+    assert_eq!(copy, Profile {
+        name: "Default Chat-first Preview".into(), chat_first: true,
+        layout: Layout { windows: live.layout.windows.clone(), ..Layout::chat_first() }, ..live
+    });
+
+    test.command("profile.default-chat-first-preview");
+    assert_eq!(test.app.profiles().slug, slug);
+    assert_eq!(test.app.shell.windows.detached, detached, "the same native window survives the switch");
+    assert!(test.app.profiles().programs["review"].is_ok());
+    profiles::rename_active(&mut test.app, "Custom preview");
+    test.command("profile.default");
+    let saved = store.load(slug).unwrap();
+    assert_eq!(saved, Profile { name: "Custom preview".into(), ..copy });
+}
+
+#[test]
+fn chat_first_preview_of_inactive_profile_copies_that_profiles_windows() {
+    let mut test = TestApp::test("fake");
+    let store = test.app.profiles().store.clone();
+    let windows = vec![omgui_settings::app::WindowTab { tab: "usage".into(), width: 480.0, height: 320.0 }];
+    let source = Profile {
+        name: "Work".into(),
+        layout: Layout { windows: windows.clone(), ..Layout::default() },
+        ..Profile::default()
+    };
+    store.save("work", &source).unwrap();
+    profiles::refresh_rows(&mut test.app);
+
+    test.send(own(Msg::PreviewChatFirst("work".into())));
+    assert_eq!(test.app.profiles().slug, "default");
+    assert_eq!(store.load("work").unwrap(), source);
+    assert_eq!(store.load("work-chat-first-preview").unwrap(), Profile {
+        name: "Work Chat-first Preview".into(), chat_first: true,
+        layout: Layout { windows, ..Layout::chat_first() }, ..source
+    });
 }
 
 #[test]

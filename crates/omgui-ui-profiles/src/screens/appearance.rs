@@ -10,7 +10,7 @@ use omgui_settings::app::ThemeRef;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::fonts;
-use omgui_ui_kit::theme::{self, ColorRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
+use omgui_ui_kit::theme::{self, ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
 use omgui_ui_kit::style::{ButtonKind, Tone};
 use omgui_ui_kit::widgets::{check, collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
 use omgui_ui_core::shell;
@@ -236,6 +236,7 @@ fn slider_value(set: &TokenSet, key: &str) -> f32 {
         "scale.text" => set.text_scale,
         "scale.space" => set.space_scale,
         "line.height" => set.line_height,
+        "layout.composer.width" => set.layout(LayoutRole::ComposerWidth),
         _ => 1.0,
     }
 }
@@ -258,9 +259,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         section(None, "Reduce motion", motion_row()),
         font_section(app, "UI font", "font.ui"),
         font_section(app, "Mono font", "font.mono"),
-        slider_section(app, "Text size", "scale.text", 0.5..=3.0, true),
-        slider_section(app, "Spacing", "scale.space", 0.5..=3.0, false),
-        slider_section(app, "Line height", "line.height", 0.8..=3.0, false),
+        slider_section(app, "Text size", "scale.text", 0.5..=3.0, SliderUnit::Percent),
+        slider_section(app, "Workspace density", "scale.space", 0.5..=3.0, SliderUnit::Percent),
+        slider_section(app, "Line height", "line.height", 0.8..=3.0, SliderUnit::Ratio),
+        slider_section(app, "Transcript and composer width", "layout.composer.width", 320.0..=1600.0, SliderUnit::Pixels),
         collapsible("Advanced", s.advanced_open, own(Msg::ToggleAdvanced), || advanced_body(app)),
         collapsible("Colors", s.colors_open, own(Msg::ToggleColors), || colors_body(app)),
         section(None, "Save as theme…", save_body(app)),
@@ -302,11 +304,17 @@ fn font_section<'a>(app: &'a App, title: &'static str, key: &'static str) -> Ele
     section(None, title, body)
 }
 
-fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, percent: bool) -> Element<'a, Message> {
+enum SliderUnit { Percent, Ratio, Pixels }
+
+fn slider_section<'a>(app: &'a App, title: &'static str, key: &'static str, range: std::ops::RangeInclusive<f32>, unit: SliderUnit) -> Element<'a, Message> {
     let value = slider_value(&tokens(), key);
-    let shown = if percent { format!("{:.0}%", value * 100.0) } else { format!("{value:.2}") };
+    let (shown, step): (String, f32) = match unit {
+        SliderUnit::Percent => (format!("{:.0}%", value * 100.0), 0.05),
+        SliderUnit::Ratio => (format!("{value:.2}"), 0.05),
+        SliderUnit::Pixels => (format!("{value:.0} px"), 10.0),
+    };
     let slider = slider(range, value, move |v| own(Msg::Scale(key.to_owned(), v)))
-        .step(0.05_f32).width(Fill).style(omgui_ui_kit::style::appearance_slider);
+        .step(step).width(Fill).style(omgui_ui_kit::style::appearance_slider);
     let body = row![slider, label(shown, TextRole::Label, Tone::Muted)]
         .push(from_theme_caption(app, key))
         .push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned())))));

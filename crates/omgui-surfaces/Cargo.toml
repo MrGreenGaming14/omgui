@@ -48,5 +48,6 @@ omgui-workspace-hack.workspace = true
 x11rb = { version = "0.13", features = ["randr"] }
 
 [dev-dependencies]
+omgui-harness = { workspace = true, features = ["omp", "testing"] }
 rust_xlsxwriter = "0.103"
 tokio = { workspace = true, features = ["full"] }

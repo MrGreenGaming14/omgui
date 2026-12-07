@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use iced::widget::pane_grid::{self, Axis as GridAxis, Direction, Node, Pane};
 use omgui_settings::app::{Axis, HiddenStack, Layout, Tile, WindowTab};
 
-use super::{drag::Drag, MAX_RATIO, MIN_RATIO};
+use super::{drag::Drag, Edit, MAX_RATIO, MIN_RATIO, SIDE_QUESTIONS};
 
 const DOCK_RATIO: f32 = 0.70;
 const CHAT: &str = "chat";
@@ -22,7 +22,7 @@ pub struct Tiles {
     pub focus: Option<Pane>,
     dock_mru: Vec<Pane>,
     pub drag: Drag,
-    pub menu: Option<(Pane, Option<Direction>)>,
+    pub menu: Option<(Pane, Edit)>,
     pub windows: Vec<WindowTab>,
     hidden: Vec<HiddenStack>,
     duplicates: Vec<String>,
@@ -30,11 +30,18 @@ pub struct Tiles {
 }
 
 struct Placement {
+    split: pane_grid::Split,
     axis: GridAxis,
     ratio: f32,
     after: bool,
     anchor: Pane,
     end: Pane,
+}
+
+/// The only grid whose navigation can be projected into a narrow window picker.
+pub struct ChatFirstGrid {
+    pub chat: Pane,
+    pub inspector: Option<Pane>,
 }
 
 impl Default for Tiles {
@@ -111,6 +118,38 @@ impl Tiles {
             hidden,
             windows: self.windows.iter().filter(|window| keep(&window.tab)).cloned().collect(),
         }
+    }
+
+    pub fn chat_first_grid(&self) -> Option<ChatFirstGrid> {
+        if !self.windows.is_empty() || self.grid.maximized().is_some() {
+            return None;
+        }
+        let Node::Split { axis: GridAxis::Vertical, ratio, a, b, .. } = self.grid.layout() else { return None };
+        if *ratio != Layout::CHAT_FIRST_NAV_RATIO || self.single_pane(a, SIDEBAR).is_none() {
+            return None;
+        }
+        let (chat, inspector) = match b.as_ref() {
+            Node::Pane(_) => (self.single_pane(b, CHAT)?, None),
+            Node::Split { axis: GridAxis::Vertical, ratio, a, b, .. } if *ratio == Layout::CHAT_FIRST_INSPECTOR_RATIO => {
+                (self.single_pane(a, CHAT)?, Some(self.single_pane(b, SIDE_QUESTIONS)?))
+            }
+            _ => return None,
+        };
+        match self.hidden.as_slice() {
+            [] => {}
+            [hidden] if inspector.is_none()
+                && hidden.tabs == [SIDE_QUESTIONS] && hidden.active == 0
+                && hidden.beside == CHAT && hidden.beside_end.is_none()
+                && hidden.axis == Axis::Row && hidden.after
+                && hidden.ratio == Layout::CHAT_FIRST_INSPECTOR_RATIO => {}
+            _ => return None,
+        }
+        Some(ChatFirstGrid { chat, inspector })
+    }
+
+    fn single_pane(&self, node: &Node, tab: &str) -> Option<Pane> {
+        let Node::Pane(pane) = node else { return None };
+        self.grid.get(*pane).filter(|stack| stack.tabs == [tab]).map(|_| *pane)
     }
 
     /// Drains the duplicated tab ids found by the last `from_layout`.
@@ -246,6 +285,36 @@ impl Tiles {
         }
     }
 
+    /// Replaces the active tab without disturbing its pane, siblings or scroll position.
+    pub fn replace(&mut self, pane: Pane, id: &str) {
+        if self.contains(id) || self.windows.iter().any(|window| window.tab == id) { return; }
+        let Some(stack) = self.grid.get_mut(pane) else { return };
+        let old = std::mem::replace(&mut stack.tabs[stack.active], id.to_owned());
+        self.remove_hidden_tab(id);
+        for hidden in &mut self.hidden {
+            if hidden.beside == old { hidden.beside = id.to_owned(); }
+            if hidden.beside_end.as_deref() == Some(old.as_str()) { hidden.beside_end = Some(id.to_owned()); }
+        }
+        self.set_focus(pane);
+        self.touch();
+    }
+
+    /// Moves a tab within or between stacks. A vacated source pane is closed.
+    pub fn move_tab(&mut self, from: Pane, index: usize, target: Pane, insert: usize) {
+        let Some(source) = self.grid.get(from) else { return };
+        if index >= source.tabs.len() || self.grid.get(target).is_none() { return; }
+        let id = if from == target {
+            self.grid.get_mut(from).unwrap().tabs.remove(index)
+        } else {
+            self.close(from, index).expect("validated source tab and destination pane")
+        };
+        let stack = self.grid.get_mut(target).unwrap();
+        let insert = insert.min(stack.tabs.len());
+        stack.tabs.insert(insert, id);
+        self.select(target, insert);
+        self.touch();
+    }
+
     /// Closes tab `index` of `pane`, returning its id; closing the last tab closes the pane, and the last pane cannot empty.
     pub fn close(&mut self, pane: Pane, index: usize) -> Option<String> {
         let last_pane = self.grid.len() == 1;
@@ -280,15 +349,34 @@ impl Tiles {
 
     /// Hides the dock or restores the most recently hidden stack.
     pub fn toggle_dock(&mut self) {
-        if let Some(hidden) = self.hidden.pop() {
-            self.restore_hidden(hidden);
-            self.touch();
-        } else if let Some(pane) = self.dock() {
-            let hidden_count = self.hidden.len();
-            self.hide(pane);
-            if self.hidden.len() > hidden_count {
-                self.touch();
-            }
+        if !self.restore_last_hidden() && let Some(pane) = self.dock() {
+            self.hide_pane(pane);
+        }
+    }
+
+    pub fn hidden_stacks(&self) -> impl Iterator<Item = &HiddenStack> {
+        self.hidden.iter()
+    }
+
+    pub fn restore_last_hidden(&mut self) -> bool {
+        let Some(hidden) = self.hidden.pop() else { return false };
+        self.restore_hidden(hidden);
+        self.touch();
+        true
+    }
+
+    pub fn restore_tab(&mut self, id: &str) -> bool {
+        let Some(index) = self.hidden.iter().position(|stack| stack.tabs.iter().any(|tab| tab == id)) else { return false };
+        let hidden = self.hidden.remove(index);
+        self.restore_hidden(hidden);
+        self.touch();
+        self.open(id, true);
+        true
+    }
+
+    pub fn reattach(&mut self, id: &str) {
+        if !self.restore_tab(id) {
+            self.open(id, true);
         }
     }
 
@@ -334,6 +422,13 @@ impl Tiles {
         }
     }
 
+    pub fn resize_step(&self, pane: Pane, step: f32) -> Option<(pane_grid::Split, f32)> {
+        let parent = placement(self.grid.layout(), pane)?;
+        let step = if parent.after { -step } else { step };
+        let ratio = clamp_ratio(parent.ratio + step);
+        (ratio != parent.ratio).then_some((parent.split, ratio))
+    }
+
     fn set_focus(&mut self, pane: Pane) {
         if self.grid.get(pane).is_none() {
             return;
@@ -357,6 +452,7 @@ impl Tiles {
     }
     fn clear_pane_state(&mut self, pane: Pane) {
         self.dock_mru.retain(|p| *p != pane);
+        self.drag.sizes.remove(&pane);
         if let Some((p, _)) = self.menu
             && p == pane
         {
@@ -364,7 +460,7 @@ impl Tiles {
         }
     }
 
-    fn hide(&mut self, pane: Pane) {
+    pub fn hide_pane(&mut self, pane: Pane) {
         if self.grid.len() <= 1 {
             return;
         }
@@ -394,6 +490,7 @@ impl Tiles {
             self.focus = Some(sibling);
         }
         self.clear_pane_state(pane);
+        self.touch();
     }
 
     pub fn remove_hidden_tab(&mut self, id: &str) {
@@ -617,7 +714,7 @@ fn tree_to_config(
 /// the first and last anchor panes of the surviving side.
 fn placement(node: &Node, pane: Pane) -> Option<Placement> {
     match node {
-        Node::Split { axis, ratio, a, b, .. } => {
+        Node::Split { id, axis, ratio, a, b } => {
             let (sibling, after) = if matches!(a.as_ref(), Node::Pane(p) if *p == pane) {
                 (b, false)
             } else if matches!(b.as_ref(), Node::Pane(p) if *p == pane) {
@@ -625,7 +722,7 @@ fn placement(node: &Node, pane: Pane) -> Option<Placement> {
             } else {
                 return placement(a, pane).or_else(|| placement(b, pane));
             };
-            Some(Placement { axis: *axis, ratio: *ratio, after, anchor: outer_pane(sibling, false), end: outer_pane(sibling, true) })
+            Some(Placement { split: *id, axis: *axis, ratio: *ratio, after, anchor: outer_pane(sibling, false), end: outer_pane(sibling, true) })
         }
         Node::Pane(_) => None,
     }
@@ -852,7 +949,7 @@ mod tests {
         let layout = mk_layout(stack(&["a", "b", "c"], 2));
         let mut tiles = Tiles::from_layout(&layout);
         let pane = tiles.find("a").unwrap().0;
-        tiles.menu = Some((pane, Some(Direction::Right)));
+        tiles.menu = Some((pane, Edit::Split(Direction::Right)));
         assert!(tiles.can_close(pane));
         assert_eq!(tiles.close(pane, 0), Some("a".to_owned()));
         assert_eq!(tiles.grid.get(pane).unwrap().tabs, s(&["b", "c"]));
@@ -862,7 +959,7 @@ mod tests {
         assert_eq!(tiles.grid.get(pane).unwrap().tabs, s(&["b"]));
         assert_eq!(tiles.grid.get(pane).unwrap().active, 0);
         // menu survives closing tabs while the pane stays open
-        assert_eq!(tiles.menu, Some((pane, Some(Direction::Right))));
+        assert_eq!(tiles.menu, Some((pane, Edit::Split(Direction::Right))));
         // the last remaining pane cannot be emptied
         assert_eq!(tiles.close(pane, 0), None);
         assert!(tiles.contains("b"));
@@ -873,7 +970,7 @@ mod tests {
         let a = tiles.find("a").unwrap().0;
         let b = tiles.find("b").unwrap().0;
         tiles.focus_pane(a);
-        tiles.menu = Some((a, None));
+        tiles.menu = Some((a, Edit::Add));
         assert_eq!(tiles.close(a, 0), Some("a".to_owned()));
         assert!(!tiles.contains("a"));
         assert_eq!(tiles.focus, Some(b));
