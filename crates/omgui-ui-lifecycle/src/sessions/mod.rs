@@ -18,7 +18,6 @@ use std::sync::Arc;
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId};
 use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig};
-use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
 use omgui_session::hooks::SMALL_MODEL;
 
@@ -221,8 +220,8 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
     let mut c = SessionConfig { mode, ..base.clone() };
     omgui_ui_session::hooks::contribute(app, &mut c, target);
-    let host: Vec<ToolSpec> = omgui_ui_session::hooks::host_tools(app, &base, target).collect();
-    c.host_tools.extend(host);
+    c.host_tools.extend(omgui_ui_session::hooks::host_tools(app, &base, target));
+    c.host_tools.retain(|tool| !c.disabled_tools.contains(&tool.name));
     c
 }
 

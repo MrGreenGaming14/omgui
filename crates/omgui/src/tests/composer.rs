@@ -60,6 +60,15 @@ fn upload_selection_follows_the_original_draft_across_tabs() {
 }
 
 #[test]
+fn upload_selection_refocuses_the_active_draft() {
+    let mut test = crate::app::tests::TestApp::test("omp");
+    let key = Some(SessionId::from(test.session("first")));
+    let ticket = open_upload(&mut test.app, &key);
+    let task = test.app.update(own(&key, Message::FileChosen(ticket, Ok(Some("my notes.txt".into())))));
+    assert_eq!(task.units(), 1);
+}
+
+#[test]
 fn upload_completion_leaves_a_new_picker_open_in_the_same_tab() {
     let mut test = crate::app::tests::TestApp::test("omp");
     let key = Some(SessionId::from(test.session("first")));

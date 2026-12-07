@@ -55,7 +55,8 @@ pub enum Msg {
     SwitchImported,
     DismissImport,
     AskRename(String),
-    Rename(String, String),
+    RenameDraft(String),
+    Rename,
     CancelRename,
     AskDelete(String),
     Delete,
@@ -93,7 +94,10 @@ fn button_rows(app: &App) -> Vec<(String, String)> {
     app.profiles().profile.buttons.iter().filter(|button| seen.insert(button.id.clone())).map(|button| (button.id.clone(), format!("Button: {}", button.label))).collect()
 }
 
-pub fn open(app: &mut App) -> Task<Message> { shell::open_tab(app, "profiles") }
+pub fn open(app: &mut App) -> Task<Message> {
+    app.shell.windows.overlay = None;
+    shell::open_tab(app, "profiles")
+}
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
@@ -131,7 +135,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let current = app.profiles().rows.iter().find(|(s, _)| s == &slug).map(|(_, name)| name.clone()).unwrap_or_else(|| slug.clone());
             app.profile_ui_mut().renaming = Some((slug, current));
         }
-        Msg::Rename(slug, name) => rename(app, &slug, &name),
+        Msg::RenameDraft(name) => {
+            if let Some((_, draft)) = &mut app.profile_ui_mut().renaming { *draft = name; }
+        }
+        Msg::Rename => {
+            if let Some((slug, name)) = app.profile_ui_mut().renaming.take() { rename(app, &slug, &name); }
+        }
         Msg::CancelRename => app.profile_ui_mut().renaming = None,
         Msg::AskDelete(slug) => {
             if slug == app.profiles().slug { app.notify(format!("profile `{slug}` is active and can't be deleted")); }
@@ -184,7 +193,6 @@ fn rename(app: &mut App, slug: &str, name: &str) {
     } else {
         app.profiles().store.rename(slug, name)
     };
-    app.profile_ui_mut().renaming = None;
     match saved {
         Ok(()) => profiles::refresh_rows(app),
         Err(error) => app.notify(format!("Can't rename {slug}: {error}")),
@@ -271,8 +279,8 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     if let Some((renaming, draft)) = &app.profile_ui().renaming
         && renaming == slug
     {
-        let input = field("Name", draft, move |value| own(Msg::Rename(slug.to_owned(), value)));
-        let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename(slug.to_owned(), draft.clone()))));
+        let input = field("Name", draft, |value| own(Msg::RenameDraft(value))).id("profile-rename").on_submit(own(Msg::Rename));
+        let save = action("Save", ButtonKind::Primary, Some(own(Msg::Rename)));
         let cancel = action("Cancel", ButtonKind::Ghost, Some(own(Msg::CancelRename)));
         return row![title.width(Fill), input, save, cancel].spacing(sp(SpaceRole::S)).align_y(Alignment::Center).into();
     }
@@ -280,11 +288,10 @@ fn row_view<'a>(app: &'a App, slug: &'a str, name: &'a str) -> Element<'a, Messa
     if !active { actions.insert(0, action("Switch", ButtonKind::Secondary, Some(own(Msg::Switch(slug.to_owned())))).into()); }
     actions.push(action("Rename", ButtonKind::Ghost, Some(own(Msg::AskRename(slug.to_owned())))).into());
     if !active { actions.push(action("Delete", ButtonKind::Ghost, Some(own(Msg::AskDelete(slug.to_owned())))).into()); }
-    let mut row = row![title.width(Fill), row(actions).spacing(sp(SpaceRole::S))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
-    if app.profile_ui().confirming_delete.as_ref().is_some_and(|c| c == slug) {
-        row = row.push(confirm(format!("Delete profile {name}?"), "Delete", "Cancel", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
-    }
-    container(row).padding(sp(SpaceRole::S)).style(style::container(if active { Surface::Raised } else { Surface::Card })).into()
+    let row = row![title.width(Fill), row(actions).spacing(sp(SpaceRole::S))].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
+    let prompt = app.profile_ui().confirming_delete.as_ref().is_some_and(|c| c == slug)
+        .then(|| confirm(format!("Delete profile {name}?"), "Delete", "Cancel", Some(own(Msg::Delete)), own(Msg::CancelDelete)));
+    container(column![row, prompt].spacing(sp(SpaceRole::S))).padding(sp(SpaceRole::S)).style(style::container(if active { Surface::Raised } else { Surface::Card })).into()
 }
 
 fn new_body(app: &App) -> Element<'_, Message> {

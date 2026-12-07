@@ -643,7 +643,7 @@ impl Picker {
         });
         let empty = self.rows.is_empty().then(|| label("No models match", TextRole::Label, Tone::Muted));
         let list = scrollable(Column::with_children(groups).push(empty).spacing(sp(SpaceRole::S))).id(LIST_ID).height(width(LayoutRole::ListWidth)).style(style::scrollbar);
-        let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", None)].align_y(Alignment::Center);
+        let head = row![label("Model for this session", TextRole::Body, Tone::Normal), Space::new().width(Fill), icon_button(Icon::X, "Close", Some(own(Msg::Close)))].align_y(Alignment::Center);
         let body = container(column![head, search, list].spacing(sp(SpaceRole::S))).padding(style::surface_padding(Surface::Popup, sp(SpaceRole::S))).width(width(LayoutRole::PopupWidth)).style(style::container(Surface::Popup));
         container(body).center_x(Fill).padding(pad_y(SpaceRole::Xl)).into()
     }
