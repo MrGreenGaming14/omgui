@@ -602,14 +602,15 @@ fn steer_args(text: &str) -> Option<&str> {
     (name == STEER).then(|| args.trim())
 }
 
-fn check_steer(app: &App, key: &Key, text: &str) -> Result<(), &'static str> {
+fn check_steer(app: &App, key: &Key, text: &str, attached: bool) -> Result<(), &'static str> {
     if !steer_available(app, key.as_ref()) { return Err(STEER_UNAVAILABLE) }
     if text.is_empty() || text.starts_with(['!', '/']) { return Err("Enter a plain-text message after /steer") }
+    if attached { return Err("Remove attached files before steering") }
     Ok(())
 }
 
 fn steer(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>) -> Task<AppMessage> {
-    if let Err(reason) = check_steer(app, key, text) {
+    if let Err(reason) = check_steer(app, key, text, !attached.is_empty()) {
         app.notify(reason);
         return Task::none();
     }
@@ -772,7 +773,11 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, queued: bool, recovered: bool) -> Task<AppMessage> {
     if steer_args(text).is_some() {
         app.notify(STEER_UNAVAILABLE);
-        return if queued { release(app, key) } else { Task::none() };
+        let Some(state) = composer(app, key).filter(|_| queued) else { return Task::none() };
+        extend_files(&mut state.files, attached);
+        let restored = state.give_back(text);
+        if let Some(id) = key { sessions::rewind::remember_draft(app, id); }
+        return Task::batch([restored, release(app, key)]);
     }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), text) {
         if queued && let Some(state) = composer(app, key) { state.queue.push_front(text.to_owned(), attached) }
@@ -812,9 +817,12 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
-    if let Some(text) = steer_args(&message) && let Err(reason) = check_steer(app, key, text) {
-        app.notify(reason);
-        return Task::none();
+    if let Some(text) = steer_args(&message) {
+        let attached = composer(app, key).is_some_and(|state| !state.files.is_empty());
+        if let Err(reason) = check_steer(app, key, text, attached) {
+            app.notify(reason);
+            return Task::none();
+        }
     }
     if omgui_ui_session::sessions::btw::blocked_start(app, key.as_ref(), &message) { return Task::none() }
     let recovered = key.as_ref().is_some_and(|id| sessions::rewind::has_draft(app, id));
@@ -1047,10 +1055,6 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             Task::none()
         }
         Message::PopupAccept(row) => {
-            let row = match (row, state.visible_popup()) {
-                (None, Some(p)) if !can_accept_steer && popup_selects_steer(p, None) => p.matches.iter().position(|(name, _)| name != STEER),
-                (row, _) => row,
-            };
             if can_accept_steer || !state.visible_popup().is_some_and(|p| popup_selects_steer(p, row)) { state.accept(row); }
             Task::none()
         }
@@ -1306,7 +1310,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let is_busy = sessions::busy(app, key);
     let chat = &app.chat();
     let next = state.next_choice().filter(|_| !is_busy);
-    let can_steer = state.visible_popup().is_some() && steer_available(app, key);
+    let can_steer = state.visible_popup().is_some_and(|p| p.trigger.kind == PopupKind::Command && p.matches.iter().any(|(name, _)| name == STEER)) && steer_available(app, key);
     let popup = state.visible_popup().filter(|p| p.matches.iter().any(|(name, _)| p.trigger.kind != PopupKind::Command || name != STEER || can_steer));
     let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
     let placeholder = match (state.predicted(), harness::current(app)) {

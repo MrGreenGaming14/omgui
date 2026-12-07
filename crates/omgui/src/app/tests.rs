@@ -882,7 +882,7 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     test.prompt("open queue boundary");
     test.until("the opening turn starts", |app| app.sessions().active().is_some_and(|session| session.turn_busy()));
     test.prompt("/rename");
-    test.prompt("hold queued command");
+    test.prompt("/steer hold queued command");
     test.until("the opening result arrives", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 1 && !session.turn_busy()
     }));
@@ -903,13 +903,19 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
 fn file_chip_prompts_wait_in_the_local_queue_while_claude_accepts_steering() {
     let mut test = claude_rewind_fixture("");
     test.prompt("rollback fixture hang");
-    test.until("Claude can accept steering", |app| sessions::steerable(app, app.sessions().active.as_ref()));
+    test.until("Claude can accept steering", |app| omgui_ui_core::commands::find_slash(app, "/steer").is_some());
     let file = test.dir.path().join("notes.txt");
     std::fs::write(&file, "notes").unwrap();
     let drop_file = chat::file_dropped(&mut test.app, file.clone());
     test.run(drop_file);
-    test.prompt("read these notes");
+    test.prompt("/steer read these notes");
+    assert_eq!(test.composer(), "/steer read these notes");
     let key = test.app.sessions().active.clone();
+    let state = composer::composer(&mut test.app, &key).unwrap();
+    assert_eq!(state.files, [file.clone()]);
+    state.set_text("");
+    assert_eq!(test.notice(), "Remove attached files before steering");
+    test.prompt("read these notes");
     let item = &composer::composer(&mut test.app, &key).unwrap().queue.items[0];
     assert_eq!(item.files, [file]);
     assert_eq!(item.text, "read these notes");
