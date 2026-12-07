@@ -56,6 +56,21 @@ The app itself sends no telemetry and no analytics. It does connect to destinati
 - **Sharing**: only when you issue a grant does another node receive session patches, folder file contents, sandbox access, or surface streams for the granted scope (see [permissions.md](permissions.md)). Everything is end-to-end encrypted between the two nodes (TLS 1.3); Tailscale traffic (if you use that mode) rides your existing tailnet.
 - **Updates**: the updater contacts GitHub, npm and Google's Antigravity update service to check for versions and download staged payloads. It does not upload anything from your sessions.
 - **Audit log**: SSH activity records stay local in `remote-audit.db`.
+- **Antigravity usage**: with the TokenMunchers plugin installed, the app appends one local JSON line per Antigravity model call to `<agent dir>/tokenmunchers/external-usage.jsonl` (see below). The app itself uploads nothing; the plugin sends those counters to your TokenMunchers endpoint under its own settings.
+
+### Antigravity token usage
+
+agy doesn't pass token counts over ACP, so the app reads them from agy's own conversation database instead: `<agy app data>/conversations/<session id>.db`, read-only and only for agy 1.5.25 up to (not including) 1.6.0. `<agy app data>` is the user's `~/.gemini/antigravity-cli` for a regular session and `<data>/delegated-harness/<session>/gemini/omgui-delegated` for a delegated child. A step's usage is the only part read; nothing else from the database is copied.
+
+The app remembers the last reported step per conversation in `usage-cursor.json` inside `<data>/delegated-harness/<session>/` for a delegated child, and in `<data>/antigravity-usage-cursor.json` for a regular session. That cursor keeps a restarted or resumed session from reporting earlier calls again with a fresh timestamp; a call is only marked reported after its line was written, so a failed write is retried at the next turn. Only finished steps count, and an in-progress step is picked up once it finishes.
+
+Each model call becomes one line when the plugin's folder already exists; the app never creates `tokenmunchers/`. `<agent dir>` is `$PI_CODING_AGENT_DIR` when set, otherwise `~/.omp/agent`:
+
+```json
+{"v":1,"source":"agy","id":"<conversation id>:<step index>","provider":"google-antigravity","model":"<model>","ts":1764800000000,"input_tokens":10653,"output_tokens":58,"cache_read_tokens":0,"session_id":"<omp session id>","session_file":"<path>"}
+```
+
+The id is stable, so re-reading a conversation after a restart can't count a call twice. For a delegated child, `session_id`/`session_file` name the OMP session that started it; a regular Antigravity session has neither. Thinking tokens are part of `output_tokens` and aren't sent separately. Outside the verified agy version, or when the database or its step format isn't what the app expects, it logs one warning per conversation and reports nothing rather than guess.
 
 ## Backup and migration
 

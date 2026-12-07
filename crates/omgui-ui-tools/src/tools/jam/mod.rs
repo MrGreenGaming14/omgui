@@ -266,9 +266,9 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
         .filter(|call| call.kind == ElementKind::Call && call.parent == decision.parent);
     let Some(tool) = named.or(parent).filter(|call| call.kind == ElementKind::Call)
         .and_then(|call| call.str_attr(attr::TOOL)) else { return false };
-    matches!(tool.strip_prefix("mcp__loa__").unwrap_or(tool),
+    matches!(interop::interop_tool(tool), Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
-        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write")
+        | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write"))
 }
 
 fn allow_once(app: &mut App, session: SessionId, decision: NodeId) -> Task<Message> {

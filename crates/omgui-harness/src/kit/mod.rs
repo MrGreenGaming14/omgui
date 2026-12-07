@@ -7,6 +7,7 @@ pub mod native;
 pub mod proc;
 pub mod residual;
 pub mod rpc;
+pub(crate) mod usage;
 
 pub use engine::{Cmd, Dialect, Engine, EngineAdapter, Frame, Fut, LaunchGuard, Out, Probe, Reply, Start};
 pub use jsonrpc::JsonRpc2;

@@ -11,7 +11,7 @@ omp = ["dep:base64"]
 claude = ["dep:base64", "dep:regex", "dep:url", "dep:uuid"]
 codex = []
 opencode = ["dep:reqwest"]
-acp = []
+acp = ["dep:rusqlite"]
 omp2 = ["dep:base64"]
 testing = []
 
@@ -28,6 +28,7 @@ base64 = { version = "0.23", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json"], optional = true }
 uuid = { version = "1.29", features = ["v4"], optional = true }
 regex = { version = "1", optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 quick-xml = { version = "0.42", features = ["escape-html"] }
@@ -44,6 +45,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 omgui-bus = { path = "../omgui-bus" }

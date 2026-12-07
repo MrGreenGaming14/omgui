@@ -84,23 +84,22 @@ async fn account_status_comes_from_session_list() {
 }
 
 #[tokio::test]
-async fn delegated_children_must_ask_and_bring_a_private_folder() {
+async fn delegated_children_ask_edits_or_full_and_need_a_private_folder() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "").unwrap();
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask].as_slice());
-    let private = dir.path().join("private");
-    for access in [AccessLevel::ReadOnly, AccessLevel::Edits, AccessLevel::Full] {
-        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), private_dir: Some(private.clone()), ..Default::default() };
-        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("unsupported delegated access");
-        assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full].as_slice());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::ReadOnly), ..Default::default() };
+    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("read-only is not an enforced delegated level");
+    assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
+    assert!(fake.args().is_empty());
+    for access in [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full] {
+        let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
+        let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
+        assert_eq!(error.code, Errc::Unsupported);
+        assert!(error.msg.starts_with("target_access_unsupported"), "{}", error.msg);
         assert!(fake.args().is_empty());
     }
-    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Ask), ..Default::default() };
-    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
-    assert_eq!(error.code, Errc::Unsupported);
-    assert!(error.msg.starts_with("target_access_unsupported"), "{}", error.msg);
-    assert!(fake.args().is_empty());
 }
 
 const DELEGATED_SCRIPT: &str = r#"< initialize init
@@ -661,4 +660,182 @@ async fn a_cancelled_waiter_appends_nothing() {
     assert!(waited.is_err(), "the waiting launch never finishes before the timeout drops it");
     assert_eq!(log_lines(&state).len(), 1, "a cancelled waiter writes no run line");
     assert!(!state.join("lock").exists(), "cancelling releases the lock");
+}
+
+const POLICY_SCRIPT: &str = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"VERSION"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+< session/prompt prompt
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Policy probe","name":"NAME","kind":"KIND","rawInput":ARGS}}}
+> {"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"t1","title":"Policy probe","name":"NAME","kind":"KIND","rawInput":ARGS},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< p1
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+
+fn policy_script(version: &str, name: &str, kind: &str, args: &serde_json::Value) -> String {
+    POLICY_SCRIPT.replace("VERSION", version).replace("NAME", name).replace("KIND", kind).replace("ARGS", &args.to_string())
+}
+
+type PolicySession = (FakeProcess, Arc<WatchSink>, Box<dyn omgui_contracts_harness::HarnessSession>);
+
+async fn policy_session(dir: &Path, access: AccessLevel, version: &str, name: &str, kind: &str, args: &serde_json::Value) -> PolicySession {
+    let fake = FakeProcess::install(dir, &policy_script(version, name, kind, args)).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.to_owned(), delegated_access: Some(access), private_dir: Some(dir.join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    (fake, sink, session)
+}
+
+fn waiting_decision(dom: &omgui_core::Dom) -> Option<NodeId> {
+    dom.iter().find(|node| node.kind == K::Decision && node.str_attr(attr::STATUS) == Some("waiting")).map(|node| node.id)
+}
+
+fn turn_done(dom: &omgui_core::Dom) -> bool {
+    dom.iter().any(|node| node.kind == K::Turn && node.str_attr(attr::STATUS) == Some("done"))
+}
+
+fn reply(fake: &FakeProcess, id: &str) -> Option<serde_json::Value> {
+    fake.received().into_iter().find(|frame| frame["id"] == id)
+}
+
+async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sink: &WatchSink) {
+    let decision = sink.inner.with_dom(|dom| waiting_decision(dom)).expect("a waiting decision");
+    let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
+    session.answer(decision, answer).await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_auto_approves_a_workspace_write_with_a_settled_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn's end", turn_done).await;
+    let reply = reply(&fake, "p1").expect("the app answers the permission itself");
+    assert_eq!(reply["result"]["outcome"], json!({ "optionId": "allow", "outcome": "selected" }));
+    let dom = sink.inner.dom();
+    assert!(waiting_decision(&dom).is_none(), "nothing waits for the user");
+    let decision = dom.iter().find(|node| node.kind == K::Decision).expect("the audit record");
+    assert_eq!(decision.str_attr(attr::STATUS), Some("answered"));
+    assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
+    assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core::answer::ALLOW_ONCE]);
+    assert!(decision.str_attr(attr::REASON).is_some_and(|reason| reason.contains("Auto-approved") && reason.contains("workspace-write")), "{:?}", decision.str_attr(attr::REASON));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_asks_about_a_write_outside_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "write_file", "edit", &json!({ "Path": outside.path().join("escape.txt"), "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "an outside write waits for the user");
+    answer_allow(session.as_ref(), &sink).await;
+    sink.until("the turn's end", turn_done).await;
+    assert_eq!(reply(&fake, "p1").unwrap()["result"]["outcome"]["optionId"], "allow");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn edits_asks_before_running_a_command_but_full_answers_the_allow_list() {
+    let args = json!({ "CommandLine": "cargo test", "WaitMsBeforeAsync": 100 });
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Edits, "1.5.25", "run_command", "execute", &args).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "Edits never runs commands on its own");
+    answer_allow(session.as_ref(), &sink).await;
+    sink.until("the turn's end", turn_done).await;
+    session.shutdown().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "run_command", "execute", &args).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn's end", turn_done).await;
+    assert_eq!(reply(&fake, "p1").unwrap()["result"]["outcome"]["optionId"], "allow");
+    let dom = sink.inner.dom();
+    let decision = dom.iter().find(|node| node.kind == K::Decision).expect("the audit record");
+    assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
+    assert!(decision.str_attr(attr::REASON).is_some_and(|reason| reason.contains("allow-list")), "{:?}", decision.str_attr(attr::REASON));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn full_asks_about_an_mcp_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.5.25", "mcp_probe_create_marker", "other", &json!({ "path": dir.path().join("marker") })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "an MCP tool always waits for the user");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_release_newer_than_verified_runs_at_ask_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Full, "1.6.0", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    let notice = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Ext && node.str_attr(attr::TYPE) == Some("notice")).map(|node| node.text.clone()));
+    let notice = notice.expect("the session explains the demotion");
+    assert!(notice.contains("1.6.0") && notice.contains("verified"), "{notice}");
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "a newer release asks even for a workspace write");
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ask_access_never_auto_approves_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let (fake, sink, session) = policy_session(dir.path(), AccessLevel::Ask, "1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" })).await;
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "Ask asks");
+    session.shutdown().await.unwrap();
+}
+
+const EARLY_SCRIPT: &str = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"},"agentCapabilities":{}}}
+> {"jsonrpc":"2.0","id":"early","method":"session/request_permission","params":{"sessionId":"native-1","toolCall":{"toolCallId":"t1","title":"Policy probe","name":"write_file","kind":"edit","rawInput":ARGS},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
+"#;
+
+#[tokio::test]
+async fn a_permission_before_the_session_is_established_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = EARLY_SCRIPT.replace("ARGS", &json!({ "Path": inside, "Content": "hi" }).to_string());
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    sink.until("the early permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "early").is_none(), "auto-approval must not answer before the native session id exists");
+    let decision = sink.inner.with_dom(|dom| dom.iter().find(|node| node.kind == K::Decision).map(|node| node.id)).unwrap();
+    assert_eq!(sink.inner.dom().get(decision).unwrap().str_attr(attr::STATUS), Some("waiting"));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_permission_for_another_session_id_waits_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    let script = policy_script("1.5.25", "write_file", "edit", &json!({ "Path": inside, "Content": "hi" }))
+        .replace(r#""method":"session/request_permission","params":{"sessionId":"native-1""#,
+                 r#""method":"session/request_permission","params":{"sessionId":"other-1""#);
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::Edits), private_dir: Some(dir.path().join("private")), ..Default::default() };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Go".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the permission", |dom| waiting_decision(dom).is_some()).await;
+    assert!(reply(&fake, "p1").is_none(), "a request for another session id must not be answered");
+    session.shutdown().await.unwrap();
 }

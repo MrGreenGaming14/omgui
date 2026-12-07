@@ -15,8 +15,9 @@ use std::time::Duration;
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits};
-use omgui_contracts_harness::{LaunchReviewFile, Prompt, SessionConfig, same_launch_review};
+use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
+use omgui_core::schema::native_attr;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
@@ -49,6 +50,10 @@ pub struct Delegate {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub role: Option<String>,
+    /// Access to grant the child: `read-only`, `ask` (every action asks), `edits` (file reads and writes
+    /// inside the child's workspace are pre-approved; anything else asks) or `full` (edits plus the
+    /// configured build/test commands, which run the repository's own code with your OS privileges; an
+    /// allow-listed npx runner may download its package from npm when it isn't installed locally).
     pub access: Option<String>,
     #[serde(default)]
     pub isolation: Isolation,
@@ -61,12 +66,15 @@ pub struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
+pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
+/// A delegated child's status updates and result delivery, for a tool that waits on it outside the app loop.
+pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
+
 #[derive(Clone, Debug)]
-pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
+pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
 
 use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
@@ -178,6 +186,34 @@ pub async fn delegate_result(send: mpsc::Sender<Request>, parent: String, id: St
     result
 }
 
+/// How long [`task_wait`] waits when the call supplies no timeout: ten minutes, never more than 25.
+pub fn wait_timeout(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.unwrap_or(600_000).min(1_500_000))
+}
+
+/// Waits outside the app loop for a delegated child to finish or need input, then acknowledges its result.
+#[doc(hidden)]
+pub async fn task_wait(send: mpsc::Sender<Request>, parent: String, id: String, mut status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>>, timeout: Duration) -> Result<Json, &'static str> {
+    let settled = |value: &Json| terminal(value) || value["status"] == "waiting_for_input";
+    let current = status.borrow_and_update().clone();
+    let result = if settled(&current) {
+        current
+    } else {
+        match tokio::time::timeout(timeout, status.wait_for(settled)).await {
+            Ok(Ok(value)) => value.clone(),
+            _ => return Ok(working(&id)),
+        }
+    };
+    // A wait that did not finish leaves an owed Wake owed, and its notice arrives once the parent is idle.
+    // A terminal result is acknowledged only when the app handles the acknowledgement while this call still
+    // listens, and only if the child's status has not moved since it was observed; otherwise the notice stays owed.
+    if !terminal(&result) { return Ok(result); }
+    match submit(send, parent, Operation::Acknowledge { id, snapshot: result.clone(), status, delivery }).await {
+        Some(Reply::Acknowledged(value)) => Ok(value),
+        _ => Ok(result),
+    }
+}
+
 impl Interop {
     pub fn server(&self, config: ConfigStore) -> ToolServer {
         ToolServer::new(self.tools(config), "loa")
@@ -219,7 +255,7 @@ impl Interop {
             }
         }).read_only();
         let send = self.send.clone();
-        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions.", move |ctx, args: Delegate| {
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions. Access `edits` pre-approves only file reads and writes inside the child’s workspace; `full` also runs the repository’s configured build and test commands with your OS privileges, and an allow-listed npx runner may download its package from npm when it isn’t installed locally.", move |ctx, args: Delegate| {
             let send = send.clone();
             async move {
                 let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
@@ -245,6 +281,22 @@ impl Interop {
             }) }
         }).read_only();
         let send = self.send.clone();
+        let wait = ToolSpec::typed("task_wait", "Wait for a task you delegated to finish or need input, up to the timeout, and return its result. Returns working if it is still running when the wait ends. The default timeout is 10 minutes and the cap is 25 minutes.", move |ctx, args: TaskWait| {
+            let send = send.clone();
+            async move {
+                let timeout = wait_timeout(args.timeout_ms);
+                let parent = ctx.session_id;
+                Ok(match submit(send.clone(), parent.clone(), Operation::Observe(args.id.clone())).await {
+                    Some(Reply::Observe(Ok((status, delivery)))) => match task_wait(send, parent, args.id, status, delivery, timeout).await {
+                        Ok(value) => response(value),
+                        Err(code) => problem(code),
+                    },
+                    Some(Reply::Observe(Err(code))) => problem(code),
+                    _ => problem("interop_busy"),
+                })
+            }
+        }).read_only();
+        let send = self.send.clone();
         let cancel = ToolSpec::typed("task_cancel", "Interrupt and close a task you delegated, including its descendants.", move |ctx, args: TaskId| {
             let send = send.clone();
             async move { Ok(match submit(send, ctx.session_id, Operation::Cancel(args.id)).await {
@@ -253,7 +305,7 @@ impl Interop {
                 _ => problem("interop_busy"),
             }) }
         }).destructive();
-        let mut tools = vec![info, caps, delegate, status, cancel, child_decisions::spec(&self.send)];
+        let mut tools = vec![info, caps, delegate, status, wait, cancel, child_decisions::spec(&self.send)];
         tools.extend(session_tools::specs(&self.send));
         tools.extend(jam::specs(&self.send));
         tools
@@ -267,14 +319,19 @@ impl Interop {
 
     pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>, settings: ConfigStore) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
+        // omp's root RPC session keeps `set_host_tools` tools to itself, so a main omp session reaches interop
+        // through the `loa` MCP server instead; delegated omp children keep the host tools they already had.
+        let mcp = target.capabilities.mcp_servers
+            || target.harness == omgui_harness::omp::HARNESS && config.delegated_access.is_none() && target.capabilities.has(Feature::McpPluginDirs);
         let ctx = CallCtx {
             session_id: config.session_id.clone(),
             harness: Some(target.harness.to_owned()),
             approval_mode,
             parent,
+            mcp,
         };
         self.callers.locked().insert(ctx.session_id.clone(), ctx.clone());
-        if target.capabilities.mcp_servers && let Some(host) = &self.host {
+        if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
             config.allowed_tools.extend(self.tools(settings).into_iter()
@@ -301,6 +358,10 @@ pub struct NoArgs {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskId { id: String }
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskWait { id: String, timeout_ms: Option<u64> }
 
 pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
     use AccessLevel::{Ask, Edits, Full, ReadOnly};
@@ -354,6 +415,17 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
         }
         return Task::none();
     }
+    if let Operation::Acknowledge { id, snapshot, status, delivery } = &request.operation {
+        // A waiter dropped before this point never receives the result, so its notice must stay owed.
+        if request.has_listener() {
+            let value = acknowledge_result(app, &request.session, id, snapshot, status, delivery);
+            request.reply(Reply::Acknowledged(value));
+        }
+        return Task::none();
+    }
+    // Only omp task workers call through their root's MCP connection without a root call of their own.
+    let worker_route = app.tools().interop.callers.locked().get(&request.session)
+        .is_some_and(|ctx| ctx.mcp && ctx.harness.as_deref() == Some(omgui_harness::omp::HARNESS));
     let mut request = match request {
         Request { session, operation: Operation::Jam(op), reply, .. } => {
             let (result, task) = match caller_access(app, &session, config.as_ref()) {
@@ -379,34 +451,52 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()))
             }
-            Operation::Delegate(args) => start(app, &request.session, args, policy, access),
+            Operation::Delegate(args) => start(app, &request.session, args, policy, access, false),
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
+            Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
             Operation::Session(operation) => session_tools::handle(app, &request.session, operation, access).map(|(answer, task)| (Reply::Session(Ok(answer)), task)),
-            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+            Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
         }
     })();
     match result {
         Ok((reply, task)) => { request.reply(reply); task }
-        Err("parent_call_pending") if request.retries < 80 => {
+        Err("parent_call_pending") if request.retries < if worker_route { 20 } else { 80 } => {
             request.retries += 1;
             Task::perform(tokio::time::sleep(Duration::from_millis(25)), move |()| Message::from(super::Msg::Interop(request.clone())))
+        }
+        Err("parent_call_pending") if worker_route => {
+            // omp task workers call through the root's MCP connection, so their calls have no running root
+            // call of their own. After the bounded wait above, nest them under the root's running `task` call.
+            let fallback = (|| {
+                let access = caller_access(app, &request.session, config.as_ref())?;
+                let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
+                match &request.operation {
+                    Operation::Delegate(args) => start(app, &request.session, args, policy, access, true),
+                    _ => Err("parent_call_pending"),
+                }
+            })();
+            match fallback {
+                Ok((reply, task)) => { request.reply(reply); task }
+                Err(code) => { request.reply(Reply::Delegate(Err(code))); Task::none() }
+            }
         }
         Err(code) => {
             request.reply(match &request.operation {
                 Operation::Delegate(_) => Reply::Delegate(Err(code)),
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
                 Operation::Status(_) => Reply::Status(Err(code)),
+                Operation::Observe(_) => Reply::Observe(Err(code)),
                 Operation::Cancel(_) => Reply::Cancel(Err(code)),
                 Operation::Session(_) => Reply::Session(Err(code)),
-                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
+                Operation::Wake(..) | Operation::Answer(..) | Operation::Question(..) | Operation::Acknowledge { .. } | Operation::Jam(..) | Operation::LaunchReview(..) => unreachable!(),
             });
             Task::none()
         }
     }
 }
 
-pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
+pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel, root_ok: bool) -> Result<(Reply, Task<Message>), &'static str> {
     let parent = app.sessions().get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
     if let Some(session) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
@@ -419,7 +509,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
-    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, None, policy, caller_access, |app, _, role| {
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, root_ok, args, None, policy, caller_access, |app, _, role| {
         let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
         append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
         Ok(prompt)
@@ -448,7 +538,7 @@ pub(super) fn start_run_node(
         Some(_) => return Err("unknown_board_permissions"),
     };
     let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, true, args, cwd, policy, board_cap, |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, true, false, args, cwd, policy, board_cap, |app, id, _| prompt(app, id))?;
     Ok((id, task))
 }
 
@@ -506,7 +596,7 @@ impl ParentJournal {
 }
 
 fn start_job(
-    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate, dir: Option<&str>,
+    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, root_ok: bool, args: &Delegate, dir: Option<&str>,
     policy: &omgui_settings::app::InteropSettings, access_cap: AccessLevel,
     make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
 ) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
@@ -520,15 +610,26 @@ fn start_job(
         }
         None => graph.then_some(AccessLevel::ReadOnly),
     };
-    let (access, call, container, cwd, project) = writer.read(|dom| -> Result<_, &'static str> {
+    let (access, call, container, cwd, project, usage_parent) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
         let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root)) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
             if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
         validate(args)?;
-        let call = if graph { None } else { Some(call_node(dom, args).ok_or("parent_call_pending")?) };
+        let call = if graph { None } else {
+            match call_node(dom, args) {
+                Some(call) => Some(call),
+                // An omp task worker's delegation nests under the root's running `task` call that spawned it.
+                None if root_ok => Some(worker_call(dom).ok_or("parent_call_pending")?),
+                None => return Err("parent_call_pending"),
+            }
+        };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
-        Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned)))
+        let usage_parent = root.str_attr(attr::NATIVE_ID).map(|session_id| UsageParent {
+            session_id: session_id.to_owned(),
+            session_file: root.str_attr(native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
+        });
+        Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned), usage_parent))
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions().starting.is_some() { return Err("session_starting"); }
@@ -541,6 +642,7 @@ fn start_job(
         private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
+        delegated_commands: policy.commands(&args.harness), usage_parent,
         ..Default::default()
     };
     let text = make_prompt(app, &id, role)?;
@@ -690,11 +792,32 @@ pub fn validate(args: &Delegate) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The app tool a host or MCP tool name refers to. Host tools keep their name; Claude's `loa` bridge uses
+/// `mcp__loa__<tool>`, and omp's sanitized MCP names are `mcp__loa_<tool>`, or `mcp__omgui_<8 hex>_loa_<tool>`
+/// for the per-launch plugin directory the app writes. Other MCP servers whose names contain `loa` never match.
+pub fn interop_tool(name: &str) -> Option<&str> {
+    let Some(rest) = name.strip_prefix("mcp__") else { return Some(name) };
+    if let Some(tool) = rest.strip_prefix("loa__") { return Some(tool); }
+    if let Some(tool) = rest.strip_prefix("loa_") { return Some(tool); }
+    let (plugin, tool) = rest.strip_prefix("omgui_")?.split_once("_loa_")?;
+    (plugin.len() == 8 && plugin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(tool)
+}
+
+/// The root's running omp `task` call, which spawned the worker now calling through the root's MCP connection.
+/// The newest one wins when several workers run in parallel.
+fn worker_call(dom: &Dom) -> Option<NodeId> {
+    dom.iter().filter(|node| node.kind == ElementKind::Call
+        && node.str_attr(attr::TOOL) == Some("task")
+        && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())).map(|node| node.id).max()
+}
+
+pub fn is_interop_tool(name: &str, tool: &str) -> bool { interop_tool(name) == Some(tool) }
+
 pub fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     let expected = serde_json::to_value(args).ok()?;
     let mut calls = dom.iter().filter(|node| {
         node.kind == ElementKind::Call
-            && matches!(node.str_attr(attr::TOOL), Some("delegate" | "mcp__loa__delegate" | "loa/delegate" | "loa_delegate"))
+            && node.str_attr(attr::TOOL).is_some_and(|tool| matches!(tool, "loa/delegate" | "loa_delegate") || is_interop_tool(tool, "delegate"))
             && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
             && dom.children_of_kind(node.id, ElementKind::Job).next().is_none()
             && dom.children_of_kind(node.id, ElementKind::Input).any(|input| {
@@ -961,6 +1084,52 @@ pub fn task_status(app: &mut App, parent: &str, id: &str, access: AccessLevel) -
     }
     let status = acknowledge_opening_result(app, &writer, parent, id)?;
     Ok(app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent).map_or(status, |child| child.status.borrow().clone()))
+}
+
+/// The child's status updates and delivery, for [`Operation::Observe`], with the same scoping as [`task_status`].
+/// Read-only: a finished result stays unacknowledged until [`Operation::Acknowledge`] arrives.
+pub fn observe(app: &mut App, parent: &str, id: &str) -> Result<Observation, &'static str> {
+    let writer = app.sessions().get(parent).and_then(|session| session.writer.clone()).ok_or("parent_not_active")?;
+    if app.tools().interop.live.get(id).is_some_and(|child| child.parent == parent) {
+        if !writer.with_dom(|dom| task_job(dom, id).is_some()) { return Err("task_not_found"); }
+        let child = app.tools().interop.live.get(id).ok_or("task_not_found")?;
+        return Ok((child.status.subscribe(), child.delivery.clone()));
+    }
+    if let Some(child) = app.tools().interop.idle.get(id).filter(|child| child.follow_up && child.parent == parent) {
+        return Ok((child.status.subscribe(), child.delivery.clone()));
+    }
+    let status = writer.with_dom(|dom| task_job(dom, id).map(|job| stored_result(id, job))).ok_or("task_not_found")?;
+    let delivery = app.tools().interop.pending.get(parent).and_then(|pending| pending.iter().find(|result| result.id == id).map(|result| result.delivery.clone()))
+        .unwrap_or_else(|| Arc::new(Mutex::new(Delivery::Waiting)));
+    Ok((watch::channel(status).1, delivery))
+}
+
+/// Acknowledges one observed terminal snapshot. The child must still be at it: its status channel unchanged
+/// since the observation and no follow-up turn started, so a newer turn keeps its own notice.
+pub fn acknowledge_result(app: &mut App, parent: &str, id: &str, snapshot: &Json, status: &watch::Receiver<Json>, delivery: &Arc<Mutex<Delivery>>) -> Json {
+    if status.has_changed().unwrap_or(false) { return snapshot.clone(); }
+    let Some(writer) = app.sessions().get(parent).and_then(|session| session.writer.clone()) else { return snapshot.clone() };
+    let Some(job) = writer.with_dom(|dom| task_job(dom, id).map(|job| job.id)) else { return snapshot.clone() };
+    // A live or idle child owns the newest status; the parent journal keeps the opening turn's result only.
+    let current = {
+        let tools = app.tools();
+        let child = tools.interop.live.get(id).or_else(|| tools.interop.idle.get(id));
+        // A follow-up turn gives the child a new delivery; the observed one then belongs to an older turn.
+        if child.is_some_and(|child| !Arc::ptr_eq(&child.delivery, delivery)) { return snapshot.clone(); }
+        child.map(|child| child.status.borrow().clone())
+    };
+    let current = current.unwrap_or_else(|| writer.with_dom(|dom| dom.get(job).map(|job| stored_result(id, job))).unwrap_or_else(|| snapshot.clone()));
+    if current != *snapshot { return snapshot.clone(); }
+    let _ = writer.commit(Draft::set(job, attr::RESULT_ACKNOWLEDGED, true));
+    *delivery.locked() = Delivery::Acknowledged;
+    if let Some(pending) = app.tools_mut().interop.pending.get_mut(parent) {
+        pending.retain(|result| {
+            if result.id != id { return true; }
+            *result.delivery.locked() = Delivery::Acknowledged;
+            false
+        });
+    }
+    snapshot.clone()
 }
 
 pub fn acknowledge_opening_result(app: &mut App, writer: &SessionWriter, parent: &str, id: &str) -> Result<Json, &'static str> {
