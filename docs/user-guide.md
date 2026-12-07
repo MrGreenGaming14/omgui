@@ -20,6 +20,10 @@ Use **Open Agents tab** (Alt+A) for the current session's subagents. Open **Deta
 
 Use **Open Background Jobs tab** for shell jobs reported by the active session. Expand a row to see available output, and check its status and exit code rather than assuming output means success. **Stop** and **Cancel** appear only when the job offers a stop path; cancelling a shell job can interrupt the turn that runs it. Neither tile is a list of every process on your computer.
 
+## Usage
+
+The sidebar shows up to five providers, starting with those closest to their five-hour limits. If a provider reports several five-hour limits, its row shows the highest reported percentage and identifies the account when more than one is signed in. **Not reported** means no five-hour usage was reported, not zero usage. Select **Usage** or **Details** to see all reporting providers, accounts, quota windows and reset times.
+
 ## Process Manager
 
 Choose **Open Process Manager tab** in the command palette or **Process Manager** from a pane’s **+** menu. The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills.

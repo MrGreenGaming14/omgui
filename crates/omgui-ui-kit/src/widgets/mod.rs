@@ -118,8 +118,10 @@ pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
     let f = fraction.clamp(0.0, 1.0);
     let part = if f >= 0.8 { MeterPart::Danger } else if f >= 0.5 { MeterPart::Warn } else { MeterPart::Fill };
     let filled = (f * 1000.0) as u16;
-    let bar = container(Space::new()).width(FillPortion(filled.max(1))).height(Fill).padding(style::meter_padding(part)).style(style::meter(part));
-    let bar = row![bar, Space::new().width(FillPortion(1000 - filled.min(999)))];
+    let bar = row![
+        (filled > 0).then(|| container(Space::new()).width(FillPortion(filled)).height(Fill).padding(style::meter_padding(part)).style(style::meter(part))),
+        (filled < 1000).then(|| Space::new().width(FillPortion(1000 - filled))),
+    ];
     container(bar).width(Fill).height(sp(SpaceRole::Xs) + 2.0).padding(style::meter_padding(MeterPart::Track)).style(style::meter(MeterPart::Track)).into()
 }
 
@@ -239,15 +241,27 @@ where
     T: 'a,
     R: renderer::Renderer + 'a,
 {
-    Element::new(WidthResponsive { view: Box::new(view), content: None })
+    Element::new(DimensionResponsive { view: Box::new(view), content: None, vertical: false })
 }
 
-struct WidthResponsive<'a, M, T, R> {
+pub fn height_responsive<'a, M, T, R>(
+    view: impl Fn(f32) -> Element<'a, M, T, R> + 'a,
+) -> Element<'a, M, T, R>
+where
+    M: 'a,
+    T: 'a,
+    R: renderer::Renderer + 'a,
+{
+    Element::new(DimensionResponsive { view: Box::new(view), content: None, vertical: true })
+}
+
+struct DimensionResponsive<'a, M, T, R> {
     view: Box<dyn Fn(f32) -> Element<'a, M, T, R> + 'a>,
     content: Option<(f32, Element<'a, M, T, R>)>,
+    vertical: bool,
 }
 
-impl<M, T, R: renderer::Renderer> Widget<M, T, R> for WidthResponsive<'_, M, T, R> {
+impl<M, T, R: renderer::Renderer> Widget<M, T, R> for DimensionResponsive<'_, M, T, R> {
     fn children(&self) -> Vec<Tree> {
         self.content.as_ref().map(|(_, el)| Tree::new(el)).into_iter().collect()
     }
@@ -258,16 +272,16 @@ impl<M, T, R: renderer::Renderer> Widget<M, T, R> for WidthResponsive<'_, M, T, 
         }
     }
 
-    fn size(&self) -> Size<Length> { Size::new(Length::Fill, Length::Shrink) }
+    fn size(&self) -> Size<Length> { Size::new(Length::Fill, if self.vertical { Length::Fill } else { Length::Shrink }) }
 
-    fn size_hint(&self) -> Size<Length> { Size::new(Length::Fill, Length::Shrink) }
+    fn size_hint(&self) -> Size<Length> { self.size() }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &R, limits: &layout::Limits) -> layout::Node {
-        let width = limits.max().width;
-        if self.content.as_ref().is_none_or(|(w, _)| *w != width) {
-            let el = (self.view)(width);
+        let extent = if self.vertical { limits.max().height } else { limits.max().width };
+        if self.content.as_ref().is_none_or(|(cached, _)| *cached != extent) {
+            let el = (self.view)(extent);
             tree.diff_children(&[el.as_widget()]);
-            self.content = Some((width, el));
+            self.content = Some((extent, el));
         }
         let (_, el) = self.content.as_mut().expect("just built");
         let child_limits = layout::Limits::new(Size::ZERO, limits.max());
