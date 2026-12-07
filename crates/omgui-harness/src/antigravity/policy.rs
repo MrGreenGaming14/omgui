@@ -1,8 +1,7 @@
 //! The app-side answer to a delegated Antigravity child's permission requests (#842).
 //!
 //! `agy` still asks before every action (`toolPermission: strict`); this module decides which of those
-//! requests the app may answer itself at the Edits and Full access levels. Anything it can't prove safe
-//! stays a question for the user, so the policy only ever narrows the asking, never the isolation.
+//! requests the app may answer itself. Read-only answers safe workspace reads and refuses other tools.
 //!
 //! Access is a user grant, not a sandbox:
 //!
@@ -71,6 +70,7 @@ pub(crate) struct PolicyRequest<'a> {
 pub(crate) enum Decision {
     /// The app answers the request itself; `reason` names what it allowed and why.
     Approve { rule: &'static str, reason: String },
+    Deny { rule: &'static str, reason: &'static str },
     /// The request goes to the user, as every request did before #842.
     AskUser,
 }
@@ -111,24 +111,30 @@ impl Rule {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
     access: Option<AccessLevel>,
+    armed: bool,
     rules: Vec<Rule>,
 }
 
 impl Policy {
-    /// A session that asks the user about everything.
-    fn ask() -> Self {
-        Self::default()
+    pub(crate) fn before_setup(config: &SessionConfig) -> Self {
+        Self { access: config.delegated_access.filter(|access| *access == AccessLevel::ReadOnly), ..Self::default() }
     }
 
-    /// The policy a delegated Antigravity session runs under once it is armed; Ask (or no delegation at
-    /// all) never auto-approves.
+    pub(crate) fn is_read_only(&self) -> bool { self.access == Some(AccessLevel::ReadOnly) }
+
+    pub(crate) fn unverified_request(&self) -> Decision {
+        if self.is_read_only() {
+            Decision::Deny { rule: "read-only-session", reason: "read-only requests need an established session in default mode" }
+        } else {
+            Decision::AskUser
+        }
+    }
+
     pub(crate) fn for_config(config: &SessionConfig) -> Self {
-        match config.delegated_access {
-            Some(access @ (AccessLevel::Edits | AccessLevel::Full)) => Self {
-                access: Some(access),
-                rules: patterns(config.delegated_commands.as_deref()),
-            },
-            _ => Self::ask(),
+        Self {
+            access: config.delegated_access.filter(|access| *access != AccessLevel::Ask),
+            armed: true,
+            rules: if config.delegated_access == Some(AccessLevel::Full) { patterns(config.delegated_commands.as_deref()) } else { Vec::new() },
         }
     }
 
@@ -136,6 +142,12 @@ impl Policy {
     pub(crate) fn classify(&self, root: &Path, request: &PolicyRequest<'_>) -> Decision {
         let Some(access) = self.access else { return Decision::AskUser };
         let name = request.name.unwrap_or_default();
+        if access == AccessLevel::ReadOnly {
+            if !self.armed { return self.unverified_request(); }
+            if name != "read_file" {
+                return Decision::Deny { rule: "read-only-tool", reason: "read-only children can only request file reads" };
+            }
+        }
         match name {
             "read_file" | "write_file" | "edit_file" => {
                 let (rule, reason) = if name == "read_file" {
@@ -355,12 +367,12 @@ fn operand_unsafe(token: &str) -> bool {
 /// Resolves `path` under `root`, following links in its deepest existing ancestor. `None` when the path is
 /// relative, can't be resolved, or lands outside the workspace.
 fn resolve_inside(root: &Path, path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
+    // Do not collapse `..`: resolving it before a symlink can check a different file from the one agy opens.
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return None;
     }
-    let normalized = normalize(path)?;
     let mut missing: Vec<&OsStr> = Vec::new();
-    let mut existing = normalized.as_path();
+    let mut existing = path;
     let real = loop {
         match omgui_util::fs::canonicalize(existing) {
             Ok(real) => break real,
@@ -373,24 +385,6 @@ fn resolve_inside(root: &Path, path: &Path) -> Option<PathBuf> {
     };
     let target = missing.into_iter().rev().fold(real, |path, name| path.join(name));
     target.strip_prefix(root).is_ok().then_some(target)
-}
-
-/// Removes `.` and `..` without touching the filesystem; `None` when a `..` climbs above the path's root.
-fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::Normal(part) => out.push(part),
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(out)
 }
 
 /// Whether the path sits in a `.git` or `.agents` folder of the workspace; `agy` runs `.agents` files itself.
@@ -531,6 +525,26 @@ mod tests {
     }
 
     #[test]
+    fn read_only_reuses_workspace_checks_and_denies_all_non_read_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = omgui_util::fs::canonicalize(dir.path()).unwrap();
+        let policy = pinned(AccessLevel::ReadOnly, Some(&["git status".into()]));
+        let inside = root.join("inside.txt");
+        std::fs::write(&inside, "read me").unwrap();
+        assert!(approved(&file(&policy, &root, "read_file", &inside)));
+        for path in [root.join("../outside"), root.join(".git/config"), root.join(".agents/hooks.json"), "relative".into()] {
+            assert_eq!(file(&policy, &root, "read_file", &path), Decision::AskUser, "{path:?}");
+        }
+        let args = json!({ "Path": inside });
+        let locations = json!([{ "path": root.join("other.txt") }]);
+        assert_eq!(policy.classify(&root, &PolicyRequest { name: Some("read_file"), args: Some(&args), locations: Some(&locations) }), Decision::AskUser);
+        for tool in ["write_file", "edit_file", "run_command", "mcp__workspace__apply", "unknown", ""] {
+            assert!(matches!(file(&policy, &root, tool, &inside), Decision::Deny { rule: "read-only-tool", .. }), "{tool}");
+        }
+        assert!(matches!(command(&policy, "git status"), Decision::Deny { .. }));
+    }
+
+    #[test]
     fn ask_and_undelegated_sessions_never_auto_approve() {
         let dir = tempfile::tempdir().unwrap();
         let root = omgui_util::fs::canonicalize(dir.path()).unwrap();
@@ -564,6 +578,8 @@ mod tests {
         }
         let policy = pinned(AccessLevel::Edits, None);
         assert!(!approved(&file(&policy, &root, "write_file", link.join("escape.txt"))));
+        let policy = pinned(AccessLevel::ReadOnly, None);
+        assert_eq!(file(&policy, &root, "read_file", link.join("../escape.txt")), Decision::AskUser);
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod host;
 mod mapper;
 
 use crate::antigravity;
+use crate::antigravity::policy::Policy;
 use crate::kit::jsonrpc::METHOD_NOT_FOUND;
 use crate::kit::rpc::{STARTUP_TIMEOUT, startup_error};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcError, Start};
@@ -38,6 +39,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     new_mapper: |root, config| {
         let mut mapper = AcpMapper::new(root, config.model.clone(), Host::new(&config.cwd)?);
         mapper.delegated = config.delegated_access.is_some();
+        mapper.policy = Policy::before_setup(config);
         Ok(mapper)
     },
     resume_mapper,
@@ -74,6 +76,7 @@ fn resume_mapper(dom: &Dom, config: &SessionConfig) -> Result<AcpMapper> {
     let model = config.model.clone().or_else(|| root.str_attr(attr::MODEL).map(str::to_owned));
     let mut mapper = AcpMapper::new(root.id, model, Host::new(&config.cwd)?);
     mapper.delegated = config.delegated_access.is_some();
+    mapper.policy = Policy::before_setup(config);
     mapper.adopt(dom);
     Ok(mapper)
 }
@@ -89,12 +92,17 @@ pub(crate) fn initialize_params(capabilities: Json) -> Json {
 fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'a>) -> Fut<'a, Option<String>> {
     Box::pin(async move {
         let agy = e.harness() == antigravity::HARNESS;
+        let read_only = config.delegated_access == Some(AccessLevel::ReadOnly);
         let label = if agy { "Antigravity" } else { "ACP" };
         let boot = async {
+            if read_only {
+                // Persist the ceiling before a native id can make the journal resumable.
+                e.with(|m, w| w.set(m.root(), attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str()))?;
+            }
             // A delegated child never gets to write through this client or run its terminals; agy writes nothing
             // through ACP itself, so this mostly denies a misbehaving or malicious agent.
             let capabilities = if config.delegated_access.is_some() {
-                json!({ "fs": { "readTextFile": true, "writeTextFile": false }, "terminal": false })
+                json!({ "fs": { "readTextFile": !read_only, "writeTextFile": false }, "terminal": false })
             } else {
                 json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true })
             };
@@ -117,6 +125,9 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
             let info = &init["agentInfo"];
             if agy {
                 antigravity::check_version(info["version"].as_str(), config.delegated_access.is_some())?;
+                if read_only && !antigravity::auto_approval_verified(info["version"].as_str()) {
+                    return fail(Errc::Unsupported, "target_access_unsupported: read-only Antigravity needs a verified agy release (1.5.25 to below 1.6.0)");
+                }
                 e.with(|m, _| {
                     m.usage_version(info["version"].as_str());
                     Ok(())
@@ -139,7 +150,9 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
                 Ok(m.host.root().to_string_lossy().into_owned())
             })?;
-            let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(config, &agent)? });
+            let servers = if read_only { Vec::new() } else { mcp_servers(config, &agent)? };
+            if read_only { antigravity::check_read_only_startup(&config.cwd)?; }
+            let mut params = json!({ "cwd": cwd, "mcpServers": servers });
             let (offered, native) = match start.native() {
                 Some(_) if agent["loadSession"] != true => return Err(unsupported(HARNESS, "resume")),
                 Some(native) => {
@@ -155,12 +168,13 @@ fn setup<'a>(e: Engine<AcpMapper>, config: &'a SessionConfig, start: &'a Start<'
                 }
             };
             adopt(&e, config, &offered).await.map_err(|error| Error::new(error.code, format!("Could not start {label} (config): {}", error.msg)))?;
-            // Auto-approval is armed only after the version is verified, the ask-first mode is set and the
-            // native session id exists; every earlier request keeps asking (#842).
+            // Automatic approvals need a verified version, default mode and an established native session.
             if agy && config.delegated_access.is_some() && antigravity::auto_approval_verified(version.as_deref()) {
                 e.with(|m, _| {
                     if m.mode_id() == Some(ASK_MODE) && m.native.is_some() {
                         m.arm_policy(config);
+                    } else if read_only {
+                        return fail(Errc::Unsupported, "target_access_unsupported: could not establish default mode for a read-only Antigravity session");
                     }
                     Ok(())
                 })?;
@@ -210,7 +224,7 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
         m.initial_mode = Some(current.to_owned());
         m.mode_changed(w, current)?;
         if delegated {
-            return Ok((Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())), false));
+            return Ok((Some(m.modes.iter().any(|mode| mode == ASK_MODE).then(|| ASK_MODE.to_owned())), m.policy.is_read_only()));
         }
         if config.mode != Some(omgui_core::SessionMode::Plan)
             && let Some(approval) = approval.filter(|mode| m.modes.iter().any(|offered| offered == mode))
@@ -224,12 +238,26 @@ async fn adopt(e: &Engine<AcpMapper>, config: &SessionConfig, offered: &Json) ->
     match target {
         Some(None) if delegated => e.with(|m, _| ask_unsupported(&m.modes)),
         Some(None) => Err(unsupported(HARNESS, "the configured mode")),
-        Some(Some(target)) if explicit || target != current => {
-            switch(e, "mode", &target).await?;
-            e.with(|m, w| m.mode_changed(w, &target))
-        }
+        Some(Some(target)) if explicit || target != current => switch_mode(e, &target).await,
         _ => Ok(()),
     }
+}
+
+async fn switch_mode(e: &Engine<AcpMapper>, target: &str) -> Result<()> {
+    let updates = e.with(|m, _| {
+        if m.policy.is_read_only() && target != ASK_MODE {
+            return fail(Errc::Unsupported, "read-only Antigravity cannot run outside default mode");
+        }
+        Ok(m.mode_updates)
+    })?;
+    switch(e, "mode", target).await?;
+    e.with(|m, w| {
+        if m.policy.is_read_only() && m.mode_updates != updates && m.mode_id() != Some(target) {
+            return fail(Errc::Unsupported, "Antigravity did not stay in default mode for read-only delegation");
+        }
+        m.clamp_caller_mode(Some(target));
+        m.mode_changed(w, target)
+    })
 }
 
 /// Client-side actions a delegated child may never take, whatever it asks for.
@@ -327,11 +355,15 @@ fn offered_models(offered: &Json) -> Vec<HarnessModel> {
 
 fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>> {
     let frames = match frame {
-        Frame::Note("session/update", params) => m.session_update(w, params).map(|()| Vec::new())?,
+        Frame::Note("session/update", params) => {
+            let was_default = m.mode_id() == Some(ASK_MODE);
+            m.session_update(w, params)?;
+            if m.policy.is_read_only() && was_default && m.mode_id() != Some(ASK_MODE) { m.interrupt(w)? } else { Vec::new() }
+        }
         Frame::Note(..) => Vec::new(),
         Frame::Request(id, "session/request_permission", params) => m.permission(w, id.clone(), params)?,
         Frame::Request(_, method, params) => {
-            if m.delegated && client_action_refused(method) {
+            if m.delegated && (client_action_refused(method) || (m.policy.is_read_only() && method == "fs/read_text_file")) {
                 let refused = RpcError::Command { command: "request".into(), message: format!("`{method}` is not available to a delegated session"), code: Some(METHOD_NOT_FOUND.to_string()), data: None };
                 return Ok(vec![Out::Answer(Box::pin(std::future::ready(Err(refused))))]);
             }
@@ -354,6 +386,9 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
             Cmd::Prompt(prompt) => {
                 let id = e.next_id();
                 let sent = e.with(|m, w| {
+                    if m.policy.is_read_only() && m.mode_id() != Some(ASK_MODE) {
+                        return fail(Errc::Unsupported, "read-only Antigravity cannot run outside default mode");
+                    }
                     m.prompt(w, id.to_string(), &prompt)?;
                     let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
                     Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
@@ -381,11 +416,7 @@ fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
                 let (target, current) = e.with(|m, _| Ok((m.native_mode(mode), m.mode_id().map(str::to_owned))))?;
                 let target = target.ok_or_else(|| unsupported(HARNESS, "set_mode"))?;
                 if current.as_deref() != Some(target.as_str()) {
-                    switch(&e, "mode", &target).await?;
-                    e.with(|m, w| {
-                        m.clamp_caller_mode(Some(&target));
-                        m.mode_changed(w, &target)
-                    })?;
+                    switch_mode(&e, &target).await?;
                 }
             }
             Cmd::Models => return e.with(|m, _| {

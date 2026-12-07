@@ -158,6 +158,7 @@ pub struct AcpMapper {
     pub(super) model: Option<String>,
     pub(super) native: Option<String>,
     mode_id: Option<String>,
+    pub(super) mode_updates: u64,
     pub(crate) caller_mode: Option<String>,
     pub(super) modes: Vec<String>,
     pub(super) initial_mode: Option<String>,
@@ -179,7 +180,7 @@ pub struct AcpMapper {
 impl AcpMapper {
     pub(super) fn new(root: NodeId, model: Option<String>, host: Host) -> Self {
         let (ledger, turn, decisions, host) = (TurnLedger::new(root), Turn::default(), HashMap::new(), Arc::new(host));
-        Self { ledger, turn, model, native: None, mode_id: None, caller_mode: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
+        Self { ledger, turn, model, native: None, mode_id: None, mode_updates: 0, caller_mode: None, modes: Vec::new(), initial_mode: None, models: None, config_options: Json::Null, todos: Vec::new(), decisions, replay: false, host, scratch: None, usage: None, delegated: false, policy: Policy::default() }
     }
 
     /// Keeps a delegated child's scratch folder private to the session; see `Scratch`.
@@ -199,8 +200,7 @@ impl AcpMapper {
         }
     }
 
-    /// Applies the delegated auto-approval policy. Called only once the version, ask-first mode and native
-    /// session id are established; before that the mapper keeps asking (#842).
+    /// Applies the delegated policy after setup verifies the version, mode and session id.
     pub(crate) fn arm_policy(&mut self, config: &SessionConfig) {
         self.policy = Policy::for_config(config);
     }
@@ -352,6 +352,10 @@ impl AcpMapper {
         let Some(update) = params.get("update").filter(|_| ours) else { return Ok(()) };
         if update["sessionUpdate"] == "current_mode_update" {
             self.clamp_caller_mode(update["currentModeId"].as_str());
+            self.mode_updates += 1;
+            if self.policy.is_read_only() {
+                return self.mode_changed(w, update["currentModeId"].as_str().unwrap_or_default());
+            }
         }
         if self.replay { Ok(()) } else { self.update(w, update.clone()) }
     }
@@ -556,23 +560,27 @@ impl AcpMapper {
     }
 
     pub fn permission(&mut self, w: &DomWriter, rpc_id: Json, params: &Json) -> Result<Vec<Json>> {
-        let request = match PermissionRequest::deserialize(params) {
+        let mut request = match PermissionRequest::deserialize(params) {
             Ok(request) => request,
             Err(e) => return Ok(vec![json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": crate::kit::jsonrpc::INVALID_PARAMS, "message": e.to_string() } })]),
         };
+        let read_only = self.policy.is_read_only();
+        if read_only { request.options.retain(|option| option.kind != OptionKind::AllowAlways); }
         // Auto-approval only applies to this session's own requests, and only once the native id exists.
         let ours = self.native.as_deref().is_some_and(|native| request.session_id.as_deref() == Some(native));
-        let decision = if ours {
+        let decision = if ours && (!read_only || self.mode_id() == Some(super::ASK_MODE)) {
             self.policy.classify(self.host.root(), &PolicyRequest {
                 name: request.tool_call.name.as_deref(),
                 args: request.tool_call.raw_input.as_ref().filter(|value| !value.is_null()),
                 locations: request.tool_call.locations.as_ref(),
             })
         } else {
-            Decision::AskUser
+            self.policy.unverified_request()
         };
-        let auto = match (&decision, request.options.iter().find(|option| option.kind == OptionKind::AllowOnce)) {
-            (Decision::Approve { rule, reason }, Some(option)) => Some((*rule, reason.clone(), option.option_id.clone())),
+        let auto = match &decision {
+            Decision::Approve { rule, reason } => pick_option(&request.options, answer::ALLOW_ONCE)
+                .map(|option| (answer::ALLOW_ONCE, *rule, reason.as_str(), Some(option))),
+            Decision::Deny { rule, reason } => Some((answer::DENY, *rule, *reason, pick_option(&request.options, answer::DENY))),
             _ => None,
         };
         let title = request.tool_call.title.clone();
@@ -593,21 +601,25 @@ impl AcpMapper {
         attrs.extend([(attr::REQUEST_ID, request_id.into()), (attr::CREATED, w.now().into())]);
         attrs.extend(call.map(|call| (attr::CALL, Value::from(call))));
         attrs.extend(title.map(|title| (attr::TITLE, title.into())));
-        // The settled decision is the audit record: who answered and why, next to the call it allowed.
-        if let Some((rule, reason, option_id)) = &auto {
-            attrs.push((attr::ANSWER, Value::List(vec![answer::ALLOW_ONCE.into()])));
+        if let Some((value, rule, reason, option)) = auto {
+            let action = if value == answer::DENY { "Auto-denied" } else { "Auto-approved" };
+            attrs.push((attr::ANSWER, Value::List(vec![value.into()])));
             attrs.push((attr::BY, "antigravity-policy".into()));
-            attrs.push((attr::REASON, format!("Auto-approved: {reason} (rule: {rule})").into()));
+            attrs.push((attr::REASON, format!("{action}: {reason} (rule: {rule})").into()));
             attrs.push((attr::ENDED, w.now().into()));
-            attrs.push((X_OPTION, option_id.as_str().into()));
+            attrs.extend(option.map(|option| (X_OPTION, option.option_id.as_str().into())));
         }
         let node = w.insert(parent, E::Decision, attrs, input.unwrap_or_default())?;
         for mut item in content {
             item.sort_all_objects();
             w.ext(node, HARNESS, "tool_call_content", item)?;
         }
-        if let Some((_, _, option_id)) = auto {
-            return Ok(vec![respond(rpc_id, json!({ "outcome": { "optionId": option_id, "outcome": "selected" } }))]);
+        if let Some((_, _, _, option)) = auto {
+            let frame = match option {
+                Some(option) => respond(rpc_id, json!({ "outcome": { "optionId": option.option_id, "outcome": "selected" } })),
+                None => cancelled(rpc_id),
+            };
+            return Ok(vec![frame]);
         }
         if let Some(turn) = self.turn_node() {
             w.set(turn, attr::STATUS, TurnStatus::Waiting)?;

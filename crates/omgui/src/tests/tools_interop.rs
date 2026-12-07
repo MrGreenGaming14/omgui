@@ -1343,7 +1343,7 @@ fn add_antigravity_with(app: &mut App, files: &Arc<Mutex<Vec<LaunchReviewFile>>>
     // A focused window keeps the decisions feature from posting Windows toasts, whose COM calls stall the test runtime.
     app.shell.windows.focused.get_or_insert(iced::window::Id::unique());
     let agy = ScriptedAdapter::new("antigravity").capabilities(Capabilities::builder().mcp_servers().build())
-        .with_delegation_access(&[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full]);
+        .with_delegation_access(&AccessLevel::ALL);
     let adapter = RevisableAdapter { inner: agy.clone(), files: Arc::clone(files), next: Arc::new(Mutex::new(next)) };
     app.services.harnesses.add_adapter(Arc::new(adapter), "antigravity", true, None, None);
     agy
@@ -1413,11 +1413,25 @@ fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_disabled"))));
 
     test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
-    assert_eq!(agy_target(targets(&mut test, parent.as_str())).unwrap()["access"], json!(["ask"]));
-    let (child, _) = delegate_antigravity(&mut test, parent.as_str());
+    assert_eq!(agy_target(targets(&mut test, parent.as_str())).unwrap()["access"], json!(["read-only", "ask"]));
+    let input = json!({"harness":"antigravity","task":"Summarize the README","access":"read-only"});
+    let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
+    call(&writer, &input);
+    let args: Delegate = serde_json::from_value(input).unwrap();
+    let agents = test.app.sessions().get(parent.as_str()).unwrap().cwd().unwrap().join(".agents");
+    std::fs::create_dir(&agents).unwrap();
+    let hooks = agents.join("hooks.json");
+    std::fs::write(&hooks, r#"{"hooks":[]}"#).unwrap();
+    let (message, mut reply) = request(parent.as_str(), Operation::Delegate(args.clone()));
+    test.send(message);
+    assert!(matches!(reply.try_recv().unwrap(), Reply::Delegate(Err("read_only_startup_files"))));
+    std::fs::remove_file(hooks).unwrap();
+    let (message, mut reply) = request(parent.as_str(), Operation::Delegate(args));
+    test.send(message);
+    let Reply::Delegate(Ok((child, _, _))) = reply.try_recv().unwrap() else { panic!("Ask must be able to delegate at Read-only") };
     test.until("the delegated child starts", |app| app.sessions().get(&child).is_some());
     let config = agy.seen().configs[0].clone();
-    assert_eq!(config.delegated_access, Some(AccessLevel::Ask));
+    assert_eq!(config.delegated_access, Some(AccessLevel::ReadOnly));
     assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness(&child)));
 }
 
@@ -1433,7 +1447,7 @@ fn antigravity_lists_edits_and_full_and_passes_the_command_list() {
         config.interop.harness.get_mut("antigravity").unwrap().commands = Some(vec!["echo hello".into()]);
     });
     let agy_target = targets(&mut test, &parent).into_iter().find(|target| target["harness"] == "antigravity").expect("Antigravity is a target");
-    assert_eq!(agy_target["access"], json!(["ask", "edits", "full"]));
+    assert_eq!(agy_target["access"], json!(["read-only", "ask", "edits", "full"]));
 
     let args = json!({"harness":"antigravity","task":"Write the note","access":"edits"});
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
