@@ -95,6 +95,33 @@ fn populate(mut test: TestApp) -> TestApp {
 
 #[test]
 fn populated_workspace_goldens() {
+    const CHILD_OUTPUT: &str = "OMGUI_WORKSPACE_GOLDEN_CHILD_OUTPUT";
+    if let Some(output) = env::var_os(CHILD_OUTPUT) {
+        fs::write(output, render_populated_workspace()).unwrap();
+        return;
+    }
+
+    // Iced initializes one font database per process. Isolate this capture so both the
+    // generic monospace role and glyph fallback are fixture inputs, not the host's fonts.
+    let fixture = tempfile::tempdir().unwrap();
+    let fontconfig = fixture.path().join("fonts.conf");
+    fs::write(&fontconfig, r#"<fontconfig><dir prefix="relative">.</dir></fontconfig>"#).unwrap();
+    fs::write(fixture.path().join("workbench-mono.ttf"), include_bytes!("../../../tests/fixtures/astryx/workbench-mono.ttf")).unwrap();
+    let hashes = fixture.path().join("capture.sha256");
+    let output = std::process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", "tests::visual::workspace::populated_workspace_goldens"])
+        .env(CHILD_OUTPUT, &hashes)
+        .env("FONTCONFIG_FILE", fontconfig)
+        .env("LC_ALL", "C.UTF-8")
+        .env("ICED_TEST_BACKEND", "tiny-skia")
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let hashes = fs::read_to_string(hashes).expect("the isolated workspace test wrote its capture hashes");
+    assert_eq!(hashes, include_str!("../../../tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256"), "Review the workspace, Usage, and open submenu captures before changing the reference");
+}
+
+fn render_populated_workspace() -> String {
+    iced_graphics::text::font_system().write().unwrap().raw().db_mut().set_monospace_family("Workbench Fixture Mono");
     let mut renderer = tiny_skia();
     let mut test = populated();
     let capture = env::var_os("OMGUI_WORKSPACE_CAPTURE_DIR").map(PathBuf::from);
@@ -159,7 +186,7 @@ fn populated_workspace_goldens() {
     });
     test.app.shell.set_layout_locked(true);
     for variant in variants { capture_case(&test, variant, "wide", wide, "-tile-dividers"); }
-    assert_eq!(hashes, include_str!("../../../tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256"), "Review the workspace, Usage, and open submenu captures before changing the reference");
+    hashes
 }
 
 #[test]

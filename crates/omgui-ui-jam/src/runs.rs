@@ -354,7 +354,7 @@ pub(crate) fn view<'a>(app: &'a App, board: &'a Board, run: &'a Run, ui: &'a Run
     let selected_held = ui.path.as_deref().and_then(|path| ui.progress(run, path).0).map(|node| node.path.as_str());
     let held = run.nodes.iter().filter(|node| active(&run.status) && node.state == NodeState::Held && Some(node.path.as_str()) != selected_held);
     let surface = match mode {
-        Mode::Outline => scrollable(outline(run, graph, ui, &live)).style(style::scrollbar).height(Fill).into(),
+        Mode::Outline => scrollable(outline(run, graph, ui, &live)).id("jam.graph.outline").style(style::scrollbar).height(Fill).into(),
         Mode::Canvas => canvas::view(run, ui, live),
     };
     let tools = tools(run, ui, mode, editing, preview.is_none());

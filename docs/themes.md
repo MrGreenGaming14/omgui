@@ -853,8 +853,8 @@ The check compares the exact SHA-256 of the 1680 × 960 PNG files rendered with 
 The populated workspace has its own reference: a scripted session with a pending approval, model, effort, and usage data at **1280 × 800** and **620 × 740**, in light and dark. Additional captures cover the **More → Access** submenu, expanded Usage, and dividers between adjoining tiles. These use the production workspace, not the component fixture or webview. Render and compare the PNGs:
 
 ```sh
-ICED_TEST_BACKEND=tiny-skia OMGUI_WORKSPACE_CAPTURE_DIR=/tmp/omgui-workspace \
+OMGUI_WORKSPACE_CAPTURE_DIR=/tmp/omgui-workspace \
   cargo test --locked -p omgui --lib tests::visual::workspace::populated_workspace_goldens -- --exact
 ```
 
-`crates/omgui/tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256` records this preset's reference PNGs. `workspace-tiny-skia-linux-x86_64.sha256` retains the earlier minimal draft's hashes. These references are not constraints on other profiles. Use the locked renderer on Linux x86-64, scale 1, bundled Figtree and the same system monospace font (DejaVu Sans Mono on the reference machine).
+`crates/omgui/tests/fixtures/astryx/workbench-tiny-skia-linux-x86_64.sha256` records this preset's reference PNGs. `workspace-tiny-skia-linux-x86_64.sha256` retains the earlier minimal draft's hashes. These references are not constraints on other profiles. The workspace check uses the locked TinySkia renderer on Linux x86-64 at scale 1, with bundled Figtree and a test-only monospace font for code and fallback glyphs. Installed system fonts do not affect the captures.
