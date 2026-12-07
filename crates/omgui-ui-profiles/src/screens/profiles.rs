@@ -420,7 +420,7 @@ pub fn activity_pins_view(app: &App) -> Element<'_, Message> {
         presentation_control("Transcript", "Quiet", "Detailed", profile.transcript_style, Msg::SetTranscriptStyle),
         presentation_control("Composer", "Compact", "Full controls", profile.composer_style, Msg::SetComposerStyle),
         presentation_control("Sidebar", "Compact", "Directory", profile.sidebar_style, Msg::SetSidebarStyle),
-        form::check(profile.show_usage_summary, "Show highest usage in the compact sidebar", |show| own(Msg::SetUsageSummary(show))),
+        form::check(profile.show_usage_summary, "Show highest usage in the sidebar", |show| own(Msg::SetUsageSummary(show))),
         form::check(profile.show_single_tab, "Show tab headers on single-tile panes", |show| own(Msg::SetSingleTabHeaders(show))),
         section_header("Activity bar shortcuts", [reset.into()]),
         label("Choose which views and actions appear on the activity bar for this profile. Use the arrows to change their order.", TextRole::Caption, Tone::Muted),

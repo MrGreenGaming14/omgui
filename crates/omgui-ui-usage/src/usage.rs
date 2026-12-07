@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
-use iced::widget::{Space, column, container, row, scrollable, text, tooltip};
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Fill, Subscription, Task};
 use omgui_util::time::{ago, now_ms};
 use omgui_util::workload::{Owner, track_tokio};
@@ -18,11 +18,10 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::text::capitalized;
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
-use omgui_ui_kit::theme::{ColorRole as C, LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, tokens, width};
-use omgui_ui_kit::widgets::{card, collapsible, icon_button, label, meter as bar, section_header, text_button, tip};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, sp, width};
+use omgui_ui_kit::widgets::{card, collapsible, icon_button, label, meter as bar, section_header, text_button};
 
 const REFRESH: Duration = Duration::from_secs(300);
-const SIDEBAR_PROVIDERS: usize = 5;
 
 #[derive(Clone, PartialEq)]
 pub struct ResetTarget(String);
@@ -63,37 +62,6 @@ pub struct Account { label: String, email: Option<Email>, source: AccountSource,
 pub struct Provider { id: String, name: String, accounts: Vec<Account>, capacity: Option<String> }
 #[derive(Clone, Debug)]
 pub struct Usage { generated_at: i64, providers: Vec<Provider>, report_error: Option<String> }
-#[derive(Clone, Copy)]
-struct Quota<'a> { account: &'a Account, limit: &'a Limit, fraction: f32 }
-#[derive(Clone, Copy)]
-struct FiveHour<'a> { provider: &'a Provider, quota: Option<Quota<'a>>, reported: usize }
-fn five_hour(provider: &Provider) -> FiveHour<'_> {
-    let mut result = FiveHour { provider, quota: None, reported: 0 };
-    for account in &provider.accounts {
-        for limit in account.limits.iter().filter(|limit| limit.window == "5h") {
-            let Some(fraction) = limit.fraction else { continue };
-            result.reported += 1;
-            if result.quota.is_none_or(|quota| fraction > quota.fraction) {
-                result.quota = Some(Quota { account, limit, fraction });
-            }
-        }
-    }
-    result
-}
-fn sidebar_providers(usage: &Usage) -> [Option<FiveHour<'_>>; SIDEBAR_PROVIDERS] {
-    let mut ranked: [Option<FiveHour<'_>>; SIDEBAR_PROVIDERS] = [None; SIDEBAR_PROVIDERS];
-    for provider in &usage.providers {
-        let candidate = five_hour(provider);
-        let Some(index) = ranked.iter().position(|slot| slot.is_none_or(|current| match (candidate.quota, current.quota) {
-            (Some(a), Some(b)) => a.fraction > b.fraction,
-            (Some(_), None) => true,
-            _ => false,
-        })) else { continue };
-        ranked.copy_within(index..SIDEBAR_PROVIDERS - 1, index + 1);
-        ranked[index] = Some(candidate);
-    }
-    ranked
-}
 pub fn parse(json: &str) -> Result<Usage, String> {
     let root: Value = serde_json::from_str(json).map_err(|error| format!("omp usage printed invalid JSON at line {}, column {}.", error.line(), error.column()))?;
     let mut providers: Vec<Provider> = Vec::new();
@@ -308,49 +276,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
     Task::none()
 }
-pub fn sidebar(app: &App, open: Message) -> Element<'_, Message> {
-    let heading = row![
-        text_button("Usage", ButtonKind::Flat, Some(open.clone())),
-        quota_chip("5-hour"),
-        Space::new().width(Fill),
-        text_button("Details", ButtonKind::Ghost, Some(open)),
-    ].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-    let s = app.usage();
-    let body: Element<'_, Message> = match &s.usage {
-        None => label("Reading usage…", T::Caption, Tone::Muted).into(),
-        Some(Err(_)) => label("Usage unavailable", T::Caption, Tone::Muted).into(),
-        Some(Ok(usage)) if usage.providers.is_empty() => label("No signed-in providers", T::Caption, Tone::Muted).into(),
-        Some(Ok(usage)) => column(sidebar_providers(usage).into_iter().flatten().map(sidebar_provider)).spacing(sp(Sp::S)).into(),
-    };
-    column![heading, body].spacing(sp(Sp::S)).width(Fill).into()
-}
-fn quota_chip(text: &str) -> iced::widget::Container<'_, Message> {
-    container(label(text, T::Caption, Tone::Muted).wrapping(text::Wrapping::None))
-        .padding(pad_x(Sp::Xs))
-        .clip(true)
-        .style(style::fill(C::Raised, tokens().radius(RadiusRole::Pill)))
-}
-fn sidebar_provider(summary: FiveHour<'_>) -> Element<'_, Message> {
-    let mut name = row![label(summary.provider.name.as_str(), T::Label, Tone::Normal)].spacing(sp(Sp::Xs)).align_y(Alignment::Center);
-    if summary.provider.accounts.len() > 1 {
-        if let Some(quota) = summary.quota {
-            let account = quota_chip(&quota.account.label).max_width(width(LayoutRole::LabelColumn) / 2.0);
-            name = name.push(tip(account, quota.account.label.as_str(), tooltip::Position::Bottom));
-        }
-    }
-    let Some(quota) = summary.quota else {
-        return row![name.width(Fill), label("Not reported", T::Caption, Tone::Faint)].spacing(sp(Sp::Xs)).align_y(Alignment::Center).into();
-    };
-    let value = label(format!("{:.0}% used", f64::from(quota.fraction) * 100.0), T::Caption, warn(quota.fraction));
-    let meter = tip(bar(quota.fraction), quota.limit.label.as_str(), tooltip::Position::Bottom);
-    let scope = (summary.reported > 1).then(|| label("Highest reported", T::Caption, Tone::Muted));
-    column![
-        row![name.width(Fill), value].spacing(sp(Sp::Xs)).align_y(Alignment::Center),
-        scope,
-        meter,
-    ].spacing(sp(Sp::Xs)).into()
-}
-
 /// The Usage tile: the page in a popup of the dialog width.
 pub fn view(app: &App) -> Element<'_, Message> {
     container(page(app)).padding(sp(Sp::L)).style(style::container(Surface::Popup)).width(width(LayoutRole::DialogWidth)).max_height(width(LayoutRole::TallHeight)).into()
@@ -484,45 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_ranks_only_the_top_five_with_stable_numeric_ties() {
-        let usage = parse(r#"{"reports": [
-            {"provider": "unknown-first", "limits": []},
-            {"provider": "zero", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0}}]},
-            {"provider": "tie-first", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0.6}}]},
-            {"provider": "tie-second", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0.6}}]},
-            {"provider": "highest", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 1.1}}]},
-            {"provider": "fifth", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0.2}}]},
-            {"provider": "later-high", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0.9}}]},
-            {"provider": "unknown-last", "limits": [{"window": {"id": "7d"}, "amount": {"usedFraction": 1}}]}
-        ]}"#).expect("parse");
-        let ranked = sidebar_providers(&usage);
-        let names: Vec<_> = ranked.iter().flatten().map(|entry| entry.provider.id.as_str()).collect();
-        assert_eq!(names, ["highest", "later-high", "tie-first", "tie-second", "fifth"]);
-        assert_eq!(usage.providers.len(), 8);
-    }
-
-    #[test]
-    fn five_hour_quota_retains_its_account_and_model_window() {
-        let usage = parse(r#"{"reports": [
-            {"provider": "anthropic", "metadata": {"email": "weekly@example.com"}, "limits": [
-                {"label": "5 Hour", "window": {"id": "7d"}, "amount": {"usedFraction": 0.99}},
-                {"label": "Other", "window": {"id": "5H"}, "amount": {"usedFraction": 1}}]},
-            {"provider": "anthropic", "metadata": {"email": "personal@example.com"}, "limits": [
-                {"label": "5 Hour", "window": {"id": "5h"}, "amount": {"usedFraction": 0.4}}]},
-            {"provider": "anthropic", "metadata": {"email": "work@example.com"}, "limits": [
-                {"label": "Sonnet", "window": {"id": "5h"}, "amount": {"usedFraction": 0.7}},
-                {"label": "All models", "window": {"id": "5h"}, "amount": {"usedFraction": 0.6}}]},
-            {"provider": "anthropic", "metadata": {"email": "later-tie@example.com"}, "limits": [
-                {"label": "Opus", "window": {"id": "5h"}, "amount": {"usedFraction": 0.7}}]}
-        ]}"#).expect("parse");
-        let selected = five_hour(&usage.providers[0]);
-        let quota = selected.quota.expect("reported five-hour quota");
-        assert_eq!((quota.account.label.as_str(), quota.limit.label.as_str(), quota.fraction), ("w•••@e•••.com", "Sonnet", 0.7));
-        assert_eq!(selected.reported, 4);
-    }
-
-    #[test]
-    fn unknown_fractions_remain_absent_and_sort_after_true_zero() {
+    fn unknown_fractions_remain_absent_and_true_zero_is_reported() {
         let usage = parse(r#"{"reports": [
             {"provider": "missing", "limits": [{"window": {"id": "5h"}, "amount": {}}]},
             {"provider": "invalid", "limits": [
@@ -530,13 +417,10 @@ mod tests {
                 {"window": {"id": "5h"}, "amount": {"usedFraction": "NaN"}},
                 {"window": {"id": "5h"}, "amount": {"usedFraction": 1e100}},
                 {"window": {"id": "5h"}, "amount": {"usedFraction": null}}]},
-            {"provider": "zero", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0}}]},
-            {"provider": "weekly-only", "limits": [{"window": {"id": "7d"}, "amount": {"usedFraction": 0.99}}]}
+            {"provider": "zero", "limits": [{"window": {"id": "5h"}, "amount": {"usedFraction": 0}}]}
         ]}"#).expect("parse");
-        let ranked = sidebar_providers(&usage);
-        let rows: Vec<_> = ranked.iter().flatten().map(|entry| (entry.provider.id.as_str(), entry.quota.map(|quota| quota.fraction))).collect();
-        assert_eq!(rows, [("zero", Some(0.0)), ("missing", None), ("invalid", None), ("weekly-only", None)]);
-        assert!(ranked[4].is_none());
+        assert_eq!(usage.providers[0].accounts[0].limits[0].fraction, None);
         assert!(usage.providers[1].accounts[0].limits.iter().all(|limit| limit.fraction.is_none()));
+        assert_eq!(usage.providers[2].accounts[0].limits[0].fraction, Some(0.0));
     }
 }

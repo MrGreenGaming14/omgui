@@ -57,6 +57,7 @@ pub enum Msg {
     FocusSearchAtWidth(f32),
     OpenPeers,
     ToggleMachines,
+    CloseMachines,
     PickMachine(NodeFilter),
     OpenSession(String),
     TogglePin(String),

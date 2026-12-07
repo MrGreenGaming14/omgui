@@ -234,6 +234,9 @@ fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if app.shell.palette.is_open() {
         return palette_update(app, palette::Message::Close);
     }
+    if std::mem::take(&mut app.shell.sidebar.machines_open) {
+        return Task::none();
+    }
     if app.shell.picker.take().is_some() {
         return Task::none();
     }

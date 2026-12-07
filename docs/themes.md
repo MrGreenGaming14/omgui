@@ -440,7 +440,9 @@ Colour fields take any form from [Value syntax](#value-syntax); recipe backgroun
 
 ### Shape the control, not the window
 
-Use `button.new_session` to style **New session** independently of ordinary sidebar rows. Use `tile.tab` for the tile header without changing tabs in forms and pickers. A `cut` removes a triangle from a corner of the control's fill. It is measured from the control's own bounds, so no background image or fixed screen coordinates are needed.
+The Directory sidebar's full-width **New session** button uses inverse colours by default: white in Astryx dark and black in Astryx light. Customize its fill and the foreground shared by the label, shortcut and plus icon with `button.new_session`. The Compact sidebar uses `button.accent`.
+
+Use `tile.tab` for the tile header without changing tabs in forms and pickers. A `cut` removes a triangle from a corner of the control's fill. It is measured from the control's own bounds, so no background image or fixed screen coordinates are needed.
 
 ```toml
 [style.button.new_session.base]
@@ -449,6 +451,12 @@ fg = "on.accent"
 cut.bottom_right = 12
 padding_x = 16
 padding_y = 8
+
+[style.button.new_session.hover]
+bg = "accent@hover"
+
+[style.button.new_session.pressed]
+bg = "accent@0.8"
 
 [style.tile.tab.selected]
 bg = "selected"
@@ -477,6 +485,7 @@ Each table lists the built-in recipe. "—" means not set.
 | --- | --- | --- |
 | `button.primary` | bg `accent`, fg `on.accent`, radius `row` | hover bg `accent@hover`; pressed bg `accent@0.8`; disabled bg `hover`, fg `text.disabled` |
 | `button.accent` | bg `accent`, fg `on.accent`, radius `row` | same defaults as primary, independently overridable |
+| `button.new_session` | bg `text`, fg `side`, radius `row` | hover bg `text@hover`; pressed bg `text@0.8`; focused border `focus`; disabled bg `hover`, fg `text.disabled` |
 | `button.danger` | bg `danger.fill`, fg `on.danger.fill`, radius `row` | hover bg `danger.fill@hover`; pressed bg `danger.fill@0.8`; disabled bg `hover`, fg `text.disabled` |
 | `button.secondary` | fg `text`, border `line.control`, radius `row` | hover bg `hover`; pressed bg `pressed`; disabled fg `text.disabled` |
 | `button.ghost` | fg `text.2`, radius `row` | hover bg `hover`, fg `text`; disabled fg `text.disabled` |
