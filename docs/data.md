@@ -32,6 +32,8 @@ The paths below are relative to `<data>`; for example `config.toml` is `<data>/c
 | `omp/` | App-managed helper files for omp sessions (e.g. a temporary memory-off config and appended system-prompt files, `omgui-harness/src/omp/session.rs`). omp's own real settings stay in omp's own store. |
 | `updates/` | Staged update payloads (`updates/versions/app/active.json` records the active and previous managed app version). Managed builds are kept side by side here (`omgui-updater/src/service.rs`). |
 
+Antigravity sessions also use `~/.omp/agy-rate`, outside `<data>` and shared with the `agy-run` wrapper: `STOP` refuses every launch after a possible account problem, `cooldown` holds the Unix second to wait until after repeated rate limiting, `runs.log` records one `<epoch> omgui` line per launch so starts stay ten seconds apart, and the `lock` directory serializes admission between the app and the wrapper (`omgui-harness/src/antigravity/rate.rs`). An absolute `AGY_RATE_DIR` environment variable (`/...`, `C:/...`, `C:\...` or `//server/...`) overrides the folder in both clients, for example to keep a test or a second account in its own state; a relative value warns and is ignored. Availability probes, sign-in probes and `agy acp --login` are exempt from STOP, cooldown and launch spacing: they run no model turn, and blocking them would hide the very account state a user needs to fix. The app creates the folder and writes these files; it never reads Antigravity credentials.
+
 Files are written atomically (temp file + rename) where it matters (`omgui-util/src/fs.rs`), and SQLite is used for tables that benefit from it. **Back up the whole `<data>` folder while the app is closed** for a consistent snapshot.
 
 ## Identity and credentials

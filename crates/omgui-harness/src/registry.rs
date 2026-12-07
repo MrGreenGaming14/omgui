@@ -7,6 +7,8 @@ use std::sync::Arc;
 pub struct HarnessEnv {
     pub node: String,
     pub omp_dir: PathBuf,
+    /// The shared `agy-rate` folder Antigravity launches consult; empty disables the safeguards.
+    pub agy_rate_dir: PathBuf,
 }
 
 pub struct Harness {
@@ -101,7 +103,13 @@ pub static HARNESSES: &[Harness] = &[
         program: "agy (from PATH)",
         executable: crate::antigravity::EXECUTABLE,
         traits: PLAIN,
-        build: |_, exe| Arc::new(crate::kit::EngineAdapter::new(&crate::antigravity::DIALECT, exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into()))),
+        build: |env, exe| {
+            let adapter = crate::kit::EngineAdapter::new(&crate::antigravity::DIALECT, exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into()));
+            if env.agy_rate_dir.as_os_str().is_empty() {
+                return Arc::new(adapter);
+            }
+            Arc::new(adapter.with_guard(Arc::new(crate::antigravity::RateGuard::new(env.agy_rate_dir.clone()))))
+        },
         account: |exe| Some(Arc::new(crate::antigravity::Antigravity::new(exe.unwrap_or_else(|| crate::antigravity::EXECUTABLE.into())))),
     },
     #[cfg(feature = "omp2")]

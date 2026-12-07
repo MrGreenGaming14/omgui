@@ -9,7 +9,7 @@ pub mod residual;
 pub mod rpc;
 pub(crate) mod usage;
 
-pub use engine::{Cmd, Dialect, Engine, EngineAdapter, Frame, Fut, Out, Probe, Reply, Start};
+pub use engine::{Cmd, Dialect, Engine, EngineAdapter, Frame, Fut, LaunchGuard, Out, Probe, Reply, Start};
 pub use jsonrpc::JsonRpc2;
 pub use ledger::{EndEvent, OpenTurn, TurnLedger, insert_root};
 pub use native::{NativeCodec, NativeSession};

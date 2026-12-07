@@ -1,8 +1,9 @@
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{AvailabilityStatus, SessionConfig};
+use omgui_contracts_harness::{Adapter, AvailabilityStatus, SessionConfig};
 use omgui_contracts_account::{SignInMethod, SignInState};
 use omgui_core::{DomWriter, ElementKind as K, NodeId, attr};
 use omgui_harness::antigravity::{self, HARNESS};
+use omgui_harness::kit::EngineAdapter;
 use omgui_harness::registry;
 use omgui_harness::testing::{FakeProcess, WatchSink};
 use omgui_util::error::{Errc, Error};
@@ -385,6 +386,280 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             assert_eq!(fake.args()[0], "acp");
         }
     }
+}
+
+const RUN_SCRIPT: &str = r#"STDERR
+< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"result":{"sessionId":"native-1"}}
+"#;
+
+fn guarded_adapter(fake: &FakeProcess, state: &Path, gap: std::time::Duration) -> Arc<dyn Adapter> {
+    Arc::new(
+        EngineAdapter::new(&antigravity::DIALECT, fake.executable().to_owned())
+            .with_guard(Arc::new(antigravity::RateGuard::with_timing(state, gap, std::time::Duration::from_secs(900)))),
+    )
+}
+
+fn interactive_config(dir: &Path) -> SessionConfig {
+    SessionConfig { session_id: "app-1".into(), cwd: dir.to_owned(), ..Default::default() }
+}
+
+fn log_lines(state: &Path) -> Vec<String> {
+    std::fs::read_to_string(state.join("runs.log")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+async fn wait_until(path: &Path, what: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !path.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what} at {}", path.display());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_account_refuses_a_launch_before_spawning_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses the launch");
+    assert_eq!(error.code, Errc::Rejected);
+    let stop = state.join("STOP").display().to_string();
+    assert!(error.msg.contains("Antigravity is stopped after a possible account problem") && error.msg.contains(&stop), "{}", error.msg);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+}
+
+#[tokio::test]
+async fn a_stopped_account_refuses_a_delegated_launch_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let config = delegated_config(dir.path(), &dir.path().join("private"));
+    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a STOP file refuses a delegated launch");
+    assert_eq!(error.code, Errc::Rejected);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+}
+
+#[tokio::test]
+async fn a_future_cooldown_refuses_and_a_past_one_launches() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let future = omgui_util::time::now_secs() + 600;
+    std::fs::write(state.join("cooldown"), future.to_string()).unwrap();
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("a future cooldown refuses the launch");
+    assert_eq!(error.code, Errc::Busy);
+    assert!(error.msg.contains("paused after repeated rate limiting"), "{}", error.msg);
+    assert!(fake.args().is_empty(), "agy must not run");
+    assert!(log_lines(&state).is_empty(), "a refused launch is not logged");
+
+    std::fs::write(state.join("cooldown"), (omgui_util::time::now_secs() - 1).to_string()).unwrap();
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.expect("a past cooldown allows the launch").shutdown().await.unwrap();
+    assert_eq!(fake.args(), ["acp"]);
+    assert_eq!(log_lines(&state).len(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_stderr_echoes_never_write_stop() {
+    let script = RUN_SCRIPT.replace("STDERR", "stderr the README says the terms of service were updated\n");
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    let stderr_seen = std::time::Instant::now();
+    while !state.join("runs.log").exists() || stderr_seen.elapsed() < std::time::Duration::from_millis(300) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!state.join("STOP").exists(), "a README excerpt in stderr is not an account problem");
+    session.shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "shutdown must not rescan the session's stderr");
+}
+
+#[tokio::test]
+async fn a_stop_cleared_during_a_session_stays_cleared() {
+    let script = RUN_SCRIPT.replace("STDERR", "");
+    let script = format!("{script}stderr ERROR: account is suspended\n");
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let session = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap();
+    // The wrapper (or another process) may write STOP while this session runs; the user clears it.
+    std::fs::write(state.join("STOP"), "written by the wrapper").unwrap();
+    std::fs::remove_file(state.join("STOP")).unwrap();
+    session.shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "closing a session must not rescan its stderr");
+}
+
+#[tokio::test]
+async fn an_account_problem_before_setup_finishes_writes_stop() {
+    let script = "stderr ERROR: your account is suspended\nexit 1\n";
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    let error = adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the process exits before setup");
+    assert!(matches!(error.code, Errc::Closed | Errc::Rejected), "{error:?}");
+    wait_until(&state.join("STOP"), "STOP after a startup account problem").await;
+    assert!(!std::fs::read_to_string(state.join("STOP")).unwrap().is_empty(), "STOP records when it was written");
+}
+
+#[tokio::test]
+async fn a_later_startup_crash_still_writes_stop_on_the_same_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    assert!(!state.join("STOP").exists(), "a successful session writes no STOP");
+
+    // The same adapter and guard prototype now launches a child whose startup fails.
+    std::fs::write(dir.path().join("script"), "stderr ERROR: your account is suspended\nexit 1\n").unwrap();
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("the second startup fails");
+    wait_until(&state.join("STOP"), "STOP after the second child's startup crash").await;
+}
+
+#[tokio::test]
+async fn json_rpc_errors_write_the_shared_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let before = omgui_util::time::now_secs();
+    let script = r#"< initialize init
+> {"jsonrpc":"2.0","id":{{init}},"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.1"},"agentCapabilities":{}}}
+< session/new new
+> {"jsonrpc":"2.0","id":{{new}},"error":{"code":429,"message":"quota exceeded"}}
+"#;
+    let fake = FakeProcess::install(dir.path(), script).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
+    wait_until(&state.join("cooldown"), "a cooldown after a 429 response").await;
+    let cooldown: u64 = std::fs::read_to_string(state.join("cooldown")).unwrap().trim().parse().unwrap();
+    assert!((before + 850..=before + 950).contains(&cooldown), "cooldown {cooldown} should be about 900 seconds after {before}");
+    assert!(!state.join("STOP").exists(), "rate limiting is not an account problem");
+
+    for (error, stop) in [
+        (r#"{"code":-32001,"message":"failed","data":{"reason":"terms of service"}}"#, true),
+        (r#"{"code":-32001,"message":"your account is locked"}"#, true),
+        (r#"{"code":-32002,"message":"resource has been exhausted"}"#, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("agy-rate");
+        let script = script.replace(r#"{"code":429,"message":"quota exceeded"}"#, error);
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(1));
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.err().expect("session/new fails");
+        let written = state.join(if stop { "STOP" } else { "cooldown" });
+        wait_until(&written, "the shared state write").await;
+        assert_eq!(state.join("STOP").exists(), stop, "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_probe_with_stop_present_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("STOP"), "2026-01-01").unwrap();
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let harness = registry::find(HARNESS).unwrap();
+    let env = registry::HarnessEnv { agy_rate_dir: state.clone(), ..Default::default() };
+    let adapter = (harness.build)(&env, Some(fake.executable().to_owned()));
+    let availability = adapter.availability().await;
+    assert_eq!(availability.status, AvailabilityStatus::Ready, "{availability:?}");
+    assert!(!state.join("runs.log").exists(), "a probe takes no run slot");
+    assert_eq!(std::fs::read_to_string(state.join("STOP")).unwrap(), "2026-01-01", "a probe doesn't rewrite STOP");
+    assert_eq!(fake.args(), ["acp"]);
+}
+
+#[tokio::test]
+async fn each_launch_is_logged_and_a_quick_second_launch_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(3));
+    let before = omgui_util::time::now_secs() as i64;
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    let first = log_lines(&state);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let epoch: i64 = first[0].split_whitespace().next().unwrap().parse().unwrap();
+    assert!(first[0].ends_with(" omgui"));
+    assert!((before..=before + 30).contains(&epoch), "the log keeps the wrapper's epoch-seconds format: {first:?}");
+
+    adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())).await.unwrap().shutdown().await.unwrap();
+    let lines = log_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let second: i64 = lines[1].split_whitespace().next().unwrap().parse().unwrap();
+    assert!(second >= epoch + 3, "the second start is at least one gap after the first: {lines:?}");
+}
+
+#[tokio::test]
+async fn two_launches_are_serialized_by_the_state_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    let (first, second) = tokio::join!(
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
+        adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())),
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let lines = log_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let epochs: Vec<i64> = lines.iter().map(|line| line.split_whitespace().next().unwrap().parse().unwrap()).collect();
+    assert!(epochs[1] >= epochs[0] + 2, "the second launch waits for the gap: {lines:?}");
+    assert!(!state.join("lock").exists(), "the lock is released");
+    first.shutdown().await.unwrap();
+    second.shutdown().await.unwrap();
+}
+
+/// Seed a start that happened now, so the next launch must wait out the gap without depending on how long
+/// a real session's setup takes under load.
+fn seed_recent_start(state: &Path) {
+    std::fs::create_dir_all(state).unwrap();
+    std::fs::write(state.join("runs.log"), format!("{} omgui\n", omgui_util::time::now_secs())).unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_created_during_the_wait_blocks_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    seed_recent_start(&state);
+    let write_stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::write(state.join("STOP"), "written while waiting").unwrap();
+    };
+    let (waited, ()) = tokio::join!(adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default())), write_stop);
+    let error = waited.err().expect("STOP written during the wait blocks the launch");
+    assert_eq!(error.code, Errc::Rejected);
+    assert_eq!(log_lines(&state).len(), 1, "the blocked launch is not logged");
+    assert!(!state.join("lock").exists(), "the lock is released");
+}
+
+#[tokio::test]
+async fn a_cancelled_waiter_appends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("agy-rate");
+    let fake = FakeProcess::install(dir.path(), &RUN_SCRIPT.replace("STDERR", "")).unwrap();
+    let adapter = guarded_adapter(&fake, &state, std::time::Duration::from_secs(2));
+    seed_recent_start(&state);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(400), adapter.start(interactive_config(dir.path()), Arc::new(WatchSink::default()))).await;
+    assert!(waited.is_err(), "the waiting launch never finishes before the timeout drops it");
+    assert_eq!(log_lines(&state).len(), 1, "a cancelled waiter writes no run line");
+    assert!(!state.join("lock").exists(), "cancelling releases the lock");
 }
 
 const POLICY_SCRIPT: &str = r#"< initialize init

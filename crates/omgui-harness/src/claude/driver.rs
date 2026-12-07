@@ -645,7 +645,7 @@ impl Framing for ClaudeControl {
             Some("error") => {
                 let message = response["error"].as_str().unwrap_or("control request failed").to_owned();
                 let code = response["error_code"].as_str().map(str::to_owned);
-                Err(RpcError::Command { command: "control".to_owned(), message, code })
+                Err(RpcError::Command { command: "control".to_owned(), message, code, data: None })
             }
             Some("success") => Ok(response["response"].take()),
             _ if id.starts_with(apps::CALL_ID_PREFIX) => return None,
