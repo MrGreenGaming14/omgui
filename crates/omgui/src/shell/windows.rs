@@ -237,6 +237,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 SettingsTab::Interop => {
                     app.shell.windows.interop_limits = Default::default();
                     app.shell.windows.interop_inject_pending = None;
+                    app.shell.windows.interop_caller_pending = false;
                     Task::none()
                 }
                 SettingsTab::Workspace | SettingsTab::Appearance | SettingsTab::Profiles | SettingsTab::Buttons | SettingsTab::Jams => Task::none(),
@@ -250,7 +251,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             load
         }
         Msg::InteropEnabled(enabled) => {
-            if !enabled { app.shell.windows.interop_inject_pending = None; }
+            if !enabled {
+                app.shell.windows.interop_inject_pending = None;
+                app.shell.windows.interop_caller_pending = false;
+            }
             app.edit_config("interop settings", |config| config.interop.enabled = enabled);
             Task::none()
         }
@@ -269,6 +273,19 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.shell.windows.interop_inject_pending = None;
             if confirmed {
                 app.edit_config("interop settings", |config| config.interop.allow(&harness, true, true));
+            }
+            Task::none()
+        }
+        Msg::InteropCallerMode(enabled) => {
+            app.shell.windows.interop_caller_pending = enabled;
+            if !enabled {
+                app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", false));
+            }
+            Task::none()
+        }
+        Msg::InteropCallerAnswer(confirmed) => {
+            if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed {
+                app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", true));
             }
             Task::none()
         }
@@ -842,6 +859,8 @@ const INJECT_CONSENT: &[&str] = &["antigravity"];
 /// What turning on session tools for a harness in [`INJECT_CONSENT`] gives away.
 pub(crate) const INJECT_WARNING: &str = "Turning this on gives Antigravity sessions this app's interop tools, including delegation and its session tools. agy runs them under its own permission settings and this app's approval cards. Use counts against your Antigravity plan. See the Antigravity terms, §6: https://antigravity.[redacted]";
 
+pub(crate) const CALLER_WARNING: &str = "Antigravity can start omp sessions with up to Full access. At Full, omp can edit files and run allowed commands without asking, with your OS permissions and its own provider account.";
+
 fn warns_before_inject(harness: &str) -> bool { INJECT_CONSENT.contains(&harness) }
 
 fn interop_settings(app: &App) -> Element<'_, Message> {
@@ -868,7 +887,18 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
             control("Allow delegation target", allows(false), false),
         ].spacing(sp(SpaceRole::M)).align_y(Alignment::Center));
         if harness.id == "antigravity" {
-            controls = controls.push(label("Tasks run on your Antigravity plan. Every file change, command and MCP tool call waits for your approval. Repository hooks and MCP servers are shown before a task starts.", TextRole::Caption, Tone::Muted));
+            controls = controls
+                .push(label("Delegation to Antigravity uses your Antigravity plan. Repository hooks and MCP servers are shown before a task starts.", TextRole::Caption, Tone::Muted))
+                .push(label("Read-only Antigravity allows safe workspace reads and refuses edits, commands, MCP calls and repositories with startup files.", TextRole::Caption, Tone::Muted))
+                .push(iced::widget::checkbox(config.interop.follows_caller_mode(&harness.id)).label("Let Antigravity delegate at its approval level")
+                    .font(tokens().font(TextRole::Body)).on_toggle_maybe(enabled.then_some(|value| own(Msg::InteropCallerMode(value)))));
+            if enabled && app.shell.windows.interop_caller_pending {
+                let answer = |confirmed| own(Msg::InteropCallerAnswer(confirmed));
+                controls = controls.push(column![
+                    label(CALLER_WARNING, TextRole::Caption, Tone::Warn),
+                    confirm("Use Antigravity's approval level for delegation?", "Turn on", "Cancel", Some(answer(true)), answer(false)),
+                ].spacing(sp(SpaceRole::Xs)));
+            }
         }
         if pending == Some(harness.id.as_str()) {
             let answer = |confirmed| own(Msg::InteropInjectAnswer { harness: harness.id.clone(), confirmed });

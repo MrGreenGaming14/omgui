@@ -236,6 +236,16 @@ impl InteropSettings {
 
     pub fn target(&self, harness: &str) -> bool { self.enabled && self.allows(harness, false) }
 
+    pub fn follows_caller_mode(&self, harness: &str) -> bool {
+        self.harness.get(harness).and_then(|policy| policy.caller_access) == Some(CallerAccess::Mode)
+    }
+
+    pub fn follow_caller_mode(&mut self, harness: &str, enabled: bool) {
+        let policy = self.harness.entry(harness.to_owned()).or_default();
+        policy.caller_access = enabled.then_some(CallerAccess::Mode);
+        if *policy == InteropHarness::default() { self.harness.remove(harness); }
+    }
+
     /// Command prefixes a delegated target may run without asking; `None` keeps the harness defaults.
     pub fn commands(&self, harness: &str) -> Option<Vec<String>> {
         self.harness.get(harness).and_then(|policy| policy.commands.clone())
@@ -256,6 +266,10 @@ impl InteropSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerAccess { Mode }
+
 /// Per-harness overrides; an unset field uses the harness default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteropHarness {
@@ -263,6 +277,8 @@ pub struct InteropHarness {
     pub inject: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_access: Option<CallerAccess>,
     /// Command prefixes a delegated child may run without asking (for example `"npm run *"`).
     /// `None` uses the harness defaults and an empty list allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

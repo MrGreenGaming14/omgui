@@ -466,6 +466,36 @@ fn commands_slash_names_and_windows_route() {
 }
 
 #[test]
+fn enter_queues_during_a_running_turn_unless_the_prompt_explicitly_steers() {
+    use omgui_core::{Draft, ElementKind, PatchSink, TurnStatus, attr};
+
+    let capabilities = omgui_contracts_harness::Capabilities::builder().queue_mid_turn().build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().unwrap(), Arc::new(NoBrowser));
+    let id = test.session("Start");
+    let writer = test.app.sessions().get(&id).unwrap().writer.clone().unwrap();
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    let turn = writer.commit(Draft::insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "")).unwrap().node;
+    let offered = |app: &App| omgui_ui_core::commands::slash_rows(app).any(|(_, name, _)| name == "steer");
+    test.until("steering becomes available", offered);
+
+    test.prompt("Wait until the next turn");
+    assert_eq!(test.harness.seen().prompts, ["Start"]);
+    test.prompt("/steer Adjust this turn");
+    assert_eq!(test.harness.seen().prompts, ["Start", "Adjust this turn"]);
+
+    writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
+    test.until("the session is idle again", |app| !app.sessions().active().unwrap().busy());
+    assert_eq!(test.harness.seen().prompts, ["Start", "Adjust this turn", "Wait until the next turn"]);
+    assert!(!offered(&test.app));
+
+    test.prompt("/steer Do not start a turn");
+    assert_eq!(test.composer(), "/steer Do not start a turn");
+    assert_eq!(test.harness.seen().prompts.len(), 3);
+    assert!(test.notice().contains("only steer a running turn"));
+}
+
+#[test]
 fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
     let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -852,7 +882,7 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     test.prompt("open queue boundary");
     test.until("the opening turn starts", |app| app.sessions().active().is_some_and(|session| session.turn_busy()));
     test.prompt("/rename");
-    test.prompt("hold queued command");
+    test.prompt("/steer hold queued command");
     test.until("the opening result arrives", |app| app.sessions().active().is_some_and(|session| {
         sessions::turns(&session.dom).count() == 1 && !session.turn_busy()
     }));
@@ -860,8 +890,11 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
     assert_ne!(test.notice(), rename_notice);
     assert!(test.app.sessions().active().unwrap().running());
 
-    test.prompt("send during drain one");
-    test.prompt("send during drain two");
+    let id = test.app.sessions().active.clone().unwrap();
+    for text in ["send during drain one", "send during drain two"] {
+        let send = sessions::send(&mut test.app, id.clone(), Prompt { text: text.into(), ..Prompt::default() });
+        test.run(send);
+    }
     test.until("the queued slash runs after the final result", |app| {
         app.shell.notice.as_deref() == Some(rename_notice) && app.sessions().active().is_some_and(|session| {
             sessions::turns(&session.dom).count() == 4 && !session.busy()
@@ -873,13 +906,19 @@ fn queued_slash_waits_for_claudes_submitted_steers_to_finish() {
 fn file_chip_prompts_wait_in_the_local_queue_while_claude_accepts_steering() {
     let mut test = claude_rewind_fixture("");
     test.prompt("rollback fixture hang");
-    test.until("Claude can accept steering", |app| sessions::steerable(app, app.sessions().active.as_ref()));
+    test.until("Claude can accept steering", |app| omgui_ui_core::commands::find_slash(app, "/steer").is_some());
     let file = test.dir.path().join("notes.txt");
     std::fs::write(&file, "notes").unwrap();
     let drop_file = chat::file_dropped(&mut test.app, file.clone());
     test.run(drop_file);
-    test.prompt("read these notes");
+    test.prompt("/steer read these notes");
+    assert_eq!(test.composer(), "/steer read these notes");
     let key = test.app.sessions().active.clone();
+    let state = composer::composer(&mut test.app, &key).unwrap();
+    assert_eq!(state.files, [file.clone()]);
+    state.set_text("");
+    assert_eq!(test.notice(), "Remove attached files before steering");
+    test.prompt("read these notes");
     let item = &composer::composer(&mut test.app, &key).unwrap().queue.items[0];
     assert_eq!(item.files, [file]);
     assert_eq!(item.text, "read these notes");

@@ -92,6 +92,7 @@ pub struct Dialect<M: 'static> {
     pub setup: for<'a> fn(Engine<M>, &'a SessionConfig, &'a Start<'a>) -> Fut<'a, Option<String>>,
     pub decode: fn(&mut M, &DomWriter<'_>, Frame<'_>) -> Result<Vec<Out>>,
     pub command: fn(Engine<M>, Cmd) -> Fut<'static, Json>,
+    pub approval_mode: fn(&M, bool) -> Option<String>,
     pub models: fn(Json) -> Result<Vec<HarnessModel>>,
     pub ledger: fn(&mut M) -> &mut TurnLedger<String>,
     pub quit: Option<fn() -> Json>,
@@ -317,6 +318,14 @@ impl<M: Send + 'static> HarnessSession for Engine<M> {
         self.shared.dialect.harness
     }
 
+    fn effective_approval_mode(&self) -> Option<String> {
+        (self.shared.dialect.approval_mode)(&self.shared.mapper.locked(), false)
+    }
+
+    fn delegation_approval_mode(&self) -> Option<String> {
+        (self.shared.dialect.approval_mode)(&self.shared.mapper.locked(), true)
+    }
+
     fn state(&self) -> SessionState {
         *self.shared.state.borrow()
     }
@@ -365,7 +374,6 @@ impl<M: Send + 'static> EngineAdapter<M> {
         }
         let mut cmd = super::proc::session_command(config, &self.program);
         cmd.args(&self.args);
-        (dialect.launch)(&mut cmd, config, start)?;
         // Availability and sign-in probes don't take a turn, so they skip admission and attach no guard at
         // all: a probe must never read or write the shared STOP, cooldown or runs.log.
         let guard = match (&self.guard, start) {
@@ -375,6 +383,8 @@ impl<M: Send + 'static> EngineAdapter<M> {
         if let Some(guard) = &guard {
             guard.before_launch().await?;
         }
+        // Do not check startup files before an admission wait.
+        (dialect.launch)(&mut cmd, config, start)?;
         let mut mapper = match start {
             Start::Resume(dom) | Start::Fork(dom) => (dialect.resume_mapper)(dom, config)?,
             Start::Probe | Start::New => (dialect.new_mapper)(insert_root(&DomWriter::new(&*sink), dialect.harness, config)?, config)?,

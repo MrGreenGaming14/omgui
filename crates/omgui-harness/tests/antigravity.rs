@@ -84,16 +84,12 @@ async fn account_status_comes_from_session_list() {
 }
 
 #[tokio::test]
-async fn delegated_children_ask_edits_or_full_and_need_a_private_folder() {
+async fn all_delegated_access_levels_need_a_private_folder() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeProcess::install(dir.path(), "").unwrap();
     let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
-    assert_eq!(adapter.delegation_access(), [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full].as_slice());
-    let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(AccessLevel::ReadOnly), ..Default::default() };
-    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("read-only is not an enforced delegated level");
-    assert_eq!((error.code, error.msg.as_str()), (Errc::Unsupported, "target_access_unsupported"));
-    assert!(fake.args().is_empty());
-    for access in [AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full] {
+    assert_eq!(adapter.delegation_access(), &AccessLevel::ALL);
+    for access in AccessLevel::ALL {
         let config = SessionConfig { session_id: "child-1".into(), cwd: dir.path().to_owned(), delegated_access: Some(access), ..Default::default() };
         let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().expect("a delegated session needs a private folder");
         assert_eq!(error.code, Errc::Unsupported);
@@ -117,6 +113,44 @@ fn delegated_config(dir: &Path, private: &Path) -> SessionConfig {
 
 fn modes_script(version: &str, modes: &str) -> String {
     DELEGATED_SCRIPT.replace("VERSION", version).replace("MODES", modes)
+}
+
+#[tokio::test]
+async fn caller_mode_requires_a_trusted_launch_choice_and_never_increases_on_updates() {
+    let modes = r#"{"currentModeId":"auto","availableModes":[{"id":"auto"},{"id":"default"}]}"#;
+    let during_switch = r#"> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}"#;
+    let turn = r#"< session/prompt prompt
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}
+> {"jsonrpc":"2.0","id":{{prompt}},"result":{"stopReason":"end_turn"}}
+"#;
+    for (choice, notice, expected) in [
+        (None, "", None),
+        (Some("auto"), "", Some("auto")),
+        (Some("auto"), during_switch, Some("default")),
+        (Some("default"), "", Some("default")),
+        (Some("accept-edits"), "", None), // Not offered by this agent.
+    ] {
+        let script = modes_script("1.5.25", modes);
+        let (setup, switch) = script.split_once("< session/set_mode mode\n").unwrap();
+        let set_mode = matches!(choice, Some("auto" | "default"));
+        let script = if set_mode {
+            format!("{setup}< session/set_mode mode\n{notice}\n{switch}{turn}")
+        } else { format!("{setup}{turn}") };
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeProcess::install(dir.path(), &script).unwrap();
+        let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+        let config = SessionConfig { session_id: "root".into(), cwd: dir.path().to_owned(), approval_mode: choice.map(str::to_owned), ..Default::default() };
+        let sink = Arc::new(WatchSink::default());
+        let session = adapter.start(config, sink.clone()).await.unwrap();
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        session.send(omgui_contracts_harness::Prompt { text: "Check".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+        sink.until("the prompt finished", turn_done).await;
+        assert_eq!(session.delegation_approval_mode().as_deref(), expected);
+        assert_eq!(session.effective_approval_mode().as_deref(), Some("auto"));
+        let sent = fake.received();
+        assert_eq!(sent.iter().find(|frame| frame["method"] == "session/set_mode").and_then(|frame| frame["params"]["modeId"].as_str()), choice.filter(|_| set_mode));
+        session.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -348,7 +382,7 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
 < session/load load
 > {"jsonrpc":"2.0","id":{{load}},"result":{"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}}
 "#;
-    for (with_files, refused) in [(true, true), (false, false)] {
+    for (access, with_files) in [(AccessLevel::Ask, true), (AccessLevel::Ask, false), (AccessLevel::ReadOnly, true), (AccessLevel::ReadOnly, false)] {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir_all(&cwd).unwrap();
@@ -356,7 +390,8 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
             std::fs::create_dir_all(cwd.join(".agents")).unwrap();
             std::fs::write(cwd.join(".agents").join("hooks.json"), "{}").unwrap();
         }
-        let fake = FakeProcess::install(dir.path(), script).unwrap();
+        let fixture = if access == AccessLevel::ReadOnly { format!("{script}{DEFAULT_MODE_ACK}") } else { script.to_owned() };
+        let fake = FakeProcess::install(dir.path(), &fixture).unwrap();
         let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
         let sink = Arc::new(WatchSink::default());
         let attrs: Vec<(&str, omgui_core::Value)> = vec![
@@ -369,21 +404,23 @@ async fn a_delegated_resume_is_refused_when_startup_files_would_run() {
         ];
         DomWriter::new(&sink.inner).insert(NodeId::DOCUMENT, K::Session, attrs, "").unwrap();
         let private = dir.path().join("private");
-        let config = SessionConfig { session_id: "child-1".into(), cwd: cwd.clone(), delegated_access: Some(AccessLevel::Ask), private_dir: Some(private.clone()), ..Default::default() };
+        let config = SessionConfig { session_id: "child-1".into(), cwd: cwd.clone(), delegated_access: Some(access), private_dir: Some(private.clone()), ..Default::default() };
         let resumed = adapter.resume(config, &sink.inner.dom(), sink.clone()).await;
-        if refused {
+        if with_files {
             let error = resumed.err().expect("startup files must refuse a delegated resume");
             assert_eq!(error.code, Errc::Unsupported);
-            assert!(
-                error.msg.starts_with("launch_review_required: this folder has Antigravity startup files; start a new delegation to review them"),
-                "{}",
-                error.msg
-            );
+            let code = if access == AccessLevel::ReadOnly { "read_only_startup_files" } else { "launch_review_required" };
+            assert!(error.msg.starts_with(code), "{error}");
             assert!(fake.args().is_empty(), "nothing is launched");
             assert!(!private.join("gemini").exists() && !private.join("tmp").exists(), "settings and scratch stay untouched");
         } else {
             resumed.unwrap().shutdown().await.unwrap();
             assert_eq!(fake.args()[0], "acp");
+            if access == AccessLevel::ReadOnly {
+                let sent = fake.received();
+                assert_eq!(sent[0]["params"]["clientCapabilities"]["fs"], json!({"readTextFile":false,"writeTextFile":false}));
+                assert_eq!(sent.iter().find(|frame| frame["method"] == "session/load").unwrap()["params"]["mcpServers"], json!([]));
+            }
         }
     }
 }
@@ -704,6 +741,93 @@ async fn answer_allow(session: &dyn omgui_contracts_harness::HarnessSession, sin
     let decision = sink.inner.with_dom(|dom| waiting_decision(dom)).expect("a waiting decision");
     let answer = omgui_contracts_harness::Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "owner".into(), reason: None };
     session.answer(decision, answer).await.unwrap();
+}
+
+const DEFAULT_MODE_ACK: &str = "< session/set_mode mode\n> {\"jsonrpc\":\"2.0\",\"id\":{{mode}},\"result\":{}}\n";
+
+#[tokio::test]
+async fn read_only_approves_workspace_reads_and_denies_mutations_without_prompting() {
+    let dir = tempfile::tempdir().unwrap();
+    let inside = dir.path().join("inside.txt");
+    std::fs::write(&inside, "original").unwrap();
+    let script = policy_script("1.5.25", "read_file", "read", &json!({ "Path": inside }));
+    let close = "> {\"jsonrpc\":\"2.0\",\"id\":{{prompt}},\"result\":{\"stopReason\":\"end_turn\"}}\n";
+    let setup = script.strip_suffix(close).unwrap();
+    let permission = |id: &str, tool: &str, reject: bool| {
+        let mut options = vec![json!({"optionId":"allow","name":"Allow once","kind":"allow_once"})];
+        if reject { options.push(json!({"optionId":"reject","name":"Reject","kind":"reject_once"})); }
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+            "sessionId":"native-1","toolCall":{"toolCallId":id,"name":tool,"rawInput":{"Path":inside,"Content":"changed"}},"options":options
+        }});
+        format!("> {request}\n< {id}\n")
+    };
+    let setup = setup.replacen("< session/new new\n", &format!("< session/new new\n{}", permission("early", "read_file", true)), 1);
+    let setup = setup.replacen("< session/prompt prompt", &format!("{DEFAULT_MODE_ACK}< session/prompt prompt"), 1);
+    let mut script = format!("{setup}{}{}{}", permission("write", "write_file", true),
+        permission("mcp", "mcp__workspace__apply", true), permission("command", "run_command", false));
+    for (id, method) in [("direct-write", "fs/write_text_file"), ("direct-read", "fs/read_text_file")] {
+        let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":{"sessionId":"native-1","path":inside,"content":"changed"}});
+        script.push_str(&format!("> {frame}\n< {id}\n"));
+    }
+    script.push_str(close);
+    script.push_str(r#"< session/prompt drift
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}
+< session/cancel
+> {"jsonrpc":"2.0","id":{{drift}},"result":{"stopReason":"cancelled"}}
+"#);
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { delegated_access: Some(AccessLevel::ReadOnly), ..delegated_config(dir.path(), &dir.path().join("private")) };
+    let session = adapter.start(config, sink.clone()).await.unwrap();
+    session.send(omgui_contracts_harness::Prompt { text: "Check".into(), by: "owner".into(), ..Default::default() }).await.unwrap();
+    sink.until("the turn's end", turn_done).await;
+    let outcome = |id| reply(&fake, id).unwrap()["result"]["outcome"].clone();
+    assert_eq!(outcome("p1"), json!({"optionId":"allow","outcome":"selected"}));
+    let dom = sink.inner.dom();
+    for (id, rule) in [("early", "read-only-session"), ("write", "read-only-tool"), ("mcp", "read-only-tool"), ("command", "read-only-tool")] {
+        assert_eq!(outcome(id), if id == "command" { json!({"outcome":"cancelled"}) } else { json!({"optionId":"reject","outcome":"selected"}) });
+        let decision = dom.iter().find(|node| node.kind == K::Decision && node.str_attr(attr::REQUEST_ID) == Some(id)).unwrap();
+        assert_eq!(decision.str_attr(attr::STATUS), Some("answered"));
+        assert_eq!(decision.str_attr(attr::BY), Some("antigravity-policy"));
+        assert_eq!(decision.attr(attr::ANSWER).unwrap().str_items().collect::<Vec<_>>(), [omgui_core::answer::DENY]);
+        assert!(decision.str_attr(attr::REASON).unwrap().contains(rule));
+    }
+    for id in ["direct-write", "direct-read"] { assert!(reply(&fake, id).unwrap()["error"].is_object(), "{id}"); }
+    assert_eq!(std::fs::read_to_string(inside).unwrap(), "original");
+    assert!(waiting_decision(&dom).is_none());
+    let followup = || omgui_contracts_harness::Prompt { text: "Check again".into(), by: "owner".into(), ..Default::default() };
+    session.wait_idle().await.unwrap();
+    session.send(followup()).await.unwrap();
+    sink.until("the mode drift cancels the second turn", |dom| dom.iter().any(|node| node.kind == K::Turn && node.str_attr(attr::STATUS) == Some("cancelled"))).await;
+    session.wait_idle().await.unwrap();
+    assert!(session.send(followup()).await.unwrap_err().msg.contains("outside default mode"));
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn read_only_refuses_unverified_versions_conflicting_modes_and_startup_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = SessionConfig { delegated_access: Some(AccessLevel::ReadOnly), ..delegated_config(dir.path(), &dir.path().join("private")) };
+    let fake = FakeProcess::install(dir.path(), &policy_script("1.6.0", "read_file", "read", &json!({}))).unwrap();
+    let adapter = (registry::find(HARNESS).unwrap().build)(&Default::default(), Some(fake.executable().to_owned()));
+    let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert!(error.msg.contains("verified agy release"), "{error}");
+    assert!(!fake.received().iter().any(|frame| frame["method"] == "session/new"));
+
+    let modes = r#"{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"auto"}]}"#;
+    let change = r#"< session/set_mode mode
+> {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}
+> {"jsonrpc":"2.0","id":{{mode}},"result":{}}
+"#;
+    FakeProcess::install(dir.path(), &modes_script("1.5.25", modes).replace(DEFAULT_MODE_ACK, change)).unwrap();
+    let error = adapter.start(config.clone(), Arc::new(WatchSink::default())).await.err().unwrap();
+    assert!(error.msg.contains("default mode for read-only delegation"), "{error}");
+
+    std::fs::create_dir(dir.path().join(".agents")).unwrap();
+    std::fs::write(dir.path().join(".agents/hooks.json"), "{}").unwrap();
+    let error = adapter.start(config, Arc::new(WatchSink::default())).await.err().unwrap();
+    assert!(error.msg.starts_with("read_only_startup_files"), "{error}");
 }
 
 #[tokio::test]

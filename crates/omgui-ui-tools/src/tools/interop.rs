@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use iced::{Subscription, Task};
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits};
+use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits, mode_access};
 use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
 use omgui_core::schema::native_attr;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
-use omgui_settings::app::ConfigStore;
+use omgui_settings::app::InteropSettings;
 use omgui_settings::models::selector::{Selector, THINKING_LEVELS};
 use omgui_util::{LockExt, time::now_ms};
 use omgui_util::workload::{Owner, track};
@@ -67,7 +67,7 @@ pub struct Delegate {
 }
 
 #[derive(Clone, Debug)]
-pub enum Operation { Capabilities, Delegate(Delegate), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
+pub enum Operation { Info, Capabilities, Delegate(Delegate), Status(String), Observe(String), Acknowledge { id: String, snapshot: Json, status: watch::Receiver<Json>, delivery: Arc<Mutex<Delivery>> }, Cancel(String), Answer(child_decisions::Args), Question(child_decisions::QuestionArgs), Session(session_tools::Operation), Jam(jam::Op), Wake(String, Arc<Mutex<Delivery>>), LaunchReview(String) }
 
 pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), &'static str>;
 
@@ -75,7 +75,7 @@ pub type Outcome = Result<(String, watch::Receiver<Json>, Arc<Mutex<Delivery>>),
 pub type Observation = (watch::Receiver<Json>, Arc<Mutex<Delivery>>);
 
 #[derive(Clone, Debug)]
-pub enum Reply { Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
+pub enum Reply { Info(Result<Json, &'static str>), Capabilities(Json), Delegate(Outcome), Status(Result<Json, &'static str>), Observe(Result<Observation, &'static str>), Acknowledged(Json), Cancel(Result<Json, &'static str>), Answer(Result<Json, &'static str>), Question(Result<Json, &'static str>), Session(Result<session_tools::Answer, &'static str>), Jam(Result<String, String>) }
 
 use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 
@@ -216,33 +216,20 @@ pub async fn task_wait(send: mpsc::Sender<Request>, parent: String, id: String, 
 }
 
 impl Interop {
-    pub fn server(&self, config: ConfigStore) -> ToolServer {
-        ToolServer::new(self.tools(config), "loa")
+    pub fn server(&self) -> ToolServer {
+        ToolServer::new(self.tools(), "loa")
     }
 
-    pub fn tools(&self, config: ConfigStore) -> Vec<ToolSpec> {
-        let callers = Arc::clone(&self.callers);
-        let info = ToolSpec {
-            name: "session_info".into(),
-            description: "Read the calling session's identity, harness, approval mode and parent.".into(),
-            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
-            read_only: true,
-            destructive: false,
-            run: Arc::new(move |caller, _| {
-                let ctx = callers.locked().get(&caller.session_id).cloned();
-                let output = match ctx {
-                    Some(ref ctx) if !config.load().is_ok_and(|config| {
-                        ctx.harness.as_deref().is_some_and(|harness| config.interop.inject(harness))
-                    }) => problem("interop_disabled"),
-                    Some(ctx) => response(json!({
-                        "session": ctx.session_id, "harness": ctx.harness,
-                        "approval_mode": ctx.approval_mode, "parent": ctx.parent,
-                    })),
-                    None => problem("parent_not_active"),
-                };
-                Box::pin(async move { Ok(output) })
-            }),
-        };
+    pub fn tools(&self) -> Vec<ToolSpec> {
+        let send = self.send.clone();
+        let info = ToolSpec::typed("session_info", "Read the calling session's identity, harness, approval mode, effective caller access and parent.", move |ctx, _: NoArgs| {
+            let send = send.clone();
+            async move { Ok(match submit(send, ctx.session_id, Operation::Info).await {
+                Some(Reply::Info(Ok(value))) => response(value),
+                Some(Reply::Info(Err(code))) => problem(code),
+                _ => problem("interop_busy"),
+            }) }
+        }).read_only();
         let send = self.send.clone();
         let caps = ToolSpec::typed("interop_capabilities", "List available delegation targets, known models and grantable access.", move |ctx, _: NoArgs| {
             let send = send.clone();
@@ -256,7 +243,7 @@ impl Interop {
             }
         }).read_only();
         let send = self.send.clone();
-        let delegate = ToolSpec::typed("delegate", "Start a child session in your project to run a task. Use interop_capabilities to see available targets and access. Set answer_by to parent to receive and answer the child’s questions. Access `edits` pre-approves only file reads and writes inside the child’s workspace; `full` also runs the repository’s configured build and test commands with your OS privileges, and an allow-listed npx runner may download its package from npm when it isn’t installed locally.", move |ctx, args: Delegate| {
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
             let send = send.clone();
             async move {
                 let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
@@ -312,13 +299,13 @@ impl Interop {
         tools
     }
 
-    pub fn delegated_tools(&self, config: ConfigStore) -> Vec<ToolSpec> {
-        let mut tools = self.tools(config);
+    pub fn delegated_tools(&self) -> Vec<ToolSpec> {
+        let mut tools = self.tools();
         tools.push(child_decisions::question_spec(&self.send));
         tools
     }
 
-    pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>, settings: ConfigStore) {
+    pub fn register(&self, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
         let approval_mode = config.delegated_access.map(|access| access.as_str().to_owned()).or_else(|| config.approval_mode.clone());
         // omp's root RPC session keeps `set_host_tools` tools to itself, so a main omp session reaches interop
         // through the `loa` MCP server instead; delegated omp children keep the host tools they already had.
@@ -335,7 +322,7 @@ impl Interop {
         if mcp && let Some(host) = &self.host {
             host.forget(&ctx.session_id);
             config.mcp_servers.push(host.spec("loa", "loa", &host.token(ctx)));
-            config.allowed_tools.extend(self.tools(settings).into_iter()
+            config.allowed_tools.extend(self.tools().into_iter()
                 .filter(|tool| tool.read_only)
                 .map(|tool| format!("mcp__loa__{}", tool.name)));
         }
@@ -365,7 +352,7 @@ pub struct TaskId { id: String }
 pub struct TaskWait { id: String, timeout_ms: Option<u64> }
 
 pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLevel {
-    use AccessLevel::{Ask, Edits, Full, ReadOnly};
+    use AccessLevel::ReadOnly;
     let Some(root) = dom.root() else { return ReadOnly; };
     if root.attr(attr::MODE).is_some() && root.str_attr(attr::MODE) != Some("normal") { return ReadOnly; }
     if root.attr(attr::DELEGATED_ACCESS).is_some() {
@@ -374,13 +361,7 @@ pub fn source_access(mode: Option<&str>, harness: &str, dom: &Dom) -> AccessLeve
     // A fork has a parent session but is not a delegation. Incomplete delegation
     // lineage, on the other hand, must not fall back to the user's broader mode.
     if root.attr(attr::PARENT_CALL).is_some() || (root.attr(attr::PARENT_SESSION).is_some() && root.attr(attr::FORKED_AT).is_none()) { return ReadOnly; }
-    // Only OMP uses the app's approval setting. Other source modes are harness-owned.
-    match (harness, mode) {
-        ("omp", Some("yolo")) => Full,
-        ("omp", Some("write")) => Edits,
-        ("omp", Some("always-ask" | "always-ask-cached") | None) => Ask,
-        _ => ReadOnly,
-    }
+    mode_access(harness, mode)
 }
 
 #[doc(hidden)]
@@ -388,8 +369,18 @@ pub fn caller_access(app: &App, id: &str, config: Option<&omgui_settings::app::C
     let caller = app.tools().interop.callers.locked().get(id).cloned().ok_or("parent_not_active")?;
     let session = app.sessions().get(id).filter(|session| session.is_local() && session.harness.is_some()).ok_or("parent_not_active")?;
     let harness = caller.harness.as_deref().ok_or("parent_not_active")?;
-    if !config.is_some_and(|config| config.interop.inject(harness)) { return Err("interop_disabled"); }
-    Ok(session.with_journal(|dom| source_access(caller.approval_mode.as_deref(), harness, dom)))
+    let policy = &config.filter(|config| config.interop.inject(harness)).ok_or("interop_disabled")?.interop;
+    let mode = live_caller_mode(session, &caller, policy);
+    Ok(session.with_journal(|dom| source_access(mode.as_deref(), harness, dom)))
+}
+
+fn live_caller_mode(session: &sessions::Session, caller: &CallCtx, policy: &InteropSettings) -> Option<String> {
+    let harness = caller.harness.as_deref()?;
+    if harness == "antigravity" {
+        let live = session.live_harness().filter(|live| live.harness() == harness)?;
+        return (policy.inject(harness) && policy.follows_caller_mode(harness)).then(|| live.delegation_approval_mode()).flatten();
+    }
+    caller.approval_mode.clone()
 }
 
 pub fn handle(app: &mut App, request: Request) -> Task<Message> {
@@ -442,6 +433,16 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
         let access = caller_access(app, &request.session, config.as_ref())?;
         let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
         match &request.operation {
+            Operation::Info => {
+                let caller = app.tools().interop.callers.locked().get(&request.session).cloned().ok_or("parent_not_active")?;
+                let live_mode = (caller.harness.as_deref() == Some("antigravity")).then(|| {
+                    app.sessions().get(&request.session)?.live_harness()?.effective_approval_mode()
+                }).flatten();
+                Ok((Reply::Info(Ok(json!({
+                    "session": caller.session_id, "harness": caller.harness, "approval_mode": live_mode.or(caller.approval_mode),
+                    "parent": caller.parent, "caller_access": access.as_str(),
+                }))), Task::none()))
+            }
             Operation::Capabilities => {
                 let targets: Vec<_> = app.services.harnesses.list.iter().filter(|h| h.available && policy.target(&h.id)).filter_map(|target| {
                     let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
@@ -484,6 +485,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
         }
         Err(code) => {
             request.reply(match &request.operation {
+                Operation::Info => Reply::Info(Err(code)),
                 Operation::Delegate(_) => Reply::Delegate(Err(code)),
                 Operation::Capabilities => Reply::Capabilities(json!({"code":code})),
                 Operation::Status(_) => Reply::Status(Err(code)),
@@ -543,8 +545,10 @@ pub(super) fn start_run_node(
     Ok((id, task))
 }
 
-fn run_source_access(app: &App, id: &str, dom: &Dom, root: &Node) -> AccessLevel {
+fn run_source_access(app: &App, id: &str, dom: &Dom, root: &Node, agy_mode: Option<&str>) -> AccessLevel {
     let harness = root.str_attr(attr::HARNESS).unwrap_or_default();
+    // Antigravity's approval ceiling exists only in a live adapter, never in its journal.
+    if harness == "antigravity" { return source_access(agy_mode, harness, dom); }
     let configured = omgui_ui_session::harness::configured_access(app, harness);
     let configured = source_access(configured.map(|preference| preference.mode.as_str()), harness, dom);
     // Disk-only leads use the current explicit app preference and their saved session restrictions.
@@ -611,9 +615,15 @@ fn start_job(
         }
         None => graph.then_some(AccessLevel::ReadOnly),
     };
+    // Read the adapter before locking the journal; ACP dispatch takes those locks in this order.
+    let agy_mode = graph.then(|| {
+        let caller = app.tools().interop.callers.locked().get(parent_id).cloned()?;
+        if caller.harness.as_deref() != Some("antigravity") { return None; }
+        live_caller_mode(app.sessions().get(parent_id)?, &caller, policy)
+    }).flatten();
     let (access, call, container, cwd, project, usage_parent) = writer.read(|dom| -> Result<_, &'static str> {
         let root = dom.root().ok_or("parent_not_active")?;
-        let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root)) } else { access_cap };
+        let limit = if graph { access_cap.min(run_source_access(app, parent_id, dom, root, agy_mode.as_deref())) } else { access_cap };
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
             if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
         validate(args)?;
@@ -650,7 +660,7 @@ fn start_job(
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
     // Review the folder the child will actually start in: `dir` moves it to another checkout of the repository.
     let review_cwd = dir.and_then(|dir| repository_checkout(&cwd, dir).ok()).unwrap_or_else(|| cwd.clone());
-    let review = adapter.launch_review(&review_cwd).map_err(|_| "launch_review_failed")?;
+    let review = child_launch_review(adapter.as_ref(), &review_cwd, access)?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
@@ -671,6 +681,7 @@ fn start_job(
         parent: parent_id.to_owned(), id: id.clone(), decision, harness: args.harness.clone(), adapter,
         isolation: args.isolation.clone(), dir: dir.map(str::to_owned), call: call.unwrap_or(job), title: title.to_owned(),
         config, prompt, cwd: review_cwd, files: review, answer: None,
+        recheck_caller: !graph || agy_mode.is_some(),
     };
     app.tools_mut().interop.launches.insert(id.clone(), pending);
     Ok(((id, updates, delivery), Task::none()))
@@ -882,6 +893,14 @@ pub fn ancestors(app: &App, parent: &str) -> Result<Vec<String>, &'static str> {
     Ok(ancestors)
 }
 
+fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Path, access: AccessLevel) -> Result<Vec<LaunchReviewFile>, &'static str> {
+    if access == AccessLevel::ReadOnly && adapter.harness() == "antigravity" {
+        omgui_harness::antigravity::check_read_only_startup(cwd).map_err(|_| "read_only_startup_files")?;
+        return Ok(Vec::new());
+    }
+    adapter.launch_review(cwd).map_err(|_| "launch_review_failed")
+}
+
 /// `approved` are the launch-review files the user approved (empty when there were none). The child's
 /// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
 /// slip in startup files the user didn't see.
@@ -906,12 +925,12 @@ fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &s
                 }
                 None
             };
-            let found = adapter.launch_review(&config.cwd).map_err(|_| "launch_review_failed")?;
+            let access = config.delegated_access.ok_or("target_access_unsupported")?;
+            let found = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
             if !same_launch_review(&found, &approved) {
                 return Err("launch_review_changed".into());
             }
             let id = config.session_id.clone();
-            let access = config.delegated_access.ok_or("target_access_unsupported")?;
             let writer = library.create(&id).map_err(|error| error.to_string())?.writer;
             let harness = adapter.start(config, Arc::clone(&writer) as Arc<dyn PatchSink>).await.map_err(|error| error.to_string())?;
             if let Err(error) = record_lineage(&writer, &parent, call, &title, access) {

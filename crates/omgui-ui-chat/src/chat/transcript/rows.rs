@@ -610,6 +610,9 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -
     let status = job_status(node);
     let failed = status == Status::Error;
     let mut parts: Vec<_> = clock(started_at(node).filter(|_| !hide_timing)).into_iter().chain([glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()]).collect();
+    if let Some(access) = node.str_attr(attr::DELEGATED_ACCESS) {
+        parts.push(muted(access).into());
+    }
     if status == Status::Running && let Some(tool) = node.str_attr(attr::CURRENT_TOOL).filter(|tool| !tool.is_empty()) {
         parts.push(muted(tool).into());
     }

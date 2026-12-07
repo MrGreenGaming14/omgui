@@ -27,8 +27,7 @@ fn omp_app() -> TestApp {
 
 fn host_call(test: &mut TestApp, session: &str, name: &str, args: Json) -> ToolOutput {
     let interop = &test.app.tools().interop;
-    let config = test.app.services.config.clone();
-    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { interop.delegated_tools(config) } else { interop.tools(config) };
+    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { interop.delegated_tools() } else { interop.tools() };
     // ScriptedAdapter records tool metadata but strips the runnable closures.
     let tool = tools.into_iter().find(|tool| tool.name == name).unwrap();
     let ctx = CallCtx { session_id: session.to_owned(), harness: Some("omp".into()), ..Default::default() };
@@ -378,7 +377,7 @@ fn mcp_call(test: &mut TestApp, manager: &Manager, name: &'static str, args: Jso
 #[test]
 fn claude_uses_its_authenticated_loa_board_tools() {
     let mut test = TestApp::test("claude");
-    let server = test.app.tools().interop.server(test.app.services.config.clone());
+    let server = test.app.tools().interop.server();
     let host = test.runtime.block_on(HttpHost::start(vec![("loa".into(), server)])).unwrap();
     test.app.tools_mut().interop.host = Some(Arc::new(host));
     let root = test.session("jammin");

@@ -33,6 +33,7 @@ fn antigravity_session_tools_need_the_terms_confirmation() {
     assert_eq!(test.app.shell.windows.interop_inject_pending.as_deref(), Some("antigravity"));
     {
         let mut ui = render(&test.app);
+        ui.find("Read-only Antigravity allows safe workspace reads and refuses edits, commands, MCP calls and repositories with startup files.").expect("the read-only policy caption");
         ui.find(crate::shell::windows::INJECT_WARNING).expect("the terms warning");
     }
 
@@ -56,4 +57,27 @@ fn antigravity_session_tools_need_the_terms_confirmation() {
     test.send(harness("claude", true));
     assert!(inject("claude"), "another harness toggles directly");
     assert_eq!(test.app.shell.windows.interop_inject_pending, None, "no warning for other harnesses");
+}
+
+#[test]
+fn antigravity_caller_access_is_a_separate_opt_in_with_a_full_access_warning() {
+    let mut test = TestApp::test("antigravity");
+    let config = test.app.services.config.clone();
+    let follows = || config.load().unwrap().interop.follows_caller_mode("antigravity");
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    assert!(!follows());
+
+    test.send(window(windows::Msg::InteropCallerMode(true)));
+    assert!(!follows());
+    assert!(render(&test.app).find(crate::shell::windows::CALLER_WARNING).is_ok());
+    test.send(window(windows::Msg::InteropCallerAnswer(false)));
+    assert!(!follows());
+    assert!(render(&test.app).find(crate::shell::windows::CALLER_WARNING).is_err());
+
+    test.send(window(windows::Msg::InteropCallerMode(true)));
+    test.send(window(windows::Msg::InteropCallerAnswer(true)));
+    assert!(follows());
+    assert!(!config.load().unwrap().interop.inject("antigravity"), "the opt-in does not also grant tool injection");
+    test.send(window(windows::Msg::InteropCallerMode(false)));
+    assert!(!follows());
 }

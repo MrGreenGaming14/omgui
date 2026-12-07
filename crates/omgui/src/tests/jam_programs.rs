@@ -49,7 +49,7 @@ fn approve_reviewed(test: &mut TestApp, root: &str, run: &str, path: &str, yes: 
 fn single(command: &str) -> String { format!("[[node]]\nid = 'gate'\nrun = {command}\noutcomes = ['pass', 'fail']\n") }
 
 fn lead_write(test: &mut TestApp, root: &str, source: &str, run: Option<&str>) -> ToolOutput {
-    let spec = test.app.tools().interop.tools(test.app.services.config.clone()).into_iter()
+    let spec = test.app.tools().interop.tools().into_iter()
         .find(|tool| tool.name == "jam_graph_write").unwrap();
     let caller = CallCtx { session_id: root.into(), ..Default::default() };
     let args = if let Some(run) = run { json!({ "toml": source, "run": run }) } else { json!({ "toml": source }) };

@@ -435,7 +435,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::from(Msg::ServersOpened(registry)));
     let tools = app.tools().remote.tools.clone();
     let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::from(Msg::RemoteServing(result)));
-    let interop = app.tools().interop.server(app.services.config.clone());
+    let interop = app.tools().interop.server();
     let bind = Task::perform(async move {
         omgui_mcp::HttpHost::start(vec![("loa".into(), interop)]).await.map(Arc::new).map_err(|error| error.to_string())
     }, |result| Message::from(Msg::InteropServing(result)));
@@ -691,7 +691,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
         let parent = app.sessions().get(target.session.as_str()).and_then(|session| {
             session.dom.root().and_then(|root| root.str_attr(omgui_core::attr::PARENT_SESSION)).map(str::to_owned)
         });
-        app.tools().interop.register(config, target, parent, app.services.config.clone());
+        app.tools().interop.register(config, target, parent);
     }
     if !capabilities.mcp_servers { return }
     config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled && spec.name != "loa").map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
@@ -706,7 +706,7 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
     // A main omp session reaches interop through the `loa` MCP server, which its native `task` subagents inherit.
     let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.tools().interop.host.is_some();
-    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.tools().interop.tools(app.services.config.clone())); }
+    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.tools().interop.tools()); }
     tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }
@@ -748,12 +748,11 @@ pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Targ
     }
     // Only app-owned interop is available under the delegated access ceiling.
     if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
-        app.tools().interop.register(config, target, parent, app.services.config.clone());
-        let settings = app.services.config.clone();
+        app.tools().interop.register(config, target, parent);
         let tools = if interop::starting_child(app, target.session.as_str()) {
-            app.tools().interop.delegated_tools(settings)
+            app.tools().interop.delegated_tools()
         } else {
-            app.tools().interop.tools(settings)
+            app.tools().interop.tools()
         };
         config.host_tools.extend(tools);
     }

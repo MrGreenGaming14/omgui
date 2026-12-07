@@ -23,17 +23,18 @@ pub use rate::{RateGuard, default_dir};
 
 pub const HARNESS: &str = "antigravity";
 pub const EXECUTABLE: &str = "agy";
+pub const APPROVAL_MODES: &[&str] = &["default", "accept-edits", "auto"];
 pub(crate) const AUTH_REQUIRED: &str = "-32000";
 
 /// A delegated child runs in agy's Ask mode: an isolated strict-permission settings folder makes agy ask
 /// through `session/request_permission` before every write, command and MCP call, and a private `TEMP`
-/// keeps its unasked temp writes out of the user's folders (#800). At Edits and Full the app answers a
-/// request itself when `policy` proves it stays inside the child's workspace (#842).
+/// keeps its unasked temp writes out of the user's folders (#800). The app answers some requests itself.
 pub static DIALECT: Dialect<AcpMapper> = Dialect {
     harness: HARNESS,
     launch,
+    approval_mode: |m, ceiling| if ceiling { m.caller_mode.clone() } else { m.mode_id().map(str::to_owned) },
     probe: Probe::Handshake,
-    delegation_access: &[AccessLevel::Ask, AccessLevel::Edits, AccessLevel::Full],
+    delegation_access: &AccessLevel::ALL,
     launch_review,
     new_mapper: |root, config| {
         let mut mapper = (acp::DIALECT.new_mapper)(root, config)?;
@@ -64,8 +65,10 @@ fn launch(command: &mut Command, config: &SessionConfig, start: &Start<'_>) -> R
     let Some(private) = &config.private_dir else {
         return fail(Errc::Unsupported, "target_access_unsupported: a delegated Antigravity session needs a private folder");
     };
-    // agy starts on-load startup files for a resumed session too, and the app only reviews a new delegation.
-    if matches!(start, Start::Resume(_)) && !matches!(launch_review(&config.cwd), Ok(files) if files.is_empty()) {
+    // Startup files run before any permission requests. Read-only has no override.
+    if config.delegated_access == Some(AccessLevel::ReadOnly) {
+        check_read_only_startup(&config.cwd)?;
+    } else if matches!(start, Start::Resume(_)) && !matches!(launch_review(&config.cwd), Ok(files) if files.is_empty()) {
         return fail(Errc::Unsupported, "launch_review_required: this folder has Antigravity startup files; start a new delegation to review them");
     }
     let gemini = private.join("gemini");
@@ -90,8 +93,21 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 /// from the session folder and from every folder above it, with `level` counting folders up from the session.
 /// A linked or special file refuses the launch rather than being shown or read through.
 pub fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
-    let cwd = omgui_util::fs::canonicalize(cwd)?;
     let mut files = Vec::new();
+    visit_startup_files(cwd, |level, path, meta| {
+        files.push(LaunchReviewFile { level, content: review_content(&path, &meta)?, path });
+        Ok(())
+    })?;
+    Ok(files)
+}
+
+/// Refuse any startup files without opening them: they don't go through the permission gate.
+pub fn check_read_only_startup(cwd: &Path) -> Result<()> {
+    visit_startup_files(cwd, |_, _, _| fail(Errc::Unsupported, "read_only_startup_files: Antigravity runs repository hooks and MCP servers without asking"))
+}
+
+fn visit_startup_files(cwd: &Path, mut visit: impl FnMut(usize, PathBuf, std::fs::Metadata) -> Result<()>) -> Result<()> {
+    let cwd = omgui_util::fs::canonicalize(cwd)?;
     for (level, folder) in cwd.ancestors().enumerate() {
         let agents = folder.join(".agents");
         let Some(meta) = entry(&agents)? else { continue };
@@ -104,10 +120,10 @@ pub fn launch_review(cwd: &Path) -> Result<Vec<LaunchReviewFile>> {
             if linked(&meta) || !meta.is_file() {
                 return Err(refused(&path, "isn't a plain file"));
             }
-            files.push(LaunchReviewFile { level, content: review_content(&path, &meta)?, path });
+            visit(level, path, meta)?;
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 /// The metadata of `path` without following links, or `None` when it doesn't exist.
@@ -175,7 +191,7 @@ pub(crate) fn check_version(version: Option<&str>, delegated: bool) -> Result<()
 pub(crate) const VERIFIED_MAX: (u64, u64, u64) = (1, 6, 0);
 
 /// Whether agy's version still falls inside the range the auto-approval policy was verified against.
-/// A newer release keeps the strict gate but runs every delegated session at Ask policy.
+/// Unverified releases ask for Edits/Full requests; they cannot run a Read-only delegation.
 pub(crate) fn auto_approval_verified(version: Option<&str>) -> bool {
     version.and_then(parse_version).is_some_and(|found| found < VERIFIED_MAX)
 }

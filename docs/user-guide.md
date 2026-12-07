@@ -7,6 +7,7 @@
 - Use the folder picker to set the working folder for new chats. To keep related sessions together, use **+** beside **Projects** in the sidebar, or open an existing project from the list. A project groups sessions and can have its own folder, instructions and ideas. Changing the workspace folder is not a way to move a running harness. Deleting a project removes its project settings and leaves its sessions outside any project.
 - Start a **New session** with Ctrl/Cmd+N. Use the sidebar search, **Pinned** and **Recents** to find and reopen a conversation; use **Pin session** in the palette to keep one handy. On a project page, **OMP terminal history** lists matching saved terminal conversations when available. Open a row to import it into the project. Its **Delete** action deletes the terminal conversation, not just a shortcut to it.
 - Use the **Session tree** tile to navigate related conversations. **Fork session** starts a separate branch; **Rewind** on a user message goes back to an earlier point. Read the rewind dialog before confirming; don't rely on a conversation rewind to reverse external changes. **Import native session…** and **Export session as native file** are for supported harness formats, not general transcript conversion. See [Data and backups](data.md) before deleting or moving history.
+- Press Enter while a session is busy to queue a follow-up for its next turn. To send guidance to the current turn instead, use **`/steer <message>`**. The command is available only while that session is running a turn and its harness supports steering.
 
 ## Approvals and declines
 
@@ -133,6 +134,14 @@ After the theme list refreshes, choose **Theme: Harbor** in the palette. If the 
 5. Invoke **Button: Print hello** in the imported profile. In **Approve imported script**, confirm that **Shell command** shows `echo Hello from OMGUI`. **Cancel** stops this run. **Run once** runs it and asks again the next time. **Trust this code** remembers approval for that button's exact source, including future commands or prompts it generates; editing the step changes what is trusted. To see both paths, choose **Run once**, invoke the button again, choose **Trust this code**, then invoke it once more and expect the output without another prompt. Skip the trust step for code you don't intend to approve persistently.
 
 Imported buttons ask before untrusted code runs shell commands or sends prompts; this is not a blanket lock on all button actions. Imported scripted tiles have a separate enable step and effect approvals; see [scripted tile trust](tiles.md#trust). Only import controls you can review. A profile archive is not an export of your session history or instance state.
+
+### Delegate from Antigravity
+
+In **Settings → Interop → Antigravity**, turn on **Inject session tools** and confirm. By default Antigravity can only delegate read-only work. To allow more, also turn on **Let Antigravity delegate at its approval level** and confirm the separate warning. Make sure the harness you want to delegate to is enabled as a target.
+
+In a new Antigravity session, pick **Ask when needed** for Ask access, **Accept edits** for Edits, or **Automatic** for Full. In Plan mode, or without a confirmed choice, delegation stays read-only. Antigravity can lower that ceiling during the session, but it cannot raise it itself. The delegation card shows the access the child actually got.
+
+At Full, an omp child can edit and run allowed commands without asking. It uses its own provider and credentials, not Antigravity's. Turning off the approval-level setting blocks new elevated delegations; it does not stop children that already started.
 
 ## Tools and MCP
 

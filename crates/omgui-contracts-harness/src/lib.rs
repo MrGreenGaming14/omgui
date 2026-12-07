@@ -531,6 +531,9 @@ pub trait HarnessSession: Send + Sync {
 
     fn effective_approval_mode(&self) -> Option<String> { None }
 
+    /// An app-authorized ceiling, separate from a mode reported by the agent.
+    fn delegation_approval_mode(&self) -> Option<String> { None }
+
     async fn rename(&self, _name: String) -> Result<()> { Err(unsupported(self.harness(), "rename")) }
 
     async fn clear_context(&self) -> Result<()> { Err(unsupported(self.harness(), "clear_context")) }
