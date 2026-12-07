@@ -13,7 +13,7 @@ use omgui_ui_kit::icons::{Icon, painted, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{action, button_icon, button_label, dot, field, height_responsive, input, label, new_session as new_session_button, plain, scrollbar_width, scrollable, sidebar_list, spinner, text_button, tip};
+use omgui_ui_kit::widgets::{action, button_icon, button_label, dot, field, height_responsive, input, label, new_session as new_session_button, plain, scrollable, sidebar_list, spinner, text_button, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -94,6 +94,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return tiles::focus_tab(app, "sidebar").chain(operation::focus(SEARCH_ID));
         }
         Msg::ToggleMachines => s.machines_open = !s.machines_open,
+        Msg::CloseMachines => { s.machines_open = false; return Task::none(); }
         Msg::PickMachine(filter) => (s.machine, s.machines_open) = (Some(filter), false),
         Msg::OpenPeers => {
             s.machines_open = false;
@@ -226,22 +227,15 @@ fn sidebar_at_height(app: &App, height: f32) -> Element<'_, Message> {
     };
     let gap = if compact { sp(Sp::M) } else { sp(Sp::Xs) };
     let top = column![machine_switcher(app, &nodes), new, search(app), app.shell.sidebar.rename.as_ref().map(rename_view)].spacing(gap);
-    let list = sections(app, &nodes, compact);
-    let (list, usage) = if compact {
-        (list, None)
-    } else {
-        let usage = column![rule::horizontal(1).style(style::rule), usage::sidebar(app, window(Window::OpenUsage))].spacing(sp(Sp::Xs));
-        if height >= width(LayoutRole::MinHeight) * 2.0 {
-            let rail = Scrollbar::new().width(scrollbar_width()).scroller_width(scrollbar_width()).spacing(sp(Sp::Xs));
-            let usage = scrollable(usage).direction(Direction::Vertical(rail)).height(Shrink);
-            (list, Some(container(usage).max_height(height * 0.4)))
-        } else {
-            (list.push(usage), None)
-        }
-    };
+    let list = sections(app, compact);
+    let usage_height = height / 4.;
+    let usage = (!compact).then(|| column![
+        rule::horizontal(1).style(style::rule),
+        usage::compact(app, window(Window::OpenUsage), usage_height, profile.show_usage_summary),
+    ].spacing(sp(Sp::Xs)));
     let list = scrollable(list).height(Fill);
     let list = if compact { list } else { list.direction(Direction::Vertical(Scrollbar::hidden())) };
-    let footer = if compact { compact_footer(app, false, height / 4.) } else { footer(app) };
+    let footer = if compact { compact_footer(app, false, usage_height) } else { footer(app) };
     let padding = style::surface_padding(Surface::Side, if compact { sp(Sp::M) } else { sp(Sp::S) });
     container(column![top, sidebar_list(list), usage, footer].spacing(gap).padding(padding))
         .style(style::container(Surface::Side)).width(Fill).height(Fill).into()
@@ -251,15 +245,15 @@ pub(super) fn session_picker(app: &App) -> Element<'_, Message> {
     let nodes = settings::peers::nodes(app);
     let arrange = (!app.shell.layout_locked).then(|| text_button("Arrange tiles", ButtonKind::Ghost, Some(picker::picked(Message::Run("layout.arrange.toggle".into())))));
     let top = column![search(app), machine_switcher(app, &nodes), arrange, app.shell.sidebar.rename.as_ref().map(rename_view)].spacing(sp(Sp::S));
-    let list = scrollable(sections(app, &nodes, true)).height(Fill);
+    let list = scrollable(sections(app, true)).height(Fill);
     column![top, sidebar_list(list), compact_footer(app, true, width(LayoutRole::BarHeight) * 2.5)].spacing(sp(Sp::S)).into()
 }
 
-fn sections<'a>(app: &'a App, nodes: &[NodeStatus], compact: bool) -> Column<'a, Message> {
+fn sections(app: &App, compact: bool) -> Column<'_, Message> {
     let s = &app.shell.sidebar;
     let projects = settings::projects::names(app);
     let add = tip(row_action(Icon::Plus, own(Msg::NewProject)), "New project", tooltip::Position::Bottom);
-    let mut lists = column![s.machines_open.then(|| machine_list(app, nodes)), section_row("Projects", Some(add))];
+    let mut lists = column![section_row("Projects", Some(add))];
     let shown = settings::projects::shown(app);
     let highlighted = shown.or(app.shell.workspace.project.as_deref())
         .or_else(|| app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str())?.project.as_deref()));
@@ -350,7 +344,9 @@ fn machine_switcher<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Messa
     let kind = ButtonKind::Row { selected: s.machines_open };
     let chevron = button_icon(if s.machines_open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Body, Tone::Muted, kind);
     let names = column![plain(name, T::Body).font(bold), button_label(sub, T::Caption, Tone::Muted, kind)].width(Fill);
-    row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines))
+    let trigger = row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines));
+    omgui_ui_kit::widgets::popover(trigger, s.machines_open.then(|| machine_list(app, nodes)))
+        .on_dismiss(own(Msg::CloseMachines)).into()
 }
 
 fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> {
@@ -363,12 +359,18 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let selected = filter == s.filter;
         let kind = ButtonKind::Row { selected };
-        let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { button_label(format!("{count} sessions"), T::Caption, Tone::Faint, kind) };
+        let tally = if waiting > 0 {
+            label(format!("{waiting} {} you", if waiting == 1 { "needs" } else { "need" }), T::Caption, Tone::Warn)
+        } else {
+            button_label(format!("{count} {}", if count == 1 { "session" } else { "sessions" }), T::Caption, Tone::Faint, kind)
+        };
         let names = column![plain(name, T::Body), button_label(sub, T::Caption, Tone::Faint, kind)].width(Fill);
         row_button(line(row![status_dot(online), names, tally]), selected, own(Msg::PickMachine(filter)))
     });
     let peers = button(button_label("Manage peers", T::Label, Tone::Normal, ButtonKind::Ghost)).on_press(own(Msg::OpenPeers)).style(style::button(ButtonKind::Ghost)).padding(style::button_padding(ButtonKind::Ghost, row_pad()));
-    container(Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0)).style(style::container(Surface::Popup)).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs))).into()
+    let list = Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0);
+    container(scrollable(list).height(Shrink)).width(Fill).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs)))
+        .style(style::container(Surface::Popup)).into()
 }
 
 fn footer(app: &App) -> Element<'_, Message> {

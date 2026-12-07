@@ -62,6 +62,77 @@ fn sidebar_new_session_label_fits_beside_its_shortcut() {
 }
 
 #[test]
+fn peer_dropdown_overlays_the_sidebar_and_dismisses_without_moving_sessions() {
+    use omgui_ui_core::shell::sidebar::NodeFilter;
+    use omgui_settings::app::TilePresentation;
+    let mut test = TestApp::test("omp");
+    test.session("Review the build");
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(320., 640.), sidebar::view(app))
+    }
+    fn capture(ui: &mut iced_test::Simulator<'_, Message>, presentation: TilePresentation, state: &str) {
+        if let Some(dir) = std::env::var_os("OMGUI_SIDEBAR_PNG") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(ui.snapshot(&tokens().theme()).unwrap().matches_image(dir.join(format!("peers-{presentation:?}-{state}.png"))).unwrap());
+        }
+    }
+    for presentation in [TilePresentation::Detailed, TilePresentation::Compact] {
+        test.app.profiles_mut().profile.sidebar_style = presentation;
+        let mut ui = render(&test.app);
+        capture(&mut ui, presentation, "closed");
+        let projects = ui.find("Projects").unwrap().bounds();
+        let input = ui.find(iced::widget::Id::new(SEARCH_ID)).unwrap().bounds();
+        let trigger = ui.click("This computer").unwrap().bounds();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        let option = ui.find("All machines").unwrap().visible_bounds().unwrap();
+        assert!(option.y >= trigger.y + trigger.height && option.y < input.y, "machine choices open directly below the selector");
+        assert_eq!(ui.find("Projects").unwrap().bounds(), projects);
+        capture(&mut ui, presentation, "open");
+        ui.click("All machines").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        assert_eq!(test.app.shell.sidebar.filter, NodeFilter::All);
+        let mut ui = render(&test.app);
+        assert!(ui.find("Manage peers").is_err());
+        ui.click("All machines").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        ui.click("This computer").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        assert_ne!(test.app.shell.sidebar.filter, NodeFilter::All);
+        let mut ui = render(&test.app);
+        ui.click("This computer").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        ui.point_at(iced::Point::new(1., 1.));
+        ui.simulate(iced_test::simulator::click());
+        for msg in ui.into_messages() { test.send(msg); }
+        assert!(render(&test.app).find("Manage peers").is_err(), "an outside click dismisses the list");
+    }
+}
+
+#[test]
+fn escape_from_peer_choices_keeps_the_narrow_session_picker_open() {
+    let mut test = TestApp::test("omp");
+    test.app.profiles_mut().profile.chat_first = true;
+    test.app.shell.tiles = Tiles::from_layout(&omgui_settings::app::Layout::chat_first());
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(620., 740.), view(app))
+    }
+    for target in ["Sessions", "This computer"] {
+        let mut ui = render(&test.app);
+        ui.click(target).unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+    }
+    assert!(render(&test.app).find("Manage peers").unwrap().visible_bounds().is_some());
+    test.key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), iced::keyboard::Modifiers::empty());
+    let mut ui = render(&test.app);
+    assert!(ui.find("Manage peers").is_err());
+    assert!(ui.find("This computer").unwrap().visible_bounds().is_some());
+}
+
+#[test]
 fn sidebar_rail_reserves_space_only_in_the_list_viewport() {
     use iced::{Settings, Size};
     use iced_test::Simulator;

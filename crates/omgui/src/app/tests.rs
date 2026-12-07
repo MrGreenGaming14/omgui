@@ -204,7 +204,7 @@ impl TestApp {
         self.send(Message::from(chat::Msg::Composer(self.app.sessions().active.clone(), composer::Message::Submit)));
     }
 
-    fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
+    pub(crate) fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
 
     pub(crate) fn pump_feeds(&mut self) {
         let _entered = self.runtime.enter();
