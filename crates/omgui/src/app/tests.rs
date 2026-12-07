@@ -206,7 +206,7 @@ impl TestApp {
 
     fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
 
-    fn pump_feeds(&mut self) {
+    pub(crate) fn pump_feeds(&mut self) {
         let _entered = self.runtime.enter();
         let futures = self.tracker.update(into_recipes(self.app.subscription()).into_iter(), self.feed.0.clone());
         for future in futures {
