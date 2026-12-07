@@ -38,6 +38,8 @@ pub struct CallCtx {
     pub harness: Option<String>,
     pub approval_mode: Option<String>,
     pub parent: Option<String>,
+    /// The session reaches app tools over its MCP server, not only through host tools.
+    pub mcp: bool,
 }
 
 pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;

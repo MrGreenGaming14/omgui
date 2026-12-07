@@ -1,6 +1,6 @@
 use omgui_contracts_base::agent_run::{Activity, RunDetails};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
+use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioResponse, BtwRecord, DraftAttachments, Feature, LivePhase, LiveRole, Prompt, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_account::{HarnessAccount, LoginControl, LoginUpdate, McpServerSpec, McpTransport, ModelSettings, UrlOpener};
 use omgui_core::{Dom, DomWriter, Draft, ElementKind, MemorySink, Node, NodeId, PatchSink, attr};
 use omgui_harness::kit::NativeCodec;
@@ -673,6 +673,17 @@ async fn delegated_omp_can_fall_back_to_a_verified_no_native_tools_session() {
     session.shutdown().await.unwrap();
     assert!(fake.args().iter().any(|arg| arg == "--no-tools"));
     assert!(!fake.args().iter().any(|arg| arg.starts_with("--tools=")));
+}
+
+#[tokio::test]
+async fn omp_mcp_plugin_dirs_follow_the_installed_help() {
+    let plugin_help = format!("{DELEGATION_HELP}\n  --plugin-dir <path>        Load plugin from directory");
+    for (help, expected) in [(DELEGATION_HELP, false), (plugin_help.as_str(), true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (adapter, _fake) = delegated_fake_with_help(dir.path(), "", help);
+        assert!(adapter.availability().await.is_ready());
+        assert_eq!(adapter.capabilities().has(Feature::McpPluginDirs), expected);
+    }
 }
 
 #[tokio::test]
