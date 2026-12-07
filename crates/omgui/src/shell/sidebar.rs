@@ -1,7 +1,7 @@
 use omgui_ui_core::shell::sidebar::*;
 use omgui_ui_session::sessions::StateAccess as _;
 
-use iced::widget::{Column, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
+use iced::widget::{Column, Responsive, Space, button, column, container, hover, row, rule, scrollable, space, text, text_input, tooltip};
 use iced::{Alignment, Element, Fill, Padding, Task};
 use omgui_contracts_base::session::SessionSummary;
 
@@ -10,7 +10,7 @@ use omgui_ui_kit::icons::{Icon, painted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{action, button_icon, button_label, field, label, meter, new_session, plain, sidebar_list, spinner, tip};
+use omgui_ui_kit::widgets::{action, button_icon, button_label, field, label, new_session, plain, sidebar_list, spinner, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -157,6 +157,10 @@ fn window(msg: Window) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Wi
 pub fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    Responsive::new(move |available| contents(app, available.height * 0.4)).into()
+}
+
+fn contents(app: &App, usage_max_height: f32) -> Element<'_, Message> {
     let s = &app.shell.sidebar;
     let nodes = settings::peers::nodes(app);
     let projects = settings::projects::names(app);
@@ -205,7 +209,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let hidden_bar = scrollable::Direction::Vertical(scrollable::Scrollbar::hidden());
     let list = scrollable(lists.spacing(sp(Sp::Xs) / 2.0)).direction(hidden_bar).height(Fill);
-    container(column![top, sidebar_list(list), footer(app)].spacing(sp(Sp::Xs)).padding(style::surface_padding(Surface::Side, sp(Sp::S)))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
+    let usage = container(omgui_ui_usage::usage::sidebar(app, window(Window::OpenUsage))).max_height(usage_max_height);
+    container(column![top, sidebar_list(list), rule::horizontal(1).style(style::rule), usage, footer(app)].spacing(sp(Sp::Xs)).padding(style::surface_padding(Surface::Side, sp(Sp::S)))).style(style::container(Surface::Side)).width(Fill).height(Fill).into()
 }
 
 fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && omgui_ui_session::sessions::busy(app, Some(&omgui_bus::SessionId::from(s.id.as_str()))) }
@@ -271,13 +276,8 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
 fn footer(app: &App) -> Element<'_, Message> {
     let updates = settings::updates::count(app);
     let updates = (updates > 0).then(|| footer_item(Icon::ArrowUp, "Updates", Some(label(updates.to_string(), T::Caption, Tone::Warn).into()), Message::Run("updater.open".into())));
-    let meter = omgui_ui_usage::usage::meter(app).map(|u| {
-        let f = u.fraction.clamp(0.0, 1.0);
-        line(row![container(meter(f)).width(sp(Sp::Xl) * 2.0), button_label(format!("{} {:.0}%", u.label, f * 100.0), T::Caption, Tone::Faint, ButtonKind::Row { selected: false })]).into()
-    });
     let items = column![
         updates,
-        footer_item(Icon::Gauge, "Usage", meter, window(Window::OpenUsage)),
         footer_item(Icon::SlidersHorizontal, "Configs", None, window(Window::OpenConfigs(ConfigsTab::Models))),
         footer_item(Icon::Settings, "Settings", None, window(Window::OpenSettings(SettingsTab::General))),
     ];

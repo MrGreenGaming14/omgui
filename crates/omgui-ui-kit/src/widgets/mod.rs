@@ -118,8 +118,10 @@ pub fn meter<'a, M: 'a>(fraction: f32) -> Element<'a, M> {
     let f = fraction.clamp(0.0, 1.0);
     let part = if f >= 0.8 { MeterPart::Danger } else if f >= 0.5 { MeterPart::Warn } else { MeterPart::Fill };
     let filled = (f * 1000.0) as u16;
-    let bar = container(Space::new()).width(FillPortion(filled.max(1))).height(Fill).padding(style::meter_padding(part)).style(style::meter(part));
-    let bar = row![bar, Space::new().width(FillPortion(1000 - filled.min(999)))];
+    let bar = row![
+        (filled > 0).then(|| container(Space::new()).width(FillPortion(filled)).height(Fill).padding(style::meter_padding(part)).style(style::meter(part))),
+        (filled < 1000).then(|| Space::new().width(FillPortion(1000 - filled))),
+    ];
     container(bar).width(Fill).height(sp(SpaceRole::Xs) + 2.0).padding(style::meter_padding(MeterPart::Track)).style(style::meter(MeterPart::Track)).into()
 }
 
