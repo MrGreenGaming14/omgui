@@ -60,6 +60,8 @@ The app itself sends no telemetry and no analytics. It does connect to destinati
 
 agy doesn't pass token counts over ACP, so the app reads them from agy's own conversation database instead: `<agy app data>/conversations/<session id>.db`, read-only and only for agy 1.5.25 up to (not including) 1.6.0. `<agy app data>` is the user's `~/.gemini/antigravity-cli` for a regular session and `<data>/delegated-harness/<session>/gemini/omgui-delegated` for a delegated child. A step's usage is the only part read; nothing else from the database is copied.
 
+The app remembers the last reported step per conversation in `usage-cursor.json` inside `<data>/delegated-harness/<session>/` for a delegated child, and in `<data>/antigravity-usage-cursor.json` for a regular session. That cursor keeps a restarted or resumed session from reporting earlier calls again with a fresh timestamp; a call is only marked reported after its line was written, so a failed write is retried at the next turn. Only finished steps count, and an in-progress step is picked up once it finishes.
+
 Each model call becomes one line when the plugin's folder already exists; the app never creates `tokenmunchers/`. `<agent dir>` is `$PI_CODING_AGENT_DIR` when set, otherwise `~/.omp/agent`:
 
 ```json

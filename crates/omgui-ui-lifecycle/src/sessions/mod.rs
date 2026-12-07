@@ -208,14 +208,20 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         ..SessionConfig::default()
     };
     if let Some(access) = attr(attr::DELEGATED_ACCESS) {
-        // A reopened child still belongs to the parent recorded in its journal; usage goes to that session.
-        let usage_parent = attr(attr::PARENT_SESSION).map(str::to_owned).and_then(|parent| app.sessions().get(&parent)).and_then(|session| {
-            session.with_journal(|dom| {
-                dom.root().and_then(|root| Some(UsageParent {
-                    session_id: root.str_attr(attr::NATIVE_ID)?.to_owned(),
-                    session_file: root.str_attr(omgui_core::schema::native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
-                }))
-            })
+        // A reopened child still belongs to the parent recorded in its journal; usage goes to that session,
+        // which may no longer be open in this app.
+        let read = |dom: &Dom| {
+            dom.root().and_then(|root| Some(UsageParent {
+                session_id: root.str_attr(attr::NATIVE_ID)?.to_owned(),
+                session_file: root.str_attr(omgui_core::schema::native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
+            }))
+        };
+        let usage_parent = attr(attr::PARENT_SESSION).map(str::to_owned).and_then(|parent| match app.sessions().get(&parent) {
+            Some(session) => session.with_journal(|dom| read(dom)),
+            None => match app.services.library.live(&parent) {
+                Some(live) => live.writer.with_dom(|dom| read(dom)),
+                None => app.services.library.load(&parent).ok().and_then(|dom| read(dom.as_ref())),
+            },
         });
         let mut config = SessionConfig {
             delegated_access: Some(omgui_contracts_base::delegation::AccessLevel::parse(access).unwrap_or(omgui_contracts_base::delegation::AccessLevel::ReadOnly)),

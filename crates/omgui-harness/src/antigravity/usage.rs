@@ -3,15 +3,21 @@
 //! agy writes one SQLite row per step to `<app data>/conversations/<session id>.db`. Verified against agy 1.5.25:
 //! a model call's `metadata` blob is a protobuf message whose field 9 is a usage message with varint fields
 //! 2 (input tokens that missed the cache), 3 (output tokens, thinking included), 5 (cache-read tokens, absent
-//! when zero) and 9 (thinking tokens, a subset of the output). Steps without field 9 are not model calls.
+//! when zero) and 9 (thinking tokens, a subset of the output). Steps without field 9 are not model calls, and
+//! only steps in agy's terminal status count: an in-progress call's counters are picked up once it finishes.
 //! Any other version, or a row that doesn't look like that, is left alone: reporting a guessed number is worse
 //! than reporting nothing, so the reader is strict instead of lenient.
+//!
+//! Reading and writing happen on one blocking worker thread per recorder so a turn never waits on agy's
+//! database or TokenMunchers' file. The worker remembers the last reported step index per conversation in a
+//! small cursor file, so a resumed session doesn't report earlier calls again with a fresh timestamp.
 
 use super::parse_version;
 use crate::kit::usage::{self, Call};
 use omgui_contracts_harness::{SessionConfig, UsageParent};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 /// The first agy release whose conversation database this reader understands.
@@ -21,6 +27,10 @@ pub(crate) const UNVERIFIED: (u64, u64, u64) = (1, 6, 0);
 
 /// How long a read waits for agy's write lock before giving up; a turn must not stall on its own usage.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// The `steps.status` value agy writes once a step is finished. The fixture's model calls and tool steps
+/// all carry it; any other value means the step is still running and may still change.
+const TERMINAL_STATUS: i64 = 3;
 
 /// The per-call counters agy records. `output` already includes `thinking`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,18 +43,29 @@ pub(crate) struct Tokens {
     pub thinking: u64,
 }
 
+impl Tokens {
+    /// Whether TokenMunchers would drop this call; avoids summing, which could overflow an untrusted counter.
+    fn empty(self) -> bool {
+        self.input == 0 && self.output == 0 && self.cache_read == 0
+    }
+}
+
 /// Reports the usage of one Antigravity session's conversation database as it grows.
 pub(crate) struct Recorder {
     /// `<agy app data>/conversations`, where agy keeps one database per session id.
     conversations: PathBuf,
+    /// The app-owned file holding the last reported step index per conversation.
+    cursor: PathBuf,
     /// The OMP agent folder holding TokenMunchers' `tokenmunchers/` folder.
     agent_dir: Option<PathBuf>,
     /// The OMP session that started this one, when it is a delegated child.
     parent: Option<UsageParent>,
     /// The agy version this session runs, filled once `initialize` reports it.
     version: Option<String>,
-    /// The last step index already reported per conversation.
-    next: HashMap<String, i64>,
+    /// The worker doing the blocking reads and writes; started with the first finished turn.
+    worker: Option<Worker>,
+    /// Set when the worker couldn't start, so it isn't retried every turn.
+    worker_failed: bool,
     /// Conversations already warned about, so a broken database is reported once instead of every turn.
     warned: HashSet<String>,
 }
@@ -52,17 +73,24 @@ pub(crate) struct Recorder {
 impl Recorder {
     /// A recorder for this session, or `None` when there is nowhere to read from.
     pub(crate) fn for_config(config: &SessionConfig) -> Option<Self> {
-        let (app_data, parent) = match config.delegated_access {
+        let (app_data, cursor, parent) = match config.delegated_access {
             // A delegated child's launch passes `--gemini-dir <private>/gemini --app-data-dir omgui-delegated`.
-            Some(_) => (config.private_dir.as_ref()?.join("gemini").join(super::SETTINGS_FOLDER), config.usage_parent.clone()),
-            None => (omgui_util::fs::home()?.join(".gemini").join("antigravity-cli"), None),
+            Some(_) => {
+                let private = config.private_dir.as_ref()?;
+                (private.join("gemini").join(super::SETTINGS_FOLDER), private.join("usage-cursor.json"), config.usage_parent.clone())
+            }
+            None => (
+                omgui_util::fs::home()?.join(".gemini").join("antigravity-cli"),
+                omgui_util::fs::data_dir("omgui")?.join("antigravity-usage-cursor.json"),
+                None,
+            ),
         };
-        Some(Self::at(app_data.join("conversations"), usage::agent_dir(), parent))
+        Some(Self::at(app_data.join("conversations"), cursor, usage::agent_dir(), parent))
     }
 
-    /// A recorder over an explicit folder pair, for tests and future harnesses.
-    pub(crate) fn at(conversations: PathBuf, agent_dir: Option<PathBuf>, parent: Option<UsageParent>) -> Self {
-        Self { conversations, agent_dir, parent, version: None, next: HashMap::new(), warned: HashSet::new() }
+    /// A recorder over explicit paths, for tests and future harnesses.
+    pub(crate) fn at(conversations: PathBuf, cursor: PathBuf, agent_dir: Option<PathBuf>, parent: Option<UsageParent>) -> Self {
+        Self { conversations, cursor, agent_dir, parent, version: None, worker: None, worker_failed: false, warned: HashSet::new() }
     }
 
     /// Records the agy version the session reported during `initialize`.
@@ -75,10 +103,21 @@ impl Recorder {
         self.version.as_deref().and_then(parse_version).is_some_and(|version| version >= VERIFIED && version < UNVERIFIED)
     }
 
-    /// Reports every model call the conversation recorded since the last turn.
-    ///
-    /// A turn ends with its tokens already spent, so a failure here must never fail the turn: it logs one
-    /// warning per conversation and reports nothing for it.
+    fn worker(&mut self) -> Option<&Worker> {
+        if self.worker.is_none() && !self.worker_failed {
+            match Worker::start(self.cursor.clone()) {
+                Some(worker) => self.worker = Some(worker),
+                None => {
+                    self.worker_failed = true;
+                    tracing::warn!("Antigravity usage: couldn't start the usage worker, so its usage isn't reported");
+                }
+            }
+        }
+        self.worker.as_ref()
+    }
+
+    /// Snapshots what the worker needs at the end of a turn, of any outcome: a cancelled turn's finished
+    /// model calls were still charged. A failure is logged once and never fails the turn.
     pub(crate) fn turn_end(&mut self, conversation: Option<&str>, model: Option<&str>) {
         let Some(conversation) = conversation.filter(|id| !id.is_empty()) else { return };
         if !self.verified() {
@@ -86,42 +125,30 @@ impl Recorder {
             return;
         }
         let Some(agent_dir) = self.agent_dir.clone() else { return };
-        let path = self.conversations.join(format!("{conversation}.db"));
-        if !path.is_file() {
+        // Nothing to report to: don't open the database at all.
+        if !agent_dir.join("tokenmunchers").is_dir() {
             return;
         }
-        let after = self.next.get(conversation).copied().unwrap_or(-1);
-        let steps = match steps(&path, after) {
-            Ok(steps) => steps,
-            Err(()) => {
-                self.warn(conversation, "its conversation database doesn't look like agy 1.5.25's, so its usage isn't reported");
-                return;
-            }
-        };
-        let ts = omgui_util::time::now_ms();
-        let model = model.unwrap_or("antigravity");
-        let mut last = after;
-        let mut failed = false;
-        for (idx, tokens) in steps {
-            last = last.max(idx);
-            let call = Call {
-                source: "agy",
-                id: format!("{conversation}:{idx}"),
-                provider: "google-antigravity",
-                model: model.to_owned(),
-                ts,
-                input: tokens.input,
-                output: tokens.output,
-                cache_read: tokens.cache_read,
-                session_id: self.parent.as_ref().map(|parent| parent.session_id.clone()),
-                session_file: self.parent.as_ref().and_then(|parent| parent.session_file.clone()),
-            };
-            failed |= usage::append(&agent_dir, &call).is_err();
+        let db = self.conversations.join(format!("{conversation}.db"));
+        if !db.is_file() {
+            return;
         }
-        // Advance even past steps that didn't report anything, so later turns don't reread them.
-        self.next.insert(conversation.to_owned(), last);
-        if failed {
-            self.warn(conversation, "its usage couldn't be written to TokenMunchers' external usage file");
+        let parent = self.parent.clone();
+        let model = model.unwrap_or("antigravity").to_owned();
+        let job = Job::Turn(Turn { conversation: conversation.to_owned(), db, agent_dir, model, ts: omgui_util::time::now_ms(), parent });
+        let sent = self.worker().map(|worker| worker.tx.send(job));
+        if matches!(sent, Some(Err(_))) {
+            self.worker = None;
+        }
+    }
+
+    /// Waits until the worker has handled every turn queued so far. Tests only.
+    #[cfg(test)]
+    pub(crate) fn flush(&self) {
+        let Some(worker) = self.worker.as_ref() else { return };
+        let (done, waited) = mpsc::channel();
+        if worker.tx.send(Job::Flush(done)).is_ok() {
+            let _ = waited.recv();
         }
     }
 
@@ -132,21 +159,158 @@ impl Recorder {
     }
 }
 
-/// Reads `(step idx, tokens)` for each model-call step after `after`, oldest first.
-fn steps(path: &Path, after: i64) -> Result<Vec<(i64, Tokens)>, ()> {
+/// The single worker a recorder sends finished turns to, so the mapper never blocks on disk.
+struct Worker {
+    tx: Sender<Job>,
+}
+
+enum Job {
+    Turn(Turn),
+    /// Lets tests wait until every queued turn has been handled.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Flush(Sender<()>),
+}
+
+/// Everything the worker needs to report one turn without asking the mapper again.
+struct Turn {
+    conversation: String,
+    db: PathBuf,
+    agent_dir: PathBuf,
+    model: String,
+    ts: i64,
+    parent: Option<UsageParent>,
+}
+
+impl Worker {
+    fn start(cursor: PathBuf) -> Option<Self> {
+        let (tx, jobs) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("omgui-antigravity-usage".into()).spawn(move || {
+            let mut state = State { cursor_path: cursor, next: HashMap::new(), loaded: false, warned: HashSet::new() };
+            while let Ok(job) = jobs.recv() {
+                match job {
+                    Job::Turn(turn) => state.report(turn),
+                    Job::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        spawned.ok().map(|_| Self { tx })
+    }
+}
+
+/// The worker's own memory: the persisted cursor and the conversations already warned about.
+struct State {
+    cursor_path: PathBuf,
+    next: HashMap<String, i64>,
+    loaded: bool,
+    warned: HashSet<String>,
+}
+
+impl State {
+    fn report(&mut self, turn: Turn) {
+        let after = self.cursor(&turn.conversation);
+        let steps = match steps(&turn.db, after) {
+            Ok(steps) => steps,
+            Err(()) => {
+                self.warn(&turn.conversation, "its conversation database doesn't look like agy 1.5.25's, so its usage isn't reported");
+                return;
+            }
+        };
+        let mut cursor = after;
+        for step in steps {
+            // Steps are ordered; after an unfinished one the rest may still change, so stop and come back.
+            if step.status != TERMINAL_STATUS {
+                break;
+            }
+            match step.usage {
+                None | Some(Ok(None)) => cursor = step.idx,
+                Some(Ok(Some(tokens))) if tokens.empty() => cursor = step.idx,
+                Some(Ok(Some(tokens))) => {
+                    let call = Call {
+                        source: "agy",
+                        id: format!("{}:{}", turn.conversation, step.idx),
+                        provider: "google-antigravity",
+                        model: turn.model.clone(),
+                        ts: turn.ts,
+                        input: tokens.input,
+                        output: tokens.output,
+                        cache_read: tokens.cache_read,
+                        session_id: turn.parent.as_ref().map(|parent| parent.session_id.clone()),
+                        session_file: turn.parent.as_ref().and_then(|parent| parent.session_file.clone()),
+                    };
+                    if usage::append(&turn.agent_dir, &call).is_err() {
+                        self.warn(&turn.conversation, "its usage couldn't be written to TokenMunchers' external usage file");
+                        // Keep the cursor before this row so the next turn retries it.
+                        self.persist(&turn.conversation, after, cursor);
+                        return;
+                    }
+                    cursor = step.idx;
+                }
+                Some(Err(())) => {
+                    self.warn(&turn.conversation, "its conversation database doesn't look like agy 1.5.25's, so its usage isn't reported");
+                    self.persist(&turn.conversation, after, cursor);
+                    return;
+                }
+            }
+        }
+        self.persist(&turn.conversation, after, cursor);
+    }
+
+    fn cursor(&mut self, conversation: &str) -> i64 {
+        if !self.loaded {
+            self.load();
+        }
+        self.next.get(conversation).copied().unwrap_or(-1)
+    }
+
+    fn load(&mut self) {
+        self.loaded = true;
+        let Ok(bytes) = std::fs::read(&self.cursor_path) else { return };
+        if let Ok(cursor) = serde_json::from_slice::<HashMap<String, i64>>(&bytes) {
+            self.next = cursor;
+        }
+    }
+
+    /// Saves the cursor only past rows whose lines landed; a save failure only costs a duplicate later.
+    fn persist(&mut self, conversation: &str, after: i64, cursor: i64) {
+        if cursor <= after {
+            return;
+        }
+        self.next.insert(conversation.to_owned(), cursor);
+        let Ok(bytes) = serde_json::to_vec(&self.next) else { return };
+        if omgui_util::fs::write_atomic(&self.cursor_path, &bytes, None).is_err() {
+            self.warn(conversation, "its usage cursor couldn't be saved, so calls may be reported again");
+        }
+    }
+
+    fn warn(&mut self, conversation: &str, reason: &str) {
+        if self.warned.insert(conversation.to_owned()) {
+            tracing::warn!(conversation, "Antigravity usage: {reason}");
+        }
+    }
+}
+
+/// One step of a conversation.
+struct Step {
+    idx: i64,
+    status: i64,
+    usage: Option<Result<Option<Tokens>, ()>>,
+}
+
+/// Reads the steps after `after`, oldest first.
+fn steps(path: &Path, after: i64) -> Result<Vec<Step>, ()> {
     let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| ())?;
     // agy keeps the database open (often in WAL mode); a short wait reads a consistent snapshot while it writes.
     connection.busy_timeout(BUSY_TIMEOUT).map_err(|_| ())?;
-    let mut statement = connection.prepare("SELECT idx, metadata FROM steps WHERE idx > ?1 ORDER BY idx").map_err(|_| ())?;
-    let rows = statement.query_map([after], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))).map_err(|_| ())?;
+    let mut statement = connection.prepare("SELECT idx, status, metadata FROM steps WHERE idx > ?1 ORDER BY idx").map_err(|_| ())?;
+    let rows = statement
+        .query_map([after], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<Vec<u8>>>(2)?)))
+        .map_err(|_| ())?;
     let mut found = Vec::new();
     for row in rows {
-        let (idx, metadata) = row.map_err(|_| ())?;
-        match metadata.as_deref().map(parse_usage) {
-            None | Some(Ok(None)) => {}
-            Some(Ok(Some(tokens))) => found.push((idx, tokens)),
-            Some(Err(())) => return Err(()),
-        }
+        let (idx, status, metadata) = row.map_err(|_| ())?;
+        found.push(Step { idx, status, usage: metadata.as_deref().map(parse_usage) });
     }
     Ok(found)
 }
@@ -168,12 +332,18 @@ fn parse_usage(metadata: &[u8]) -> Result<Option<Tokens>, ()> {
     Ok(usage)
 }
 
-/// The counters inside a usage message; unknown fields are ignored.
+/// The counters inside a usage message; unknown fields are ignored, known ones must be varints.
 fn tokens(message: &[u8]) -> Result<Tokens, ()> {
     let mut tokens = Tokens::default();
     let mut fields = Fields::new(message);
     while let Some((number, value)) = fields.next() {
-        let Value::Varint(value) = value else { continue };
+        let known = matches!(number, 2 | 3 | 5 | 9);
+        let Value::Varint(value) = value else {
+            if known {
+                return Err(());
+            }
+            continue;
+        };
         match number {
             2 => tokens.input = value,
             3 => tokens.output = value,
@@ -329,6 +499,14 @@ mod tests {
     }
 
     #[test]
+    fn a_known_counter_with_the_wrong_wire_type_is_unreadable() {
+        // Field 2 (input) as length-delimited inside the usage message.
+        assert_eq!(parse_usage(&[0x4a, 0x03, 0x12, 0x01, 0x00]), Err(()));
+        // An unknown length-delimited field is still fine.
+        assert_eq!(parse_usage(&[0x4a, 0x03, 0x3a, 0x01, 0x00]), Ok(Some(Tokens::default())));
+    }
+
+    #[test]
     fn steps_without_field_nine_are_not_model_calls() {
         assert_eq!(parse_usage(&[0x18, 0x04]), Ok(None));
         assert_eq!(parse_usage(&[0x4a, 0x00]), Ok(Some(Tokens::default())));
@@ -341,11 +519,18 @@ mod tests {
         std::fs::create_dir_all(&conversations).unwrap();
         let db = conversations.join(format!("{CONVERSATION}.db"));
         std::fs::copy(FIXTURE, &db).unwrap();
+        let found = steps(&db, -1).unwrap();
+        let read: Vec<_> = found.iter().map(|step| (step.idx, step.status, step.usage.clone().unwrap().unwrap())).collect();
         assert_eq!(
-            steps(&db, -1).unwrap(),
-            [(1, Tokens { input: 10653, output: 58, cache_read: 0, thinking: 56 }), (3, Tokens { input: 2977, output: 28, cache_read: 8604, thinking: 26 })]
+            read,
+            [
+                (0, 3, None),
+                (1, 3, Some(Tokens { input: 10653, output: 58, cache_read: 0, thinking: 56 })),
+                (2, 3, None),
+                (3, 3, Some(Tokens { input: 2977, output: 28, cache_read: 8604, thinking: 26 })),
+            ]
         );
-        assert!(steps(&db, 1).unwrap().iter().map(|(idx, _)| *idx).eq([3]));
+        assert_eq!(steps(&db, 1).unwrap().iter().map(|step| step.idx).collect::<Vec<_>>(), [2, 3]);
     }
 
     fn reported(dir: &Path, parent: Option<UsageParent>) -> Recorder {
@@ -353,7 +538,7 @@ mod tests {
         std::fs::create_dir_all(&conversations).unwrap();
         std::fs::create_dir_all(dir.join("agent").join("tokenmunchers")).unwrap();
         std::fs::copy(FIXTURE, conversations.join(format!("{CONVERSATION}.db"))).unwrap();
-        let mut recorder = Recorder::at(conversations, Some(dir.join("agent")), parent);
+        let mut recorder = Recorder::at(conversations, dir.join("usage-cursor.json"), Some(dir.join("agent")), parent);
         recorder.set_version(Some("1.5.25"));
         recorder
     }
@@ -378,6 +563,7 @@ mod tests {
         };
         let recorder = Recorder::for_config(&config).unwrap();
         assert_eq!(recorder.conversations, private.join("gemini").join("omgui-delegated").join("conversations"));
+        assert_eq!(recorder.cursor, private.join("usage-cursor.json"));
         assert_eq!(recorder.parent, Some(parent));
     }
 
@@ -386,6 +572,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut recorder = reported(dir.path(), None);
         recorder.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        recorder.flush();
         let written = lines(dir.path());
         assert_eq!(written.len(), 2);
         assert_eq!(written[0]["id"], format!("{CONVERSATION}:1"));
@@ -400,7 +587,50 @@ mod tests {
         assert!(written.iter().all(|line| line.get("session_id").is_none() && line.get("session_file").is_none()), "a non-delegated session has no parent");
 
         recorder.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        recorder.flush();
         assert_eq!(lines(dir.path()).len(), 2, "a second turn must not report the same steps again");
+    }
+
+    #[test]
+    fn a_restarted_app_does_not_report_earlier_calls_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = reported(dir.path(), None);
+        first.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        first.flush();
+        assert_eq!(lines(dir.path()).len(), 2);
+        let cursor: HashMap<String, i64> = serde_json::from_slice(&std::fs::read(dir.path().join("usage-cursor.json")).unwrap()).unwrap();
+        assert_eq!(cursor.get(CONVERSATION).copied(), Some(3));
+        drop(first);
+
+        let mut restarted = reported(dir.path(), None);
+        restarted.turn_end(Some(CONVERSATION), Some("gemini-3.1-pro"));
+        restarted.flush();
+        assert_eq!(lines(dir.path()).len(), 2, "the persisted cursor keeps earlier calls from being reported again");
+    }
+
+    #[test]
+    fn an_unfinished_row_is_reported_once_it_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = reported(dir.path(), None);
+        let db = dir.path().join("conversations").join(format!("{CONVERSATION}.db"));
+        std::fs::remove_file(&db).unwrap();
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB)").unwrap();
+        // idx 0 finished, idx 1 still running with the same counters as step 1 of the fixture.
+        connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (1, 3, x'4a080805100718034801')", []).unwrap();
+        connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (2, 1, x'4a080805100718034801')", []).unwrap();
+        drop(connection);
+
+        recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
+        assert_eq!(lines(dir.path()).len(), 1, "an unfinished step must not be reported");
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection.execute("UPDATE steps SET status = 3 WHERE idx = 2", []).unwrap();
+        drop(connection);
+        recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
+        let written = lines(dir.path());
+        assert_eq!(written.iter().map(|line| line["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), [format!("{CONVERSATION}:1"), format!("{CONVERSATION}:2")]);
     }
 
     #[test]
@@ -409,6 +639,7 @@ mod tests {
         let parent = UsageParent { session_id: "omp-session".into(), session_file: Some(PathBuf::from("sessions/omp.jsonl")) };
         let mut recorder = reported(dir.path(), Some(parent));
         recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
         let written = lines(dir.path());
         assert_eq!(written.len(), 2);
         assert_eq!(written[0]["model"], "antigravity");
@@ -423,6 +654,7 @@ mod tests {
         for version in ["1.6.0", "1.5.24", "not a version", ""] {
             recorder.set_version(Some(version));
             recorder.turn_end(Some(CONVERSATION), None);
+            recorder.flush();
             assert!(lines(dir.path()).is_empty(), "{version} must report nothing");
         }
     }
@@ -433,17 +665,19 @@ mod tests {
         let mut recorder = reported(dir.path(), None);
         std::fs::write(dir.path().join("conversations").join(format!("{CONVERSATION}.db")), "not a database").unwrap();
         recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
         assert!(lines(dir.path()).is_empty());
 
         // A database of the right shape but with an unreadable step reports nothing for any step.
         let db = dir.path().join("conversations").join(format!("{CONVERSATION}.db"));
         std::fs::remove_file(&db).unwrap();
         let connection = rusqlite::Connection::open(&db).unwrap();
-        connection.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)", []).unwrap();
-        connection.execute("INSERT INTO steps (idx, metadata) VALUES (0, x'4a01')", []).unwrap();
-        connection.execute("INSERT INTO steps (idx, metadata) VALUES (1, NULL)", []).unwrap();
+        connection.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB)", []).unwrap();
+        connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (0, 3, x'4a01')", []).unwrap();
+        connection.execute("INSERT INTO steps (idx, status, metadata) VALUES (1, 3, NULL)", []).unwrap();
         drop(connection);
         recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
         assert!(lines(dir.path()).is_empty());
     }
 
@@ -453,7 +687,9 @@ mod tests {
         let mut recorder = reported(dir.path(), None);
         std::fs::remove_dir(dir.path().join("agent").join("tokenmunchers")).unwrap();
         recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
         assert!(!dir.path().join("agent").join("tokenmunchers").exists());
+        assert!(recorder.worker.is_none(), "no worker is started when there is nowhere to report to");
     }
 
     #[test]
@@ -462,8 +698,10 @@ mod tests {
         let mut recorder = reported(dir.path(), None);
         std::fs::remove_file(dir.path().join("conversations").join(format!("{CONVERSATION}.db"))).unwrap();
         recorder.turn_end(Some(CONVERSATION), None);
+        recorder.flush();
         assert!(lines(dir.path()).is_empty());
         recorder.turn_end(None, None);
+        recorder.flush();
         assert!(lines(dir.path()).is_empty());
     }
 }

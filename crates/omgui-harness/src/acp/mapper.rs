@@ -373,11 +373,9 @@ impl AcpMapper {
             TurnEnd::Closed { shutdown: false } => w.ext(node, HARNESS, "error", "the agent exited").map(drop)?,
         }
         self.ledger.end_turn(w, turn_status, |_| {})?;
-        // The turn's tokens are already spent; a usage problem must never fail it.
-        if matches!(turn_status, TurnStatus::Done | TurnStatus::Error) {
-            if let Some(usage) = self.usage.as_mut() {
-                usage.turn_end(self.native.as_deref(), self.model.as_deref());
-            }
+        // The turn's tokens are already spent, whatever ended it; a usage problem must never fail it.
+        if let Some(usage) = self.usage.as_mut() {
+            usage.turn_end(self.native.as_deref(), self.model.as_deref());
         }
         Ok(frames)
     }
@@ -659,34 +657,65 @@ mod tests {
         assert_eq!(remaining, [(plan, "Plan note"), (ambiguous, "Anonymous note")]);
     }
 
-    #[test]
-    fn a_finished_turn_reports_the_usage_its_harness_recorded() {
-        let sink = MemorySink::new();
-        let w = DomWriter::new(&sink);
-        let root = insert_root(&w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let conversations = temp.path().join("conversations");
+    fn usage_recorder(temp: &std::path::Path) -> Recorder {
+        let conversations = temp.join("conversations");
         std::fs::create_dir_all(&conversations).unwrap();
         // One model call: field 9 holding input 7, output 3 and thinking 1.
         let connection = rusqlite::Connection::open(conversations.join("native-1.db")).unwrap();
         connection
-            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB); INSERT INTO steps (idx, metadata) VALUES (0, x'4a080805100718034801')")
+            .execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, status INTEGER, metadata BLOB); INSERT INTO steps (idx, status, metadata) VALUES (0, 3, x'4a080805100718034801')")
             .unwrap();
         drop(connection);
-        std::fs::create_dir_all(temp.path().join("agent").join("tokenmunchers")).unwrap();
-        let mut recorder = Recorder::at(conversations, Some(temp.path().join("agent")), None);
+        std::fs::create_dir_all(temp.join("agent").join("tokenmunchers")).unwrap();
+        let mut recorder = Recorder::at(conversations, temp.join("usage-cursor.json"), Some(temp.join("agent")), None);
         recorder.set_version(Some("1.5.25"));
-        let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp.path()).unwrap());
+        recorder
+    }
+
+    fn usage_lines(temp: &std::path::Path) -> Vec<Json> {
+        std::fs::read_to_string(temp.join("agent").join("tokenmunchers").join("external-usage.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn turn_mapper<'a>(temp: &std::path::Path, w: &'a DomWriter<'_>) -> AcpMapper {
+        let root = insert_root(w, HARNESS, &SessionConfig { session_id: "session".into(), ..SessionConfig::default() }).unwrap();
+        let mut mapper = AcpMapper::new(root, Some("gemini-3.1-pro".into()), Host::new(temp).unwrap());
         mapper.load("native-1");
-        mapper.attach_usage(Some(recorder));
+        mapper.attach_usage(Some(usage_recorder(temp)));
+        mapper.prompt(w, "p1".into(), &Prompt::default()).unwrap();
+        mapper
+    }
 
-        mapper.prompt(&w, "p1".into(), &Prompt::default()).unwrap();
+    #[test]
+    fn a_finished_turn_reports_the_usage_its_harness_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
         mapper.response(&w, "p1", Ok(&json!({ "stopReason": "end_turn" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
 
-        let text = std::fs::read_to_string(temp.path().join("agent").join("tokenmunchers").join("external-usage.jsonl")).unwrap();
-        let line: Json = serde_json::from_str(text.trim()).unwrap();
-        assert_eq!(line["id"], "native-1:0");
-        assert_eq!(line["model"], "gemini-3.1-pro");
-        assert_eq!((&line["input_tokens"], &line["output_tokens"], &line["cache_read_tokens"]), (&json!(7), &json!(3), &json!(0)));
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["id"], "native-1:0");
+        assert_eq!(written[0]["model"], "gemini-3.1-pro");
+        assert_eq!((&written[0]["input_tokens"], &written[0]["output_tokens"], &written[0]["cache_read_tokens"]), (&json!(7), &json!(3), &json!(0)));
+    }
+
+    #[test]
+    fn a_cancelled_turn_still_reports_its_finished_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink);
+        let mut mapper = turn_mapper(temp.path(), &w);
+        mapper.response(&w, "p1", Ok(&json!({ "stopReason": "cancelled" }))).unwrap();
+        mapper.usage.as_ref().unwrap().flush();
+
+        let written = usage_lines(temp.path());
+        assert_eq!(written.len(), 1, "a cancelled turn's finished model call was still charged");
+        assert_eq!(written[0]["id"], "native-1:0");
     }
 }
