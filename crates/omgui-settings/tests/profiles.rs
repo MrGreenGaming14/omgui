@@ -27,6 +27,7 @@ fn complex_profile() -> Profile {
         transcript_style: TilePresentation::Compact,
         composer_style: TilePresentation::Detailed,
         sidebar_style: TilePresentation::Compact,
+        show_usage_summary: false,
         show_single_tab: false,
         activity_bar: ActivityBarPlacement::Right,
         activity_labels: false,
@@ -104,6 +105,7 @@ fn profile_without_layout_or_workspace_style_keeps_the_legacy_dock() {
         assert!(!style.compact(false));
         assert!(style.compact(true));
     }
+    assert!(profile.show_usage_summary);
     assert!(profile.show_single_tab);
     assert_eq!(profile.activity_bar, ActivityBarPlacement::Hidden);
     assert!(profile.activity_labels);

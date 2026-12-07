@@ -49,17 +49,28 @@ fn sidebar_click(app: &App, target: &str) -> Vec<Message> {
     ui.into_messages().collect()
 }
 
-fn assert_meters(ui: &mut iced_test::Simulator<'_, Message>, id: &str, meters: [&str; 2]) {
+fn has_meter(ui: &mut iced_test::Simulator<'_, Message>, id: &str, meter: &str) -> bool {
     use iced_test::selector::Candidate;
     let entry = ui.find(iced::widget::Id::from(format!("usage-sidebar-{id}"))).unwrap().bounds();
+    // Sibling rows can report the same percentage; scope each check to its own item.
+    ui.find(|candidate: Candidate<'_>| match candidate {
+        Candidate::Text { content, bounds, .. }
+            if content == meter && entry.contains(bounds.center()) => Some(()),
+        _ => None,
+    }).is_ok()
+}
+
+fn assert_meters(ui: &mut iced_test::Simulator<'_, Message>, id: &str, meters: [&str; 2]) {
     for meter in meters {
-        // Sibling rows can report the same percentage; scope each check to its own item.
-        assert!(ui.find(|candidate: Candidate<'_>| match candidate {
-            Candidate::Text { content, bounds, .. }
-                if content == meter && entry.contains(bounds.center()) => Some(()),
-            _ => None,
-        }).is_ok(), "{id} is missing {meter}");
+        assert!(has_meter(ui, id, meter), "{id} is missing {meter}");
     }
+}
+
+fn toggle_summary(test: &mut TestApp) {
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0),
+        omgui_ui_profiles::screens::profiles::activity_pins_view(&test.app));
+    ui.click("Show highest usage in the compact sidebar").unwrap();
+    for msg in ui.into_messages().collect::<Vec<_>>() { test.send(msg); }
 }
 
 #[test]
@@ -82,9 +93,16 @@ fn sidebar_usage_preserves_independent_provider_expansion_and_shows_each_window(
         assert_meters(&mut ui, "root", ["5h 42%", "7d 91%"]);
         for hidden in ["OpenAI Codex", "Anthropic", "Details"] { assert!(ui.find(hidden).is_err()); }
     }
+    toggle_summary(&mut test);
+    {
+        let mut ui = sidebar(&test.app);
+        assert!(ui.find("Usage").is_ok());
+        for meter in ["5h 42%", "7d 91%", "5h —", "7d —"] { assert!(!has_meter(&mut ui, "root", meter)); }
+    }
     for msg in sidebar_click(&test.app, "Usage") { test.send(msg); }
     {
         let mut ui = sidebar(&test.app);
+        for meter in ["5h 42%", "7d 91%", "5h —", "7d —"] { assert!(!has_meter(&mut ui, "root", meter)); }
         assert_meters(&mut ui, "provider:openai-codex", ["5h 0%", "7d 91%"]);
         assert_meters(&mut ui, "provider:anthropic", ["5h 42%", "7d 75%"]);
         assert!(ui.find("Details").unwrap().visible_bounds().is_some());
@@ -96,6 +114,12 @@ fn sidebar_usage_preserves_independent_provider_expansion_and_shows_each_window(
         assert_meters(&mut ui, "account:openai-codex:0", ["5h 0%", "7d —"]);
         assert_meters(&mut ui, "account:openai-codex:1", ["5h —", "7d 91%"]);
         assert!(ui.find("s•••@e•••.org").is_err());
+    }
+    toggle_summary(&mut test);
+    {
+        let mut ui = sidebar(&test.app);
+        assert_meters(&mut ui, "root", ["5h 42%", "7d 91%"]);
+        assert_meters(&mut ui, "account:openai-codex:1", ["5h —", "7d 91%"]);
     }
     for msg in sidebar_click(&test.app, "Anthropic") { test.send(msg); }
     {

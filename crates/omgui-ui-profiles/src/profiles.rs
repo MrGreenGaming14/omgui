@@ -280,6 +280,7 @@ pub fn snapshot(app: &App) -> Profile {
         transcript_style: profile.transcript_style,
         composer_style: profile.composer_style,
         sidebar_style: profile.sidebar_style,
+        show_usage_summary: profile.show_usage_summary,
         show_single_tab: profile.show_single_tab,
         activity_bar: profile.activity_bar,
         activity_labels: profile.activity_labels,

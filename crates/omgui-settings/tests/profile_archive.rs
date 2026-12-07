@@ -341,6 +341,7 @@ fn export_snapshot_archives_the_live_profile() {
         transcript_style: TilePresentation::Detailed,
         composer_style: TilePresentation::Compact,
         sidebar_style: TilePresentation::Detailed,
+        show_usage_summary: false,
         show_single_tab: false,
         activity_bar: ActivityBarPlacement::Bottom,
         activity_labels: false,
