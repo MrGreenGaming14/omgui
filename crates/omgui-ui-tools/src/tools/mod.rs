@@ -324,14 +324,16 @@ fn edit_hosts(app: &mut App, change: impl FnOnce(&mut BTreeMap<String, RemoteHos
 fn set_tools(app: &mut App, tools: &[ToolId], enabled: bool) {
     if tools.is_empty() { return }
     let project = app.tools().project.clone().unwrap_or_default();
-    app.edit_config("tool toggles", |config| {
+    if app.edit_config("tool toggles", |config| {
         let settings = config.projects.entry(project).or_default();
         for (server, tool) in tools {
             let off = if server.is_empty() { &mut settings.disabled_tools } else { settings.disabled_mcp_tools.entry(server.clone()).or_default() };
             if enabled { off.remove(tool) } else { off.insert(tool.clone()) };
         }
         settings.disabled_mcp_tools.retain(|_, off| !off.is_empty());
-    });
+    }).is_some() {
+        app.notify("Tool settings saved; new chats use them");
+    }
     refresh_projects(app);
 }
 

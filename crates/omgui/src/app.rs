@@ -274,7 +274,6 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         settings::workflows::boot(&mut app),
         terminal::boot(&mut app),
         panels::files::boot(&mut app),
-        panels::diff::boot(&mut app),
         usage::boot(&mut app),
         // Before the profile boots so its theme refresh sees the theme fonts as loading.
         omgui_ui_core::shell::load_theme_fonts(&mut app, &mut theme_notices),

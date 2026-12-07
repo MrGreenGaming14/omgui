@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, space, text};
+use iced::widget::{Id, button, column, container, operation, row, rule, scrollable, sensor, space, text};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_util::exec::NoWindow;
 use omgui_ui_kit::patch::{FileDiff, Row, Tag, parse, row_height, row_view, sized};
@@ -11,6 +11,7 @@ use omgui_ui_kit::widgets::{label, plain};
 
 const OVERSCAN: usize = 20;
 const FILE_LIST_HEIGHT: f32 = 140.0;
+const READING: &str = "Reading changes…";
 
 pub struct State { root: PathBuf, files: Vec<FileDiff>, selected: usize, split: bool, rows: Vec<Row>, offset: f32, height: f32, collapsed: bool, note: Option<String>, scroll: Id }
 
@@ -26,10 +27,10 @@ impl StateAccess for omgui_ui_core::app::App {
 }
 
 impl Default for State {
-    fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: None, scroll: Id::unique() } }
+    fn default() -> Self { Self { root: PathBuf::new(), files: Vec::new(), selected: 0, split: false, rows: Vec::new(), offset: 0.0, height: 1200.0, collapsed: false, note: Some(READING.into()), scroll: Id::unique() } }
 }
 #[derive(Clone, Debug)]
-pub enum Msg { Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
+pub enum Msg { Mounted, Select(usize), Split(bool), Toggle, Scrolled(f32, f32), Read(Option<Result<Vec<FileDiff>, String>>) }
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut omgui_ui_core::app::App) -> iced::Task<omgui_ui_core::app::Message> { update(app, self) }
@@ -37,11 +38,10 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 fn file_row_height() -> f32 { ts(T::Label) * line(LineRole::Code) + 2.0 * sp(Sp::Xs) }
 fn on(m: Msg) -> Message { Message::from(m) }
-pub fn boot(app: &mut App) -> Task<Message> { refresh(app) }
 pub fn refresh(app: &mut App) -> Task<Message> {
     let cwd = app.shell.workspace.cwd.clone();
     let s = app.diff_mut();
-    if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some("Reading changes…".into()), Vec::new(), Vec::new()) }
+    if s.root != cwd { (s.root, s.note, s.files, s.rows) = (cwd.clone(), Some(READING.into()), Vec::new(), Vec::new()) }
     let read = async move {
         let output = tokio::process::Command::new("git").no_window().args(["diff", "--no-color", "--no-ext-diff", "HEAD"]).current_dir(&cwd).output().await.ok()?;
         let patch = output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())?;
@@ -55,9 +55,28 @@ fn select(s: &mut State, index: usize) -> Task<Message> {
     operation::snap_to(s.scroll.clone(), scrollable::RelativeOffset::START)
 }
 
+fn apply_read(s: &mut State, files: Option<Vec<FileDiff>>) -> Task<Message> {
+    let (note, files) = match files {
+        Some(files) => (None, files),
+        None => {
+            let folder = omgui_ui_core::shell::workspace::describe(&s.root).path;
+            (Some(format!("No git changes to show: {folder} isn't a git repository with a commit")), Vec::new())
+        }
+    };
+    if s.note == note && s.files == files { return Task::none() }
+    (s.note, s.files) = (note, files);
+    select(s, 0)
+}
+
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let s = app.diff_mut();
     match msg {
+        Msg::Mounted => {
+            let scroll = if s.offset > 0.0 {
+                operation::scroll_to(s.scroll.clone(), operation::AbsoluteOffset { x: None, y: Some(s.offset) })
+            } else { Task::none() };
+            return scroll.chain(refresh(app));
+        }
         Msg::Select(i) if i < s.files.len() && i != s.selected => return select(s, i),
         Msg::Split(split) if split != s.split => {
             let fraction = s.offset / (s.rows.len().max(1) as f32 * row_height());
@@ -69,26 +88,30 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Toggle => s.collapsed = !s.collapsed,
         Msg::Scrolled(offset, height) => (s.offset, s.height) = (offset, height),
         Msg::Read(Some(Err(error))) => app.notify(format!("Can't read the working tree diff: {error}")),
-        Msg::Read(read) => {
-            let folder = omgui_ui_core::shell::workspace::describe(&s.root).path;
-            (s.note, s.files) = read.map_or_else(|| (Some(format!("No git changes to show: {folder} isn't a git repository with a commit")), Vec::new()), |r| (None, r.unwrap_or_default()));
-            return select(s, 0);
-        }
+        Msg::Read(Some(Ok(files))) => return apply_read(s, Some(files)),
+        Msg::Read(None) => return apply_read(s, None),
     }
     Task::none()
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
     if id != "diff" { return None }
-    let s = &app.diff();
+    Some(view(app.diff()))
+}
+
+fn view(s: &State) -> Element<'_, Message> {
     let note = |t| container(label(t, T::Body, Tone::Muted)).padding(sp(Sp::S));
-    let Some(file) = s.files.get(s.selected) else { return Some(note(s.note.as_deref().unwrap_or("No changes")).into()) };
-    let body: Element<'_, Message> = match (s.collapsed, file.binary) {
-        (true, _) => space().into(),
-        (_, true) => note("Binary file").into(),
-        _ => body(s, file),
+    let content: Element<'_, Message> = if let Some(file) = s.files.get(s.selected) {
+        let body: Element<'_, Message> = match (s.collapsed, file.binary) {
+            (true, _) => space().into(),
+            (_, true) => note("Binary file").into(),
+            _ => body(s, file),
+        };
+        column![toolbar(s, file), rule::horizontal(1).style(kit::rule), (s.files.len() > 1).then(|| file_list(s)), body].into()
+    } else {
+        note(s.note.as_deref().unwrap_or("No changes")).into()
     };
-    Some(column![toolbar(s, file), rule::horizontal(1).style(kit::rule), (s.files.len() > 1).then(|| file_list(s)), body].into())
+    sensor(content).key("diff").on_show(|_| on(Msg::Mounted)).into()
 }
 fn toolbar<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let kind = ButtonKind::Row { selected: false };
@@ -118,4 +141,32 @@ fn body<'a>(s: &'a State, file: &'a FileDiff) -> Element<'a, Message> {
     let rows = s.rows[range].iter().map(|r| sized(row_view(file, *r, file.digits())));
     let content = column![space().height(above), column(rows), space().height(below)].width(Fill);
     scrollable(content).id(s.scroll.clone()).height(Fill).style(kit::scrollbar_iced).on_scroll(|v| on(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_diff_keeps_the_selected_file_and_scroll() {
+        let files: Vec<_> = ["first.rs", "second.rs"].into_iter().map(|path| FileDiff { new_path: Some(path.into()), ..Default::default() }).collect();
+        let mut state = State::default();
+        let _ = apply_read(&mut state, Some(files.clone()));
+        let _ = select(&mut state, 1);
+        state.offset = 42.0;
+
+        let _ = apply_read(&mut state, Some(files));
+
+        assert_eq!((state.selected, state.offset), (1, 42.0));
+    }
+
+    #[test]
+    fn revealing_the_diff_requests_one_refresh() {
+        let state = State::default();
+        let mut ui = iced_test::Simulator::new(view(&state));
+        let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
+        let _ = ui.simulate([redraw.clone(), redraw]);
+        let refreshes = ui.into_messages().into_iter().filter(|m| matches!(m.feature::<Msg>(), Some(Msg::Mounted))).count();
+        assert_eq!(refreshes, 1);
+    }
 }
