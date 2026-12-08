@@ -5,8 +5,13 @@ mod details;
 #[cfg(feature = "omp")]
 mod omp;
 
-pub use actions::{capabilities, preview, run};
+pub use actions::{capabilities, preview, preview_with_row, run};
 pub use details::details;
+
+pub const AGY_MARKETPLACE: &str = "https://antigravity.google/docs/marketplace/#browse-marketplace-plugins";
+
+#[cfg(feature = "acp")]
+pub fn agy_executable(program: &Path) -> Result<PathBuf, String> { actions::agy::executable(program) }
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -42,6 +47,7 @@ pub struct Plugin {
     pub install_policy: Option<String>,
     /// Codex's `authPolicy`: `ON_INSTALL` means the plugin may ask for a sign-in.
     pub auth_policy: Option<String>,
+    pub native_details: Option<Details>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,12 +87,13 @@ impl std::fmt::Display for Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ComponentKind { Skill, Command, Agent, McpServer, Hook, Lsp, Extension }
+pub enum ComponentKind { Skill, Command, Agent, Rule, McpServer, Hook, Lsp, Extension }
 
-pub const COMPONENT_KINDS: [ComponentKind; 7] = [
+pub const COMPONENT_KINDS: [ComponentKind; 8] = [
     ComponentKind::Skill,
     ComponentKind::Command,
     ComponentKind::Agent,
+    ComponentKind::Rule,
     ComponentKind::McpServer,
     ComponentKind::Hook,
     ComponentKind::Lsp,
@@ -99,6 +106,7 @@ impl ComponentKind {
             Self::Skill => "Skills",
             Self::Command => "Commands",
             Self::Agent => "Agents",
+            Self::Rule => "Rules",
             Self::McpServer => "MCP servers",
             Self::Hook => "Hooks",
             Self::Lsp => "LSP servers",
@@ -167,6 +175,7 @@ pub struct Preview {
     effects: Vec<String>,
     warnings: Vec<String>,
     reload: Option<String>,
+    expected: Option<Box<Plugin>>,
 }
 
 impl Preview {
@@ -184,7 +193,7 @@ impl Preview {
             .join(" ")
     }
 
-    pub(super) fn program(&self) -> &Path { &self.program }
+    pub fn program(&self) -> &Path { &self.program }
     pub(super) fn args(&self) -> &[String] { &self.args }
     pub(super) fn reload_value(&self) -> Option<&str> { self.reload.as_deref() }
 }
@@ -249,9 +258,11 @@ fn resolve_local(root: Option<&Path>, source: &Path) -> Option<PathBuf> {
 }
 
 pub async fn installed(id: &str, program: &Path, cwd: &Path) -> Listing {
-    #[cfg(not(feature = "codex"))]
+    #[cfg(not(any(feature = "codex", feature = "acp")))]
     let _ = program;
     match id {
+        #[cfg(feature = "acp")]
+        "antigravity" => actions::agy::installed(program, cwd).await,
         #[cfg(feature = "codex")]
         "codex" => codex_installed(program, cwd).await,
         #[cfg(feature = "claude")]
@@ -272,6 +283,8 @@ pub async fn available(id: &str, program: &Path, cwd: &Path) -> Listing {
         "claude" => metadata(cwd, claude::list, true).await,
         #[cfg(feature = "omp")]
         "omp" => metadata(cwd, omp::list, true).await,
+        #[cfg(feature = "acp")]
+        "antigravity" => Listing::noticed(format!("Browse Antigravity's native catalog at {AGY_MARKETPLACE}.")),
         _ => Listing::noticed(format!("Plugin inventory is unsupported for {id}.")),
     }
 }
@@ -368,6 +381,7 @@ fn catalog(out: &mut Listing, path: &Path, catalog_name: &str, installed: &mut [
             local: entry.local,
             install_policy: None,
             auth_policy: None,
+            native_details: None,
         });
     }
 }

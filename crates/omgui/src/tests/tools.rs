@@ -7,7 +7,7 @@ use omgui_harness::plugins::{Action, ActionKind, Details, Installed, Listing, Ou
 use crate::app::tests::TestApp;
 
 fn slot<'a>(test: &'a TestApp, id: &str) -> &'a tools::plugins::Slot { test.app.tools().plugins.slot(id).expect("a listed harness") }
-fn generations(test: &TestApp) -> [u64; 3] { tools::plugins::HARNESSES.map(|id| slot(test, id).generation) }
+fn generations(test: &TestApp) -> [u64; 4] { tools::plugins::HARNESSES.map(|id| slot(test, id).generation) }
 fn fetch(test: &TestApp, id: &str, cwd: &std::path::Path) -> Option<u64> { test.app.tools().plugins.fetch(id, cwd) }
 fn listing(rows: &[&str], notices: &[&str]) -> Listing {
     Listing {
@@ -32,7 +32,7 @@ fn selecting_plugins_starts_a_fresh_listing_with_the_tools_pane_closed() {
     assert!(!test.app.shell.tiles.contains("tools"));
     drop(omgui_ui_core::commands::run(&mut test.app, "tools.plugins"));
     assert!(test.app.shell.tiles.rendered("tools"));
-    assert_eq!(generations(&test), [1, 1, 1]);
+    assert_eq!(generations(&test), [1; 4]);
     assert_eq!(test.app.tools().plugins.cwd, test.app.shell.workspace.cwd);
     for id in tools::plugins::HARNESSES {
         assert!(slot(&test, id).loading && slot(&test, id).installed.is_none(), "{id} is invalidated before the read");
@@ -45,18 +45,18 @@ fn workspace_folder_and_project_moves_restart_plugins_only_on_real_cwd_changes()
     test.app.tools_mut().section = Section::Plugins;
     let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
     drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-    assert_eq!(generations(&test), [1, 1, 1]);
+    assert_eq!(generations(&test), [1; 4]);
     assert_eq!(test.app.tools().plugins.cwd, roots[0]);
     drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-    assert_eq!(generations(&test), [1, 1, 1], "setting the same folder is not a move");
+    assert_eq!(generations(&test), [1; 4], "setting the same folder is not a move");
     drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
-    assert_eq!(generations(&test), [2, 2, 2]);
+    assert_eq!(generations(&test), [2; 4]);
     assert_eq!(test.app.tools().plugins.cwd, roots[1]);
     drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
-    assert_eq!(generations(&test), [2, 2, 2], "reactivating the same project and folder is not a move");
+    assert_eq!(generations(&test), [2; 4], "reactivating the same project and folder is not a move");
     test.app.tools_mut().section = Section::Builtin;
     drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
-    assert_eq!(generations(&test), [2, 2, 2], "an inactive Plugins section is not listed");
+    assert_eq!(generations(&test), [2; 4], "an inactive Plugins section is not listed");
     assert_eq!(test.app.shell.workspace.cwd, roots[0]);
 }
 
@@ -67,7 +67,7 @@ fn stale_and_partial_results_never_replace_a_newer_listing() {
     drop(tools::plugins::refresh(&mut test.app));
     let stale = generations(&test);
     drop(tools::plugins::refresh(&mut test.app));
-    assert_eq!(generations(&test), [2, 2, 2]);
+    assert_eq!(generations(&test), [2; 4]);
     drop(tools::plugins::listed(&mut test.app, "codex", stale[0], listing(&["old"], &[])));
     drop(tools::plugins::listed(&mut test.app, "claude", stale[1], listing(&[], &["old error"])));
     assert!(slot(&test, "codex").installed.is_none() && slot(&test, "codex").loading, "a stale success is dropped");
@@ -99,7 +99,7 @@ fn opening_and_refreshing_plugins_starts_no_catalog_download() {
     let mut test = crate::app::tests::TestApp::test("fake");
     drop(omgui_ui_core::commands::run(&mut test.app, "tools.plugins"));
     drop(tools::update(&mut test.app, Msg::PluginsRefresh));
-    assert_eq!(generations(&test), [2, 2, 2]);
+    assert_eq!(generations(&test), [2; 4]);
     for id in tools::plugins::HARNESSES {
         assert!(!test.app.tools().plugins.fetching(id), "{id} downloads no catalog on open or Refresh");
         assert!(test.app.tools().plugins.shown_catalogs(id).is_none());
@@ -355,7 +355,7 @@ fn a_failed_outcome_renders_as_failure_and_an_ok_outcome_reloads_native_state() 
         stdout: String::new(), stderr: "error: not a git repository".into(), reload: None,
     };
     drop(tools::update(&mut test.app, Msg::PluginsRan(id, failed)));
-    assert_eq!(generations(&test), [2, 2, 2], "a result reloads the installed listings");
+    assert_eq!(generations(&test), [2; 4], "a result reloads the installed listings");
     assert!(fetch(&test, "omp", &cwd).is_some(), "a result refetches omp's catalogs");
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
     assert!(ui.find("✗").is_ok(), "a failure is marked as one");
@@ -378,7 +378,7 @@ fn an_ok_outcome_also_reloads_native_state() {
         ok: true, summary: "Added marketplace team.".into(), code: Some(0),
         stdout: String::new(), stderr: String::new(), reload: None,
     })));
-    assert_eq!(generations(&test), [2, 2, 2]);
+    assert_eq!(generations(&test), [2; 4]);
     assert!(fetch(&test, "omp", &cwd).is_some(), "an ok result refetches omp's catalogs");
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
     assert!(ui.find("✓").is_ok());
@@ -405,6 +405,40 @@ fn omp_without_marketplaces_explains_itself_and_offers_add_marketplace() {
 }
 
 #[test]
+fn antigravity_catalog_id_uses_the_native_preview_without_loading_a_catalog() {
+    let mut test = TestApp::test("antigravity");
+    section(&mut test);
+    let executable = test.dir.path().join("agy-fixture");
+    omgui_util::exec::write_executable(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+    test.app.services.harnesses.add_adapter(std::sync::Arc::new(test.harness.clone()), "Antigravity", true, None, Some(executable));
+    drop(tools::plugins::listed(&mut test.app, "antigravity", 1, listing(&[], &["Missing agy"])));
+    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceOpen("antigravity")));
+    assert!(test.app.tools().plugins.marketplace.open.is_none(), "unavailable inventory cannot start a native install");
+    drop(tools::plugins::listed(&mut test.app, "antigravity", 1, Listing::default()));
+    let id = "review@antigravity-plugins-partners";
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
+        assert!(ui.find("Open official Marketplace").is_ok());
+        assert!(ui.find("Install by catalog ID").is_ok());
+    }
+    for source in [id, "agy plugin install review@antigravity-plugins-partners"] {
+        drop(tools::update(&mut test.app, Msg::PluginsMarketplaceOpen("antigravity")));
+        drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSource(source.into())));
+        drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSubmit));
+        let state = &test.app.tools().plugins;
+        if source == id {
+            let preview = state.action.preview.as_ref().expect("the exact native install preview");
+            assert!(preview.command().ends_with(&format!("plugin install {id}")));
+            assert!(preview.effects()[0].contains("Partner catalog") && preview.effects()[0].contains("every project"));
+            assert!(state.pending.is_none() && state.action.running.is_none());
+        } else {
+            assert!(state.marketplace.error.is_some() && state.action.preview.is_none());
+        }
+    }
+    assert!(!test.app.tools().plugins.fetching("antigravity"));
+}
+
+#[test]
 fn a_running_action_rejects_new_actions_and_completions_from_another_id() {
     let mut test = crate::app::tests::TestApp::test("fake");
     section(&mut test);
@@ -414,8 +448,8 @@ fn a_running_action_rejects_new_actions_and_completions_from_another_id() {
     drop(tools::update(&mut test.app, Msg::PluginsConfirm(id)));
     assert!(test.app.tools().plugins.action.running.is_some(), "the action is running");
 
-    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceOpen));
-    assert!(!test.app.tools().plugins.marketplace.open, "Add marketplace is rejected while running");
+    drop(tools::update(&mut test.app, Msg::PluginsMarketplaceOpen("omp")));
+    assert!(test.app.tools().plugins.marketplace.open.is_none(), "Add marketplace is rejected while running");
     drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSource("other/repo".into())));
     drop(tools::update(&mut test.app, Msg::PluginsMarketplaceSubmit));
     assert!(test.app.tools().plugins.action.preview.is_none(), "no second preview while running");
@@ -619,7 +653,7 @@ fn a_verified_native_install_reloads_state_and_shows_the_reload() {
         action, ok: true, summary: "Installed review@team at project scope (1.0.1).".into(), code: Some(0), stdout: String::new(), stderr: String::new(),
         reload: Some("Run /reload-plugins in open omp sessions.".into()),
     })));
-    assert_eq!(generations(&test), [2, 2, 2], "every installed listing reloads");
+    assert_eq!(generations(&test), [2; 4], "every installed listing reloads");
     assert!(fetch(&test, "omp", &cwd).is_some(), "omp's catalogs reload for the live workspace");
     assert!(test.app.tools().plugins.catalogs("omp", &cwd).is_none(), "the stale catalog cache is dropped");
     assert!(test.app.tools().plugins.details_of(&Action { harness: "omp".into(), kind: ActionKind::Install, target: "review@team".into(), scope: Some("project".into()) }).is_none(), "the acted plugin's details are read again next open");
@@ -725,7 +759,7 @@ fn an_ok_claude_outcome_reloads_installed_and_claude_catalogs() {
         action, ok: true, summary: "Claude Code installed review@team at project scope.".into(), code: Some(0),
         stdout: String::new(), stderr: String::new(), reload: Some("Restart Claude Code sessions to load the change.".into()),
     })));
-    assert_eq!(generations(&test), [2, 2, 2], "every installed listing reloads");
+    assert_eq!(generations(&test), [2; 4], "every installed listing reloads");
     assert!(fetch(&test, "claude", &cwd).is_some(), "claude's catalogs reload for the live workspace");
     assert!(test.app.tools().plugins.catalogs("claude", &cwd).is_none(), "the stale claude catalog cache is dropped");
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
@@ -802,7 +836,7 @@ fn an_ok_codex_outcome_starts_no_catalog_download_this_workspace_never_loaded() 
         action, ok: true, summary: "Installed review@team for Codex (1.0.1).".into(), code: Some(0), stdout: String::new(), stderr: String::new(),
         reload: Some("Start a new Codex session to load the change.".into()),
     })));
-    assert_eq!(generations(&test), [2, 2, 2], "every installed listing reloads");
+    assert_eq!(generations(&test), [2; 4], "every installed listing reloads");
     assert!(fetch(&test, "codex", &cwd).is_none(), "a codex run never starts the remote catalog download");
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), page::view(&test.app));
     assert!(ui.find("✓").is_ok());

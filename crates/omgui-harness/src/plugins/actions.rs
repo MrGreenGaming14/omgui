@@ -4,8 +4,11 @@ use super::{Action, ActionKind, Capability, Installed, Outcome, Plugin, Preview}
 use std::path::{Component, Path};
 use std::time::Duration;
 
+#[cfg(feature = "acp")]
+pub(super) mod agy;
+
 const TIMEOUT: Duration = Duration::from_secs(120);
-#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex", feature = "acp"))]
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 const TRUSTED: &str = "Plugins are trusted code: they can run commands, read files and use the network with your permissions.";
@@ -31,6 +34,8 @@ pub fn capabilities(harness: &str, plugin: Option<&Plugin>) -> Vec<Capability> {
         Installed::Yes { enabled } => (true, enabled),
         Installed::No => (false, None),
     };
+    #[cfg(feature = "acp")]
+    if harness == agy::ID { return agy::capabilities(plugin) }
     // Codex has no scopes, no update command and no way to turn a plugin on or off.
     if harness == "codex" {
         return codex_capabilities(plugin, installed, enabled);
@@ -176,6 +181,8 @@ fn claude_settings(scope: &str, cwd: &Path) -> String {
 pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, String> {
     let (harness, kind) = (action.harness.clone(), action.kind);
     match (harness.as_str(), kind) {
+        #[cfg(feature = "acp")]
+        (agy::ID, _) => agy::preview(action, program, cwd),
         ("omp", ActionKind::AddMarketplace) => {
             let source = marketplace_source(&action.target, cwd)?;
             Ok(Preview {
@@ -190,6 +197,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 ],
                 warnings: vec!["Catalogs you add can point at third-party code; install only from publishers you trust.".into()],
                 reload: None,
+                expected: None,
             })
         }
         ("omp", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
@@ -236,6 +244,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 effects,
                 warnings,
                 reload: Some(reload.into()),
+                expected: None,
             })
         }
         ("claude", kind @ (ActionKind::Install | ActionKind::Update | ActionKind::Remove | ActionKind::Enable | ActionKind::Disable)) => {
@@ -292,6 +301,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 effects,
                 warnings,
                 reload: Some(RELOAD_CLAUDE.into()),
+                expected: None,
             })
         }
         ("codex", kind @ (ActionKind::Install | ActionKind::Remove)) => {
@@ -320,6 +330,7 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
                 effects,
                 warnings,
                 reload: Some(RELOAD_CODEX.into()),
+                expected: None,
             })
         }
         _ => Err(format!(
@@ -327,6 +338,20 @@ pub fn preview(action: Action, program: &Path, cwd: &Path) -> Result<Preview, St
             kind.label()
         )),
     }
+}
+
+/// Name-based native commands must still refer to the installation shown at preview.
+pub fn preview_with_row(action: Action, program: &Path, cwd: &Path, row: Option<Plugin>) -> Result<Preview, String> {
+    let mut plan = preview(action, program, cwd)?;
+    if plan.action.harness == "antigravity" && plan.action.kind != ActionKind::Install {
+        let row = row.filter(|row| row.id == plan.action.target && row.local.is_some() && matches!(row.installed, Installed::Yes { .. }))
+            .ok_or("Refresh the Antigravity inventory and select an installed plugin first.")?;
+        if plan.action.kind == ActionKind::Enable && let Some(details) = &row.native_details {
+            plan.warnings.extend(details.warnings.iter().cloned());
+        }
+        plan.expected = Some(Box::new(row));
+    }
+    Ok(plan)
 }
 
 fn profile() -> String {
@@ -438,6 +463,8 @@ fn repo_reference(source: &str) -> bool {
 }
 
 pub async fn run(preview: Preview) -> Outcome {
+    #[cfg(feature = "acp")]
+    if preview.action().harness == agy::ID { return agy::run(preview).await }
     #[cfg(feature = "omp")]
     {
         if preview.action().harness == "omp" {
@@ -470,7 +497,7 @@ async fn run_with(preview: Preview, paths: Option<super::omp::MarketplacePaths>)
     }
 }
 
-#[cfg(any(feature = "omp", feature = "claude", feature = "codex"))]
+#[cfg(any(feature = "omp", feature = "claude", feature = "codex", feature = "acp"))]
 fn outcome_of(preview: &Preview) -> Outcome {
     Outcome {
         action: preview.action().clone(),
@@ -1193,11 +1220,12 @@ type Child = Box<dyn process_wrap::tokio::ChildWrapper>;
 #[cfg(not(windows))]
 type Child = tokio::process::Child;
 
-fn spawn_child(program: &Path, args: &[String], cwd: &Path) -> std::io::Result<Child> {
+fn spawn_child(program: &Path, args: &[String], cwd: &Path, agy: bool) -> std::io::Result<Child> {
     use std::process::Stdio;
     let mut command = tokio::process::Command::new(program);
     command.args(args).current_dir(cwd).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    if agy { command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true"); }
     omgui_util::workload::track_tokio(&mut command, omgui_util::workload::Owner::Job("Plugin action".into()))?;
     #[cfg(unix)]
     command.process_group(0);
@@ -1250,7 +1278,11 @@ async fn kill_tree(child: &mut Child) {
 }
 
 async fn execute(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Executed {
-    let mut child = match spawn_child(program, args, cwd) {
+    execute_native(program, args, cwd, timeout, false).await
+}
+
+async fn execute_native(program: &Path, args: &[String], cwd: &Path, timeout: Duration, agy: bool) -> Executed {
+    let mut child = match spawn_child(program, args, cwd, agy) {
         Ok(child) => child,
         Err(err) => return Executed {
             code: None,
@@ -1271,7 +1303,7 @@ async fn execute(program: &Path, args: &[String], cwd: &Path, timeout: Duration)
     .await;
     match collected {
         Ok((stdout, stderr, status)) => {
-            let error = stdout.error.or(stderr.error).map(|error| format!("reading omp's output failed: {error}"));
+            let error = stdout.error.or(stderr.error).map(|error| format!("reading the native command's output failed: {error}"));
             Executed {
                 code: status.ok().and_then(|status| status.code()),
                 stdout: stdout.text,
