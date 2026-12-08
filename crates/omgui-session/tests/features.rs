@@ -232,7 +232,7 @@ async fn compaction_and_the_advisor_use_the_small_model() {
 }
 
 #[test]
-fn rules_feed_the_context_and_each_turn() {
+fn rules_feed_the_first_prompt_and_update_when_changed() {
     let dir = tempfile::tempdir().unwrap();
     let (home, cwd) = (dir.path().join("home"), dir.path().join("project"));
     for (path, text) in [
@@ -248,12 +248,13 @@ fn rules_feed_the_context_and_each_turn() {
     let text = hooks::rules_context(&rules).unwrap();
     assert!(text.contains("Use four spaces.") && !text.contains("Use tabs."), "project overrides global: {text}");
     assert!(text.contains("db: Database migrations") && !text.contains("Never drop"), "{text}");
-    let mut config = config("h1");
-    let mut turn_hooks = TurnHooks::start(&mut config, Some(text.clone()));
-    assert!(config.context.as_deref().unwrap().contains("Use four spaces."));
-    assert_eq!(turn_hooks.before_turn(Some(text), "go"), "go");
+    let mut turn_hooks = TurnHooks::default();
+    let mut sent = "go".to_owned();
+    turn_hooks.before_turn(Some(Some(text)), true, &mut sent);
+    assert!(sent.starts_with("[Project rules]\n") && sent.contains("Use four spaces.") && sent.ends_with("go"), "{sent}");
     turn_hooks.advise("Mind the rule.".into());
-    let sent = turn_hooks.before_turn(Some("Use tabs only.".into()), "next");
+    let mut sent = "next".to_owned();
+    turn_hooks.before_turn(Some(Some("Use tabs only.".into())), true, &mut sent);
     assert!(sent.starts_with("[The project rules changed]\nUse tabs only.") && sent.contains("[Advisor note on your last turn]\nMind the rule.") && sent.ends_with("next"), "{sent}");
 }
 

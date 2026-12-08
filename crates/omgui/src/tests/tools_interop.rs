@@ -1559,6 +1559,14 @@ fn antigravity_caller_opt_out_revokes_a_delegation_waiting_for_startup_review() 
 #[test]
 fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     let mut test = crate::app::tests::TestApp::test("omp");
+    test.send(Message::Shell(omgui_ui_core::shell::Msg::Window(omgui_ui_core::shell::windows::Msg::SetPredictions(false, false))));
+    let reviews = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&reviews);
+    let model: omgui_contracts_base::Summarize = Arc::new(move |_, prompt| {
+        seen.locked().push(prompt);
+        Box::pin(async { Ok("OK".into()) })
+    });
+    test.app.services.summarizer = Arc::new(move |_| (Arc::clone(&model), None));
     let files = Arc::new(Mutex::new(Vec::new()));
     let agy = add_antigravity(&mut test.app, &files);
     test.prompt("Parent prompt");
@@ -1570,7 +1578,10 @@ fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     test.send(message);
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Err("target_disabled"))));
 
-    test.app.edit_config("interop", |config| config.interop.allow("antigravity", false, true));
+    test.app.edit_config("interop", |config| {
+        config.interop.allow("antigravity", false, true);
+        config.set_session_hook("antigravity", omgui_settings::app::SessionHook::Advisor, true);
+    });
     assert_eq!(agy_target(targets(&mut test, parent.as_str())).unwrap()["access"], json!(["read-only", "ask"]));
     let input = json!({"harness":"antigravity","task":"Summarize the README","access":"read-only"});
     let writer = test.app.sessions().get(parent.as_str()).unwrap().writer.clone().unwrap();
@@ -1591,6 +1602,10 @@ fn antigravity_delegation_requires_opt_in_and_records_a_private_dir() {
     let config = agy.seen().configs[0].clone();
     assert_eq!(config.delegated_access, Some(AccessLevel::ReadOnly));
     assert_eq!(config.private_dir, Some(test.app.services.dirs.delegated_harness(&child)));
+    test.until("the delegated turn finished", |app| app.sessions().get(&child).is_some_and(|s| {
+        sessions::turns(&s.dom).any(|turn| turn.str_attr(attr::STATUS) == Some("done"))
+    }));
+    assert!(!reviews.locked().iter().any(|prompt| prompt.contains("Summarize the README")), "enabled Advisor never reviews a delegated turn");
 }
 
 #[test]

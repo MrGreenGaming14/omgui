@@ -53,6 +53,31 @@ fn full_config_loads_typed_and_round_trips() {
 }
 
 #[test]
+fn session_hook_defaults_and_overrides_round_trip_independently() {
+    use omgui_settings::app::SessionHook::{Advisor, Rules};
+    let (_dir, store) = store_with("version = 1\n[interop]\nenabled = false\n[interop.harness.antigravity]\nfuture_option = true\n");
+    let mut config = store.load().unwrap();
+    for hook in [Rules, Advisor] {
+        assert!(!config.interop.hook("antigravity", hook));
+        assert!(config.interop.hook("codex", hook));
+    }
+    config.set_session_hook("antigravity", Advisor, true);
+    config.set_session_hook("codex", Rules, false);
+    store.save(&config).unwrap();
+    let mut saved = load_from_disk(&store);
+    assert_eq!(raw(&store)["interop"]["harness"]["antigravity"]["advisor"].as_bool(), Some(true));
+    assert_eq!(raw(&store)["interop"]["harness"]["codex"]["app_rules"].as_bool(), Some(false));
+    assert!(!saved.interop.hook("antigravity", Rules) && saved.interop.hook("antigravity", Advisor));
+    assert!(!saved.interop.hook("codex", Rules) && saved.interop.hook("codex", Advisor));
+    saved.set_session_hook("antigravity", Advisor, false);
+    saved.set_session_hook("codex", Rules, true);
+    store.save(&saved).unwrap();
+    let rows = raw(&store)["interop"]["harness"].as_table().unwrap().clone();
+    assert!(!rows.contains_key("codex") && rows["antigravity"].get("advisor").is_none());
+    assert_eq!(rows["antigravity"]["future_option"].as_bool(), Some(true));
+}
+
+#[test]
 fn legacy_access_moves_to_the_adapter_that_supported_the_value() {
     for (mode, owner) in [("acceptEdits", "claude-code"), ("write", "omp")] {
         let (_dir, store) = store_with(&format!("version = 1\n[harness]\ndefault = \"omp\"\napproval_mode = \"{mode}\""));

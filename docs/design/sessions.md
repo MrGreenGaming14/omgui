@@ -27,7 +27,7 @@ Harness agnostic from day one. Every adapter targets the same contract, and ever
 | Subagents | Adapter maps them to `<job>` elements | App runs another harness session as a child and links it in the DOM |
 | Plan mode | Adapter toggles it | App limits tools to read only and adds a plan step |
 | omp tools (hashline edits, LSP, DAP, AST edits) | Built in | Served to the harness as an MCP server |
-| Advisor and rules | Built in | App runs them as hooks around each turn |
+| Advisor and rules | Built in | Optional app hooks, configured per harness |
 
 | Harness | Updater product | Owns process tree | Startup stages reported | Resume | Gaps |
 | --- | --- | --- | --- | --- | --- |
@@ -62,6 +62,10 @@ Every auto-answer is a settled decision in the child's transcript, attributed to
 After each finished turn the app reads the token counters from agy's conversation database and appends one usage line per model call to TokenMunchers' external usage file. Delegated calls are attributed to the parent OMP session when available. The app reports nothing outside the verified usage range (agy 1.5.25 up to, but not including, 1.6.0).
 
 Turning on **Inject session tools** for Antigravity in Settings → Interop shows a terms and permissions warning that references §6 of the Antigravity terms. The setting turns on only after you confirm. Turning it off applies immediately.
+
+**Settings → Interop → App rules and Advisor** controls these hooks independently of tool injection. **App rules** adds instructions from `.omp/rules/` (and `~/.omp/agent/rules/`) to the session's startup instructions when supported, or to its first outgoing prompt. Later prompts include changes to the rules. **Advisor** sends a finished turn to omp's `@smol` role and attaches any review note to the next prompt. If the review fails, the app shows at most one failure notice per open session. Delegated sessions receive neither app hook. Harnesses with native rules and advisor are not affected.
+
+Both hooks default to **off** for Antigravity and **on** for other harnesses that use app hooks. Enabling either for Antigravity requires a separate terms confirmation. Turning a hook off stops future injection; it does not remove instructions already sent. Antigravity can read `AGENTS.md`, `GEMINI.md`, and `.agents/rules/` natively without the app hooks.
 
 ### How the omp adapter talks to omp
 

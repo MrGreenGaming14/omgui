@@ -156,7 +156,7 @@ pub enum Msg {
     ConfigLocated(Result<PathBuf, String>),
     McpAuth(mcp_auth::Msg),
     RoleSet { session: SessionId, result: Result<(String, omgui_session::RoleSelected), String> },
-    Advised { session: SessionId, turn: NodeId, result: Result<Option<String>, String> },
+    Advised { session: SessionId, generation: (u64, u64), turn: NodeId, result: Result<Option<String>, String> },
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
@@ -287,6 +287,8 @@ pub struct Session {
     pub plan: Option<plan::Plan>,
     pub role: roles::Role,
     pub hooks: Option<TurnHooks>,
+    pub advisor_failure_notified: bool,
+    pub advisor_revision: u64,
     pub subagents: subagents::Tabs,
     pub turns: Option<Vec<(NodeId, u64)>>,
     pub tabbed: bool,
@@ -326,6 +328,7 @@ impl Session {
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
             pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(), plan: None,
             role: roles::Role::default(), hooks: None, subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
+            advisor_failure_notified: false, advisor_revision: 0,
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
     }

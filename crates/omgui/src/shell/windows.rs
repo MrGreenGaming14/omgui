@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use iced::widget::{column, container, opaque, row, rule, scrollable::{Direction, Scrollbar}, space, text, text_input};
 use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, window};
 use omgui_bus::SessionId;
-use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, Layout, ThemeRef, WindowTab};
+use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSettings, Layout, SessionHook, ThemeRef, WindowTab};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
@@ -238,6 +238,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.windows.interop_limits = Default::default();
                     app.shell.windows.interop_inject_pending = None;
                     app.shell.windows.interop_caller_pending = false;
+                    app.shell.windows.interop_hook_pending = None;
                     Task::none()
                 }
                 SettingsTab::Workspace | SettingsTab::Appearance | SettingsTab::Profiles | SettingsTab::Buttons | SettingsTab::Jams => Task::none(),
@@ -286,6 +287,36 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::InteropCallerAnswer(confirmed) => {
             if std::mem::take(&mut app.shell.windows.interop_caller_pending) && confirmed {
                 app.edit_config("interop settings", |config| config.interop.follow_caller_mode("antigravity", true));
+            }
+            Task::none()
+        }
+        Msg::InteropHook { harness, hook, enabled } => {
+            if harness == "antigravity" {
+                app.shell.windows.interop_hook_pending = enabled.then_some(hook);
+                if enabled { return Task::none() }
+            }
+            if app.edit_config("session hook settings", |config| config.set_session_hook(&harness, hook, enabled)).is_some() && !enabled {
+                for session in app.sessions_mut().open.values_mut().filter(|s| s.harness_id() == Some(harness.as_str())) {
+                    match hook {
+                        SessionHook::Advisor => {
+                            session.advisor_revision += 1;
+                            if let Some(hooks) = &mut session.hooks { hooks.clear_note(); }
+                        }
+                        SessionHook::Rules => {
+                            if let Some(hooks) = &mut session.hooks { hooks.clear_rules(); }
+                        }
+                    }
+                }
+            }
+            Task::none()
+        }
+        Msg::InteropHookAnswer { hook, confirmed } => {
+            let windows = &mut app.shell.windows;
+            if windows.overlay == Some(Overlay::Settings(SettingsTab::Interop)) && windows.interop_hook_pending == Some(hook) {
+                windows.interop_hook_pending = None;
+                if confirmed {
+                    app.edit_config("session hook settings", |config| config.set_session_hook("antigravity", hook, true));
+                }
             }
             Task::none()
         }
@@ -863,6 +894,32 @@ pub(crate) const CALLER_WARNING: &str = "Antigravity can start omp sessions with
 
 fn warns_before_inject(harness: &str) -> bool { INJECT_CONSENT.contains(&harness) }
 
+pub(crate) const HOOK_WARNING: &str = "These hooks can send app instructions to Antigravity. The Advisor also sends turn content to your @smol provider. Review the Antigravity terms, §6: https://antigravity.google/terms";
+const SESSION_HOOKS: [(SessionHook, &str); 2] = [(SessionHook::Rules, "App rules"), (SessionHook::Advisor, "Advisor")];
+
+fn interop_hooks<'a>(app: &'a App, settings: &InteropSettings) -> iced::widget::Column<'a, Message> {
+    let rows = app.services.harnesses.list.iter().filter(|h| !h.adapter.capabilities().has(omgui_contracts_harness::Feature::AdvisorRules)).map(|harness| {
+        let toggles = SESSION_HOOKS.into_iter().map(|(hook, title)| {
+            let id = harness.id.clone();
+            iced::widget::checkbox(settings.hook(&id, hook)).label(title).font(tokens().font(TextRole::Body))
+                .on_toggle(move |enabled| own(Msg::InteropHook { harness: id.clone(), hook, enabled })).into()
+        });
+        let row = row![label(harness.label.clone(), TextRole::Body, Tone::Normal).width(Fill)]
+            .extend(toggles).spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
+        let mut section = column![row].spacing(sp(SpaceRole::Xs));
+        if harness.id == "antigravity" {
+            section = section.push(label("Antigravity reads AGENTS.md, GEMINI.md, and .agents/rules/ natively.", TextRole::Caption, Tone::Muted));
+            if let Some((hook, title)) = SESSION_HOOKS.into_iter().find(|(hook, _)| app.shell.windows.interop_hook_pending == Some(*hook)) {
+                let answer = |confirmed| own(Msg::InteropHookAnswer { hook, confirmed });
+                section = section.push(label(HOOK_WARNING, TextRole::Caption, Tone::Warn))
+                    .push(confirm(format!("Turn on {title} for Antigravity?"), "Turn on", "Cancel", Some(answer(true)), answer(false)));
+            }
+        }
+        section.into()
+    });
+    column![].extend(rows).spacing(sp(SpaceRole::M))
+}
+
 fn interop_settings(app: &App) -> Element<'_, Message> {
     let Ok(config) = app.services.config.load() else {
         return label("Interop settings could not be read.", TextRole::Body, Tone::Muted).into();
@@ -926,6 +983,10 @@ fn interop_settings(app: &App) -> Element<'_, Message> {
         .extend(limits)
         .push(invalid.then(|| label("Enter a non-negative whole number for each limit.", TextRole::Caption, Tone::Danger)))
         .push(text_button("Save limits", ButtonKind::Secondary, save.clone()));
+    controls = controls.push(rule::horizontal(1).style(style::rule))
+        .push(label("App rules and Advisor", TextRole::Heading, Tone::Normal))
+        .push(label("App rules add project instructions. The Advisor reviews finished turns using @smol and can send a note with the next message.", TextRole::Caption, Tone::Muted))
+        .push(interop_hooks(app, &config.interop));
     scrollable(controls).into()
 }
 

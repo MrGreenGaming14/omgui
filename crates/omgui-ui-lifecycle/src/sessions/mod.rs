@@ -247,7 +247,7 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ConfigLocated(result) => roles::located(app, result),
         Msg::McpAuth(msg) => mcp_auth::update(app, msg),
         Msg::RoleSet { session, result } => roles::set(app, session, result),
-        Msg::Advised { session, turn, result } => hooks::advised(app, &session, turn, result),
+        Msg::Advised { session, generation, turn, result } => hooks::advised(app, &session, generation, turn, result),
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
@@ -319,7 +319,10 @@ fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
 }
 
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
-    if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = false }
+    if let Some(session) = app.sessions_mut().get_mut(id.as_str()) {
+        session.sent = false;
+        if let Some(hooks) = &mut session.hooks { hooks.clear_rules(); }
+    }
     app.notify(notice);
     let restored = omgui_ui_session::hooks::unsent_prompt(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
