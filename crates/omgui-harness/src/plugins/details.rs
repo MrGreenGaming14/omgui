@@ -9,6 +9,7 @@ const UNKNOWN: &str = "Unknown until installed: the bundle is not on this comput
 const LIMIT: usize = 1000;
 
 pub async fn details(_harness: &str, plugin: &Plugin) -> Details {
+    if let Some(details) = &plugin.native_details { return details.clone() }
     let plugin = plugin.clone();
     tokio::task::spawn_blocking(move || inspect(&plugin)).await.unwrap_or_default()
 }

@@ -9,8 +9,8 @@ use omgui_harness::plugins::{Action, ActionKind, ComponentKind, Details, Install
 use super::{Msg, Section};
 use omgui_ui_core::app::{App, Message};
 
-/// Harnesses #611 lists read-only plugin inventories for.
-pub const HARNESSES: [&str; 3] = [CODEX, CLAUDE, OMP];
+pub const HARNESSES: [&str; 4] = [CODEX, CLAUDE, OMP, AGY];
+pub const AGY: &str = "antigravity";
 /// Rows one expanded catalog shows before offering more.
 pub const PAGE: usize = 50;
 /// Catalog groups that hold plugins without a catalog name.
@@ -138,10 +138,10 @@ pub struct ActionState {
     pub origin: Option<DetailKey>,
 }
 
-/// The Add marketplace source form for omp.
+/// Native catalog action form: omp marketplace source or an exact Antigravity plugin ID.
 #[derive(Clone, Debug, Default)]
 pub struct Marketplace {
-    pub open: bool,
+    pub open: Option<&'static str>,
     pub source: String,
     pub error: Option<String>,
 }
@@ -170,7 +170,7 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Plugins {
     pub cwd: PathBuf,
-    slots: [Slot; 3],
+    slots: [Slot; HARNESSES.len()],
     /// Last catalog fetch stamp handed out; each running fetch keeps its own.
     stamp: u64,
     fetches: HashMap<Key, u64>,
@@ -195,6 +195,10 @@ pub struct Plugins {
 
 impl Plugins {
     pub fn slot(&self, id: &str) -> Option<&Slot> { index(id).map(|index| &self.slots[index]) }
+
+    pub fn agy_ready(&self) -> bool {
+        self.slot(AGY).and_then(|slot| slot.installed.as_ref()).is_some_and(|listing| listing.notices.is_empty())
+    }
 
     fn key(&self, id: &str, cwd: &Path) -> Option<Key> { Some((*HARNESSES.get(index(id)?)?, cwd.to_path_buf())) }
 
@@ -275,6 +279,9 @@ impl Plugins {
 
     /// Whether a row was inspected and its bundle lists a component of this kind.
     pub fn has_component(&self, id: &str, plugin: &Plugin, kind: ComponentKind) -> Option<bool> {
+        if let Some(details) = &plugin.native_details {
+            return details.components.as_ref().ok().map(|components| components.iter().any(|component| component.kind == kind));
+        }
         let harness = HARNESSES.get(index(id)?)?;
         let rows = self.details_at(harness, &self.cwd)?;
         let entries = rows.get(plugin.id.as_str())?;
@@ -335,9 +342,8 @@ fn cached<'a>(rows: &'a DetailsByRow, action: &Action) -> Option<&'a Details> {
     }
 }
 
-/// Whether a harness's plugin actions ask for a scope. Codex has no plugin scopes:
-/// every action there is user-wide, so its Install goes straight to the preview.
-pub fn scoped(harness: &str) -> bool { harness != CODEX }
+/// Whether a harness's plugin actions ask for a scope instead of acting user-wide.
+pub fn scoped(harness: &str) -> bool { !matches!(harness, CODEX | AGY) }
 
 /// The action a plugin's native capability plans. Install leaves the scope to the
 /// chooser where the harness has scopes; Codex actions are always user-wide.
@@ -378,7 +384,7 @@ pub fn refetch(app: &mut App) -> Task<Message> {
 }
 
 fn restart(app: &mut App, cwd: PathBuf) -> Task<Message> {
-    let programs: [PathBuf; 3] = HARNESSES.map(|id| app.services.harnesses.program(id));
+    let programs = HARNESSES.map(|id| (id != AGY || app.services.harnesses.get(id).is_some()).then(|| app.services.harnesses.program(id)));
     let plugins = &mut app.tools_mut().plugins;
     let tasks = plugins.slots.iter_mut().zip(programs).zip(HARNESSES).map(|((slot, program), id)| {
         slot.generation += 1;
@@ -386,7 +392,12 @@ fn restart(app: &mut App, cwd: PathBuf) -> Task<Message> {
         slot.installed = None;
         slot.search.clear();
         let (generation, cwd) = (slot.generation, cwd.clone());
-        Task::perform(async move { harness::installed(id, &program, &cwd).await }, move |listing| Message::from(Msg::PluginsListed(id, generation, listing)))
+        Task::perform(async move {
+            match program {
+                Some(program) => harness::installed(id, &program, &cwd).await,
+                None => Listing { notices: vec!["Antigravity is unavailable on this machine.".into()], ..Listing::default() },
+            }
+        }, move |listing| Message::from(Msg::PluginsListed(id, generation, listing)))
     });
     Task::batch(tasks)
 }
@@ -425,6 +436,7 @@ fn reread_opened(app: &mut App, harness: &'static str) -> Task<Message> {
 
 /// Stamps and starts one details read, replacing a loading entry for that row.
 fn request_details(app: &mut App, id: &'static str, plugin: Plugin) -> Task<Message> {
+    if plugin.native_details.is_some() { return Task::none() }
     let key = app.tools().plugins.detail_key(id, &plugin);
     let stamp = {
         let plugins = &mut app.tools_mut().plugins;
@@ -444,7 +456,7 @@ fn request_details(app: &mut App, id: &'static str, plugin: Plugin) -> Task<Mess
 
 /// Downloads one harness's available catalog for the current workspace.
 pub fn load(app: &mut App, id: &'static str) -> Task<Message> {
-    if index(id).is_none() { return Task::none() }
+    if id == AGY || index(id).is_none() { return Task::none() }
     let program = app.services.harnesses.program(id);
     let plugins = &mut app.tools_mut().plugins;
     let cwd = plugins.cwd.clone();
@@ -513,12 +525,13 @@ fn program(app: &App, harness: &str) -> PathBuf {
     if harness == OMP { app.services.omp_program.path().to_path_buf() } else { app.services.harnesses.program(harness) }
 }
 
-pub fn marketplace_open(app: &mut App) {
-    if app.tools().plugins.action.running.is_some() { return }
+pub fn marketplace_open(app: &mut App, id: &'static str) {
+    let state = &app.tools().plugins;
+    if !matches!(id, OMP | AGY) || state.action.running.is_some() || (id == AGY && !state.agy_ready()) { return }
     let plugins = &mut app.tools_mut().plugins;
-    plugins.marketplace = Marketplace { open: true, ..Marketplace::default() };
+    plugins.marketplace = Marketplace { open: Some(id), ..Marketplace::default() };
     plugins.pending = None;
-    plugins.action.error = None;
+    plugins.action = ActionState::default();
 }
 
 pub fn marketplace_source(app: &mut App, source: String) {
@@ -527,13 +540,16 @@ pub fn marketplace_source(app: &mut App, source: String) {
     plugins.marketplace.error = None;
 }
 
-/// Plans `omp plugin marketplace add <source>` and shows its preview; nothing runs yet.
+/// Previews the typed catalog action without running it.
 pub fn marketplace_submit(app: &mut App) -> Task<Message> {
     if app.tools().plugins.action.running.is_some() { return Task::none() }
-    let source = app.tools().plugins.marketplace.source.trim().to_owned();
+    let form = &app.tools().plugins.marketplace;
+    let Some(id) = form.open else { return Task::none() };
+    let target = form.source.trim().to_owned();
     let cwd = app.tools().plugins.cwd.clone();
-    let action = Action { harness: OMP.to_owned(), kind: ActionKind::AddMarketplace, target: source, scope: None };
-    let preview = harness::preview(action, &program(app, OMP), &cwd);
+    let (kind, scope) = if id == AGY { (ActionKind::Install, Some("user".into())) } else { (ActionKind::AddMarketplace, None) };
+    let action = Action { harness: id.to_owned(), kind, target, scope };
+    let preview = harness::preview(action, &program(app, id), &cwd);
     let plugins = &mut app.tools_mut().plugins;
     match preview {
         Ok(preview) => {
@@ -572,8 +588,12 @@ pub fn preview(app: &mut App, action: Action) {
     if app.tools().plugins.action.running.is_some() { return }
     let cwd = app.tools().plugins.cwd.clone();
     let origin = origin_of(&app.tools().plugins, &action);
-    let planned = harness::preview(action.clone(), &program(app, &action.harness), &cwd);
+    let row = if action.harness == AGY && action.kind != ActionKind::Install {
+        app.tools().plugins.find(AGY, &action.target, action.scope.as_deref())
+    } else { None };
+    let planned = harness::preview_with_row(action.clone(), &program(app, &action.harness), &cwd, row);
     let plugins = &mut app.tools_mut().plugins;
+    plugins.marketplace = Marketplace::default();
     plugins.pending = None;
     match planned {
         Ok(preview) => {
@@ -606,11 +626,17 @@ pub fn cancel(app: &mut App) {
 /// Runs the planned action (no shell) and keeps its result.
 pub fn confirm(app: &mut App, id: u64) -> Task<Message> {
     let live = app.shell.workspace.cwd.clone();
+    let agy_program = app.tools().plugins.action.preview.as_ref().filter(|preview| preview.action().harness == AGY)
+        .map(|_| harness::agy_executable(&program(app, AGY)));
     let plugins = &mut app.tools_mut().plugins;
     if plugins.action.running.is_some() || plugins.action.id != id { return Task::none() }
     let Some(preview) = plugins.action.preview.take() else { return Task::none() };
     if preview.cwd() != live.as_path() {
         plugins.action.error = Some("The workspace changed while the action was planned. Plan it again.".to_owned());
+        return Task::none();
+    }
+    if agy_program.is_some_and(|program| program.as_deref() != Ok(preview.program())) {
+        plugins.action.error = Some("The Antigravity executable changed. Plan the action again.".into());
         return Task::none();
     }
     plugins.action.running = Some(preview.command());
