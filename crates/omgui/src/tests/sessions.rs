@@ -274,6 +274,11 @@ fn a_slash_command_is_forwarded_without_the_turn_wrappers() {
     use omgui_core::{Draft, ElementKind, attr};
 
     let mut test = crate::app::tests::TestApp::test("omp");
+    // This test needs both omp's advertised commands and OMGUI's fallback turn hooks.
+    let caps = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers().build();
+    let adapter = std::sync::Arc::new(test.harness.clone().capabilities(caps));
+    let missing = test.app.services.dirs.data.join("no-omp");
+    test.app.services.harnesses.add_adapter(adapter, "omp", true, None, Some(missing));
     let id = test.session("start");
     let rules = test.app.services.home.join(".omp/agent/rules");
     std::fs::create_dir_all(&rules).unwrap();
