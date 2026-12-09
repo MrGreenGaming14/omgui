@@ -107,7 +107,7 @@ const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
     ("screen.peers", "Peers", Some(Icon::Globe), settings::peers::view_screen),
     ("screen.updates", "Updates", Some(Icon::Gauge), settings::updates::view_screen),
     ("usage", "Usage", Some(Icon::Gauge), usage::view),
-    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), screens::appearance::view),
+    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), crate::shell::windows::appearance_settings),
 ];
 
 fn msg(m: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Tiles(m)) }
