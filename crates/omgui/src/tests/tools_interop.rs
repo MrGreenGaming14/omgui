@@ -1091,19 +1091,53 @@ fn an_mcp_delegate_call_hangs_under_its_running_root_call_in_either_mode() {
 }
 
 #[test]
-fn an_omp_worker_mcp_delegate_call_nests_under_the_running_task_call() {
-    let mut test = crate::app::tests::TestApp::test("claude");
-    target(&mut test.app);
-    let parent = test.session("Parent prompt");
-    let (transport, spec) = loa_transport(&mut test, &parent);
-    let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
-    let task = call_named(&writer, "task", &json!({"agent":"code-builder","task":"Work"}));
-    let value = mcp_call(&mut test, &transport, &spec, "delegate", json!({"harness":"omp","task":"Review as a worker","mode":"async"}));
-    assert!(!value.get("code").is_some(), "the worker MCP delegate call failed: {value}");
-    writer.with_dom(|dom| {
-        let job = dom.children_of_kind(task, ElementKind::Job).next().expect("the child hangs under the worker's task call");
-        assert_eq!(job.str_attr(attr::SESSION), value["id"].as_str());
-    });
+fn detached_omp_worker_mcp_delegate_is_anchored_to_the_workers_actual_call() {
+    use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
+    for (tool, owner, collect) in [("task", Some("spawn"), true), ("eval", None, true), ("eval", None, false)] {
+        let mut test = crate::app::tests::TestApp::test("claude");
+        target(&mut test.app);
+        let parent = test.session("Parent prompt");
+        let (transport, spec) = loa_transport(&mut test, &parent);
+        let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
+        let mut mapper = Mapper::new(writer.with_dom(|dom| dom.root().unwrap().id));
+        let mut feed = |frame| mapper.apply(Input::Frame(Incoming::from_json(frame)), &omgui_core::DomWriter::new(writer.as_ref())).unwrap();
+        let args = json!({"harness":"omp","task":"Review as a worker","mode":"async"});
+        feed(json!({"type":"tool_execution_start","toolCallId":"spawn","toolName":tool}));
+        feed(json!({"type":"tool_execution_end","toolCallId":"spawn"}));
+        feed(json!({"type":"subagent_lifecycle","payload":{"id":"builder","agent":"code-builder","status":"started","parentToolCallId":owner}}));
+        feed(json!({"type":"session_settled"}));
+        test.until("the worker's spawning turn settled", |app| app.sessions().get(&parent).is_some_and(|session|
+            !session.busy() && session.dom.seq() == writer.with_dom(Dom::seq)));
+        feed(json!({"type":"subagent_event","payload":{"id":"builder","event":{"type":"tool_execution_start",
+            "toolCallId":"worker-call","toolName":"mcp__omgui_0a1b2c3d_loa_delegate","args":args}}}));
+        if !collect {
+            let (id, delivery) = delegate_without_starting(&mut test, &parent, &args);
+            let notice = finish(&mut test.app, &id, JobStatus::Done, "uncollected".into());
+            test.run(notice);
+            assert_eq!(*delivery.locked(), Delivery::Wake);
+            assert!(test.app.tools().interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty()));
+            let before = test.harness.seen().prompts.len();
+            feed(json!({"type":"subagent_lifecycle","payload":{"id":"builder","agent":"code-builder","status":"completed"}}));
+            let harness = test.harness.clone();
+            test.until("the departed worker's result wakes the idle parent", |_| harness.seen().prompts.len() > before);
+            assert_eq!(*delivery.locked(), Delivery::Acknowledged);
+            assert_eq!(harness.seen().prompts.len(), before + 1);
+            continue;
+        }
+        let value = mcp_call(&mut test, &transport, &spec, "delegate", args);
+        let id = value["id"].as_str().unwrap_or_else(|| panic!("{tool}: {value}"));
+        writer.with_dom(|dom| {
+            let call = dom.iter().find(|node| node.str_attr(attr::CALL_ID) == Some("worker-call")).unwrap();
+            assert_eq!(task_job(dom, id).unwrap().parent, call.id);
+        });
+        test.until("worker child result", |_| writer.with_dom(|dom| task_job(dom, id).unwrap().str_attr(attr::STATUS) == Some("done")));
+        assert!(!writer.with_dom(|dom| task_job(dom, id).unwrap().bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()),
+            "the idle parent must not consume the wake while its worker can collect the result");
+        feed(json!({"type":"subagent_event","payload":{"id":"builder","event":{"type":"tool_execution_end","toolCallId":"worker-call"}}}));
+        assert_eq!(mcp_call(&mut test, &transport, &spec, "task_wait", json!({"id":id})), result(id, JobStatus::Done, "ok", false));
+        feed(json!({"type":"subagent_lifecycle","payload":{"id":"builder","agent":"code-builder","status":"completed","parentToolCallId":owner}}));
+        assert!(writer.with_dom(|dom| task_job(dom, id).unwrap().bool_attr(attr::RESULT_ACKNOWLEDGED) == Some(true)));
+    }
 }
 
 #[test]

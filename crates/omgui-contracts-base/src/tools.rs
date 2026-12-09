@@ -42,6 +42,14 @@ pub struct CallCtx {
     pub mcp: bool,
 }
 
+/// Normalize app-owned LOA MCP names; similarly named third-party servers do not match.
+pub fn interop_tool(name: &str) -> Option<&str> {
+    let Some(rest) = name.strip_prefix("mcp__") else { return Some(name) };
+    if let Some(tool) = rest.strip_prefix("loa__").or_else(|| rest.strip_prefix("loa_")) { return Some(tool); }
+    let (plugin, tool) = rest.strip_prefix("omgui_")?.split_once("_loa_")?;
+    (plugin.len() == 8 && plugin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(tool)
+}
+
 pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;
 
 #[derive(Clone)]
