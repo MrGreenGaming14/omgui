@@ -31,7 +31,7 @@ pub struct State {
     pub recents_pages: usize,
     pub show_delegated: bool,
     pub machines_open: bool,
-    pub move_menu: Option<String>,
+    pub move_menu: Option<(String, bool)>,
     pub rename: Option<Rename>,
     /// Sessions whose work finished while the user was elsewhere; cleared when the session is opened.
     pub done: BTreeSet<String>,
@@ -64,7 +64,7 @@ pub enum Msg {
     ToggleProjectPin(String),
     ShowMoreRecents,
     ShowDelegated(bool),
-    ToggleMoveMenu(String),
+    ToggleMoveMenu { id: String, nested: bool },
     MoveTo { id: String, project: Option<String> },
     StartRename(RenameTarget),
     RenameInput(String),

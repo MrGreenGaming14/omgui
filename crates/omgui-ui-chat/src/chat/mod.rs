@@ -109,24 +109,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
             transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| omgui_ui_session::hooks::open_mcp_app(app, id, node)),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
-            transcript::Message::Link(link) => match transcript::file_link(&link) {
-                Some(Ok(file)) => {
-                    let os = app.shell.modifiers.command();
-                    omgui_ui_session::hooks::open_ref(app, file, os)
-                }
-                Some(Err(error)) => {
-                    app.notify(format!("Can't open the file: {error}"));
-                    Task::none()
-                }
-                // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
-                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(sessions::Session::is_local)) {
-                    Some(file) => omgui_ui_session::hooks::open_ref(app, file, false),
+            transcript::Message::Link(link) => {
+                let local = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| session.is_local());
+                let cwd = local.and_then(sessions::Session::cwd_attr).map(std::path::Path::new);
+                match local.and_then(|_| transcript::file_link(&link, cwd)) {
+                    Some(Ok((file, in_session))) => {
+                        let os = in_session && app.shell.modifiers.command();
+                        omgui_ui_session::hooks::open_ref(app, file, os)
+                    }
+                    Some(Err(error)) => {
+                        app.notify(format!("Can't open the file: {error}"));
+                        Task::none()
+                    }
                     None => {
                         app.open_link(&link);
                         Task::none()
                     }
-                },
-            },
+                }
+            }
             msg => {
                 let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
                 let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
@@ -224,7 +224,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let owned = id.clone();
     let apps = sessions::mcp_app_results(session);
     // File links resolve on this machine, so only local sessions get a root.
-    let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
+    let root = session.cwd_attr().map(std::path::Path::new).filter(|path| session.is_local() && path.is_absolute());
     let transcript = conv.transcript.view(&session.dom, inset, quiet, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
