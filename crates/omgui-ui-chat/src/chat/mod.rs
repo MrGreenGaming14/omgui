@@ -65,6 +65,8 @@ pub struct State {
     now: i64,
     bar_width: Cell<f32>,
     line_length: Option<u16>,
+    /// Expand activity groups and their nested thoughts/tool calls by default.
+    expand_activity: bool,
     predictions: bool,
     alternatives: bool,
     audio: audio::State,
@@ -85,6 +87,8 @@ impl StateAccess for omgui_ui_core::app::App {
 impl State {
     /// The configured chat transcript line length in characters; `None` uses the theme default.
     pub fn line_length(&self) -> Option<u16> { self.line_length }
+    /// Whether activity groups and their nested thoughts/tool calls expand by default.
+    pub fn expand_activity(&self) -> bool { self.expand_activity }
     /// Whether finished turns ask for a predicted next prompt, and for alternatives.
     pub fn prompt_predictions(&self) -> (bool, bool) { (self.predictions, self.alternatives) }
 }
@@ -265,6 +269,7 @@ fn ensure(app: &mut App, key: &Key) {
     }
     let mut conv = Conv::default();
     conv.transcript.set_line_length(app.chat().line_length, None);
+    conv.transcript.set_expand_activity(app.chat().expand_activity, None);
     if let Some(session) = key.as_ref().and_then(|id| app.sessions().get(id.as_str())) { conv.transcript.load(&session.dom) }
     app.chat_mut().convs.insert(key.clone(), conv);
 }
@@ -460,6 +465,15 @@ pub fn set_line_length(app: &mut App, length: Option<u16>) {
     for (key, conv) in &mut chat.convs {
         let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
         conv.transcript.set_line_length(length, dom);
+    }
+}
+pub fn set_expand_activity(app: &mut App, on: bool) {
+    if app.chat().expand_activity == on { return }
+    app.chat_mut().expand_activity = on;
+    let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+    for (key, conv) in &mut chat.convs {
+        let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
+        conv.transcript.set_expand_activity(on, dom);
     }
 }
 

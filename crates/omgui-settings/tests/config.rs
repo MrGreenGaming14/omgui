@@ -233,6 +233,29 @@ fn chat_line_length_refuses_out_of_range_values() {
 }
 
 #[test]
+fn expand_chat_activity_defaults_to_false_and_is_not_saved() {
+    assert!(!Config::default().expand_chat_activity);
+    for text in ["version = 1\n", "version = 1\nexpand_chat_activity = false\n"] {
+        let (_dir, store) = store_with(text);
+        let c = store.load().unwrap();
+        assert!(!c.expand_chat_activity, "{text}");
+        store.save(&c).unwrap();
+        assert!(!fs::read_to_string(store.path()).unwrap().contains("expand_chat_activity"));
+        assert_eq!(load_from_disk(&store), c);
+    }
+}
+
+#[test]
+fn expand_chat_activity_true_round_trips() {
+    let (_dir, store) = store_with("version = 1\nexpand_chat_activity = true\n");
+    let c = store.load().unwrap();
+    assert!(c.expand_chat_activity);
+    store.save(&c).unwrap();
+    assert_eq!(raw(&store)["expand_chat_activity"].as_bool(), Some(true));
+    assert!(load_from_disk(&store).expand_chat_activity);
+}
+
+#[test]
 fn tailscale_settings_preserve_legacy_opt_in_and_explicit_overrides() {
     let defaults = Config::default().network.effective_tailscale();
     assert_eq!(defaults.mode, TailscaleMode::Off);

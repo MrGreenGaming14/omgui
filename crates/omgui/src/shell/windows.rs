@@ -8,11 +8,11 @@ use iced::{Alignment, Element, Fill, FillPortion, Length, Padding, Size, Task, w
 use omgui_bus::SessionId;
 use omgui_settings::app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, InteropSettings, Layout, SessionHook, ThemeRef, WindowTab};
 
-use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::app::{App, FeatureMsg, Message};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, tokens, width};
-use omgui_ui_kit::widgets::{card, confirm, icon_button, label, mono_block, scrollable, section_header, side_nav, text_button, two_line_row, width_responsive};
+use omgui_ui_kit::widgets::{card, check, confirm, icon_button, label, mono_block, scrollable, section_header, side_nav, text_button, two_line_row, width_responsive};
 use omgui_ui_core::shell::tiles::Tiles;
 use omgui_ui_profiles::script;
 use omgui_ui_profiles::screens;
@@ -136,10 +136,9 @@ fn can_reattach(app: &App, what: &Detached) -> bool {
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
-    // Discard any draft based on a value replaced by an external config edit.
-    if matches!(app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::General)))
-        && app.chat().line_length() != app.shell.windows.chat_line_synced
-    {
+    // Discard any draft based on a value replaced by an external config edit while
+    // the chat section can be on screen in either of its hosts.
+    if chat_line_visible(app) && app.chat().line_length() != app.shell.windows.chat_line_synced {
         app.shell.windows.chat_line_draft = None;
         app.shell.windows.chat_line_synced = app.chat().line_length();
     }
@@ -241,12 +240,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.windows.interop_hook_pending = None;
                     Task::none()
                 }
-                SettingsTab::Workspace | SettingsTab::Appearance | SettingsTab::Profiles | SettingsTab::Buttons | SettingsTab::Jams => Task::none(),
-                SettingsTab::General => {
+                SettingsTab::Appearance => {
                     app.shell.windows.chat_line_draft = None;
                     app.shell.windows.chat_line_synced = app.chat().line_length();
                     Task::none()
                 }
+                SettingsTab::General | SettingsTab::Workspace | SettingsTab::Profiles | SettingsTab::Buttons | SettingsTab::Jams => Task::none(),
             };
             app.shell.screen = None;
             load
@@ -443,6 +442,29 @@ fn chat_line_reset(app: &mut App) -> Task<Message> {
     app.shell.windows.chat_line_draft = None;
     app.shell.windows.chat_line_synced = None;
     Task::none()
+}
+#[derive(Debug, Clone)]
+struct SetExpandChatActivity(bool);
+
+impl FeatureMsg for SetExpandChatActivity {
+    fn update(self, app: &mut App) -> Task<Message> {
+        let Self(on) = self;
+        if app.edit_config("settings", |config| config.expand_chat_activity = on).is_some() {
+            omgui_ui_chat::chat::set_expand_activity(app, on);
+        }
+        Task::none()
+    }
+}
+
+/// The label of the Appearance chat-section checkbox that expands thoughts and tool calls.
+const EXPAND_CHAT_ACTIVITY_LABEL: &str = "Expand all thoughts and tool calls";
+
+/// Whether the Appearance page's chat section can be on screen: its settings
+/// overlay, or the docked/detached Appearance tile.
+fn chat_line_visible(app: &App) -> bool {
+    matches!(app.shell.windows.overlay, Some(Overlay::Settings(SettingsTab::Appearance)))
+        || app.shell.tiles.contains("appearance")
+        || app.shell.windows.is_detached("appearance")
 }
 
 pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Message> {
@@ -782,7 +804,7 @@ fn settings_view(app: &App, tab: SettingsTab) -> Element<'_, Message> {
         let content = match tab {
             SettingsTab::General => general_settings(app),
             SettingsTab::Workspace => screens::profiles::activity_pins_view(app),
-            SettingsTab::Appearance => screens::appearance::view(app),
+            SettingsTab::Appearance => appearance_settings(app),
             SettingsTab::Profiles => screens::profiles::view(app),
             SettingsTab::Buttons => screens::buttons::view(app),
             SettingsTab::Peers => settings::peers::view_tab(app, "peers").unwrap_or_else(|| space().into()),
@@ -804,17 +826,17 @@ fn general_settings(app: &App) -> Element<'_, Message> {
         .height(Fill).into()
 }
 
-fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
-    fn setting_row<'a>(stacked: bool, description: impl Into<Element<'a, Message>>, controls: iced::widget::Row<'a, Message>, gap: SpaceRole) -> Element<'a, Message> {
-        let description = description.into();
-        let controls = controls.align_y(Alignment::Center);
-        if stacked {
-            column![description, controls.wrap()].spacing(sp(SpaceRole::Xs)).into()
-        } else {
-            row![description, controls].spacing(sp(gap)).align_y(Alignment::Center).into()
-        }
+fn setting_row<'a>(stacked: bool, description: impl Into<Element<'a, Message>>, controls: iced::widget::Row<'a, Message>, gap: SpaceRole) -> Element<'a, Message> {
+    let description = description.into();
+    let controls = controls.align_y(Alignment::Center);
+    if stacked {
+        column![description, controls.wrap()].spacing(sp(SpaceRole::Xs)).into()
+    } else {
+        row![description, controls].spacing(sp(gap)).align_y(Alignment::Center).into()
     }
+}
 
+fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
     let current = app.shell.appearance.theme.as_str();
     let choices = omgui_ui_kit::theme::theme_choices().into_iter().map(|(id, name)| {
         let kind = if id == current { ButtonKind::Primary } else { ButtonKind::Secondary };
@@ -826,33 +848,6 @@ fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
         row![text_button("Appearance…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Appearance))))], SpaceRole::L);
     let profiles = setting_row(stacked, label("Profiles", TextRole::Body, Tone::Normal),
         row![text_button("Profiles…", ButtonKind::Secondary, Some(own(Msg::OpenSettings(SettingsTab::Profiles))))], SpaceRole::L);
-    let chat_line = {
-        let current = app.chat().line_length();
-        let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
-        let shown = draft.map_or_else(|| current.map_or_else(String::new, |n| n.to_string()), str::to_owned);
-        let valid = draft.and_then(parse_chat_line_length).is_some();
-        let invalid = draft.is_some() && !valid;
-        let help = column![
-            label("Chat line length", TextRole::Body, Tone::Normal),
-            label(if invalid {
-                format!("Enter a whole number from {CHAT_LINE_LENGTH_MIN} to {CHAT_LINE_LENGTH_MAX}.")
-            } else {
-                format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.")
-            }, TextRole::Label, if invalid { Tone::Danger } else { Tone::Faint }),
-        ].width(Fill);
-        let input = text_input("Theme default", &shown)
-            .on_input(|text| own(Msg::ChatLineTyped(text)))
-            .on_submit(own(Msg::ChatLineApply))
-            .padding(style::input_padding(sp(SpaceRole::Xs)))
-            .font(tokens().font(TextRole::Body))
-            .style(style::input)
-            .width(sp(SpaceRole::Xl) * 5.0);
-        let controls = row![input,
-            text_button("Apply", ButtonKind::Primary, valid.then(|| own(Msg::ChatLineApply))),
-            text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
-        ].spacing(sp(SpaceRole::L));
-        setting_row(stacked, help, controls, SpaceRole::L)
-    };
     let predictions = {
         let (on, alternatives) = app.chat().prompt_predictions();
         let setting = |title, help, current: bool, message: fn(bool) -> Msg| {
@@ -866,7 +861,7 @@ fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
         let alternatives = on.then(|| setting("Prediction alternatives", help, alternatives, |alternatives| Msg::SetPredictions(true, alternatives)));
         column![predict].push(alternatives).spacing(sp(SpaceRole::M))
     };
-    let settings = column![setting, appearance, profiles, chat_line, predictions];
+    let settings = column![setting, appearance, profiles, predictions];
     #[cfg(windows)]
     let settings = settings.push({
         let keep = close_to_tray(app);
@@ -876,6 +871,49 @@ fn general_settings_rows(app: &App, stacked: bool) -> Element<'_, Message> {
         setting_row(stacked, label("When I close the window", TextRole::Body, Tone::Normal).width(Fill), controls, SpaceRole::S)
     });
     settings.push(rule::horizontal(1).style(style::rule)).spacing(sp(SpaceRole::M)).into()
+}
+
+/// The Appearance page shown by the settings overlay and the docked/detached
+/// Appearance tile: the profile view plus the desktop-layer chat transcript
+/// section (line length and expanded activity). Composed here so the profiles
+/// crate stays free of a chat dependency.
+pub(crate) fn appearance_settings(app: &App) -> Element<'_, Message> {
+    screens::appearance::view(app, chat_section(app))
+}
+
+fn chat_section(app: &App) -> Element<'_, Message> {
+    column![
+        width_responsive(move |available| chat_line_setting(app, available < 520.0)),
+        check(app.chat().expand_activity(), EXPAND_CHAT_ACTIVITY_LABEL, |on| Message::from(SetExpandChatActivity(on))),
+    ].spacing(sp(SpaceRole::S)).into()
+}
+
+fn chat_line_setting(app: &App, stacked: bool) -> Element<'_, Message> {
+    let current = app.chat().line_length();
+    let draft = (app.shell.windows.chat_line_synced == current).then_some(app.shell.windows.chat_line_draft.as_deref()).flatten();
+    let shown = draft.map_or_else(|| current.map_or_else(String::new, |n| n.to_string()), str::to_owned);
+    let valid = draft.and_then(parse_chat_line_length).is_some();
+    let invalid = draft.is_some() && !valid;
+    let help = column![
+        label("Chat line length", TextRole::Body, Tone::Normal),
+        label(if invalid {
+            format!("Enter a whole number from {CHAT_LINE_LENGTH_MIN} to {CHAT_LINE_LENGTH_MAX}.")
+        } else {
+            format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.")
+        }, TextRole::Label, if invalid { Tone::Danger } else { Tone::Faint }),
+    ].width(Fill);
+    let input = text_input("Theme default", &shown)
+        .on_input(|text| own(Msg::ChatLineTyped(text)))
+        .on_submit(own(Msg::ChatLineApply))
+        .padding(style::input_padding(sp(SpaceRole::Xs)))
+        .font(tokens().font(TextRole::Body))
+        .style(style::input)
+        .width(sp(SpaceRole::Xl) * 5.0);
+    let controls = row![input,
+        text_button("Apply", ButtonKind::Primary, valid.then(|| own(Msg::ChatLineApply))),
+        text_button("Theme default", ButtonKind::Secondary, Some(own(Msg::ChatLineReset))),
+    ].spacing(sp(SpaceRole::L));
+    setting_row(stacked, help, controls, SpaceRole::L)
 }
 
 #[cfg(windows)]
@@ -1012,9 +1050,9 @@ mod tests {
     use omgui_settings::app::{Layout, Tile};
 
     #[test]
-    fn general_settings_chat_line_help_has_room_at_narrow_width() {
+    fn appearance_chat_line_help_has_room_at_narrow_width() {
         let mut test = crate::app::tests::TestApp::test("omp");
-        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        test.send(own(Msg::OpenSettings(SettingsTab::Appearance)));
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), crate::shell::view(&test.app));
         let help = ui.find(format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.").as_str()).unwrap().bounds(); // lint:allow
         assert!(help.width >= 640.0 * 0.4, "Chat line length help is squeezed: {help:?}"); // lint:allow
@@ -1209,7 +1247,7 @@ mod tests {
     #[test]
     fn chat_line_length_saves_only_on_apply_and_resets_to_theme_default() {
         let mut test = crate::app::tests::TestApp::test("chatline");
-        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        test.send(own(Msg::OpenSettings(SettingsTab::Appearance)));
 
         // Typing only drafts; nothing reaches the config per keystroke.
         test.send(own(Msg::ChatLineTyped("100".into())));
@@ -1244,10 +1282,10 @@ mod tests {
     #[test]
     fn chat_line_length_drafts_clear_when_reopened_or_overridden_externally() {
         let mut test = crate::app::tests::TestApp::test("chatline2");
-        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        test.send(own(Msg::OpenSettings(SettingsTab::Appearance)));
 
         test.send(own(Msg::ChatLineTyped("150".into())));
-        test.send(own(Msg::OpenSettings(SettingsTab::General)));
+        test.send(own(Msg::OpenSettings(SettingsTab::Appearance)));
         assert!(test.app.shell.windows.chat_line_draft.is_none(), "reopening drops the stale draft");
 
         test.send(own(Msg::ChatLineTyped("150".into())));
@@ -1259,5 +1297,40 @@ mod tests {
         assert_eq!(test.app.services.config.load().expect("config").chat_line_length, Some(90), "the stale draft is not applied");
         assert_eq!(test.app.shell.windows.chat_line_synced, Some(90));
         assert_eq!(test.app.chat().line_length(), Some(90));
+    }
+    #[test]
+    fn appearance_chat_line_controls_share_a_row_and_stack_on_narrow_windows() {
+        let mut test = crate::app::tests::TestApp::test("chatline-layout");
+        test.send(own(Msg::OpenSettings(SettingsTab::Appearance)));
+
+        let mut wide = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(920.0, 700.0), crate::shell::view(&test.app));
+        let title = wide.find("Chat line length").unwrap().bounds();
+        let help = wide.find(format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.").as_str()).unwrap().bounds();
+        let apply = wide.find("Apply").unwrap().bounds();
+        assert!(apply.x >= help.x + help.width && apply.y >= title.y && apply.y < help.y + help.height,
+            "wide windows put Apply beside the description: {title:?}, {help:?}, {apply:?}");
+        assert!(wide.find(EXPAND_CHAT_ACTIVITY_LABEL).is_ok(), "the expand checkbox shows in the settings overlay");
+
+        let mut narrow = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(480.0, 700.0), crate::shell::view(&test.app));
+        let help = narrow.find(format!("Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Actual wrapping depends on the font and window width.").as_str()).unwrap().bounds();
+        let apply = narrow.find("Apply").unwrap().bounds();
+        assert!(help.y + help.height <= apply.y, "narrow windows stack the controls under the help: {help:?} vs {apply:?}");
+        assert!(apply.x >= 0.0 && apply.x + apply.width <= 480.0, "the narrow Apply fits the window: {apply:?}");
+    }
+
+    #[test]
+    fn appearance_expand_checkbox_applies_transactionally_to_config_and_chat() {
+        let mut test = crate::app::tests::TestApp::test("expand-appearance");
+        let click = |test: &mut crate::app::tests::TestApp| {
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(920.0, 700.0), crate::shell::tiles::view_kind(&test.app, "appearance"));
+            ui.click(EXPAND_CHAT_ACTIVITY_LABEL).unwrap();
+            for message in ui.into_messages() { test.send(message); }
+        };
+        click(&mut test);
+        assert!(test.app.services.config.load().expect("config").expand_chat_activity);
+        assert!(test.app.chat().expand_activity());
+        click(&mut test);
+        assert!(!test.app.services.config.load().expect("config").expand_chat_activity);
+        assert!(!test.app.chat().expand_activity());
     }
 }
