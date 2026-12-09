@@ -21,7 +21,7 @@ omgui-workspace-hack = { path = "crates/omgui-workspace-hack" }
 async-trait = "0.1"
 bytes = "1"
 futures = "0.3"
-iced = { version = "0.14", features = ["tokio", "advanced", "markdown", "highlighter", "image", "canvas", "svg"] }
+iced = { version = "0.14", features = ["tokio", "advanced", "markdown", "highlighter", "image-without-codecs", "canvas", "svg"] }
 prost = "0.14"
 schemars = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }

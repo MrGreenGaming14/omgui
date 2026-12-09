@@ -7,6 +7,7 @@
 - For source-build prerequisites and commands on Windows and Linux, follow [Install](install.md). The workspace uses stable Rust for the desktop app and sandbox stub, and Go for the networking companion (see [`netd/go.mod`](../netd/go.mod) for the version). Use a small test project rather than your daily workspace for manual checks.
 - Search [GitHub Issues](https://github.com/MrGreenGaming14/omp-gui/issues) first. For a bug, gather a minimal, sanitized reproduction using [Troubleshooting](troubleshooting.md). Don't use public issues or pull requests for confidential or security-sensitive details.
 - Keep the change focused. Describe the behavior before and after, link the related issue, and list the checks you actually ran, with the OS. Update the relevant user guide when the user-visible behavior changes. For dependency changes, keep the lockfile and cargo-hakari workspace-hack dependencies in sync; see the `hakari` job in [CI](../.github/workflows/ci.yml).
+- Use Iced's `image-without-codecs` for image widgets and enable the formats each crate needs on `image`. Iced's `image` feature also enables AVIF encoding (`ravif` → `rav1e`), which OMGUI does not use. The optional `remote-video` feature uses H.264 and HEVC, not AV1.
 
 ## Test the affected behavior
 
