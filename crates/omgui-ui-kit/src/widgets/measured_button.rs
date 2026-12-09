@@ -1,52 +1,42 @@
 use super::geometry::paint_button;
-use super::{button_icon, button_label, plain, tip_if_cut, width_responsive};
-use crate::icons::{Icon, scaled, tinted};
-use crate::style::{self, ButtonKind, Tone};
+use super::{plain, tip_if_cut, width_responsive};
+use crate::icons::{Icon, inherited, scaled};
+use crate::style::{self, ButtonKind};
 use crate::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::theme::{ColorRole, Corners, RadiusRole, SpaceRole as Sp, StyleState, TextRole as T, builtin_tokens, for_theme, sp, text_size as ts, tokens};
+use crate::theme::{ColorRole, Corners, SpaceRole as Sp, StyleState, TextRole as T, builtin_tokens, for_theme, sp, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button::Status, container, row, text};
+use iced::widget::{button::Status, row, text};
 use iced::{Alignment, Element, Event, Fill, Length, Padding, Rectangle, Renderer, Size, Theme, Vector, mouse, touch, window};
 use std::cell::Cell;
 
 /// The sidebar's New session surface. The hint is optional and is dropped before truncating the title.
 pub fn new_session<'a, M: Clone + 'a>(hint: Option<String>, on: Option<M>) -> Element<'a, M> {
     let kind = ButtonKind::NewSession;
-    let t = tokens();
-    let decorated = t.styles.get(&kind.key()).is_some_and(|states| states.0.iter().flatten().any(|spec| {
-        spec.bg.is_some() || spec.fg.is_some() || [spec.cut.top_left, spec.cut.top_right, spec.cut.bottom_left, spec.cut.bottom_right]
-            .into_iter().flatten().any(|cut| cut > 0.0)
-    }));
     let content = width_responsive(move |budget| {
         const TITLE: &str = "New session";
-        let font = tokens().font(T::Body);
-        let title_width = measure_text_width(TITLE, ts(T::Body), font);
-        let gap = sp(Sp::S);
-        let icon_width = if decorated { scaled(ts(T::Label)) } else { sp(Sp::Xl) };
-        let plus: Option<Element<'_, M>> = (title_width + icon_width + gap <= budget).then(|| {
-            if decorated {
-                button_icon(Icon::Plus, T::Label, Tone::Normal, kind)
-            } else {
-                container(tinted(Icon::Plus, T::Label, Tone::Normal)).center(icon_width)
-                    .style(style::fill(ColorRole::Accent, tokens().radius(RadiusRole::Pill))).into()
-            }
-        });
+        let t = tokens();
+        let title_size = t.text(T::Body);
+        let font = t.font(T::Body);
+        let title_width = measure_text_width(TITLE, title_size, font);
+        let gap = t.space(Sp::S);
+        let icon_width = scaled(t.text(T::Label));
+        let plus = (title_width + icon_width + gap <= budget).then(|| inherited(Icon::Plus, T::Label));
         let title_budget = if plus.is_some() { budget - icon_width - gap } else { budget };
         let keys = hint.as_ref()
-            .filter(|hint| title_width + gap + measure_text_width(hint, ts(T::Caption), tokens().font(T::Caption)) <= title_budget)
-            .map(|hint| button_label(hint.clone(), T::Caption, Tone::Faint, kind).wrapping(text::Wrapping::None));
+            .filter(|hint| title_width + gap + measure_text_width(hint, t.text(T::Caption), t.font(T::Caption)) <= title_budget)
+            .map(|hint| plain(hint.clone(), T::Caption).wrapping(text::Wrapping::None));
         let title = if title_width <= title_budget {
             plain(TITLE, T::Body).width(Fill).wrapping(text::Wrapping::None).into()
         } else {
-            let shown = ellipsize_text(TITLE, title_budget, ts(T::Body), font, EllipsisMode::End);
+            let shown = ellipsize_text(TITLE, title_budget, title_size, font, EllipsisMode::End);
             tip_if_cut(plain(shown.clone(), T::Body).width(Fill).wrapping(text::Wrapping::None).into(), &shown, TITLE)
         };
-        row![plus, title, keys].spacing(gap).align_y(Alignment::Center).into()
+        row![plus, title, keys].width(Fill).spacing(gap).align_y(Alignment::Center).into()
     });
     let padding = [sp(Sp::Xs) * 1.75, sp(Sp::S) * 1.25];
     Element::new(MeasuredButton::new(content, kind, padding.into(), on))
@@ -295,6 +285,25 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_session_uses_the_full_width_and_drops_its_shortcut_before_its_title() {
+        use iced_test::Simulator;
+        const HINT: &str = "Ctrl+Shift+N";
+        crate::fonts::load_builtin();
+        let view = || new_session(Some(HINT.into()), Some("start"));
+        let mut wide = Simulator::with_size(iced::Settings::default(), Size::new(250.0, 80.0), view());
+        let title = wide.find("New session").unwrap().bounds();
+        let hint = wide.find(HINT).unwrap().bounds();
+        assert!(title.x + title.width <= hint.x);
+        wide.point_at((248.0, title.center_y()));
+        wide.simulate(iced_test::simulator::click());
+        assert_eq!(wide.into_messages().collect::<Vec<_>>(), ["start"]);
+
+        let mut narrow = Simulator::with_size(iced::Settings::default(), Size::new(138.0, 80.0), view());
+        assert!(narrow.find("New session").is_ok());
+        assert!(narrow.find(HINT).is_err());
+    }
 
     #[test]
     fn both_cut_corners_clear_the_text_column_without_changing_vertical_padding() {

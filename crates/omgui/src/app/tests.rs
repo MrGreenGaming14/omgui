@@ -58,14 +58,18 @@ impl TestApp {
     }
 
     pub(crate) fn test_with_opener(id: &'static str, opener: Arc<dyn UrlOpener>) -> Self {
-        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers();
+        let capabilities = if matches!(id, "omp" | "omp2") {
+            capabilities.features(&[omgui_contracts_harness::Feature::AdvisorRules])
+        } else { capabilities }.build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         Self::open(Arc::new(runtime), ScriptedAdapter::new(id).capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), opener)
     }
 
     /// An omp session double that lists two models with different thinking levels and accepts effort switches.
     pub(crate) fn model_test() -> Self {
-        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers().build();
+        let capabilities = omgui_contracts_harness::Capabilities::builder().host_tools().mcp_servers()
+            .features(&[omgui_contracts_harness::Feature::AdvisorRules]).build();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let harness = ScriptedAdapter::new("omp").capabilities(capabilities).models(&[("anthropic/sonnet", &["low", "high"]), ("anthropic/opus", &["low"])]).effort();
         Self::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser))
@@ -95,7 +99,7 @@ impl TestApp {
         let omp_program = omgui_harness::omp::OmpProgram::from(dir.path().join("no-omp"));
         let launch = OmpLaunch { executable: omp_program.clone(), cwd: None, env: Vec::new() };
         let models = omgui_models::service::Parts { files: FilesSource::Fixed(OmpFiles::new(dir.path().join("omp"))), validator: Arc::new(NoOmp), ..models_parts(launch, &Harnesses::default()) };
-        let summarize: omgui_contracts_base::Summarize = Arc::new(|_: String, _: String| -> futures::future::BoxFuture<'static, Result<String>> { Box::pin(async { fail::<String>(Errc::Unsupported, "no model calls in tests") }) });
+        let summarize: omgui_contracts_base::Summarize = Arc::new(|_, _| Box::pin(async { Ok("OK".to_owned()) }));
         let parts = Parts { harnesses, models, omp_program, summarizer: Arc::new(move |_: Option<&str>| (Arc::clone(&summarize), None::<String>)), home: dir.path().join("home"), opener };
         let services = Services::assemble(node, dirs, dir.path().to_owned(), parts).expect("services");
         let entered = runtime.enter();
@@ -204,7 +208,7 @@ impl TestApp {
         self.send(Message::from(chat::Msg::Composer(self.app.sessions().active.clone(), composer::Message::Submit)));
     }
 
-    fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
+    pub(crate) fn key(&mut self, key: Key, modifiers: Modifiers) { self.send(Message::Key(key_event(key, modifiers))) }
 
     pub(crate) fn pump_feeds(&mut self) {
         let _entered = self.runtime.enter();

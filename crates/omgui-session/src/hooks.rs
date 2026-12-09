@@ -89,31 +89,41 @@ pub struct TurnHooks {
 }
 
 impl TurnHooks {
-    pub fn start(config: &mut SessionConfig, rules: Option<String>) -> Self {
-        if let Some(rules) = &rules {
-            append_context(config, rules);
-        }
-        Self { rules, note: None }
+    pub fn start(config: &mut SessionConfig, rules: String) -> Self {
+        append_context(config, &rules);
+        Self { rules: Some(rules), note: None }
     }
 
-    pub fn resumed(rules: Option<String>) -> Self {
-        Self { rules, note: None }
-    }
+    pub fn clear_rules(&mut self) { self.rules = None; }
+    pub fn clear_note(&mut self) { self.note = None; }
 
-    pub fn before_turn(&mut self, rules: Option<String>, text: &str) -> String {
-        let mut out = String::new();
-        if rules != self.rules {
-            match &rules {
-                Some(rules) => out.push_str(&format!("[The project rules changed]\n{rules}\n\n")),
-                None => out.push_str("[The project rules were removed]\n\n"),
+    /// `None` skips rule injection; `Some(None)` means enabled but no rules were found.
+    pub fn before_turn(&mut self, rules: Option<Option<String>>, advisor: bool, text: &mut String) {
+        let mut prefix = String::new();
+        match rules {
+            Some(rules) if rules != self.rules => {
+                match &rules {
+                    Some(rules) => {
+                        let header = if self.rules.is_some() { "[The project rules changed]" } else { "[Project rules]" };
+                        prefix.push_str(header);
+                        prefix.push('\n');
+                        prefix.push_str(rules);
+                        prefix.push_str("\n\n");
+                    }
+                    None => prefix.push_str("[The project rules were removed]\n\n"),
+                }
+                self.rules = rules;
             }
-            self.rules = rules;
+            None => self.rules = None,
+            _ => {}
         }
-        if let Some(note) = self.note.take() {
-            out.push_str(&format!("[Advisor note on your last turn]\n{note}\n\n"));
+        if let Some(note) = self.note.take().filter(|_| advisor) {
+            prefix.push_str(&format!("[Advisor note on your last turn]\n{note}\n\n"));
         }
-        out.push_str(text);
-        out
+        if !prefix.is_empty() {
+            prefix.push_str(text);
+            *text = prefix;
+        }
     }
 
     pub fn advise(&mut self, note: String) {

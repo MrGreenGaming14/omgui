@@ -175,6 +175,7 @@ pub mod native_attr {
             pub(super) fn contains(name: &str) -> bool { matches!(name, $($id)|+) }
         };
     }
+    pub const OMP_WORKER: &str = "x-omgui-host-omp-worker";
     existing! {
         CLAUDE_FORK = "x-claude-recovery-fork",
         CLAUDE_RESET = "x-claude-rewind-reset",

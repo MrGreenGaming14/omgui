@@ -26,7 +26,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
         config.session_events = Some(sender);
         super::Events::new(receiver)
     });
-    app.sessions_mut().starting_hooks = if config.delegated_access.is_none() { hooks::start(app, &mut config, harness) } else { None };
+    app.sessions_mut().starting_hooks = hooks::start(app, &mut config, harness);
     (config, events)
 }
 
@@ -815,6 +815,9 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::DraftSent { session, delivery, shell, rename, result } => {
             let completed_control = rename.is_some_and(|operation| super::title::finish(&operation, app, &session));
+            if result.is_err() && let Some(hooks) = app.sessions_mut().get_mut(session.as_str()).and_then(|s| s.hooks.as_mut()) {
+                hooks.clear_rules();
+            }
             super::rewind::finish_delivery(delivery, app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
@@ -901,8 +904,12 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
     match feed {
         Feed::Synced(dom) => {
             if session.dom.seq() == dom.seq() { return Task::none() }
+            // An instant first reply can finish before the journal subscription attaches.
+            let completed = turns(&dom).last().filter(|turn| session.sent && turn.str_attr(attr::STATUS) == Some("done")
+                && session.dom.get(turn.id).and_then(|old| old.str_attr(attr::STATUS)) != Some("done")).map(|turn| turn.id);
             session.dom = Arc::unwrap_or_clone(dom);
             tasks.push(react(app, &Change::Loaded(id.clone())));
+            if let Some(turn) = completed { tasks.push(hooks::advise(app, &id, turn)); }
         }
         Feed::Events(events) => {
             for event in events {
@@ -998,7 +1005,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     session.mcp_auth = Default::default();
     session.events = events;
     session.queue = super::Queue::default();
-    session.hooks = hooks.or(session.hooks.take());
+    session.hooks = hooks;
     session.btw.clear();
     session.btw_draft.clear();
     session.btw_target = None;

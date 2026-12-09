@@ -65,24 +65,28 @@ fn candidate(path: &str) -> bool {
         && path.chars().any(char::is_alphabetic)
 }
 
-/// `root.join(path)` with `.` and `..` folded, when it stays inside `root`
-/// without touching the filesystem: an absolute, drive or UNC path elsewhere
-/// (or a `..` climbing out) is rejected before any lookup could reach it.
-fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
+/// Lexical preflight for inferred or relative links, before filesystem lookup.
+fn inside(root: &Path, joined: &Path) -> bool {
     use std::path::Component;
-    let mut joined = PathBuf::new();
-    for component in root.join(path).components() {
+    let mut folded = PathBuf::new();
+    for component in joined.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => { joined.pop(); }
-            other => joined.push(other),
+            Component::ParentDir => { folded.pop(); }
+            other => folded.push(other),
         }
     }
-    joined.starts_with(root).then_some(joined)
+    folded.starts_with(root)
 }
 
 fn check(root: &Path, path: &Path) -> Option<PathBuf> {
-    let path = omgui_util::fs::canonicalize(inside(root, path)?).ok()?;
+    let joined = root.join(path);
+    if !inside(root, &joined) { return None }
+    canonical_file_in(root, &joined)
+}
+
+fn canonical_file_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let path = omgui_util::fs::canonicalize(path).ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
@@ -149,7 +153,11 @@ fn percent_decode(text: &str) -> Option<String> {
 /// one would reach out to another host.
 pub fn explicit_file(uri: &str) -> Option<FileRef> {
     let text = match uri.strip_prefix("file://") {
-        Some(rest) => percent_decode(rest.strip_prefix("localhost").unwrap_or(rest))?,
+        Some(rest) => {
+            let path = rest.strip_prefix("localhost").filter(|path| path.starts_with('/')).unwrap_or(rest);
+            if !path.starts_with('/') { return None }
+            percent_decode(path)?
+        }
         None => uri.to_owned(),
     };
     // `file:///C:/x` carries a slash before the drive letter.
@@ -161,7 +169,7 @@ pub fn explicit_file(uri: &str) -> Option<FileRef> {
     let path = PathBuf::from(path);
     let network = text.starts_with("//") || text.starts_with("\\\\") || path.components().any(|part| matches!(part, std::path::Component::Prefix(prefix)
         if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..) | std::path::Prefix::DeviceNS(..))));
-    (path.is_absolute() && !network).then_some(FileRef { path, line, column })
+    (path.is_absolute() && !network && !text.contains('\0')).then_some(FileRef { path, line, column })
 }
 
 /// Path-shaped words of `text`, trimmed of surrounding punctuation.
@@ -176,23 +184,37 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// A markdown link target that may be a local file rather than a web or other URI, `file://` escapes decoded.
-fn local_target(uri: &str) -> Option<Cow<'_, str>> {
-    if let Some(path) = uri.strip_prefix("file://") { return percent_decode(path.strip_prefix("localhost").unwrap_or(path)).map(Cow::Owned) }
-    let scheme = uri.split_once(':').map(|(scheme, _)| scheme);
-    let other = scheme.is_some_and(|scheme| scheme.len() > 1 && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
-    (!other && !uri.starts_with('#')).then_some(Cow::Borrowed(uri))
+/// Resolve a Markdown destination at click time. Absolute links outside the
+/// session remain in-app only; relative links may not escape the session.
+pub(super) fn destination(uri: &str, root: Option<&Path>) -> Option<Result<(FileRef, bool), String>> {
+    if let Some(minted) = file(uri) { return Some(minted.map(|file| (file, true))) }
+    let root = root.filter(|path| path.is_absolute());
+    let canonical_root = || root.and_then(|path| omgui_util::fs::canonicalize(path).ok());
+    if let Some(file) = explicit_file(uri) {
+        // Explicit local absolute paths already support in-app opens anywhere.
+        // Compare their canonical paths before granting access to the OS opener:
+        // Windows short names and other aliases can spell the same folder differently.
+        return Some(Ok(match canonical_root().and_then(|root| canonical_file_in(&root, &file.path)) {
+            Some(path) => (FileRef { path, ..file }, true),
+            None => (file, false),
+        }));
+    }
+    let (path, line, column) = split_position(uri);
+    if path.is_empty() || path.starts_with('#') || path.contains(':') || path.starts_with(['/', '\\']) { return None }
+    let path = if path.contains('%') { Cow::Owned(percent_decode(path)?) } else { Cow::Borrowed(path) };
+    if path.contains(['\0', ':']) || path.starts_with(['/', '\\']) { return None }
+    let file = FileRef { path: PathBuf::from(path.as_ref()), line, column };
+    let resolved = canonical_root().and_then(|root| check(&root, &file.path)).map(|path| FileRef { path, ..file.clone() });
+    Some(resolved.map(|file| (file, true)).ok_or_else(|| format!("{} is not a file in the session folder", file.path.display())))
 }
 
-/// Links the file references in `spans`. Inline code links as a whole when
-/// its text is a reference; prose links word by word; markdown links with a
-/// local target are re-pointed at the checked file.
+/// Links bare references in `spans`. Inline code links as a whole, prose
+/// links word by word, and Markdown destinations are resolved when clicked.
 pub fn link_spans<'a>(spans: &[Span<'a, Uri>], root: &Path, link_color: Color) -> Vec<Span<'a, Uri>> {
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
-        if let Some(link) = &span.link {
-            let local = local_target(link).and_then(|target| resolve(root, &target));
-            out.push(Span { link: local.or_else(|| Some(link.clone())), ..span.clone() });
+        if span.link.is_some() {
+            out.push(span.clone());
             continue;
         }
         if span.highlight.is_some() {
@@ -250,18 +272,58 @@ mod tests {
     }
 
     #[test]
-    fn markdown_links_are_repointed_and_model_written_ids_do_not_resolve() {
+    fn markdown_destinations_resolve_against_the_clicked_sessions_folder() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
-        let spans = [span("notes").link("notes.md".to_owned()), span("web").link("https://example.com".to_owned())];
-        let linked = link_spans(&spans, dir.path(), Color::BLACK); // lint:allow
-        let uri = linked[0].link.clone().unwrap();
-        assert!(super::file(&uri).is_some_and(|file| file.is_ok()), "a relative markdown link to a file in the folder routes to the file");
-        assert_eq!(linked[1].link.as_deref(), Some("https://example.com"));
+        let other = tempfile::tempdir().unwrap();
+        for folder in [&dir, &other] {
+            std::fs::write(folder.path().join("release notes"), "x").unwrap();
+        }
+        let uri = "release%20notes:12:3";
+        let open = |root| destination(uri, root).unwrap();
+        for folder in [&dir, &other] {
+            let path = omgui_util::fs::canonicalize(folder.path().join("release notes")).unwrap();
+            assert_eq!(open(Some(folder.path())).unwrap(), (FileRef { path, line: Some(12), column: Some(3) }, true));
+        }
+        let inside = dir.path().join("release notes");
+        let absolute = inside.to_str().unwrap();
+        let slash_path = absolute.replace('\\', "/");
+        let url = format!("file://{}{slash_path}", if cfg!(windows) { "/" } else { "" }).replace(' ', "%20");
+        for link in [absolute, url.as_str()] {
+            assert!(destination(link, Some(dir.path())).unwrap().unwrap().1, "{link}");
+            assert!(!destination(link, Some(other.path())).unwrap().unwrap().1, "external explicit links are in-app only");
+        }
+        #[cfg(windows)]
+        {
+            // A different directory spelling exercises the same containment
+            // check as an 8.3 alias, without relying on short-name generation.
+            let root = omgui_util::fs::canonicalize(dir.path()).unwrap();
+            let name = root.file_name().unwrap().to_str().unwrap();
+            let alias = root.with_file_name(name.to_ascii_uppercase()).join("release notes");
+            let canonical = omgui_util::fs::canonicalize(&inside).unwrap();
+            assert_eq!(
+                destination(alias.to_str().unwrap(), Some(dir.path())).unwrap().unwrap(),
+                (FileRef { path: canonical, line: None, column: None }, true)
+            );
+        }
+        assert!(open(None).is_err());
+        assert!(destination("../release%20notes", Some(dir.path())).unwrap().is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(other.path().join("release notes"), dir.path().join("escape")).unwrap();
+            assert!(destination("escape", Some(dir.path())).unwrap().is_err());
+            std::fs::create_dir_all(dir.path().join("nested/child")).unwrap();
+            std::fs::write(dir.path().join("nested/release notes"), "nested").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("nested/child"), dir.path().join("alias")).unwrap();
+            assert_eq!(destination("alias/../release%20notes", Some(dir.path())).unwrap().unwrap().0.path,
+                omgui_util::fs::canonicalize(dir.path().join("nested/release notes")).unwrap());
+        }
+        for link in ["https://example.com", "file://example.com/share/file", "//host/share/file", "#section"] {
+            assert!(destination(link, Some(dir.path())).is_none(), "{link}");
+        }
         let forged = format!("{SCHEME}{:016x}/0", table().nonce.wrapping_add(1));
-        assert!(super::file(&forged).is_none(), "an id without the process nonce is not a file link");
-        std::fs::remove_file(dir.path().join("notes.md")).unwrap();
-        assert!(super::file(&uri).is_some_and(|file| file.is_err()), "the click re-checks the file");
+        assert!(destination(&forged, Some(dir.path())).is_none());
+        std::fs::remove_file(inside).unwrap();
+        assert!(open(Some(dir.path())).is_err());
     }
 
     #[test]

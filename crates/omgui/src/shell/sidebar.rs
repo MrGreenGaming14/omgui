@@ -13,7 +13,7 @@ use omgui_ui_kit::icons::{Icon, painted, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::has_terms;
 use omgui_ui_kit::theme::{ColorRole as C, LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, pad_x, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{action, button_icon, button_label, dot, field, height_responsive, input, label, new_session as new_session_button, plain, scrollbar_width, scrollable, sidebar_list, spinner, text_button, tip};
+use omgui_ui_kit::widgets::{action, button_icon, button_label, dot, field, height_responsive, input, label, new_session as new_session_button, plain, scrollable, sidebar_list, spinner, text_button, tip};
 use omgui_ui_settings::settings::{self, peers::NodeStatus};
 use omgui_ui_core::shell::palette::CommandId;
 use omgui_ui_core::shell::windows::{ConfigsTab, Msg as Window, SettingsTab};
@@ -94,6 +94,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return tiles::focus_tab(app, "sidebar").chain(operation::focus(SEARCH_ID));
         }
         Msg::ToggleMachines => s.machines_open = !s.machines_open,
+        Msg::CloseMachines => { s.machines_open = false; return Task::none(); }
         Msg::PickMachine(filter) => (s.machine, s.machines_open) = (Some(filter), false),
         Msg::OpenPeers => {
             s.machines_open = false;
@@ -121,8 +122,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::none();
         }
         Msg::ShowDelegated(show) => (s.show_delegated, s.recents_pages) = (show, 0),
-        Msg::ToggleMoveMenu(id) => {
-            s.move_menu = (s.move_menu.as_deref() != Some(id.as_str())).then_some(id);
+        Msg::ToggleMoveMenu { id, nested } => {
+            let row = (id, nested);
+            s.move_menu = (s.move_menu.as_ref() != Some(&row)).then_some(row);
             return Task::none();
         }
         Msg::MoveTo { id, project } => {
@@ -226,22 +228,15 @@ fn sidebar_at_height(app: &App, height: f32) -> Element<'_, Message> {
     };
     let gap = if compact { sp(Sp::M) } else { sp(Sp::Xs) };
     let top = column![machine_switcher(app, &nodes), new, search(app), app.shell.sidebar.rename.as_ref().map(rename_view)].spacing(gap);
-    let list = sections(app, &nodes, compact);
-    let (list, usage) = if compact {
-        (list, None)
-    } else {
-        let usage = column![rule::horizontal(1).style(style::rule), usage::sidebar(app, window(Window::OpenUsage))].spacing(sp(Sp::Xs));
-        if height >= width(LayoutRole::MinHeight) * 2.0 {
-            let rail = Scrollbar::new().width(scrollbar_width()).scroller_width(scrollbar_width()).spacing(sp(Sp::Xs));
-            let usage = scrollable(usage).direction(Direction::Vertical(rail)).height(Shrink);
-            (list, Some(container(usage).max_height(height * 0.4)))
-        } else {
-            (list.push(usage), None)
-        }
-    };
+    let list = sections(app, compact);
+    let usage_height = height / 4.;
+    let usage = (!compact).then(|| column![
+        rule::horizontal(1).style(style::rule),
+        usage::compact(app, window(Window::OpenUsage), usage_height, profile.show_usage_summary),
+    ].spacing(sp(Sp::Xs)));
     let list = scrollable(list).height(Fill);
     let list = if compact { list } else { list.direction(Direction::Vertical(Scrollbar::hidden())) };
-    let footer = if compact { compact_footer(app, false, height / 4.) } else { footer(app) };
+    let footer = if compact { compact_footer(app, false, usage_height) } else { footer(app) };
     let padding = style::surface_padding(Surface::Side, if compact { sp(Sp::M) } else { sp(Sp::S) });
     container(column![top, sidebar_list(list), usage, footer].spacing(gap).padding(padding))
         .style(style::container(Surface::Side)).width(Fill).height(Fill).into()
@@ -251,15 +246,15 @@ pub(super) fn session_picker(app: &App) -> Element<'_, Message> {
     let nodes = settings::peers::nodes(app);
     let arrange = (!app.shell.layout_locked).then(|| text_button("Arrange tiles", ButtonKind::Ghost, Some(picker::picked(Message::Run("layout.arrange.toggle".into())))));
     let top = column![search(app), machine_switcher(app, &nodes), arrange, app.shell.sidebar.rename.as_ref().map(rename_view)].spacing(sp(Sp::S));
-    let list = scrollable(sections(app, &nodes, true)).height(Fill);
+    let list = scrollable(sections(app, true)).height(Fill);
     column![top, sidebar_list(list), compact_footer(app, true, width(LayoutRole::BarHeight) * 2.5)].spacing(sp(Sp::S)).into()
 }
 
-fn sections<'a>(app: &'a App, nodes: &[NodeStatus], compact: bool) -> Column<'a, Message> {
+fn sections(app: &App, compact: bool) -> Column<'_, Message> {
     let s = &app.shell.sidebar;
     let projects = settings::projects::names(app);
     let add = tip(row_action(Icon::Plus, own(Msg::NewProject)), "New project", tooltip::Position::Bottom);
-    let mut lists = column![s.machines_open.then(|| machine_list(app, nodes)), section_row("Projects", Some(add))];
+    let mut lists = column![section_row("Projects", Some(add))];
     let shown = settings::projects::shown(app);
     let highlighted = shown.or(app.shell.workspace.project.as_deref())
         .or_else(|| app.sessions().active.as_ref().and_then(|id| app.sessions().summary(id.as_str())?.project.as_deref()));
@@ -282,12 +277,12 @@ fn sections<'a>(app: &'a App, nodes: &[NodeStatus], compact: bool) -> Column<'a,
         let body = row_button(line(row![button_icon(Icon::Folder, T::Body, Tone::Muted, kind), title, status, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
-        if on && !compact {
-            lists = project_sessions(app, lists, project, &projects, shown.is_some());
+        if on {
+            lists = project_sessions(app, lists, project, &projects, shown.is_some(), compact);
         }
     }
     lists = lists.push(section_row("Sessions", None));
-    let row = |summary| session_row(app, summary, &projects, shown.is_some(), compact);
+    let row = |summary| session_row(app, summary, &projects, shown.is_some(), compact, false);
     if !s.pinned_order.is_empty() {
         if !compact { lists = lists.push(header_row("Pinned")); }
         lists = lists.extend(listed(app, &s.pinned_order).map(row));
@@ -313,13 +308,13 @@ fn sections<'a>(app: &'a App, nodes: &[NodeStatus], compact: bool) -> Column<'a,
 
 fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && app.sessions().get(&s.id).is_some_and(sessions::Session::busy) }
 
-fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool) -> Column<'a, Message> {
+fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool, compact: bool) -> Column<'a, Message> {
     let s = &app.shell.sidebar;
     let mut sessions = listed(app, &s.pinned_order).chain(listed(app, &s.recent_order)).filter(|each| each.project.as_deref() == Some(project));
     let indent = |e: Element<'a, Message>| container(e).padding(Padding::ZERO.left(sp(Sp::M)));
     let mut shown = 0;
     for session in sessions.by_ref().take(PROJECT_SESSIONS) {
-        lists = lists.push(indent(session_row(app, session, projects, on_page, false)));
+        lists = lists.push(indent(session_row(app, session, projects, on_page, compact, true)));
         shown += 1;
     }
     if shown == 0 {
@@ -350,7 +345,9 @@ fn machine_switcher<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Messa
     let kind = ButtonKind::Row { selected: s.machines_open };
     let chevron = button_icon(if s.machines_open { Icon::ChevronUp } else { Icon::ChevronDown }, T::Body, Tone::Muted, kind);
     let names = column![plain(name, T::Body).font(bold), button_label(sub, T::Caption, Tone::Muted, kind)].width(Fill);
-    row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines))
+    let trigger = row_button(line(row![status_dot(online), names, chevron]), s.machines_open, own(Msg::ToggleMachines));
+    omgui_ui_kit::widgets::popover(trigger, s.machines_open.then(|| machine_list(app, nodes)))
+        .on_dismiss(own(Msg::CloseMachines)).into()
 }
 
 fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> {
@@ -363,12 +360,18 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
             .fold((0, 0), |(n, w), each| (n + 1, w + usize::from(each.waiting)));
         let selected = filter == s.filter;
         let kind = ButtonKind::Row { selected };
-        let tally = if waiting > 0 { label(format!("{waiting} need you"), T::Caption, Tone::Warn) } else { button_label(format!("{count} sessions"), T::Caption, Tone::Faint, kind) };
+        let tally = if waiting > 0 {
+            label(format!("{waiting} {} you", if waiting == 1 { "needs" } else { "need" }), T::Caption, Tone::Warn)
+        } else {
+            button_label(format!("{count} {}", if count == 1 { "session" } else { "sessions" }), T::Caption, Tone::Faint, kind)
+        };
         let names = column![plain(name, T::Body), button_label(sub, T::Caption, Tone::Faint, kind)].width(Fill);
         row_button(line(row![status_dot(online), names, tally]), selected, own(Msg::PickMachine(filter)))
     });
     let peers = button(button_label("Manage peers", T::Label, Tone::Normal, ButtonKind::Ghost)).on_press(own(Msg::OpenPeers)).style(style::button(ButtonKind::Ghost)).padding(style::button_padding(ButtonKind::Ghost, row_pad()));
-    container(Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0)).style(style::container(Surface::Popup)).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs))).into()
+    let list = Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0);
+    container(scrollable(list).height(Shrink)).width(Fill).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs)))
+        .style(style::container(Surface::Popup)).into()
 }
 
 fn footer(app: &App) -> Element<'_, Message> {
@@ -405,7 +408,7 @@ fn compact_footer(app: &App, in_picker: bool, usage_height: f32) -> Element<'_, 
     column![rule::horizontal(1).style(style::rule), usage, commands, utilities].spacing(sp(Sp::Xs)).width(Fill).into()
 }
 
-fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool, compact: bool) -> Element<'a, Message> {
+fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool, compact: bool, nested: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
     let shown = app.sessions().is_active(&s.id) || (omgui_ui_core::shell::screen_is(app, "peers") && app.sessions().get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
@@ -416,7 +419,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     };
     let node = (sidebar.filter == NodeFilter::All).then(|| button_label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint, ButtonKind::Row { selected }));
     let rename = (!sessions::remote::is_remote(&s.id)).then(|| rename_action("Rename chat", RenameTarget::Session(s.id.clone())));
-    let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone())))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
+    let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu { id: s.id.clone(), nested }))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
     let status: Option<Element<'a, Message>> = if s.waiting {
         Some(if compact { dot(Tone::Warn) } else { label("Needs you", T::Caption, Tone::Warn).into() })
     } else if row_running(app, s) {
@@ -427,7 +430,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
         None
     };
     let content = if compact {
-        let project = s.project.as_deref().map(chat_first::session_project);
+        let project = s.project.as_deref().filter(|_| !nested).map(chat_first::session_project);
         let marker = status.or_else(|| sidebar.pins.contains(&s.id).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted).into()));
         line(row![column![title, project].width(Fill), marker, node])
     } else {
@@ -435,7 +438,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     };
     let body = row_button(content, selected, own(Msg::OpenSession(s.id.clone())));
     let session = hover(body, row_actions(actions.into_iter().flatten(), selected));
-    if sidebar.move_menu.as_deref() != Some(s.id.as_str()) {
+    if !sidebar.move_menu.as_ref().is_some_and(|(id, inline)| id == &s.id && *inline == nested) {
         return session;
     }
     let choice = |name: String, project: Option<String>| {

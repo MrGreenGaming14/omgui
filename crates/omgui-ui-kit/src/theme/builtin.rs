@@ -74,6 +74,8 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
     let selected = spec(Some(Role(C::Selected)), Some(C::Text), None, None);
     let pressed = spec(Some(Role(C::Pressed)), Some(C::Text), None, None);
     let disabled = spec(None, Some(C::DisabledText), None, None);
+    let mut new_session = filled(C::Text, C::Side, Row);
+    new_session[Focused as usize] = border(C::Focus);
     let field = states(&[
         (Base, spec(Some(Role(C::Ground)), Some(C::Text), Some(Role(C::ControlBorder)), Some(Row))),
         (Hover, border(C::Text3)),
@@ -96,7 +98,7 @@ fn styles() -> HashMap<StyleKey, StyleStates> {
         ("button", "activity", states(&[])),
         ("button", "tab", states(&[(Base, spec(None, Some(C::Text2), None, Some(Row))), (Hover, hover), (Selected, selected), (Disabled, disabled)])),
         ("button", "flat", states(&[(Base, spec(None, Some(C::Text), None, Some(Chip))), (Disabled, disabled)])),
-        ("button", "new_session", states(&[])),
+        ("button", "new_session", new_session),
         ("tile", "tab", states(&[])),
         ("sidebar", "list", states(&[])),
         ("container", "ground", plain(Some(C::Ground), Some(C::Text), None, None)),

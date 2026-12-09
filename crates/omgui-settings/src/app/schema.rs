@@ -66,6 +66,10 @@ pub struct Config {
     /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
+
+    /// Expand activity groups and their nested thoughts/tool calls in the chat transcript by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expand_chat_activity: bool,
     /// After a finished turn, a small model guesses the user's next prompt and the empty composer offers it.
     #[serde(default = "yes", skip_serializing_if = "yes_value")]
     pub prompt_predictions: bool,
@@ -236,6 +240,23 @@ impl InteropSettings {
 
     pub fn target(&self, harness: &str) -> bool { self.enabled && self.allows(harness, false) }
 
+    pub fn hook(&self, harness: &str, hook: SessionHook) -> bool {
+        self.harness.get(harness).and_then(|policy| match hook {
+            SessionHook::Rules => policy.app_rules,
+            SessionHook::Advisor => policy.advisor,
+        }).unwrap_or(harness != "antigravity")
+    }
+
+    fn set_hook(&mut self, harness: &str, hook: SessionHook, enabled: bool) {
+        let policy = self.harness.entry(harness.to_owned()).or_default();
+        let slot = match hook {
+            SessionHook::Rules => &mut policy.app_rules,
+            SessionHook::Advisor => &mut policy.advisor,
+        };
+        *slot = (enabled != (harness != "antigravity")).then_some(enabled);
+        if *policy == InteropHarness::default() { self.harness.remove(harness); }
+    }
+
     pub fn follows_caller_mode(&self, harness: &str) -> bool {
         self.harness.get(harness).and_then(|policy| policy.caller_access) == Some(CallerAccess::Mode)
     }
@@ -270,6 +291,9 @@ impl InteropSettings {
 #[serde(rename_all = "snake_case")]
 pub enum CallerAccess { Mode }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionHook { Rules, Advisor }
+
 /// Per-harness overrides; an unset field uses the harness default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InteropHarness {
@@ -279,6 +303,10 @@ pub struct InteropHarness {
     pub target: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_access: Option<CallerAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<bool>,
     /// Command prefixes a delegated child may run without asking (for example `"npm run *"`).
     /// `None` uses the harness defaults and an empty list allows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -572,6 +600,15 @@ impl ProjectTools {
 
 impl Config {
     pub fn project_tools(&self, id: &str) -> ProjectTools { self.projects.get(id).cloned().unwrap_or_default() }
+
+    pub fn set_session_hook(&mut self, harness: &str, hook: SessionHook, enabled: bool) {
+        self.interop.set_hook(harness, hook, enabled);
+        if !self.interop.harness.contains_key(harness) && self.unknown.iter().any(|key|
+            matches!(key.path.as_slice(), [section, rows, id, ..] if section == "interop" && rows == "harness" && id == harness))
+        {
+            self.interop.harness.entry(harness.to_owned()).or_default();
+        }
+    }
 }
 
 #[cfg(test)]

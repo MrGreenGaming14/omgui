@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use iced::window;
 use omgui_bus::SessionId;
-use omgui_settings::app::InteropSettings;
+use omgui_settings::app::{InteropSettings, SessionHook};
 
 use omgui_ui_kit::theme::{Backdrop, ChromePaint};
 
@@ -147,6 +147,7 @@ pub struct Windows {
     /// The harness whose "Inject session tools" awaits the terms confirmation.
     pub interop_inject_pending: Option<String>,
     pub interop_caller_pending: bool,
+    pub interop_hook_pending: Option<SessionHook>,
     pub jam_draft: jams::Draft,
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
@@ -296,6 +297,8 @@ pub enum Msg {
     InteropInjectAnswer { harness: String, confirmed: bool },
     InteropCallerMode(bool),
     InteropCallerAnswer(bool),
+    InteropHook { harness: String, hook: SessionHook, enabled: bool },
+    InteropHookAnswer { hook: SessionHook, confirmed: bool },
     EditInteropLimit(InteropLimit, String),
     SaveInteropLimits,
     EditJam(jams::Edit),

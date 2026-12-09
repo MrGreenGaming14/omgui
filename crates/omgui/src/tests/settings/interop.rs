@@ -81,3 +81,95 @@ fn antigravity_caller_access_is_a_separate_opt_in_with_a_full_access_warning() {
     test.send(window(windows::Msg::InteropCallerMode(false)));
     assert!(!follows());
 }
+
+#[test]
+fn antigravity_session_hooks_require_independent_confirmation() {
+    use omgui_settings::app::SessionHook::{Advisor, Rules};
+    let mut test = TestApp::test("antigravity");
+    let config = test.app.services.config.clone();
+    config.edit(|config| config.interop.enabled = false).unwrap();
+    let enabled = |hook| config.load().unwrap().interop.hook("antigravity", hook);
+    let toggle = |hook, enabled| window(windows::Msg::InteropHook { harness: "antigravity".into(), hook, enabled });
+    let answer = |hook, confirmed| window(windows::Msg::InteropHookAnswer { hook, confirmed });
+    test.send(window(windows::Msg::OpenSettings(SettingsTab::Interop)));
+    for (hook, other, title) in [(Rules, Advisor, "App rules"), (Advisor, Rules, "Advisor")] {
+        test.send(toggle(hook, true));
+        assert!(!enabled(hook));
+        let question = format!("Turn on {title} for Antigravity?");
+        assert!(render(&test.app).find(question.as_str()).is_ok());
+        test.send(answer(other, true));
+        assert!(!enabled(other) && !enabled(hook));
+        test.send(answer(hook, false));
+        test.send(answer(hook, true));
+        assert!(!enabled(hook), "cancelled confirmation cannot be reused");
+        test.send(toggle(hook, true));
+        test.send(answer(hook, true));
+        assert!(enabled(hook) && !enabled(other));
+        test.send(toggle(hook, false));
+        assert!(!enabled(hook));
+    }
+}
+
+#[test]
+fn antigravity_hooks_gate_outgoing_rules_and_advisor_notes_independently() {
+    use omgui_settings::app::SessionHook::{Advisor, Rules};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let mut test = TestApp::test("antigravity");
+    test.send(window(windows::Msg::SetPredictions(false, false)));
+    let rules = test.dir.path().join(".omp/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("style.md"), "Use four spaces.").unwrap();
+    let config = test.app.services.config.clone();
+    let set = |hook, enabled| config.edit(|config| config.set_session_hook("antigravity", hook, enabled)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reviewed = Arc::clone(&calls);
+    let model: omgui_contracts_base::Summarize = Arc::new(move |_, prompt| {
+        assert!(!prompt.contains("Use four spaces."), "rules are off in the Advisor-only session");
+        reviewed.fetch_add(1, Relaxed);
+        Box::pin(async { Ok("Review the assertions.".into()) })
+    });
+    test.app.services.summarizer = Arc::new(move |_| (Arc::clone(&model), None));
+
+    test.session("Defaults");
+    assert_eq!(test.harness.seen().prompts.last().unwrap(), "Defaults");
+    assert_eq!(calls.load(Relaxed), 0);
+    set(Rules, true);
+    test.session("Rules only");
+    assert!(test.harness.seen().prompts.last().unwrap().contains("Use four spaces."));
+    assert_eq!(calls.load(Relaxed), 0);
+    set(Rules, false);
+    set(Advisor, true);
+    test.session("First review");
+    test.prompt("Follow up");
+    assert_eq!(test.harness.seen().prompts.last().unwrap(), "[Advisor note on your last turn]\nReview the assertions.\n\nFollow up");
+    test.until("the second review", |_| calls.load(Relaxed) == 2);
+    set(Advisor, false);
+    test.prompt("No more review");
+    assert_eq!(test.harness.seen().prompts.last().unwrap(), "No more review");
+    test.pump_feeds();
+    assert_eq!(calls.load(Relaxed), 2);
+}
+
+#[test]
+fn failing_advisor_shows_one_notice_per_session_without_disabling_reviews() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let mut test = TestApp::test("antigravity");
+    test.send(window(windows::Msg::SetPredictions(false, false)));
+    test.app.services.config.edit(|config| config.set_session_hook("antigravity", omgui_settings::app::SessionHook::Advisor, true)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let model: omgui_contracts_base::Summarize = Arc::new(move |_, _| {
+        count.fetch_add(1, Relaxed);
+        Box::pin(async { omgui_util::error::fail(omgui_util::error::Errc::Io, "usage_limit_reached") })
+    });
+    test.app.services.summarizer = Arc::new(move |_| (Arc::clone(&model), None));
+    test.session("First");
+    let expected = Some("The advisor failed: usage_limit_reached");
+    assert_eq!(test.app.shell.notice.as_deref(), expected);
+    test.app.shell.notice = None;
+    test.prompt("Again");
+    test.until("the second failed review completed", |_| calls.load(Relaxed) == 2);
+    assert!(test.app.shell.notice.is_none());
+    test.session("Separate session");
+    assert_eq!(test.app.shell.notice.as_deref(), expected);
+}

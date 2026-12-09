@@ -410,7 +410,7 @@ fn plugins_view(app: &App, wide: bool) -> Element<'_, Message> {
     let narrowing = plugins.narrowing(&t.query);
     let missing = narrowing.then(|| {
         let missing: Vec<String> = super::plugins::HARNESSES.into_iter()
-            .filter(|id| plugins.shown_catalogs(id).is_none() && !plugins.fetching(id))
+            .filter(|id| *id != super::plugins::AGY && plugins.shown_catalogs(id).is_none() && !plugins.fetching(id))
             .map(|id| app.services.harnesses.label(id).to_owned()).collect();
         (!missing.is_empty()).then(|| note_row(format!("Catalogs not loaded: {}", missing.join(", "))))
     }).flatten();
@@ -463,17 +463,21 @@ fn omp_empty(app: &App) -> Option<&'static str> {
 }
 
 fn plugin_marketplace<'a>(app: &'a App, id: &'static str) -> Option<Element<'a, Message>> {
-    if id != "omp" { return None }
     let form = &app.tools().plugins.marketplace;
-    if form.open {
-        let input = input("owner/repo, git URL, .json URL or local path", &form.source, T::Label, [sp(Sp::Xs), sp(Sp::S)]).on_input(|source| m(Msg::PluginsMarketplaceSource(source))).width(Fill);
-        let mut rows: Vec<Element<'a, Message>> = vec![plain("Add marketplace", T::Label).into(), input.into()];
+    if form.open == Some(id) {
+        let agy = id == super::plugins::AGY;
+        let (title, example) = if agy { ("Install by catalog ID", "name@antigravity-plugins-official") }
+            else { ("Add marketplace", "owner/repo, git URL, .json URL or local path") };
+        let input = input(example, &form.source, T::Label, [sp(Sp::Xs), sp(Sp::S)]).on_input(|source| m(Msg::PluginsMarketplaceSource(source))).width(Fill);
+        let mut rows: Vec<Element<'a, Message>> = vec![plain(title, T::Label).into(), input.into()];
+        if agy { rows.push(note_row("Use the exact ID from Copy CLI, without the command. Google and partner IDs name different catalogs.")); }
         if let Some(error) = &form.error { rows.push(label(error.as_str(), T::Caption, Tone::Danger).into()); }
         let preview = app.tools().plugins.action.running.is_none().then_some(Msg::PluginsMarketplaceSubmit);
         rows.push(row![primary("Preview", preview), ghost("Cancel", None).on_press(m(Msg::PluginsCancel))].spacing(sp(Sp::S)).into());
         return Some(card(rows));
     }
-    omp_empty(app).map(|note| note_row(note).into())
+    if id == "omp" { return omp_empty(app).map(note_row) }
+    None
 }
 
 fn plugin_installed<'a>(app: &'a App, id: &'static str, slot: &'a super::plugins::Slot) -> Element<'a, Message> {
@@ -496,7 +500,7 @@ fn plugin_installed<'a>(app: &'a App, id: &'static str, slot: &'a super::plugins
 fn harness_capabilities<'a>(app: &'a App, id: &'static str) -> Vec<Element<'a, Message>> {
     let enabled = app.tools().plugins.action.running.is_none();
     harness::capabilities(id, None).into_iter().map(|capability| match capability {
-        Capability::Native(ActionKind::AddMarketplace) => container(ghost("Add marketplace", Some(Icon::Plus)).on_press_maybe(enabled.then(|| m(Msg::PluginsMarketplaceOpen)))).padding(row_pad()).width(Fill).into(),
+        Capability::Native(ActionKind::AddMarketplace) => container(ghost("Add marketplace", Some(Icon::Plus)).on_press_maybe(enabled.then(|| m(Msg::PluginsMarketplaceOpen("omp"))))).padding(row_pad()).width(Fill).into(),
         Capability::Native(kind) => container(label(kind.label(), T::Caption, Tone::Muted)).padding(row_pad()).width(Fill).into(),
         Capability::Handoff(kind, instruction) => container(row![label(format!("{}:", kind.label()), T::Caption, Tone::Faint), label(instruction, T::Caption, Tone::Muted).wrapping(text::Wrapping::WordOrGlyph)].spacing(sp(Sp::Xs))).padding(row_pad()).width(Fill).into(),
         Capability::Unavailable(kind, reason) => container(label(format!("{} unavailable: {reason}", kind.label()), T::Caption, Tone::Faint).wrapping(text::Wrapping::WordOrGlyph)).padding(row_pad()).width(Fill).into(),
@@ -506,6 +510,15 @@ fn harness_capabilities<'a>(app: &'a App, id: &'static str) -> Vec<Element<'a, M
 fn plugin_catalogs<'a>(app: &'a App, id: &'static str) -> Element<'a, Message> {
     let t = &app.tools();
     let plugins = &t.plugins;
+    if id == super::plugins::AGY {
+        let enabled = plugins.action.running.is_none() && plugins.agy_ready();
+        let controls = row![
+            ghost("Open official Marketplace", None).on_press(m(Msg::PluginsAgyCatalog)),
+            ghost("Install by catalog ID", Some(Icon::Plus)).on_press_maybe(enabled.then(|| m(Msg::PluginsMarketplaceOpen(id)))),
+        ].spacing(sp(Sp::Xs)).wrap();
+        return card([plugin_header("Available", None), note_row("Browse Google's and partners' catalogs on the official Marketplace."),
+            container(controls).padding(row_pad()).into()]);
+    }
     if plugins.fetching(id) {
         let mut rows: Vec<Element<'a, Message>> = vec![plugin_header("Available", None), note_row("Reading catalogs…")];
         rows.extend(harness_capabilities(app, id));
@@ -572,9 +585,9 @@ fn plugin_row<'a>(app: &'a App, id: &'static str, plugin: &'a Plugin) -> Element
 }
 
 fn plugin_details<'a>(app: &'a App, id: &'static str, plugin: &'a Plugin, key: &super::plugins::DetailKey) -> Element<'a, Message> {
-    let content: Element<'a, Message> = match app.tools().plugins.detail(key) {
-        Some(super::plugins::DetailState::Ready(details)) => details_body(id, plugin, details, app.tools().plugins.action.running.is_none()),
-        _ => note_row("Reading details…"),
+    let content: Element<'a, Message> = match plugin.native_details.as_ref().or_else(|| app.tools().plugins.origin_details(key)) {
+        Some(details) => details_body(id, plugin, details, app.tools().plugins.action.running.is_none()),
+        None => note_row("Reading details…"),
     };
     container(content).padding(Padding::ZERO.right(sp(Sp::M)).bottom(sp(Sp::Xs)).left(sp(Sp::M))).width(Fill).into()
 }

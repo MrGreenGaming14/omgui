@@ -13,17 +13,41 @@ fn with_layers(layers: &[&str]) -> TokenSet {
 }
 
 #[test]
+fn directory_new_session_inverts_the_sidebar_and_keeps_contrast_on_hover_and_press() {
+    use super::contrast::{luminance, over, ratio};
+    use iced::Color;
+
+    let key = ButtonKind::NewSession.key();
+    let rgba = |color: Color| [color.r, color.g, color.b, color.a];
+    for (variant, fill) in [(Variant::Dark, Color::WHITE), (Variant::Light, Color::BLACK)] {
+        let t = builtin_tokens(variant);
+        assert_eq!(t.look(key, StyleState::Base).bg, Some(fill));
+        let Color { r, g, b, .. } = t.color(C::Side);
+        for state in [StyleState::Base, StyleState::Hover, StyleState::Pressed, StyleState::Focused] {
+            let look = t.look(key, state);
+            let bg = over(rgba(look.bg.unwrap()), [r, g, b]);
+            let fg = over(rgba(look.fg.unwrap()), bg);
+            assert!(ratio(luminance(fg), luminance(bg)) >= 4.5, "{variant:?} {state:?}");
+        }
+    }
+}
+
+#[test]
 fn component_geometry_layers_and_round_trips_without_losing_zero_cuts() {
     let t = with_layers(&[
         r#"
             scale.space = 2
             style.button.row.base.fg = "ok"
+            style.button.row.base.padding_x = 7
             style.button.tab.base.padding_y = 6
+            style.button.new_session.base.bg = "accent"
+            style.button.new_session.base.fg = "on.accent"
             style.button.new_session.base.cut = { top_left = 4, top_right = 5, bottom_left = 6, bottom_right = 12 }
             style.tile.tab.selected.cut.bottom_right = 9
             style.sidebar.list.base.rail = { color = "accent", width = 2, gap = 3 }
         "#,
         r#"
+            style.button.new_session.hover.bg = "accent@hover"
             style.button.new_session.hover.cut.bottom_right = 0
             style.tile.tab.base.cut.top_right = 5
             style.sidebar.list.base.rail.width = 4
@@ -32,9 +56,12 @@ fn component_geometry_layers_and_round_trips_without_losing_zero_cuts() {
     let new_session = ButtonKind::NewSession.key();
     let tab = ButtonKind::TileTab { active: true }.key();
     let base = t.look(new_session, StyleState::Base);
-    assert_eq!(base.fg, Some(t.color(C::Ok)));
+    assert_eq!(base.bg, Some(t.color(C::Accent)));
+    assert_eq!(base.fg, Some(t.color(C::OnAccent)));
+    assert_eq!(base.padding_x, Some(14.0));
     assert_eq!(base.cut, Corners { top_left: 4.0, top_right: 5.0, bottom_left: 6.0, bottom_right: 12.0 });
     let hover = t.look(new_session, StyleState::Hover);
+    assert_eq!(hover.fg, base.fg);
     assert_eq!(hover.cut, Corners { bottom_right: 0.0, ..base.cut });
     let selected = t.look(tab, StyleState::Selected);
     assert_eq!(selected.cut, Corners { top_right: 5.0, bottom_right: 9.0, ..Corners::default() });

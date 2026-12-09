@@ -1,10 +1,12 @@
 #[doc(hidden)]
 pub mod child_decisions;
+mod checkout;
 #[doc(hidden)]
 pub mod launch_review;
 #[doc(hidden)]
 pub mod session_tools;
 
+use checkout::Checkout;
 use omgui_ui_session::sessions::StateAccess as _;
 use crate::tools::{StateAccess as _, jam};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,6 +19,7 @@ use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::delegation::{AccessLevel, check_delegation_limits, mode_access};
 use omgui_contracts_harness::{Feature, LaunchReviewFile, Prompt, SessionConfig, UsageParent, same_launch_review};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput, ToolSpec};
+pub use omgui_contracts_base::tools::interop_tool;
 use omgui_core::schema::native_attr;
 use omgui_core::{CallStatus, Dom, Draft, ElementKind, JobKind, JobStatus, MessageKind, Node, NodeId, PatchSink, Role, TurnStatus, Value, attr};
 use omgui_mcp::{HttpHost, ToolServer};
@@ -56,6 +59,8 @@ pub struct Delegate {
     /// configured build/test commands, which run the repository's own code with your OS privileges; an
     /// allow-listed npx runner may download its package from npm when it isn't installed locally).
     pub access: Option<String>,
+    /// Absolute working folder in the caller's Git checkout or a registered worktree. Shared isolation only.
+    pub cwd: Option<String>,
     #[serde(default)]
     pub isolation: Isolation,
     #[serde(default)]
@@ -243,7 +248,7 @@ impl Interop {
             }
         }).read_only();
         let send = self.send.clone();
-        let delegate = ToolSpec::typed("delegate", "Start a child session in your project. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
+        let delegate = ToolSpec::typed("delegate", "Start a child session in your project. Optional `cwd` selects an absolute folder in the caller's Git checkout or a registered worktree of the same repository; it cannot be combined with `isolation: worktree`. Use interop_capabilities to see target access. Set answer_by to parent to receive the child's questions. For Antigravity, `read-only` pre-approves safe workspace reads and refuses edits, commands and MCP calls. Access `edits` pre-approves workspace reads and writes; `full` also runs allowed build and test commands with your OS privileges. An allow-listed npx runner may download its package.", move |ctx, args: Delegate| {
             let send = send.clone();
             async move {
                 let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(45_000).min(45_000));
@@ -415,9 +420,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
         }
         return Task::none();
     }
-    // Only omp task workers call through their root's MCP connection without a root call of their own.
-    let worker_route = app.tools().interop.callers.locked().get(&request.session)
-        .is_some_and(|ctx| ctx.mcp && ctx.harness.as_deref() == Some(omgui_harness::omp::HARNESS));
+    if matches!(&request.operation, Operation::Delegate(_)) && !request.has_listener() { return Task::none(); }
     let mut request = match request {
         Request { session, operation: Operation::Jam(op), reply, .. } => {
             let (result, task) = match caller_access(app, &session, config.as_ref()) {
@@ -453,7 +456,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()))
             }
-            Operation::Delegate(args) => start(app, &request.session, args, policy, access, false),
+            Operation::Delegate(args) => start(app, &request.session, args, policy, access),
             Operation::Status(id) => task_status(app, &request.session, id, access).map(|status| (Reply::Status(Ok(status)), Task::none())),
             Operation::Observe(id) => observe(app, &request.session, id).map(|value| (Reply::Observe(Ok(value)), Task::none())),
             Operation::Cancel(id) => task_cancel(app, &request.session, id, access).map(|(status, task)| (Reply::Cancel(Ok(status)), task)),
@@ -463,25 +466,9 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
     })();
     match result {
         Ok((reply, task)) => { request.reply(reply); task }
-        Err("parent_call_pending") if request.retries < if worker_route { 20 } else { 80 } => {
+        Err("parent_call_pending") if request.retries < 80 => {
             request.retries += 1;
             Task::perform(tokio::time::sleep(Duration::from_millis(25)), move |()| Message::from(super::Msg::Interop(request.clone())))
-        }
-        Err("parent_call_pending") if worker_route => {
-            // omp task workers call through the root's MCP connection, so their calls have no running root
-            // call of their own. After the bounded wait above, nest them under the root's running `task` call.
-            let fallback = (|| {
-                let access = caller_access(app, &request.session, config.as_ref())?;
-                let policy = &config.as_ref().ok_or("interop_disabled")?.interop;
-                match &request.operation {
-                    Operation::Delegate(args) => start(app, &request.session, args, policy, access, true),
-                    _ => Err("parent_call_pending"),
-                }
-            })();
-            match fallback {
-                Ok((reply, task)) => { request.reply(reply); task }
-                Err(code) => { request.reply(Reply::Delegate(Err(code))); Task::none() }
-            }
         }
         Err(code) => {
             request.reply(match &request.operation {
@@ -499,7 +486,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
     }
 }
 
-pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel, root_ok: bool) -> Result<(Reply, Task<Message>), &'static str> {
+pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings, caller_access: AccessLevel) -> Result<(Reply, Task<Message>), &'static str> {
     let parent = app.sessions().get(parent_id).ok_or("parent_not_active")?;
     let writer = parent.writer.clone().ok_or("parent_not_active")?;
     if let Some(session) = args.request_id.as_deref().and_then(|id| writer.with_dom(|dom| prior_request(dom, id))) {
@@ -512,7 +499,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
         };
         return Ok((Reply::Delegate(Ok((session, updates, delivery))), Task::none()));
     }
-    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, root_ok, args, None, policy, caller_access, |app, _, role| {
+    let (reply, task) = start_job(app, parent_id, ParentJournal::Open(writer), false, args, policy, caller_access, |app, _, role| {
         let mut prompt = format!("Act as the {role} sub-agent.\n\n{}", args.task.trim());
         append_jam_prompt(&mut prompt, super::jam::first_prompt(app, parent_id));
         Ok(prompt)
@@ -525,7 +512,7 @@ pub fn start(app: &mut App, parent_id: &str, args: &Delegate, policy: &omgui_set
 }
 
 pub(super) fn start_run_node(
-    app: &mut App, root: &str, args: &Delegate, cwd: Option<&str>, policy: &omgui_settings::app::InteropSettings,
+    app: &mut App, root: &str, args: &Delegate, policy: &omgui_settings::app::InteropSettings,
     prompt: impl FnOnce(&mut App, &str) -> Result<String, &'static str>,
 ) -> Result<(String, Task<Message>), &'static str> {
     if args.harness != "omp" { return Err("target_access_unsupported"); }
@@ -541,7 +528,7 @@ pub(super) fn start_run_node(
         Some(_) => return Err("unknown_board_permissions"),
     };
     let writer = ParentJournal::Stored(Arc::clone(&app.services.library), root.to_owned());
-    let ((id, _, _), task) = start_job(app, root, writer, true, false, args, cwd, policy, board_cap, |app, id, _| prompt(app, id))?;
+    let ((id, _, _), task) = start_job(app, root, writer, true, args, policy, board_cap, |app, id, _| prompt(app, id))?;
     Ok((id, task))
 }
 
@@ -601,7 +588,7 @@ impl ParentJournal {
 }
 
 fn start_job(
-    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, root_ok: bool, args: &Delegate, dir: Option<&str>,
+    app: &mut App, parent_id: &str, writer: ParentJournal, graph: bool, args: &Delegate,
     policy: &omgui_settings::app::InteropSettings, access_cap: AccessLevel,
     make_prompt: impl FnOnce(&mut App, &str, &str) -> Result<String, &'static str>,
 ) -> Result<((String, watch::Receiver<Json>, Arc<Mutex<Delivery>>), Task<Message>), &'static str> {
@@ -627,14 +614,7 @@ fn start_job(
         let access = limit.for_child(requested, adapter.delegation_access()).map_err(|error|
             if error.msg == "access_escalation_denied" { "access_escalation_denied" } else { "target_access_unsupported" })?;
         validate(args)?;
-        let call = if graph { None } else {
-            match call_node(dom, args) {
-                Some(call) => Some(call),
-                // An omp task worker's delegation nests under the root's running `task` call that spawned it.
-                None if root_ok => Some(worker_call(dom).ok_or("parent_call_pending")?),
-                None => return Err("parent_call_pending"),
-            }
-        };
+        let call = if graph { None } else { Some(call_node(dom, args).ok_or("parent_call_pending")?) };
         let cwd = root.str_attr(attr::CWD).filter(|cwd| !cwd.is_empty()).ok_or("parent_cwd_unavailable")?;
         let usage_parent = root.str_attr(attr::NATIVE_ID).map(|session_id| UsageParent {
             session_id: session_id.to_owned(),
@@ -644,12 +624,17 @@ fn start_job(
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
     if app.sessions().starting.is_some() { return Err("session_starting"); }
+    let checkout = args.cwd.as_deref().map(|dir| {
+        if dir.trim().is_empty() || (!graph && !Path::new(dir).is_absolute()) { return Err("invalid_cwd"); }
+        // Jam accepts a lead-relative checkout root. The delegate tool also accepts subfolders.
+        Checkout::resolve(&cwd, &cwd.join(dir), graph)
+    }).transpose()?;
     let id = sessions::new_session_id();
     check_capacity(app, parent_id, &id, policy, graph)?;
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
     let config = SessionConfig {
-        session_id: id.clone(), node: app.services.node.key.clone(), cwd: cwd.clone(), project,
+        session_id: id.clone(), node: app.services.node.key.clone(), cwd: checkout.as_ref().map_or(cwd, |checkout| checkout.cwd.clone()), project,
         private_dir: Some(app.services.dirs.delegated_harness(&id)),
         executable: app.services.harnesses.get(&args.harness).and_then(|h| h.executable.clone()),
         model: args.model.clone(), effort: args.effort.clone(), delegated_access: Some(access), named: true,
@@ -658,9 +643,7 @@ fn start_job(
     };
     let text = make_prompt(app, &id, role)?;
     let prompt = Prompt { text, by: if graph { "jam" } else { "delegate" }.into(), ..Default::default() };
-    // Review the folder the child will actually start in: `dir` moves it to another checkout of the repository.
-    let review_cwd = dir.and_then(|dir| repository_checkout(&cwd, dir).ok()).unwrap_or_else(|| cwd.clone());
-    let review = child_launch_review(adapter.as_ref(), &review_cwd, access)?;
+    let review = child_launch_review(adapter.as_ref(), &config.cwd, access)?;
     let decision = (!review.is_empty()).then(|| launch_review::raise(app, &writer, parent_id, &args.harness, &review)).transpose()?;
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id.as_str())), (attr::SESSION, id.as_str().into()), (attr::DELEGATED_ACCESS, access.as_str().into()), (attr::TITLE, title.into()), (attr::AGENT, role.into()), (attr::STARTED, now_ms().into())];
@@ -673,14 +656,14 @@ fn start_job(
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
     app.tools_mut().interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
     let Some(decision) = decision else {
-        let start = start_child(app, &args.isolation, dir.map(str::to_owned), parent_id, call.unwrap_or(job), title, adapter, Vec::new());
+        let start = start_child(app, &args.isolation, checkout, parent_id, call.unwrap_or(job), title, adapter, Vec::new());
         let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
         return Ok(((id, updates, delivery), task));
     };
     let pending = launch_review::Pending {
         parent: parent_id.to_owned(), id: id.clone(), decision, harness: args.harness.clone(), adapter,
-        isolation: args.isolation.clone(), dir: dir.map(str::to_owned), call: call.unwrap_or(job), title: title.to_owned(),
-        config, prompt, cwd: review_cwd, files: review, answer: None,
+        isolation: args.isolation.clone(), checkout, call: call.unwrap_or(job), title: title.to_owned(),
+        config, prompt, files: review, answer: None,
         recheck_caller: !graph || agy_mode.is_some(),
     };
     app.tools_mut().interop.launches.insert(id.clone(), pending);
@@ -801,35 +784,15 @@ pub fn validate(args: &Delegate) -> Result<(), &'static str> {
     }
     if args.request_id.as_ref().is_some_and(|id| id.trim().is_empty() || id.len() > 256) { return Err("invalid_request_id"); }
     if args.title.as_ref().is_some_and(|title| title.len() > 256) { return Err("invalid_title"); }
+    if args.cwd.is_some() && matches!(args.isolation, Isolation::Worktree) { return Err("cwd_conflicts_with_isolation"); }
     Ok(())
 }
-
-/// The app tool a host or MCP tool name refers to. Host tools keep their name; Claude's `loa` bridge uses
-/// `mcp__loa__<tool>`, and omp's sanitized MCP names are `mcp__loa_<tool>`, or `mcp__omgui_<8 hex>_loa_<tool>`
-/// for the per-launch plugin directory the app writes. Other MCP servers whose names contain `loa` never match.
-pub fn interop_tool(name: &str) -> Option<&str> {
-    let Some(rest) = name.strip_prefix("mcp__") else { return Some(name) };
-    if let Some(tool) = rest.strip_prefix("loa__") { return Some(tool); }
-    if let Some(tool) = rest.strip_prefix("loa_") { return Some(tool); }
-    let (plugin, tool) = rest.strip_prefix("omgui_")?.split_once("_loa_")?;
-    (plugin.len() == 8 && plugin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(tool)
-}
-
-/// The root's running omp `task` call, which spawned the worker now calling through the root's MCP connection.
-/// The newest one wins when several workers run in parallel.
-fn worker_call(dom: &Dom) -> Option<NodeId> {
-    dom.iter().filter(|node| node.kind == ElementKind::Call
-        && node.str_attr(attr::TOOL) == Some("task")
-        && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())).map(|node| node.id).max()
-}
-
-pub fn is_interop_tool(name: &str, tool: &str) -> bool { interop_tool(name) == Some(tool) }
 
 pub fn call_node(dom: &Dom, args: &Delegate) -> Option<NodeId> {
     let expected = serde_json::to_value(args).ok()?;
     let mut calls = dom.iter().filter(|node| {
         node.kind == ElementKind::Call
-            && node.str_attr(attr::TOOL).is_some_and(|tool| matches!(tool, "loa/delegate" | "loa_delegate") || is_interop_tool(tool, "delegate"))
+            && node.str_attr(attr::TOOL).is_some_and(|tool| matches!(tool, "loa/delegate" | "loa_delegate") || interop_tool(tool) == Some("delegate"))
             && node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
             && dom.children_of_kind(node.id, ElementKind::Job).next().is_none()
             && dom.children_of_kind(node.id, ElementKind::Input).any(|input| {
@@ -904,12 +867,12 @@ fn child_launch_review(adapter: &dyn omgui_contracts_harness::Adapter, cwd: &Pat
 /// `approved` are the launch-review files the user approved (empty when there were none). The child's
 /// own checkout is reviewed again right before the harness starts, so a worktree or a late edit can't
 /// slip in startup files the user didn't see.
-fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts_harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
+fn start_child(app: &App, isolation: &Isolation, existing: Option<Checkout>, parent: &str, call: NodeId, title: &str, adapter: Arc<dyn omgui_contracts_harness::Adapter>, approved: Vec<LaunchReviewFile>) -> SpawnStart {
     let library = Arc::clone(&app.services.library);
     let worktree = matches!(isolation, Isolation::Worktree).then(|| app.services.dirs.data.join("delegations"));
     let (parent, title) = (parent.to_owned(), title.to_owned());
     Arc::new(move |mut config| {
-        let (library, worktree, dir, parent, title, adapter, approved) = (library.clone(), worktree.clone(), dir.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
+        let (library, worktree, existing, parent, title, adapter, approved) = (library.clone(), worktree.clone(), existing.clone(), parent.clone(), title.clone(), Arc::clone(&adapter), approved.clone());
         Box::pin(async move {
             let checkout = if let Some(worktree) = worktree {
                 let (cwd, child) = (config.cwd.clone(), config.session_id.clone());
@@ -918,10 +881,8 @@ fn start_child(app: &App, isolation: &Isolation, dir: Option<String>, parent: &s
                 config.cwd = checkout.cwd.clone();
                 Some(checkout)
             } else {
-                if let Some(dir) = dir {
-                    let source = config.cwd.clone();
-                    config.cwd = tokio::task::spawn_blocking(move || repository_checkout(&source, &dir)).await
-                        .map_err(|error| error.to_string())??;
+                if let Some(existing) = existing {
+                    tokio::task::spawn_blocking(move || existing.verify()).await.map_err(|error| error.to_string())??;
                 }
                 None
             };
@@ -952,22 +913,6 @@ pub fn record_lineage(writer: &SessionWriter, parent: &str, call: NodeId, title:
     Ok(())
 }
 
-/// `dir`, resolved against `source`, when it is the root of an existing checkout of `source`'s Git repository.
-pub fn repository_checkout(source: &Path, dir: &str) -> Result<PathBuf, String> {
-    if dir.trim().is_empty() { return Err("cwd must not be empty".into()); }
-    let path = omgui_util::fs::canonicalize(source.join(dir)).map_err(|error| format!("cwd {dir}: {error}"))?;
-    if !path.is_dir() { return Err(format!("cwd {dir} is not a directory")); }
-    let git_path = |cwd: &Path, args: &[&str]| git(cwd, args, None)
-        .and_then(|dir| omgui_util::fs::canonicalize(dir.trim_end_matches(['\r', '\n'])).map_err(|error| error.to_string()));
-    if !git_path(&path, &["rev-parse", "--show-toplevel"]).is_ok_and(|root| root == path) {
-        return Err(format!("cwd {dir} is not a Git checkout"));
-    }
-    let common = |cwd: &Path| git_path(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let checkout = common(&path).map_err(|_| format!("cwd {dir} is not a Git checkout"))?;
-    if checkout != common(source)? { return Err(format!("cwd {dir} is not a checkout of the lead's repository")); }
-    Ok(path)
-}
-
 #[doc(hidden)]
 pub struct Worktree { source: PathBuf, root: PathBuf, pub cwd: PathBuf, keep: bool }
 
@@ -975,6 +920,12 @@ fn git_command(cwd: &Path, args: &[&str], path: Option<&Path>) -> std::process::
     use omgui_util::exec::NoWindow;
     let mut command = std::process::Command::new("git");
     command.no_window().current_dir(cwd).args(args).args(path);
+    // Resolve Git from the supplied working directory, not from the app's launch environment.
+    for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX",
+        "GIT_CEILING_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"] {
+        command.env_remove(key);
+    }
     command
 }
 
@@ -1064,13 +1015,22 @@ pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
     let Some(writer) = session.writer.clone().filter(|_| session.live_harness().is_some()) else { return Task::none() };
     if session.busy() || session.with_journal(sessions::dom_busy) { return Task::none(); }
     let Some(mut pending) = app.tools_mut().interop.pending.remove(parent.as_str()) else { return Task::none() };
-    while let Some(PendingResult { id, delivery }) = pending.pop_front() {
+    for _ in 0..pending.len() {
+        let Some(PendingResult { id, delivery }) = pending.pop_front() else { break };
         let mut state = delivery.locked();
         if *state != Delivery::Wake { continue; }
-        let Some((job, value)) = writer.with_dom(|dom| {
+        let Some((job, value, worker_running)) = writer.with_dom(|dom| {
             let job = task_job(dom, &id)?;
-            (!job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()).then(|| (job.id, stored_result(&id, job)))
+            let worker_running = job.int_attr(attr::CALL).and_then(|call| dom.get(NodeId(call as u64)))
+                .and_then(|call| call.int_attr(native_attr::OMP_WORKER)).and_then(|worker| dom.get(NodeId(worker as u64)))
+                .is_some_and(|worker| worker.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()));
+            (!job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()).then(|| (job.id, stored_result(&id, job), worker_running))
         }) else { continue };
+        if worker_running {
+            drop(state);
+            pending.push_back(PendingResult { id, delivery });
+            continue;
+        }
         let sender = sessions::reserve_notice(app, parent).and_then(|send|
             reserve_turn(app, parent.as_str()).map(|()| send).map_err(|_| Task::none()));
         let sender = match sender {
@@ -1089,6 +1049,7 @@ pub fn release_results(app: &mut App, parent: &SessionId) -> Task<Message> {
         jam::pings::append_notice(app, parent.as_str(), &mut text);
         return sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender);
     }
+    if !pending.is_empty() { app.tools_mut().interop.pending.insert(parent.as_str().to_owned(), pending); }
     Task::none()
 }
 
@@ -1182,6 +1143,16 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         app.tools().interop.session_tools.notify();
     }
     if let Change::Closed(id) = change { return Task::batch([decisions, release_ready(app, id)]); }
+    if let Change::Patch(id, patch) = change
+        && app.tools().interop.pending.contains_key(id.as_str())
+        && matches!(&patch.op, omgui_core::Op::Set { name, value: Some(value) } if name == attr::STATUS
+            && matches!(value.as_str().and_then(JobStatus::parse), Some(JobStatus::Done | JobStatus::Error | JobStatus::Cancelled)))
+        && app.sessions().get(id.as_str()).is_some_and(|session| session.with_journal(|dom| dom.get(patch.node)
+            .is_some_and(|node| node.kind == ElementKind::Job && node.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())
+                && node.attr(attr::SESSION).is_none())))
+    {
+        return Task::batch([decisions, release_results(app, id)]);
+    }
     let id = match change {
         Change::TurnEnded { session, .. } | Change::Loaded(session) => session.as_str(),
         _ => return decisions,

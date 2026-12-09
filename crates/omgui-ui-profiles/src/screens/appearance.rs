@@ -249,10 +249,11 @@ fn from_theme_caption<'a>(app: &App, key: &str) -> Option<Element<'a, Message>> 
         .then(|| label("From theme", TextRole::Caption, Tone::Muted).into())
 }
 
-pub fn view(app: &App) -> Element<'_, Message> {
+pub fn view<'a>(app: &'a App, chat_section: Element<'a, Message>) -> Element<'a, Message> {
     let s = &app.appearance();
     scroll(column![
         section(None, "Theme", theme_row(app)),
+        section(None, "Chat transcript", chat_section),
         gallery::view(app),
         inspector::view(app),
         section(None, "Background", check(tokens().window.plain, "Plain background", |on| own(Msg::PlainBackground(on)))),

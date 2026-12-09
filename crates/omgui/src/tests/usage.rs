@@ -69,7 +69,7 @@ fn assert_meters(ui: &mut iced_test::Simulator<'_, Message>, id: &str, meters: [
 fn toggle_summary(test: &mut TestApp) {
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 900.0),
         omgui_ui_profiles::screens::profiles::activity_pins_view(&test.app));
-    ui.click("Show highest usage in the compact sidebar").unwrap();
+    ui.click("Show highest usage in the sidebar").unwrap();
     for msg in ui.into_messages().collect::<Vec<_>>() { test.send(msg); }
 }
 
@@ -143,6 +143,58 @@ fn sidebar_usage_preserves_independent_provider_expansion_and_shows_each_window(
     }
     for msg in sidebar_click(&test.app, "s•••@e•••.org") { test.send(msg); }
     assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Usage));
+}
+
+#[test]
+fn directory_usage_opens_the_full_report_without_the_profile_summary() {
+    let mut test = TestApp::test("omp");
+    let profile = &mut test.app.profiles_mut().profile;
+    profile.chat_first = true;
+    profile.sidebar_style = TilePresentation::Detailed;
+    let data = usage::parse(r#"{"reports":[
+        {"provider":"openai-codex","metadata":{"orgName":"Studio"},"limits":[
+            {"window":{"id":"5h"},"amount":{"usedFraction":0.25}},
+            {"window":{"id":"7d"},"amount":{"usedFraction":0.76}}]}
+    ]}"#).unwrap();
+    test.send(Message::from(Msg::Loaded(Ok(data))));
+    {
+        let mut ui = sidebar(&test.app);
+        for target in ["Projects", "Sessions", "Configs", "Settings"] {
+            assert!(ui.find(target).unwrap().visible_bounds().is_some(), "Directory lost {target}");
+        }
+        let list = ui.find("Projects").unwrap().visible_bounds().unwrap();
+        ui.point_at(list.center());
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -400.0 },
+        })]);
+        assert!(ui.find("Recents").unwrap().visible_bounds().is_some(), "Recents remains reachable in the Directory list");
+        assert_meters(&mut ui, "root", ["5h 25%", "7d 76%"]);
+        assert!(ui.find("OpenAI Codex").is_err());
+    }
+
+    toggle_summary(&mut test);
+    for target in ["Usage", "OpenAI Codex"] {
+        for msg in sidebar_click(&test.app, target) { test.send(msg); }
+        assert_eq!(test.app.shell.windows.overlay, None, "{target} should expand, not open the full report");
+    }
+    {
+        let mut ui = sidebar(&test.app);
+        for meter in ["5h 25%", "7d 76%", "5h —", "7d —"] {
+            assert!(!has_meter(&mut ui, "root", meter));
+        }
+        for id in ["provider:openai-codex", "account:openai-codex:0"] {
+            assert_meters(&mut ui, id, ["5h 25%", "7d 76%"]);
+        }
+        for target in ["Configs", "Settings"] {
+            assert!(ui.find(target).unwrap().visible_bounds().is_some(), "Usage expansion hid {target}");
+        }
+    }
+
+    for target in ["Studio", "Details"] {
+        for msg in sidebar_click(&test.app, target) { test.send(msg); }
+        assert_eq!(test.app.shell.windows.overlay, Some(Overlay::Usage));
+        test.send(Message::from(Msg::Close));
+    }
 }
 
 #[test]

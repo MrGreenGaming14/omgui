@@ -12,7 +12,7 @@ pub use profile::{
 pub use schema::{
     ActiveProject, Appearance, ApprovalPreference, BrowserCapture, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, Config, DEFAULT_PORT, DecisionDefault, Discovery, HarnessSettings, InteropHarness, InteropSettings,
     JAM_MAX_DEPTH, JamOverrides, JamSettings,
-    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings,
+    McpServer, NetworkSettings, ProjectTools, Relay, RemoteHost, SandboxSettings, SessionHook, SurfaceSettings, TailscaleMode, TailscaleSettings, ThemeRef, UnattendedSettings, UpdateChannel, UpdaterSettings,
 };
 
 use std::path::{Path, PathBuf};

@@ -65,6 +65,8 @@ pub struct State {
     now: i64,
     bar_width: Cell<f32>,
     line_length: Option<u16>,
+    /// Expand activity groups and their nested thoughts/tool calls by default.
+    expand_activity: bool,
     predictions: bool,
     alternatives: bool,
     audio: audio::State,
@@ -85,6 +87,8 @@ impl StateAccess for omgui_ui_core::app::App {
 impl State {
     /// The configured chat transcript line length in characters; `None` uses the theme default.
     pub fn line_length(&self) -> Option<u16> { self.line_length }
+    /// Whether activity groups and their nested thoughts/tool calls expand by default.
+    pub fn expand_activity(&self) -> bool { self.expand_activity }
     /// Whether finished turns ask for a predicted next prompt, and for alternatives.
     pub fn prompt_predictions(&self) -> (bool, bool) { (self.predictions, self.alternatives) }
 }
@@ -105,24 +109,24 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             transcript::Message::Copy(_) if app.shell.palette.is_open() || app.shell.windows.overlay.is_some() => Task::none(),
             transcript::Message::OpenMcpApp(node) => key.map_or_else(Task::none, |id| omgui_ui_session::hooks::open_mcp_app(app, id, node)),
             transcript::Message::Rewind(node) => key.map_or_else(Task::none, |id| sessions::rewind(app, &id, node)),
-            transcript::Message::Link(link) => match transcript::file_link(&link) {
-                Some(Ok(file)) => {
-                    let os = app.shell.modifiers.command();
-                    omgui_ui_session::hooks::open_ref(app, file, os)
-                }
-                Some(Err(error)) => {
-                    app.notify(format!("Can't open the file: {error}"));
-                    Task::none()
-                }
-                // An explicit file link from a local session opens in the app wherever the file is, never through the system opener.
-                None => match transcript::explicit_file(&link).filter(|_| key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(sessions::Session::is_local)) {
-                    Some(file) => omgui_ui_session::hooks::open_ref(app, file, false),
+            transcript::Message::Link(link) => {
+                let local = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| session.is_local());
+                let cwd = local.and_then(sessions::Session::cwd_attr).map(std::path::Path::new);
+                match local.and_then(|_| transcript::file_link(&link, cwd)) {
+                    Some(Ok((file, in_session))) => {
+                        let os = in_session && app.shell.modifiers.command();
+                        omgui_ui_session::hooks::open_ref(app, file, os)
+                    }
+                    Some(Err(error)) => {
+                        app.notify(format!("Can't open the file: {error}"));
+                        Task::none()
+                    }
                     None => {
                         app.open_link(&link);
                         Task::none()
                     }
-                },
-            },
+                }
+            }
             msg => {
                 let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
                 let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
@@ -220,7 +224,7 @@ fn transcript<'a>(app: &'a App, conv: &'a Conv, id: &SessionId, session: &'a ses
     let owned = id.clone();
     let apps = sessions::mcp_app_results(session);
     // File links resolve on this machine, so only local sessions get a root.
-    let root = session.is_local().then(|| session.cwd_attr().map_or(app.shell.workspace.cwd.as_path(), std::path::Path::new));
+    let root = session.cwd_attr().map(std::path::Path::new).filter(|path| session.is_local() && path.is_absolute());
     let transcript = conv.transcript.view(&session.dom, inset, quiet, root, sessions::rewindable(app, session), &apps, tasks, move |m| Message::from(Msg::Transcript(Some(owned.clone()), m)), move |node| {
         if cards { omgui_ui_session::hooks::card(app, id, node) } else { container(label("Decision", TextRole::Caption, Tone::Muted)).into() }
     });
@@ -265,6 +269,7 @@ fn ensure(app: &mut App, key: &Key) {
     }
     let mut conv = Conv::default();
     conv.transcript.set_line_length(app.chat().line_length, None);
+    conv.transcript.set_expand_activity(app.chat().expand_activity, None);
     if let Some(session) = key.as_ref().and_then(|id| app.sessions().get(id.as_str())) { conv.transcript.load(&session.dom) }
     app.chat_mut().convs.insert(key.clone(), conv);
 }
@@ -460,6 +465,15 @@ pub fn set_line_length(app: &mut App, length: Option<u16>) {
     for (key, conv) in &mut chat.convs {
         let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
         conv.transcript.set_line_length(length, dom);
+    }
+}
+pub fn set_expand_activity(app: &mut App, on: bool) {
+    if app.chat().expand_activity == on { return }
+    app.chat_mut().expand_activity = on;
+    let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
+    for (key, conv) in &mut chat.convs {
+        let dom = key.as_ref().and_then(|id| sessions.get(id.as_str())).map(|s| &s.dom);
+        conv.transcript.set_expand_activity(on, dom);
     }
 }
 

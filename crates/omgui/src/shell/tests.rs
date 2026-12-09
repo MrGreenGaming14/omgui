@@ -62,6 +62,77 @@ fn sidebar_new_session_label_fits_beside_its_shortcut() {
 }
 
 #[test]
+fn peer_dropdown_overlays_the_sidebar_and_dismisses_without_moving_sessions() {
+    use omgui_ui_core::shell::sidebar::NodeFilter;
+    use omgui_settings::app::TilePresentation;
+    let mut test = TestApp::test("omp");
+    test.session("Review the build");
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(320., 640.), sidebar::view(app))
+    }
+    fn capture(ui: &mut iced_test::Simulator<'_, Message>, presentation: TilePresentation, state: &str) {
+        if let Some(dir) = std::env::var_os("OMGUI_SIDEBAR_PNG") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(ui.snapshot(&tokens().theme()).unwrap().matches_image(dir.join(format!("peers-{presentation:?}-{state}.png"))).unwrap());
+        }
+    }
+    for presentation in [TilePresentation::Detailed, TilePresentation::Compact] {
+        test.app.profiles_mut().profile.sidebar_style = presentation;
+        let mut ui = render(&test.app);
+        capture(&mut ui, presentation, "closed");
+        let projects = ui.find("Projects").unwrap().bounds();
+        let input = ui.find(iced::widget::Id::new(SEARCH_ID)).unwrap().bounds();
+        let trigger = ui.click("This computer").unwrap().bounds();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        let option = ui.find("All machines").unwrap().visible_bounds().unwrap();
+        assert!(option.y >= trigger.y + trigger.height && option.y < input.y, "machine choices open directly below the selector");
+        assert_eq!(ui.find("Projects").unwrap().bounds(), projects);
+        capture(&mut ui, presentation, "open");
+        ui.click("All machines").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        assert_eq!(test.app.shell.sidebar.filter, NodeFilter::All);
+        let mut ui = render(&test.app);
+        assert!(ui.find("Manage peers").is_err());
+        ui.click("All machines").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        ui.click("This computer").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        assert_ne!(test.app.shell.sidebar.filter, NodeFilter::All);
+        let mut ui = render(&test.app);
+        ui.click("This computer").unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+        let mut ui = render(&test.app);
+        ui.point_at(iced::Point::new(1., 1.));
+        ui.simulate(iced_test::simulator::click());
+        for msg in ui.into_messages() { test.send(msg); }
+        assert!(render(&test.app).find("Manage peers").is_err(), "an outside click dismisses the list");
+    }
+}
+
+#[test]
+fn escape_from_peer_choices_keeps_the_narrow_session_picker_open() {
+    let mut test = TestApp::test("omp");
+    test.app.profiles_mut().profile.chat_first = true;
+    test.app.shell.tiles = Tiles::from_layout(&omgui_settings::app::Layout::chat_first());
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(620., 740.), view(app))
+    }
+    for target in ["Sessions", "This computer"] {
+        let mut ui = render(&test.app);
+        ui.click(target).unwrap();
+        for msg in ui.into_messages() { test.send(msg); }
+    }
+    assert!(render(&test.app).find("Manage peers").unwrap().visible_bounds().is_some());
+    test.key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), iced::keyboard::Modifiers::empty());
+    let mut ui = render(&test.app);
+    assert!(ui.find("Manage peers").is_err());
+    assert!(ui.find("This computer").unwrap().visible_bounds().is_some());
+}
+
+#[test]
 fn sidebar_rail_reserves_space_only_in_the_list_viewport() {
     use iced::{Settings, Size};
     use iced_test::Simulator;
@@ -232,7 +303,7 @@ fn sidebar_utilities_replace_the_stock_rail_and_open_the_same_commands_when_coll
 }
 
 #[test]
-fn projects_and_sessions_share_search_and_navigation_without_duplicate_session_rows() {
+fn projects_show_their_sessions_inline_without_removing_them_from_sessions() {
     use omgui_projects::model::ProjectSettings;
     use omgui_ui_settings::settings::projects::{self, Msg as Project};
     use omgui_settings::app::{Layout, TilePresentation};
@@ -273,12 +344,15 @@ fn projects_and_sessions_share_search_and_navigation_without_duplicate_session_r
         let projects = ui.find("Projects").unwrap().bounds();
         let selected = ui.find("Design Studio").unwrap().bounds();
         let other = ui.find("Terminal Tools").unwrap().bounds();
-        let session = ui.find("Journal review").unwrap().bounds();
-        assert!(projects.y < selected.y && selected.y < other.y && other.y < session.y, "the first session row must not be nested under the selected project at {width}px");
-        if !narrow {
-            let sessions = ui.find("Sessions").unwrap().bounds();
-            assert!(other.y < sessions.y && sessions.y < session.y);
-        }
+        let find_review = |after: f32| move |candidate: iced_test::selector::Candidate<'_>| match candidate {
+            iced_test::selector::Candidate::Text { bounds, content, .. }
+                if content == "Journal review" && bounds.y > after => Some(bounds),
+            _ => None,
+        };
+        let nested = ui.find(find_review(selected.y)).unwrap();
+        let general = ui.find("Release notes").unwrap().bounds();
+        assert!(projects.y < selected.y && nested.y < other.y && other.y < general.y, "only the selected project's sessions belong under its project at {width}px");
+        assert!(ui.find(find_review(other.y)).is_ok(), "the same session remains in the general list");
     }
 
     let mut ui = render(&test.app, 620.);

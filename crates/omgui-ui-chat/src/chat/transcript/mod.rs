@@ -2,7 +2,9 @@ mod links;
 mod math;
 mod prose;
 mod rows;
+mod scroll;
 mod selection;
+mod table;
 
 use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
@@ -20,7 +22,6 @@ const OVERSCAN: f32 = 600.0;
 const DEFAULT_VIEWPORT: f32 = 1000.0;
 const ACTIVITY_PAGE_SIZE: usize = 32;
 const MAX_WINDOW: usize = 200;
-const BOTTOM_SLACK: f32 = 8.0;
 const HEIGHT_EPSILON: f32 = 0.5;
 const LINE: f32 = 22.0;
 const ROW: f32 = 30.0;
@@ -37,7 +38,7 @@ pub struct ScrollMetrics {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    Scrolled(ScrollMetrics),
+    Scrolled { metrics: ScrollMetrics, direct: bool },
     Measured { key: NodeId, height: f32 },
     Toggle(NodeId),
     ToggleActivityEntry(NodeId),
@@ -107,16 +108,23 @@ pub struct State {
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
+    /// Nested activity entries the user folded while expansion is on.
+    collapsed_entries: HashSet<NodeId>,
     /// Activity rows opened because their turn was running; they fold when it finishes, and a user fold sticks meanwhile.
     live: HashSet<NodeId>,
+    /// Activity rows the user folded while expansion is on.
+    collapsed: HashSet<NodeId>,
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
+    scroll_input: Cell<scroll::Input>,
     /// Offset to put back once the rebuilt scrollable reports in; it starts at the top.
     restoring: Option<f32>,
     look: std::cell::Cell<prose::Look>,
     /// Configured transcript line length in characters (`None` = theme default).
     line_length: Option<u16>,
+    /// Expand activity groups and their nested thoughts/tool calls by default.
+    expand_activity: bool,
     /// Cached pixel width for `line_length` at the current theme generation.
     width: std::cell::Cell<Option<(u64, f32)>>,
     scroll_id: widget::Id,
@@ -139,13 +147,17 @@ impl Default for State {
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
+            collapsed_entries: HashSet::new(),
             live: HashSet::new(),
+            collapsed: HashSet::new(),
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
+            scroll_input: Cell::default(),
             restoring: None,
             look: prose::Look::new(&tokens()).into(),
             line_length: None,
+            expand_activity: false,
             width: std::cell::Cell::new(None),
             scroll_id: widget::Id::unique(),
         }
@@ -198,6 +210,28 @@ impl State {
         }
     }
 
+    /// Applies the configured activity expansion and re-estimates the affected virtual rows.
+    pub fn set_expand_activity(&mut self, on: bool, dom: Option<&Dom>) {
+        if self.expand_activity == on { return }
+        self.expand_activity = on;
+        for (index, item) in self.items.iter().enumerate() {
+            if item.kind != ItemKind::Activity { continue }
+            self.measured.remove(&item.key);
+            if let Some(dom) = dom {
+                let height = self.projected_height(dom, item);
+                self.heights.get_mut().set(index, height);
+            }
+        }
+    }
+
+    fn group_open(&self, item: &Item) -> bool {
+        if self.expand_activity && item.kind == ItemKind::Activity {
+            !self.collapsed.contains(&item.key)
+        } else {
+            self.expanded.contains(&item.key)
+        }
+    }
+
     /// Pixel width for the configured line length: a measured representative Body-glyph average
     /// times the character count, refreshed only when the theme generation changes.
     fn line_width(&self) -> Option<f32> {
@@ -226,7 +260,9 @@ impl State {
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
+        self.collapsed_entries.clear();
         self.live.clear();
+        self.collapsed.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
         self.root_todos = first_root_todo(dom);
@@ -269,13 +305,16 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Scrolled(metrics) => self.scrolled(metrics),
+            Message::Scrolled { metrics, direct } => self.scrolled(metrics, direct),
             Message::Mounted => self.restore(self.saved_scroll()),
             Message::Measured { key, height } => self.measure(key, height),
             Message::Toggle(key) => {
-                if !self.expanded.remove(&key) {
-                    self.expanded.insert(key);
-                }
+                let folds = if self.expand_activity && self.activities.contains_key(&key) {
+                    &mut self.collapsed
+                } else {
+                    &mut self.expanded
+                };
+                if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
             Message::ActivityPage(key, page) => {
@@ -286,9 +325,8 @@ impl State {
                 self.restore(Some(offset))
             }
             Message::ToggleActivityEntry(key) => {
-                if !self.expanded_entries.remove(&key) {
-                    self.expanded_entries.insert(key);
-                }
+                let folds = if self.expand_activity { &mut self.collapsed_entries } else { &mut self.expanded_entries };
+                if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
             Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
@@ -304,7 +342,8 @@ impl State {
         let node = dom.get(item.key)?;
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
+        let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
@@ -342,9 +381,14 @@ impl State {
             }).unzip();
         let list = VirtualList { top: above, bottom: below + inset, keys, children };
         let on_scroll = map.clone();
-        let transcript = scrollable(list).id(self.scroll_id.clone()).width(Fill).height(Fill).on_scroll(move |v| {
-            on_scroll(Message::Scrolled(ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height }))
+        let input = &self.scroll_input;
+        let scrollable = scrollable(list).id(self.scroll_id.clone()).width(Fill).height(Fill).on_scroll(move |v| {
+            on_scroll(Message::Scrolled {
+                metrics: ScrollMetrics { offset: v.absolute_offset().y, viewport: v.bounds().height, content: v.content_bounds().height },
+                direct: input.get().direct,
+            })
         });
+        let transcript = Element::new(scroll::InputSource { scrollable, input });
         // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
         let on_mount = map.clone();
         let transcript = sensor(transcript).key(0u64).on_show(move |_| on_mount(Message::Mounted));
@@ -387,8 +431,12 @@ impl State {
         }
     }
 
-    fn scrolled(&mut self, metrics: ScrollMetrics) -> Task<Message> {
-        if let Some(saved) = self.restoring {
+    fn scrolled(&mut self, metrics: ScrollMetrics, direct: bool) -> Task<Message> {
+        let at_end = metrics.offset >= (metrics.content - metrics.viewport).max(0.0) - HEIGHT_EPSILON;
+        if direct {
+            self.restoring = None;
+            self.follow = at_end;
+        } else if let Some(saved) = self.restoring {
             let target = saved.min((metrics.content - metrics.viewport).max(0.0));
             if (metrics.offset - target).abs() > HEIGHT_EPSILON {
                 (self.metrics, self.known) = (ScrollMetrics { offset: target, ..metrics }, true);
@@ -396,18 +444,8 @@ impl State {
             }
             self.restoring = None;
         }
-        let at_bottom = metrics.offset + metrics.viewport >= metrics.content - BOTTOM_SLACK;
-        if at_bottom {
-            self.follow = true;
-        } else if self.known && metrics.offset + HEIGHT_EPSILON < self.metrics.offset {
-            self.follow = false;
-        }
-        // The slack only reads scroll intent; content that grew under a following transcript (a taller
-        // composer inset, a streamed line) snaps to the exact end.
-        let grew = self.known && metrics.content > self.metrics.content + HEIGHT_EPSILON;
-        let at_end = metrics.offset + metrics.viewport >= metrics.content - HEIGHT_EPSILON;
         (self.metrics, self.known) = (metrics, true);
-        if self.follow && (!at_bottom || (grew && !at_end)) { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
+        if self.follow && !at_end { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
@@ -629,6 +667,7 @@ impl State {
             for id in &old.entries {
                 if !dom.contains(*id) {
                     self.expanded_entries.remove(id);
+                    self.collapsed_entries.remove(id);
                 }
             }
             if !kept.contains(&old.key) {
@@ -637,6 +676,7 @@ impl State {
                 self.measured.remove(&old.key);
                 self.assistants.remove(&old.key);
                 self.expanded.remove(&old.key);
+                self.collapsed.remove(&old.key);
             }
         }
         for item in fresh.iter().filter(|item| item.kind == ItemKind::Activity) {
@@ -783,15 +823,10 @@ fn first_root_todo(dom: &Dom) -> Option<NodeId> {
     dom.children_of_kind(root.id, ElementKind::Todo).find(|todo| is_harness_root_todo(root, todo)).map(|todo| todo.id)
 }
 
-/// The file behind a transcript file link: `None` when `uri` is not one, an
-/// error when its file is gone or now resolves outside the session folder.
-pub fn file_link(uri: &str) -> Option<Result<omgui_ui_session::hooks::FileRef, String>> {
-    links::file(uri)
-}
-
-/// A model-written link naming a local file explicitly (`file://` or an absolute path), wherever it is.
-pub fn explicit_file(uri: &str) -> Option<omgui_ui_session::hooks::FileRef> {
-    links::explicit_file(uri)
+/// Resolve file destinations for a local session. The flag permits the system
+/// opener only for files inside the session folder; other explicit links stay in-app.
+pub(super) fn file_link(uri: &str, root: Option<&std::path::Path>) -> Option<Result<(omgui_ui_session::hooks::FileRef, bool), String>> {
+    links::destination(uri, root)
 }
 
 /// omp ext types that render as-is: live RPC notices the user needs to see.
@@ -860,34 +895,41 @@ mod tests {
 
     #[test]
     fn a_remount_from_any_cause_puts_the_position_back() {
-        let metrics = |offset| Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content: 1000.0 });
+        let metrics = |offset, direct| Message::Scrolled { metrics: ScrollMetrics { offset, viewport: 600.0, content: 1000.0 }, direct };
         let mut state = State::default();
-        let _ = state.update(metrics(400.0));
-        let _ = state.update(metrics(120.0));
+        let _ = state.update(metrics(400.0, false));
+        let _ = state.update(metrics(120.0, true));
         let _ = state.update(Message::Mounted);
-        let task = state.update(metrics(0.0));
+        let task = state.update(metrics(0.0, false));
         assert!(iced_runtime::task::into_stream(task).is_some(), "the rebuilt scrollable is scrolled back");
         assert_eq!(state.saved_scroll(), Some(120.0));
-        let _ = state.update(metrics(120.0));
-        let _ = state.update(metrics(0.0));
+        let _ = state.update(metrics(120.0, false));
+        let _ = state.update(metrics(0.0, true));
         assert_eq!(state.saved_scroll(), Some(0.0), "a genuine scroll to the top after the restore sticks");
 
         let mut following = State::default();
-        let _ = following.update(metrics(400.0));
+        let _ = following.update(metrics(400.0, false));
         let _ = following.update(Message::Mounted);
-        let _ = following.update(metrics(0.0));
+        let _ = following.update(metrics(0.0, false));
         assert_eq!(following.saved_scroll(), None, "a following transcript keeps following through a remount");
     }
 
     #[test]
     fn growth_under_a_following_transcript_snaps_to_the_exact_end() {
-        let at = |offset, content| Message::Scrolled(ScrollMetrics { offset, viewport: 600.0, content });
+        let at = |offset, content, direct| Message::Scrolled { metrics: ScrollMetrics { offset, viewport: 600.0, content }, direct };
         let snaps = |task: Task<Message>| iced_runtime::task::into_stream(task).is_some();
         let mut state = State::default();
-        assert!(!snaps(state.update(at(400.0, 1000.0))), "already at the end");
-        assert!(snaps(state.update(at(400.0, 1005.0))), "a taller composer inset within the slack still reaches the end");
-        assert!(!snaps(state.update(at(405.0, 1005.0))), "at the end again");
-        assert!(!snaps(state.update(at(401.0, 1005.0))), "a small scroll up with unchanged content stays where the user put it");
+        assert!(!snaps(state.update(at(400.0, 1000.0, false))), "already at the end");
+        assert!(snaps(state.update(at(400.0, 1005.0, false))), "a taller composer inset still reaches the end");
+        assert!(!snaps(state.update(at(405.0, 1005.0, false))), "at the end again");
+        assert!(!snaps(state.update(at(401.0, 1005.0, true))), "a small upward gesture leaves follow");
+        assert!(!snaps(state.update(at(401.0, 1029.0, false))), "stream growth cannot undo a small upward scroll");
+        assert_eq!(state.saved_scroll(), Some(401.0));
+
+        let _ = state.update(at(429.0, 1029.0, true));
+        assert!(state.follow, "a direct return to the bottom resumes following");
+        assert!(!snaps(state.update(at(465.0, 1125.0, true))), "growth before input can make an upward gesture's absolute offset increase");
+        assert_eq!(state.saved_scroll(), Some(465.0));
     }
 
     fn transcript_dom(user: &str, assistant: &str, system: Option<&str>) -> Dom {

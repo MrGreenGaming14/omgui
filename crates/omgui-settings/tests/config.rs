@@ -53,6 +53,31 @@ fn full_config_loads_typed_and_round_trips() {
 }
 
 #[test]
+fn session_hook_defaults_and_overrides_round_trip_independently() {
+    use omgui_settings::app::SessionHook::{Advisor, Rules};
+    let (_dir, store) = store_with("version = 1\n[interop]\nenabled = false\n[interop.harness.antigravity]\nfuture_option = true\n");
+    let mut config = store.load().unwrap();
+    for hook in [Rules, Advisor] {
+        assert!(!config.interop.hook("antigravity", hook));
+        assert!(config.interop.hook("codex", hook));
+    }
+    config.set_session_hook("antigravity", Advisor, true);
+    config.set_session_hook("codex", Rules, false);
+    store.save(&config).unwrap();
+    let mut saved = load_from_disk(&store);
+    assert_eq!(raw(&store)["interop"]["harness"]["antigravity"]["advisor"].as_bool(), Some(true));
+    assert_eq!(raw(&store)["interop"]["harness"]["codex"]["app_rules"].as_bool(), Some(false));
+    assert!(!saved.interop.hook("antigravity", Rules) && saved.interop.hook("antigravity", Advisor));
+    assert!(!saved.interop.hook("codex", Rules) && saved.interop.hook("codex", Advisor));
+    saved.set_session_hook("antigravity", Advisor, false);
+    saved.set_session_hook("codex", Rules, true);
+    store.save(&saved).unwrap();
+    let rows = raw(&store)["interop"]["harness"].as_table().unwrap().clone();
+    assert!(!rows.contains_key("codex") && rows["antigravity"].get("advisor").is_none());
+    assert_eq!(rows["antigravity"]["future_option"].as_bool(), Some(true));
+}
+
+#[test]
 fn legacy_access_moves_to_the_adapter_that_supported_the_value() {
     for (mode, owner) in [("acceptEdits", "claude-code"), ("write", "omp")] {
         let (_dir, store) = store_with(&format!("version = 1\n[harness]\ndefault = \"omp\"\napproval_mode = \"{mode}\""));
@@ -205,6 +230,29 @@ fn chat_line_length_refuses_out_of_range_values() {
         let err = store_with(&format!("version = 1\nchat_line_length = {bad}\n")).1.load().unwrap_err();
         assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
     }
+}
+
+#[test]
+fn expand_chat_activity_defaults_to_false_and_is_not_saved() {
+    assert!(!Config::default().expand_chat_activity);
+    for text in ["version = 1\n", "version = 1\nexpand_chat_activity = false\n"] {
+        let (_dir, store) = store_with(text);
+        let c = store.load().unwrap();
+        assert!(!c.expand_chat_activity, "{text}");
+        store.save(&c).unwrap();
+        assert!(!fs::read_to_string(store.path()).unwrap().contains("expand_chat_activity"));
+        assert_eq!(load_from_disk(&store), c);
+    }
+}
+
+#[test]
+fn expand_chat_activity_true_round_trips() {
+    let (_dir, store) = store_with("version = 1\nexpand_chat_activity = true\n");
+    let c = store.load().unwrap();
+    assert!(c.expand_chat_activity);
+    store.save(&c).unwrap();
+    assert_eq!(raw(&store)["expand_chat_activity"].as_bool(), Some(true));
+    assert!(load_from_disk(&store).expand_chat_activity);
 }
 
 #[test]
