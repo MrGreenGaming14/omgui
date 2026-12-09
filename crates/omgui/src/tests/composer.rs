@@ -27,12 +27,12 @@ fn detached_jobs_leave_the_parent_indicator_and_quit_count() {
     test.app.sessions_mut().get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
     assert_eq!(indicator(&test.app, Some(&parent)).as_deref(), Some("Worker working…"));
     #[cfg(windows)]
-    assert_eq!(crate::shell::tray::active_work(&test.app).1, 1);
+    assert_eq!(omgui_ui_shell::shell::tray::active_work(&test.app).1, 1);
     writer.commit(Draft::set(job, attr::DELEGATION_DETACHED, true)).unwrap();
     test.app.sessions_mut().get_mut(parent.as_str()).unwrap().dom = writer.with_dom(Clone::clone);
     assert_eq!(indicator(&test.app, Some(&parent)), baseline);
     #[cfg(windows)]
-    assert_eq!(crate::shell::tray::active_work(&test.app).1, 0);
+    assert_eq!(omgui_ui_shell::shell::tray::active_work(&test.app).1, 0);
 }
 
 fn open_upload(app: &mut App, key: &Key) -> u64 {

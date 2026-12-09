@@ -165,6 +165,30 @@ fn spawn(cwd: &Path, size: GridSize, mut command: CommandBuilder, owner: Owner) 
 }
 
 #[cfg(target_os = "linux")]
+pub const PTY_BOOTSTRAP_FLAG: &str = "--pty-bootstrap";
+
+#[cfg(target_os = "linux")]
+pub fn terminal_bootstrap(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Error {
+    use std::os::unix::{net::UnixDatagram, process::CommandExt};
+
+    let (Some(procs), Some(socket), Some(program), Some(argv0)) = (args.next(), args.next(), args.next(), args.next()) else {
+        return io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal bootstrap arguments");
+    };
+    let entry = (|| {
+        let handshake = UnixDatagram::unbound()?;
+        handshake.connect(socket)?;
+        let joined = workload::join_terminal(Path::new(&procs));
+        match &joined {
+            Ok(()) => handshake.send(b"+")?,
+            Err(error) => handshake.send(error.to_string().as_bytes())?,
+        };
+        joined
+    })();
+    if let Err(error) = entry { return error; }
+    std::process::Command::new(program).arg0(argv0).args(args).exec()
+}
+
+#[cfg(target_os = "linux")]
 fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Result<(std::os::unix::net::UnixDatagram, impl AsRef<Path> + use<>)> {
     use std::os::unix::net::UnixDatagram;
     use std::time::Duration;
@@ -185,7 +209,7 @@ fn bootstrap_command(command: &mut CommandBuilder, group: &Enrollment) -> io::Re
     };
     command.get_argv_mut().extend([
         "/proc/self/exe".into(),
-        "--pty-bootstrap".into(),
+        PTY_BOOTSTRAP_FLAG.into(),
         group.cgroup_procs().as_os_str().to_owned(),
         socket_path.into_os_string(),
         program,

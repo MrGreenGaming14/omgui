@@ -27,7 +27,7 @@ use omgui_ui_core::services::{Dirs, Harnesses, NodeServices, Parts, models_parts
 use omgui_ui_chat::chat::composer;
 use omgui_ui_core::shell::keymap::Platform;
 use omgui_ui_core::shell::palette::CommandId;
-use crate::shell::windows;
+use omgui_ui_shell::shell::windows;
 use omgui_ui_core::shell::windows::{Overlay, SettingsTab};
 
 const PATIENCE: Duration = Duration::from_secs(10);

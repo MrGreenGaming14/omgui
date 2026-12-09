@@ -28,7 +28,7 @@ fn split_composer_shown(app: &App) -> bool {
     app.shell.tiles.rendered("composer") || app.shell.windows.is_detached("composer")
 }
 
-pub(crate) fn composer_visible(app: &App) -> bool {
+pub fn composer_visible(app: &App) -> bool {
     if split_composer(app) {
         split_composer_shown(app)
     } else {

@@ -32,7 +32,7 @@ fn hwnd(window: &dyn Window) -> Option<HWND> {
 }
 
 /// Applies `effects` to `window`. A window without a Win32 handle is skipped.
-pub fn apply(window: &dyn Window, effects: &AppliedEffects) {
+pub(super) fn apply(window: &dyn Window, effects: &AppliedEffects) {
     let Some(hwnd) = hwnd(window) else { return };
     colours(hwnd, effects);
     opacity(hwnd, effects.opacity);

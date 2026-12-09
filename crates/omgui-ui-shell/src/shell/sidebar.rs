@@ -77,11 +77,11 @@ fn select_chat(app: &mut App) -> Task<Message> {
     if app.profiles().profile.chat_first { super::open_tab(app, "chat") } else { Task::none() }
 }
 
-pub(crate) fn new_session(app: &mut App) -> Task<Message> {
+pub fn new_session(app: &mut App) -> Task<Message> {
     Task::batch([select_chat(app), sessions::start(app, None)])
 }
 
-pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let s = &mut app.shell.sidebar;
     match msg {
         Msg::Search(query) => s.query = query,
@@ -197,9 +197,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 fn own(msg: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Sidebar(msg)) }
 fn window(msg: Window) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Window(msg)) }
 
-pub fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
+pub(super) fn open_project(project: &str) -> Message { own(Msg::OpenProject(project.to_owned())) }
 
-pub(crate) fn focus_search(app: &mut App) -> Task<Message> {
+pub fn focus_search(app: &mut App) -> Task<Message> {
     if tiles::compact_picker_available(app) && let Some(main) = app.shell.windows.main {
         return iced::window::size(main).map(|size| own(Msg::FocusSearchAtWidth(size.width)));
     }

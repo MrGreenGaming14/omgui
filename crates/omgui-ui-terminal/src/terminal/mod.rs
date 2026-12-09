@@ -1,6 +1,9 @@
 mod canvas;
 mod pty;
 
+#[cfg(target_os = "linux")]
+pub use self::pty::{PTY_BOOTSTRAP_FLAG, terminal_bootstrap};
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -260,14 +263,22 @@ pub fn interrupt(app: &mut App, id: u64) {
     }
 }
 
-pub fn close_for_quit(app: &mut App) -> bool {
-    let state = app.terminal_mut();
-    let local = state.local.tabs.iter().chain(&state.remote.tabs).any(|tab| matches!(tab.target, Target::Local(_)));
-    state.local.tabs.clear();
-    state.local.active = None;
-    state.remote.tabs.clear();
-    state.remote.active = None;
-    local
+/// Close Linux terminal tabs immediately; allow local PTYs time to exit before runtime shutdown.
+pub fn close_for_quit(app: &mut App) -> impl Future<Output = ()> + use<> {
+    let needs_grace = if cfg!(target_os = "linux") {
+        let state = app.terminal_mut();
+        let local = state.local.tabs.iter().chain(&state.remote.tabs).any(|tab| matches!(tab.target, Target::Local(_)));
+        state.local.tabs.clear();
+        state.local.active = None;
+        state.remote.tabs.clear();
+        state.remote.active = None;
+        local
+    } else {
+        false
+    };
+    async move {
+        if needs_grace { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
+    }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {

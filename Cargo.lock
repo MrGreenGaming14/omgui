@@ -4923,9 +4923,7 @@ dependencies = [
 name = "omgui"
 version = "0.1.0"
 dependencies = [
- "arboard",
  "async-trait",
- "bytes",
  "embed-resource",
  "futures",
  "iced",
@@ -4933,9 +4931,7 @@ dependencies = [
  "iced_graphics",
  "iced_runtime",
  "iced_test",
- "ignore",
  "image",
- "notify-rust",
  "omgui-bus",
  "omgui-contracts-account",
  "omgui-contracts-base",
@@ -4962,21 +4958,16 @@ dependencies = [
  "omgui-ui-sandbox",
  "omgui-ui-session",
  "omgui-ui-settings",
+ "omgui-ui-shell",
  "omgui-ui-surfaces",
  "omgui-ui-terminal",
  "omgui-ui-tools",
  "omgui-ui-usage",
+ "omgui-ui-workloads",
  "omgui-updater",
  "omgui-util",
  "omgui-workspace-hack",
- "process-wrap",
- "pulldown-cmark",
  "ratex-katex-fonts",
- "ratex-layout",
- "ratex-parser",
- "ratex-svg",
- "ratex-types",
- "rhai",
  "semver",
  "serde_json",
  "sha2 0.11.1",
@@ -4984,10 +4975,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracing-subscriber",
- "tray-icon",
- "unicode-segmentation",
- "windows-sys 0.61.2",
- "zeroize",
  "zip 9.7.2",
 ]
 
@@ -5667,6 +5654,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-ui-shell"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "image",
+ "notify-rust",
+ "omgui-bus",
+ "omgui-contracts-base",
+ "omgui-core",
+ "omgui-settings",
+ "omgui-ui-chat",
+ "omgui-ui-core",
+ "omgui-ui-decisions",
+ "omgui-ui-jam",
+ "omgui-ui-kit",
+ "omgui-ui-lifecycle",
+ "omgui-ui-panels",
+ "omgui-ui-profiles",
+ "omgui-ui-sandbox",
+ "omgui-ui-session",
+ "omgui-ui-settings",
+ "omgui-ui-surfaces",
+ "omgui-ui-terminal",
+ "omgui-ui-tools",
+ "omgui-ui-usage",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "omgui-ui-surfaces"
 version = "0.1.0"
 dependencies = [
@@ -5759,6 +5780,26 @@ dependencies = [
  "serde_json",
  "tokio",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "omgui-ui-workloads"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "omgui-bus",
+ "omgui-contracts-harness",
+ "omgui-harness",
+ "omgui-trust",
+ "omgui-ui-chat",
+ "omgui-ui-core",
+ "omgui-ui-kit",
+ "omgui-ui-session",
+ "omgui-ui-terminal",
+ "omgui-util",
+ "omgui-workspace-hack",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

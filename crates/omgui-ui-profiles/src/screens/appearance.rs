@@ -9,6 +9,8 @@ use iced::{Alignment, Border, Element, Fill, Task};
 use omgui_settings::app::ThemeRef;
 
 use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::commands::Command;
+use omgui_ui_core::shell::keymap::{ChordKey::Char as C, PRIMARY};
 use omgui_ui_kit::fonts;
 use omgui_ui_kit::theme::{self, ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
 use omgui_ui_kit::style::{ButtonKind, Tone};
@@ -80,6 +82,14 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 #[doc(hidden)]
 pub fn own(msg: Msg) -> Message { Message::from(msg) }
+
+pub const COMMANDS: &[Command] = &[
+    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| open(app)),
+    Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| update(app, Msg::Export)),
+    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
+    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
+    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| reset_text(app)).keys(&[(C('0'), PRIMARY)]),
+];
 
 fn float_value(v: f32) -> toml::Value {
     toml::Value::Float((f64::from(v) * 100.0).round() / 100.0)

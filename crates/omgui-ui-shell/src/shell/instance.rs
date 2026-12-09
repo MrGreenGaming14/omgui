@@ -19,19 +19,19 @@ use tokio::io::AsyncWriteExt;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 const ACK: u8 = 1;
 
-pub(super) enum Launch {
+pub enum Launch {
     Primary(Instance),
     Handled,
     Unresponsive,
 }
 
-pub(super) struct Instance {
-    pub(super) listener: Arc<UnixListener>,
+pub struct Instance {
+    listener: Arc<UnixListener>,
     // Never unlink the lock file: another launcher could already have opened it.
     _lock: File,
 }
 
-pub(super) fn primary(data: &Path) -> io::Result<Launch> {
+pub fn primary(data: &Path) -> io::Result<Launch> {
     let dir = data.join("instance");
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let lock = OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("lock"))?;
@@ -78,13 +78,18 @@ pub(super) fn primary(data: &Path) -> io::Result<Launch> {
     }
 }
 
-pub(super) fn report_launch(message: &str) { eprintln!("{message}"); }
+pub fn report_launch(message: &str) { eprintln!("{message}"); }
 
-pub(super) fn subscription(listener: &Arc<UnixListener>) -> Subscription<Message> {
-    let owned = listener.clone();
-    watch(PtrKey(listener), move || Wakeups::Starting(owned), |stream| {
-        Some(Activate(Shared(Arc::new(Mutex::new(Some(stream))))).into())
-    })
+impl Instance {
+    pub fn wakeups(&self) -> impl Fn() -> Subscription<Message> + use<> {
+        let listener = self.listener.clone();
+        move || {
+            let owned = listener.clone();
+            watch(PtrKey(&listener), move || Wakeups::Starting(owned), |stream| {
+                Some(Activate(Shared(Arc::new(Mutex::new(Some(stream))))).into())
+            })
+        }
+    }
 }
 
 enum Wakeups {

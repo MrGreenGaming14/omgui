@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::windows;
+use super::{hooks, windows};
 use omgui_ui_core::shell::windows::Msg;
 use omgui_ui_core::app::{App, Message};
 
@@ -202,7 +202,7 @@ fn acknowledge() {
     }
 }
 
-fn create_icon(count: usize) -> Result<(), String> {
+fn create_icon(count: usize, bytes: &[u8]) -> Result<(), String> {
     ICON.with_borrow_mut(|tray| {
         let live = tray.as_mut().is_some_and(|(icon, old)| {
             icon.set_tooltip(Some(tooltip(count))).is_ok() && {
@@ -214,14 +214,14 @@ fn create_icon(count: usize) -> Result<(), String> {
             return Ok(());
         }
         *tray = None;
-        let icon = build_icon(count)?;
+        let icon = build_icon(count, bytes)?;
         *tray = Some((icon, count));
         Ok(())
     })
 }
 
-fn build_icon(count: usize) -> Result<TrayIcon, String> {
-    let (rgba, width, height) = windows::icon_rgba();
+fn build_icon(count: usize, bytes: &[u8]) -> Result<TrayIcon, String> {
+    let (rgba, width, height) = windows::icon_rgba(bytes);
     let icon = tray_icon::Icon::from_rgba(rgba, width, height).map_err(|e| e.to_string())?;
     let menu = Menu::new();
     menu.append(&MenuItem::with_id(OPEN, "Open OMGUI", true, None))
@@ -254,7 +254,7 @@ fn busy_sessions(app: &App) -> usize {
         .count()
 }
 
-pub(crate) fn active_work(app: &App) -> (usize, usize) {
+pub fn active_work(app: &App) -> (usize, usize) {
     let agents = app
         .sessions()
         .open
@@ -267,13 +267,14 @@ pub(crate) fn active_work(app: &App) -> (usize, usize) {
 
 pub(super) fn prepare(app: &App, id: window::Id) -> Task<Message> {
     let count = busy_sessions(app);
+    let bytes = hooks(app).tray_icon;
     // Tray Win32 messages must be dispatched by the same thread that owns the icon.
-    window::run(id, move |_| create_icon(count)).map(move |result| own(Msg::TrayReady(id, result)))
+    window::run(id, move |_| create_icon(count, bytes)).map(move |result| own(Msg::TrayReady(id, result)))
 }
 
 /// Shows the tray icon as soon as the main window exists, so it's there before the first close.
-pub(super) fn show_at_start(id: window::Id) -> Task<Message> {
-    window::run(id, |_| create_icon(0)).map(|result| own(Msg::TrayShown(result)))
+pub(super) fn show_at_start(id: window::Id, bytes: &'static [u8]) -> Task<Message> {
+    window::run(id, move |_| create_icon(0, bytes)).map(|result| own(Msg::TrayShown(result)))
 }
 
 pub(super) fn first_close() -> Task<Message> {
@@ -293,7 +294,7 @@ pub(super) fn first_close() -> Task<Message> {
     )
 }
 
-pub(crate) fn restore(app: &mut App) -> Task<Message> {
+pub fn restore(app: &mut App) -> Task<Message> {
     app.shell.windows.tray = false;
     let Some(id) = app.shell.windows.main else { return windows::open_main(app) };
     let detached: Vec<Task<Message>> = app.shell.windows.detached.iter()

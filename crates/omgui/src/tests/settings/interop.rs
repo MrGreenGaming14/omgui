@@ -16,7 +16,7 @@ fn harness(harness: &str, enabled: bool) -> Message {
 
 fn render(app: &App) -> iced_test::Simulator<'_, Message> {
     let overlay = app.shell.windows.overlay.expect("the settings overlay");
-    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::windows::overlay_view(app, overlay))
+    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), omgui_ui_shell::shell::windows::overlay_view(app, overlay))
 }
 
 #[test]
@@ -34,13 +34,13 @@ fn antigravity_session_tools_need_the_terms_confirmation() {
     {
         let mut ui = render(&test.app);
         ui.find("Read-only Antigravity allows safe workspace reads and refuses edits, commands, MCP calls and repositories with startup files.").expect("the read-only policy caption");
-        ui.find(crate::shell::windows::INJECT_WARNING).expect("the terms warning");
+        ui.find(omgui_ui_settings::settings::desktop::INJECT_WARNING).expect("the terms warning");
     }
 
     test.send(window(windows::Msg::InteropInjectAnswer { harness: "antigravity".into(), confirmed: false }));
     assert!(!inject("antigravity"), "cancelling leaves session tools off");
     assert_eq!(test.app.shell.windows.interop_inject_pending, None, "cancelling drops the warning");
-    assert!(render(&test.app).find(crate::shell::windows::INJECT_WARNING).is_err(), "cancelling hides the warning");
+    assert!(render(&test.app).find(omgui_ui_settings::settings::desktop::INJECT_WARNING).is_err(), "cancelling hides the warning");
 
     test.send(harness("antigravity", true));
     test.send(window(windows::Msg::InteropInjectAnswer { harness: "antigravity".into(), confirmed: true }));
@@ -69,10 +69,10 @@ fn antigravity_caller_access_is_a_separate_opt_in_with_a_full_access_warning() {
 
     test.send(window(windows::Msg::InteropCallerMode(true)));
     assert!(!follows());
-    assert!(render(&test.app).find(crate::shell::windows::CALLER_WARNING).is_ok());
+    assert!(render(&test.app).find(omgui_ui_settings::settings::desktop::CALLER_WARNING).is_ok());
     test.send(window(windows::Msg::InteropCallerAnswer(false)));
     assert!(!follows());
-    assert!(render(&test.app).find(crate::shell::windows::CALLER_WARNING).is_err());
+    assert!(render(&test.app).find(omgui_ui_settings::settings::desktop::CALLER_WARNING).is_err());
 
     test.send(window(windows::Msg::InteropCallerMode(true)));
     test.send(window(windows::Msg::InteropCallerAnswer(true)));

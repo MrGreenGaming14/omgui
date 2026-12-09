@@ -64,7 +64,7 @@ fn setup_with(origin: Origin, tiles: Vec<TileDef>, main: Tile, files: &[(&str, &
 
 /// Renders only the tab `tab`, clicks `button` and returns the messages without sending them.
 fn clicked(test: &TestApp, tab: &str, button: &str) -> Vec<Message> {
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 600.0), crate::shell::tiles::view_kind(&test.app, tab));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 600.0), omgui_ui_shell::shell::tiles::view_kind(&test.app, tab));
     ui.click(button).unwrap_or_else(|_| panic!("`{button}` in {tab}"));
     ui.into_messages().collect()
 }
@@ -75,7 +75,7 @@ fn click(test: &mut TestApp, tab: &str, button: &str) {
 }
 
 fn shows_in(app: &omgui_ui_core::app::App, tab: &str, text: &str) -> bool {
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 600.0), crate::shell::tiles::view_kind(app, tab));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(800.0, 600.0), omgui_ui_shell::shell::tiles::view_kind(app, tab));
     ui.find(text).is_ok()
 }
 
@@ -87,7 +87,7 @@ fn local_tile_renders_and_buttons_update_the_view() {
     assert!(shows(&test, "tile.counter", "Count: 0"));
     click(&mut test, "tile.counter", "Add");
     assert!(shows(&test, "tile.counter", "Count: 1"));
-    assert!(crate::shell::tiles::kinds(&test.app).any(|(id, title, _)| id == "tile.counter" && title == "Tile counter"));
+    assert!(omgui_ui_shell::shell::tiles::kinds(&test.app).any(|(id, title, _)| id == "tile.counter" && title == "Tile counter"));
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn multi_instances_keep_independent_state_and_closing_drops_their_data() {
     click(&mut test, "tile.counter#2", "Add");
     assert!(shows(&test, "tile.counter#1", "Count: 2"));
     assert!(shows(&test, "tile.counter#2", "Count: 1"));
-    let next = crate::shell::tiles::kinds(&test.app).find(|(id, ..)| id.starts_with("tile.counter")).map(|(id, ..)| id.into_owned());
+    let next = omgui_ui_shell::shell::tiles::kinds(&test.app).find(|(id, ..)| id.starts_with("tile.counter")).map(|(id, ..)| id.into_owned());
     assert_eq!(next.as_deref(), Some("tile.counter#3"), "the add menu offers the next free instance");
 
     let store = &test.app.profiles().store;

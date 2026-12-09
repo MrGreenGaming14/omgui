@@ -1,13 +1,11 @@
 //! The theme ground: `color.ground`, gradient, image, pattern and tint, drawn behind the tiles.
 //!
-//! The image is decoded off the UI thread (`sync` starts the decode when the active image path or mtime
-//! changes, stale results are ignored), downscaled to [`MAX_SIDE`], refused above [`MAX_BYTES`], and
-//! sampled down to a 64×64 thumbnail that the contrast check reads. The canvas geometry is cached per
-//! slot and rebuilt only when its size, the theme generation or the decoded image changes.
+//! Callers decode images off the UI thread and hand the results back to [`State`]. Stale results are
+//! ignored. Images are downscaled to [`MAX_SIDE`], refused above [`MAX_BYTES`], and sampled to a
+//! thumbnail for contrast analysis. Canvas geometry is cached by size, theme generation and image.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,10 +14,10 @@ use std::time::SystemTime;
 use iced::widget::canvas::{self, Cache, Geometry, Stroke};
 use iced::widget::image::Handle;
 use iced::widget::{canvas as canvas_widget, container, space, stack};
-use iced::{Background, Color, Degrees, Element, Fill, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
+use iced::{Background, Color, Degrees, Element, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
 
-use omgui_ui_core::app::{App, Message};
-use omgui_ui_kit::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation, tokens};
+use crate::theme::contrast::{Rgb, luminance, over, ratio};
+use crate::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation};
 
 /// Longest side kept after decoding; larger images are downscaled once.
 pub const MAX_SIDE: u32 = 3840;
@@ -73,9 +71,6 @@ fn decode_limited(path: &Path, max_bytes: u64, max_side: u32) -> Outcome {
 
 // ---------------------------------------------------------------- contrast
 
-use omgui_ui_kit::theme::contrast::{Rgb, over};
-pub use omgui_ui_kit::theme::contrast::{luminance, ratio};
-
 fn rgba(c: Color) -> [f32; 4] { [c.r, c.g, c.b, c.a] }
 
 /// What the contrast check looks at.
@@ -109,7 +104,6 @@ fn worst(text: f32, lo: f32, hi: f32) -> f32 {
 /// and finds the smallest light or dark tint that reaches `min` when it falls short.
 pub fn evaluate(input: &Input) -> Verdict {
     let base = over(rgba(input.ground), input.backdrop);
-    let unders: Vec<Rgb> = if input.gradient.is_empty() { vec![base] } else { input.gradient.iter().map(|c| over(rgba(*c), base)).collect() };
     let (mut lo, mut hi) = ([1.0; 3], [0.0; 3]);
     let (mut lo_l, mut hi_l) = (f32::MAX, f32::MIN);
     let mut track = |c: Rgb| {
@@ -117,14 +111,19 @@ pub fn evaluate(input: &Input) -> Verdict {
         if l < lo_l { (lo, lo_l) = (c, l); }
         if l > hi_l { (hi, hi_l) = (c, l); }
     };
-    for under in &unders {
-        track(*under);
+    let mut composite = |under| {
+        track(under);
         if let Some((pixels, opacity)) = input.image {
             for p in pixels {
-                track(over([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0 * opacity], *under));
+                track(over([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0 * opacity], under));
             }
         }
-        if let Some(pattern) = input.pattern { track(over(rgba(pattern), *under)); }
+        if let Some(pattern) = input.pattern { track(over(rgba(pattern), under)); }
+    };
+    if input.gradient.is_empty() {
+        composite(base);
+    } else {
+        for color in input.gradient { composite(over(rgba(*color), base)); }
     }
     let text = luminance([input.text.r, input.text.g, input.text.b]);
     let through = |tint: Option<[f32; 4]>| {
@@ -146,17 +145,10 @@ pub fn evaluate(input: &Input) -> Verdict {
 
 // ------------------------------------------------------------------- state
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fix {
-    None,
-    Tint(Color),
-    Plain,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Analysis {
     key: (u64, u64),
-    fix: Fix,
+    verdict: Verdict,
 }
 
 struct Slot {
@@ -164,7 +156,7 @@ struct Slot {
     drawn: Cell<Option<(u64, u64)>>,
 }
 
-/// The ground image and its contrast verdict; lives in `Shell`.
+/// The decoded image, its contrast verdict and cached geometry for each drawing slot.
 #[derive(Default)]
 pub struct State {
     wanted: Option<(PathBuf, Option<SystemTime>)>,
@@ -185,9 +177,8 @@ impl State {
     pub fn failed(&self) -> bool { self.failed }
     pub fn image(&self) -> Option<&Decoded> { self.image.as_ref() }
 
-    /// Points the state at the image `spec` names now (and its mtime). Returns the ticket to decode for
-    /// when something changed.
-    fn request(&mut self, wanted: Option<(PathBuf, Option<SystemTime>)>) -> Option<(u64, PathBuf)> {
+    /// Sets the wanted image path and modification time; returns a decode ticket and path on change.
+    pub fn request(&mut self, wanted: Option<(PathBuf, Option<SystemTime>)>) -> Option<(u64, PathBuf)> {
         if self.wanted == wanted { return None }
         self.wanted.clone_from(&wanted);
         self.ticket += 1;
@@ -206,9 +197,9 @@ impl State {
         }
     }
 
-    /// Takes a decode result; results of an older request are ignored. Returns the notices to show.
-    fn finish(&mut self, ticket: u64, outcome: Outcome) -> Vec<String> {
-        if ticket != self.ticket { return Vec::new() }
+    /// Takes a decode result and returns any notice to show. Older results are ignored.
+    pub fn finish(&mut self, ticket: u64, outcome: Outcome) -> Option<String> {
+        if ticket != self.ticket { return None }
         self.loading = false;
         self.serial += 1;
         match outcome {
@@ -217,13 +208,13 @@ impl State {
                 self.loaded = self.wanted.as_ref().map(|(path, _)| path.clone());
                 self.image = Some(decoded);
                 self.failed = false;
-                notice.into_iter().collect()
+                notice
             }
             Err(error) => {
                 self.image = None;
                 self.loaded = None;
                 self.failed = true;
-                vec![error]
+                Some(error)
             }
         }
     }
@@ -233,8 +224,9 @@ impl State {
         self.image.as_ref().filter(|_| self.loaded.as_ref() == Some(path))
     }
 
-    fn fix(&self) -> Fix {
-        self.analysis.filter(|a| a.key.0 == generation()).map_or(Fix::None, |a| a.fix)
+    /// The latest contrast verdict for the active theme, if it has been analyzed.
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.analysis.filter(|a| a.key.0 == generation()).map(|a| a.verdict)
     }
 
     fn slot(&self, id: u64) -> Rc<Slot> {
@@ -254,94 +246,38 @@ impl State {
         let key = (generation(), self.serial);
         if self.analysis.is_some_and(|a| a.key == key) { return None }
         let gradient: Vec<Color> = spec.gradient.as_ref().map(|g| g.stops.iter().map(|(p, _)| t.paint(*p)).collect()).unwrap_or_default();
-        let samples = self.image_for(spec).map(|d| Arc::clone(&d.samples));
         let verdict = evaluate(&Input {
             ground: t.color(ColorRole::Ground),
             backdrop: if t.is_dark() { [0.0; 3] } else { [1.0; 3] },
             gradient: &gradient,
-            image: samples.as_deref().map(|s| (s, spec.opacity)),
+            image: self.image_for(spec).map(|d| (d.samples.as_ref(), spec.opacity)),
             pattern: spec.pattern.as_ref().map(|p| t.paint(p.color)),
             tint: spec.tint.map(|p| t.paint(p)),
             text: t.color(ColorRole::Text),
             min: spec.min_contrast,
         });
-        let (fix, text) = match verdict {
-            Verdict::Fine(_) => (Fix::None, None),
-            Verdict::Tinted { tint, before, after } => (
-                Fix::Tint(tint),
-                Some(format!(
-                    "Theme: the background leaves text at {before:.1}:1 contrast (minimum {}:1); added a {} tint at {:.0}% opacity, which reaches {after:.1}:1. Set window.ground.min_contrast = 0 to turn the check off",
-                    spec.min_contrast, if tint.r > 0.5 { "light" } else { "dark" }, tint.a * 100.0,
-                )),
-            ),
-            Verdict::Plain { before } => (
-                Fix::Plain,
-                Some(format!("Theme: the background leaves text at {before:.1}:1 contrast (minimum {}:1) and no tint can fix it; showing a plain background", spec.min_contrast)),
-            ),
+        let text = match verdict {
+            Verdict::Fine(_) => None,
+            Verdict::Tinted { tint, before, after } => Some(format!(
+                "Theme: the background leaves text at {before:.1}:1 contrast (minimum {}:1); added a {} tint at {:.0}% opacity, which reaches {after:.1}:1. Set window.ground.min_contrast = 0 to turn the check off",
+                spec.min_contrast, if tint.r > 0.5 { "light" } else { "dark" }, tint.a * 100.0,
+            )),
+            Verdict::Plain { before } => Some(format!(
+                "Theme: the background leaves text at {before:.1}:1 contrast (minimum {}:1) and no tint can fix it; showing a plain background",
+                spec.min_contrast,
+            )),
         };
-        self.analysis = Some(Analysis { key, fix });
+        self.analysis = Some(Analysis { key, verdict });
         if text == self.contrast_notice { return None }
         self.contrast_notice.clone_from(&text);
         text
     }
 }
 
-/// Reaches the ground state in [`App`].
-pub trait StateAccess {
-    fn ground(&self) -> &State;
-    fn ground_mut(&mut self) -> &mut State;
-}
-
-impl StateAccess for App {
-    fn ground(&self) -> &State { self.state() }
-    fn ground_mut(&mut self) -> &mut State { self.state_mut() }
-}
-
-#[derive(Clone, Debug)]
-pub enum Msg {
-    /// The image decode `sync` started finished.
-    Decoded(u64, Outcome),
-}
-
-impl omgui_ui_core::app::FeatureMsg for Msg {
-    fn update(self, app: &mut App) -> Task<Message> {
-        match self {
-            Msg::Decoded(ticket, outcome) => decoded(app, ticket, outcome),
-        }
-        Task::none()
-    }
-}
-
-/// Called from the 500 ms profile tick: drains icon notices, starts a decode when the active image
-/// (path or mtime) changed and refreshes the contrast verdict.
-pub(crate) fn sync(app: &mut App) -> Task<Message> {
-    let t = tokens();
-    for notice in omgui_ui_kit::icons::icon_notices() { app.add_notice(notice); }
-    let wanted = t.active_ground().and_then(|g| g.image.clone()).map(|path| {
-        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        (path, stamp)
-    });
-    let task = match app.ground_mut().request(wanted) {
-        Some((ticket, path)) => Task::perform(
-            async move { tokio::task::spawn_blocking(move || decode(&path)).await.unwrap_or_else(|e| Err(format!("Theme: ground image decode failed: {e}"))) },
-            move |outcome| Message::from(Msg::Decoded(ticket, outcome)),
-        ),
-        None => Task::none(),
-    };
-    if let Some(text) = app.ground_mut().analyze(&t) { app.add_notice(text); }
-    task
-}
-
-/// A decode finished.
-pub(crate) fn decoded(app: &mut App, ticket: u64, outcome: Outcome) {
-    for notice in app.ground_mut().finish(ticket, outcome) { app.add_notice(notice); }
-    if let Some(text) = app.ground_mut().analyze(&tokens()) { app.add_notice(text); }
-}
-
 // ------------------------------------------------------------------ layout
 
 /// Where an image of size `image` lands inside `bounds`.
-pub fn place(image: Size, bounds: Size, fit: GroundFit, align: GroundAlign) -> Rectangle {
+fn place(image: Size, bounds: Size, fit: GroundFit, align: GroundAlign) -> Rectangle {
     let scale = match fit {
         GroundFit::Fill => return Rectangle::new(Point::ORIGIN, bounds),
         GroundFit::Cover => (bounds.width / image.width).max(bounds.height / image.height),
@@ -364,7 +300,7 @@ pub fn place(image: Size, bounds: Size, fit: GroundFit, align: GroundAlign) -> R
 }
 
 /// The rectangles a tiled image repeats into, the first aligned like a centred image would be.
-pub fn tiles(image: Size, bounds: Size, align: GroundAlign) -> Vec<Rectangle> {
+fn tiles(image: Size, bounds: Size, align: GroundAlign) -> Vec<Rectangle> {
     let tile = Size::new(image.width.max(16.0), image.height.max(16.0));
     let origin = place(tile, bounds, GroundFit::Tile, align);
     let (x0, y0) = (origin.x.rem_euclid(tile.width) - tile.width, origin.y.rem_euclid(tile.height) - tile.height);
@@ -383,10 +319,10 @@ pub fn tiles(image: Size, bounds: Size, align: GroundAlign) -> Vec<Rectangle> {
 
 /// One mark of a procedural pattern; `shade` indexes [`SHADES`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mark {
-    pub at: Point,
-    pub radius: f32,
-    pub shade: usize,
+struct Mark {
+    at: Point,
+    radius: f32,
+    shade: usize,
 }
 
 const SHADES: [f32; 3] = [0.45, 0.7, 1.0];
@@ -402,7 +338,7 @@ fn unit(x: u64) -> f32 { (x >> 40) as f32 / (1u64 << 24) as f32 }
 
 /// Dot and star positions for `bounds`. Stars hash their cell with the seed, so they stay put when the
 /// window is resized and are the same on every run.
-pub fn marks(kind: PatternKind, bounds: Size, spacing: f32, size: f32, seed: u64) -> Vec<Mark> {
+fn marks(kind: PatternKind, bounds: Size, spacing: f32, size: f32, seed: u64) -> Vec<Mark> {
     let spacing = spacing.max(((bounds.width * bounds.height) / MAX_CELLS).sqrt()).max(2.0);
     let radius = size / 2.0;
     let (cols, rows) = ((bounds.width / spacing).ceil() as u32, (bounds.height / spacing).ceil() as u32);
@@ -427,7 +363,8 @@ pub fn marks(kind: PatternKind, bounds: Size, spacing: f32, size: f32, seed: u64
 // ------------------------------------------------------------------ drawing
 
 struct ImageLayer {
-    image: Decoded,
+    handle: Handle,
+    size: (u32, u32),
     fit: GroundFit,
     align: GroundAlign,
     opacity: f32,
@@ -452,8 +389,8 @@ impl Art {
     fn paint(&self, frame: &mut canvas::Frame) {
         let bounds = frame.size();
         if let Some(layer) = &self.image {
-            let size = Size::new(layer.image.size.0 as f32, layer.image.size.1 as f32);
-            let draw = |frame: &mut canvas::Frame, at: Rectangle| frame.draw_image(at, canvas::Image::new(layer.image.handle.clone()).opacity(layer.opacity));
+            let size = Size::new(layer.size.0 as f32, layer.size.1 as f32);
+            let draw = |frame: &mut canvas::Frame, at: Rectangle| frame.draw_image(at, canvas::Image::new(layer.handle.clone()).opacity(layer.opacity));
             if layer.fit == GroundFit::Tile {
                 for at in tiles(size, bounds, layer.align) { draw(frame, at); }
             } else {
@@ -507,8 +444,9 @@ fn fill<'a, M: 'a>(background: Background) -> Element<'a, M> {
     container(space()).width(Fill).height(Fill).style(move |_| container::Style { background: Some(background), ..container::Style::default() }).into()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+/// Where the ground is being drawn.
+#[derive(Clone, Copy)]
+pub enum Mode {
     /// The root of a window: draws everything for `attach = window`, only `color.ground` for `attach = tile`.
     Root,
     /// A detached tab window: it is one tile, so it draws the full ground whatever `attach` says.
@@ -524,72 +462,50 @@ fn linear(spec: &GroundSpec, t: &TokenSet) -> Option<Background> {
     Some(Background::Gradient(iced::Gradient::Linear(linear)))
 }
 
-fn layers<'a, M: 'a>(app: &'a App, mode: Mode) -> Option<Element<'a, M>> {
-    let t = tokens();
-    let spec = t.active_ground()?;
-    let state = app.ground();
-    let fix = state.fix();
-    let ground = fill(Background::Color(t.color(ColorRole::Ground)));
-    if fix == Fix::Plain {
-        return (!matches!(mode, Mode::Tile(_))).then_some(ground);
+impl State {
+    /// The theme ground behind this portion of a window, if any.
+    pub fn layers<'a, M: 'a>(&self, t: &TokenSet, mode: Mode) -> Option<Element<'a, M>> {
+        let spec = t.active_ground()?;
+        let verdict = self.verdict();
+        let ground = || fill(Background::Color(t.color(ColorRole::Ground)));
+        if matches!(verdict, Some(Verdict::Plain { .. })) {
+            return (!matches!(mode, Mode::Tile(_))).then(ground);
+        }
+        let (id, base) = match (mode, spec.attach) {
+            (Mode::Root, GroundAttach::Tile) => return Some(ground()),
+            (Mode::Detached, _) => (u64::MAX - 1, true),
+            (Mode::Tile(_), GroundAttach::Window) => return None,
+            (Mode::Root, GroundAttach::Window) => (u64::MAX, true),
+            (Mode::Tile(id), GroundAttach::Tile) => (id, false),
+        };
+        let mut parts: Vec<Element<'a, M>> = Vec::new();
+        if base { parts.push(ground()); }
+        if let Some(background) = linear(spec, t) { parts.push(fill(background)); }
+        let image = self.image_for(spec).map(|image| ImageLayer {
+            handle: image.handle.clone(), size: image.size, fit: spec.fit, align: spec.align, opacity: spec.opacity,
+        });
+        let pattern = spec.pattern.as_ref().map(|p| PatternLayer { kind: p.kind, color: t.paint(p.color), spacing: p.spacing * t.space_scale, size: p.size, seed: p.seed });
+        if image.is_some() || pattern.is_some() {
+            let art = Art { slot: self.slot(id), key: (generation(), self.serial), image, pattern };
+            parts.push(canvas_widget(art).width(Fill).height(Fill).into());
+        }
+        let tint = match verdict {
+            Some(Verdict::Tinted { tint, .. }) => Some(tint),
+            _ => spec.tint.map(|p| t.paint(p)),
+        };
+        if let Some(tint) = tint { parts.push(fill(Background::Color(tint))); }
+        Some(stack(parts).width(Fill).height(Fill).into())
     }
-    let (id, base) = match (mode, spec.attach) {
-        (Mode::Root, GroundAttach::Tile) => return Some(ground),
-        (Mode::Detached, _) => (u64::MAX - 1, true),
-        (Mode::Tile(_), GroundAttach::Window) => return None,
-        (Mode::Root, GroundAttach::Window) => (u64::MAX, true),
-        (Mode::Tile(id), GroundAttach::Tile) => (id, false),
-    };
-    let mut parts: Vec<Element<'a, M>> = Vec::new();
-    if base { parts.push(ground); }
-    if let Some(background) = linear(spec, &t) { parts.push(fill(background)); }
-    let image = state.image_for(spec).map(|image| ImageLayer { image: image.clone(), fit: spec.fit, align: spec.align, opacity: spec.opacity });
-    let pattern = spec.pattern.as_ref().map(|p| PatternLayer { kind: p.kind, color: t.paint(p.color), spacing: p.spacing * t.space_scale, size: p.size, seed: p.seed });
-    if image.is_some() || pattern.is_some() {
-        let art = Art { slot: state.slot(id), key: (generation(), state.serial), image, pattern };
-        parts.push(canvas_widget(art).width(Fill).height(Fill).into());
-    }
-    let tint = match fix {
-        Fix::Tint(color) => Some(color),
-        _ => spec.tint.map(|p| t.paint(p)),
-    };
-    if let Some(tint) = tint { parts.push(fill(Background::Color(tint))); }
-    Some(stack(parts).width(Fill).height(Fill).into())
-}
 
-/// Wraps `content` with the active ground layers (color.ground, gradient, image, pattern, tint), drawn for
-/// `attach = window`. With `attach = tile` only `color.ground` is drawn here and each pane body draws the rest.
-/// Returns `content` unchanged when there is no active ground.
-pub fn layer<'a, M: 'a>(app: &'a App, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    let content = content.into();
-    match layers(app, Mode::Root) {
-        Some(ground) => stack![ground, content].width(Fill).height(Fill).into(),
-        None => content,
-    }
-}
-
-/// Wraps a detached tab window (one tile) with the full ground, whatever `attach` is.
-pub fn detached<'a, M: 'a>(app: &'a App, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    let content = content.into();
-    match layers(app, Mode::Detached) {
-        Some(ground) => stack![ground, content].width(Fill).height(Fill).into(),
-        None => content,
+    /// Draws the ground behind `content`, returning `content` unchanged when there is no ground.
+    pub fn wrap<'a, M: 'a>(&self, t: &TokenSet, mode: Mode, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+        let content = content.into();
+        match self.layers(t, mode) {
+            Some(ground) => stack![ground, content].width(Fill).height(Fill).into(),
+            None => content,
+        }
     }
 }
-
-/// Wraps one pane body with the ground for `attach = tile`; unchanged for `attach = window` or no ground.
-pub fn tile<'a, M: 'a>(app: &'a App, pane: impl Hash, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
-    let content = content.into();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    pane.hash(&mut hasher);
-    match layers(app, Mode::Tile(hasher.finish())) {
-        Some(ground) => stack![ground, content].width(Fill).height(Fill).into(),
-        None => content,
-    }
-}
-
-/// Whether [`layer`] wraps its content right now.
-pub fn active(app: &App) -> bool { layers::<Message>(app, Mode::Root).is_some() }
 
 #[cfg(test)]
 mod tests;

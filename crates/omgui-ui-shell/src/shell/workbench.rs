@@ -13,7 +13,7 @@ use omgui_ui_profiles::profiles::StateAccess as _;
 
 /// Non-tile entries share the same ordered strip as catalog tiles and user-defined button bars.
 /// These descriptions also drive the profile editor; storing an id never instantiates a tile.
-pub(crate) const ACTIONS: &[(&str, &str, Icon)] = &[
+pub const ACTIONS: &[(&str, &str, Icon)] = &[
     ("action.panels", "Panels", Icon::Panels), ("action.commands", "Commands", Icon::Search),
     ("action.layout", "Layout", Icon::Layout), ("action.configs", "Configs", Icon::SlidersHorizontal),
     ("action.settings", "Settings", Icon::Settings), ("action.pins", "Pins", Icon::Pin),

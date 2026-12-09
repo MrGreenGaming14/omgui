@@ -12,7 +12,7 @@ macro_rules! icons {
     ($($name:ident = $file:literal $(=> $fallback:literal)?),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $($name),+ }
-        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../../omgui/icons/", icons!(@asset $file $(=> $fallback)?), ".svg"))),+];
+        const SVGS: &[&[u8]] = &[$(include_bytes!(concat!("../icons/", icons!(@asset $file $(=> $fallback)?), ".svg"))),+];
         const FALLBACKS: &[Option<&str>] = &[$(icons!(@fallback $file $(=> $fallback)?)),+];
         impl Icon {
             pub const NAMES: &'static [&'static str] = &[$($file),+];

@@ -1,8 +1,18 @@
-use omgui_ui_core::app::Message;
 use crate::app::tests::TestApp;
-use omgui_ui_core::shell::{sidebar::SEARCH_ID, tiles::Tiles, windows::{ConfigsTab, Msg as WindowMsg, SettingsTab}};
+use omgui_ui_core::app::{App, Message};
+use omgui_ui_core::shell::{Msg, sidebar::SEARCH_ID, tiles::Tiles, windows::{ConfigsTab, Msg as WindowMsg, Overlay, SettingsTab}};
+use omgui_ui_kit::theme::{TextRole as T, text_size as ts, tokens};
+use omgui_ui_profiles::profiles::StateAccess as _;
+use omgui_ui_session::sessions::{self, StateAccess as _};
+use omgui_ui_shell::shell::{show_screen, sidebar, view};
 
-use super::*;
+mod button_bars;
+mod catalog;
+mod drag;
+mod tiles;
+mod windows;
+
+fn shell(msg: Msg) -> Message { Message::Shell(msg) }
 
 fn shows(app: &App, text: &str) -> bool {
     iced_test::Simulator::new(view(app)).find(text).is_ok()

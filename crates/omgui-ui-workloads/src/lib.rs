@@ -19,7 +19,7 @@ use omgui_ui_terminal::terminal;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
-pub enum Msg {
+enum Msg {
     Refresh,
     Sampled(Result<(Instant, Snapshot), String>),
     Interrupt(u64, Option<Weak<dyn HarnessSession>>),
@@ -32,7 +32,7 @@ pub enum Msg {
 }
 
 #[derive(Default)]
-pub(crate) struct State {
+pub struct State {
     sample: Option<Reading>,
     previous: Option<Reading>,
     sampling: bool,
@@ -100,9 +100,9 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 
 fn own(msg: Msg) -> Message { Message::from(msg) }
 
-pub(crate) fn boot() -> Task<Message> { Task::done(own(Msg::Refresh)) }
+pub fn boot() -> Task<Message> { Task::done(own(Msg::Refresh)) }
 
-pub(crate) fn subscription() -> Subscription<Message> {
+pub fn subscription() -> Subscription<Message> {
     iced::time::every(SAMPLE_INTERVAL).map(|_| own(Msg::Refresh))
 }
 
@@ -121,7 +121,7 @@ fn sample(state: &mut State) -> Task<Message> {
     }, |result| own(Msg::Sampled(result)))
 }
 
-pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
+fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let state = app.process_manager_mut();
     match msg {
         Msg::Refresh => return sample(state),
@@ -377,7 +377,7 @@ fn group_view<'a>(app: &'a App, group: &Group, cpu: String) -> Element<'a, Messa
     section(None, name, info)
 }
 
-pub(crate) fn view(app: &App) -> Element<'_, Message> {
+pub fn view(app: &App) -> Element<'_, Message> {
     let state = app.process_manager();
     let mut content = column![label("Process Manager", T::Title, Tone::Normal)].spacing(sp(Sp::M)).width(Fill);
     if let Some(error) = state.sample_error.as_deref() {
@@ -424,7 +424,35 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::TestApp;
+    use omgui_harness::account_support::SystemUrlOpener;
+    use omgui_harness::omp::account::OmpLaunch;
+    use omgui_harness::omp::{OmpProgram, OneShot};
+    use omgui_trust::{KeySource, NodeIdentity};
+    use omgui_ui_core::app::FeatureMsg as _;
+    use omgui_ui_core::services::{Dirs, Harnesses, NodeServices, Parts, Services, models_parts, small_model};
+    use omgui_ui_core::shell::Shell;
+
+    fn test_app(path: &std::path::Path) -> App {
+        let dirs = Dirs::new(path.join("omgui"));
+        let node = NodeServices::open(NodeIdentity::from_secret_bytes(&[1; 32]), "testhost".into(),
+            KeySource::Memory { reason: "test".into() }, &dirs.data).unwrap();
+        let harnesses = Harnesses::default();
+        let omp_program = OmpProgram::from(path.join("no-omp"));
+        let launch = OmpLaunch { executable: omp_program.clone(), cwd: None, env: Vec::new() };
+        let parts = Parts {
+            models: models_parts(launch, &harnesses),
+            summarizer: small_model(OneShot::with_program(omp_program.clone(), dirs.data.clone())),
+            harnesses,
+            omp_program,
+            home: path.join("home"),
+            opener: Arc::new(SystemUrlOpener),
+        };
+        let services = Services::assemble(node, dirs, path.to_owned(), parts).unwrap();
+        let (shell, _) = Shell::new(&services.config.load().unwrap(), &[]);
+        let mut app = App::new(services, shell, None);
+        app.insert_state(State::default());
+        app
+    }
 
     #[test]
     fn attribution_requires_one_group_to_dominate_the_total_charge() {
@@ -442,18 +470,19 @@ mod tests {
 
     #[test]
     fn force_stop_confirmation_cannot_be_replayed_for_another_or_departed_group() {
-        let mut test = TestApp::test("process-manager-stop");
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
         let group = Group { id: 1, owner: Owner::Job("job".into()), usage: Usage { tasks: 1, ..Usage::default() }, paused: false };
         let snapshot = |groups| Snapshot { protection: Protection::Active(workload::Limits::default()), total: Usage::default(), groups };
-        test.send(own(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group]))))));
-        test.send(own(Msg::AskStop(1)));
-        test.send(own(Msg::ConfirmStop(2)));
-        assert_eq!(test.app.process_manager().confirmation, Some(1));
-        assert!(test.app.process_manager().pending.is_none());
-        test.send(own(Msg::Sampled(Ok((Instant::now(), snapshot(Vec::new()))))));
-        test.send(own(Msg::ConfirmStop(1)));
-        assert_eq!(test.app.process_manager().confirmation, None);
-        assert!(test.app.process_manager().pending.is_none());
+        drop(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group])))).update(&mut app));
+        drop(Msg::AskStop(1).update(&mut app));
+        drop(Msg::ConfirmStop(2).update(&mut app));
+        assert_eq!(app.process_manager().confirmation, Some(1));
+        assert!(app.process_manager().pending.is_none());
+        drop(Msg::Sampled(Ok((Instant::now(), snapshot(Vec::new())))).update(&mut app));
+        drop(Msg::ConfirmStop(1).update(&mut app));
+        assert_eq!(app.process_manager().confirmation, None);
+        assert!(app.process_manager().pending.is_none());
     }
 
     #[test]

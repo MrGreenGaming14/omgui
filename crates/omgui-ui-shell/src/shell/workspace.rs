@@ -43,11 +43,11 @@ pub fn chip(app: &App) -> Element<'_, Message> {
     })
 }
 
-pub fn browse(app: &App) -> Task<Message> {
+pub(super) fn browse(app: &App) -> Task<Message> {
     omgui_ui_core::app::task(omgui_ui_kit::dialogs::pick_folder(app.shell.workspace.cwd.clone()), |chosen| Message::Shell(omgui_ui_core::shell::Msg::FolderChosen(chosen)))
 }
 
-pub fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
+pub(super) fn switch_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     let path = path.canonicalize().unwrap_or(path);
     if !path.is_dir() {
         app.notify(format!("{} isn't a folder", path.display()));
@@ -73,7 +73,7 @@ pub fn set_folder(app: &mut App, path: PathBuf) -> Task<Message> {
     Task::batch([panels::files::set_root(app, path.clone()), panels::diff::refresh(app), terminal::follow(app, path), plugins])
 }
 
-pub fn remember(app: &mut App, path: &Path) {
+pub(super) fn remember(app: &mut App, path: &Path) {
     let recent = &mut app.shell.workspace.recent;
     recent.retain(|folder| folder != path);
     recent.insert(0, path.to_owned());
@@ -134,7 +134,7 @@ pub fn rename_project(app: &mut App, from: &str, to: &str) {
     omgui_ui_tools::tools::project_renamed(app, from, to);
 }
 
-pub fn close_tab(app: &mut App, project: &str) { app.shell.workspace.open_projects.retain(|open| open != project) }
+pub(super) fn close_tab(app: &mut App, project: &str) { app.shell.workspace.open_projects.retain(|open| open != project) }
 
 pub fn toggle_tabs(app: &mut App) -> Task<Message> {
     let enabled = !app.shell.workspace.project_tabs;
@@ -143,7 +143,7 @@ pub fn toggle_tabs(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-pub fn strip(app: &App) -> Element<'_, Message> {
+pub(super) fn strip(app: &App) -> Element<'_, Message> {
     let workspace = &app.shell.workspace;
     let tabs = tab_strip(workspace.open_projects.iter().map(|p| {
         let close = button(tinted(Icon::X, T::Caption, Tone::Muted)).on_press(Message::Shell(Msg::CloseProjectTab(p.clone()))).style(kit::button(ButtonKind::Ghost)).padding(sp(Sp::Xs) / 2.0);

@@ -14,7 +14,7 @@ use omgui_settings::app::{Profile, ProfileStore};
 use omgui_ui_core::app::{App, Message};
 use std::time::{Duration, Instant};
 use crate::app::tests::TestApp;
-use crate::shell;
+use omgui_ui_shell::shell;
 use omgui_ui_core::shell::windows::Detached;
 use omgui_ui_core::shell::palette::CommandId;
 

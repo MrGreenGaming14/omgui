@@ -1,14 +1,16 @@
 pub mod button_bars;
-pub(crate) mod chat_first;
+pub mod chat_first;
+pub mod commands;
+#[cfg(target_os = "linux")]
+pub mod instance;
 pub mod picker;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;
-pub mod quit;
 #[cfg(windows)]
 pub mod tray;
 pub mod workspace;
-pub(crate) mod workbench;
+pub mod workbench;
 
 use omgui_ui_core::shell::*;
 use omgui_ui_session::sessions::StateAccess as _;
@@ -35,6 +37,17 @@ use omgui_ui_session::sessions;
 use omgui_ui_profiles::screens;
 use omgui_ui_settings::settings;
 use omgui_ui_core::shell::windows::Overlay;
+
+/// Product callbacks used by the desktop shell, installed by the app at startup.
+pub struct Hooks {
+    pub redispatch: fn(&mut App, Message) -> Task<Message>,
+    pub quit: fn(&mut App) -> Task<Message>,
+    pub process_manager: for<'a> fn(&'a App) -> Element<'a, Message>,
+    #[cfg(windows)]
+    pub tray_icon: &'static [u8],
+}
+
+fn hooks(app: &App) -> &Hooks { app.state() }
 
 const WHEEL_LINE: f32 = 40.0;
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
@@ -140,7 +153,7 @@ pub fn check_profile(app: &mut App, rescan: bool) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([fonts, profiles::check(app), crate::kit::ground::sync(app), windows::sync_effects(app), omgui_ui_surfaces::editor::check(app), omgui_ui_surfaces::surfaces::check(app)])
+    Task::batch([fonts, profiles::check(app), crate::ground::sync(app), windows::sync_effects(app), omgui_ui_surfaces::editor::check(app), omgui_ui_surfaces::surfaces::check(app)])
 }
 
 
@@ -181,7 +194,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::TogglePicker(id) => shell.picker = (shell.picker != Some(id)).then_some(id),
         Msg::Picked(message) => {
             shell.picker = None;
-            return crate::app::update(app, *message);
+            return (hooks(app).redispatch)(app, *message);
         }
         Msg::PickerClosed => shell.picker = None,
         Msg::Folder(path) => return workspace::switch_folder(app, path),
@@ -316,7 +329,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(scrim).push(windows::overlay_view(app, overlay));
     }
     if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
-    crate::kit::ground::layer(app, layers)
+    crate::ground::layer(app, layers)
 }
 
 pub fn chat_tile(app: &App) -> Element<'_, Message> {
@@ -470,6 +483,3 @@ fn breadcrumb(app: &App, budget: f32) -> Element<'_, Message> {
 pub(super) fn scrolling_strip<'a>(id: &'static str, tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     mouse_area(tab_scroll(tabs).id(id)).on_scroll(move |d| shell(Msg::TabsWheel(id, d))).into()
 }
-
-#[cfg(test)]
-mod tests;

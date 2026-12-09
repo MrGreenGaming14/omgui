@@ -103,7 +103,7 @@ fn imported_editor_test_and_shortcut_require_confirmation() {
 
     tap(&mut test, "Test run");
     let Some(Overlay::ConfirmScript { run }) = test.app.shell.windows.overlay else { panic!("editor bypassed approval") };
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), crate::shell::view(&test.app));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 900.0), omgui_ui_shell::shell::view(&test.app));
     for caption in ["  echo hi  ", " first\n  second ", "Run once", "Trust this code"] {
         assert!(ui.find(caption).is_ok(), "missing {caption:?}");
     }
