@@ -14,7 +14,7 @@ use omgui_ui_core::app::Message;
 use omgui_ui_surfaces::editor::*;
 use omgui_ui_session::hooks::FileRef;
 use crate::app::tests::TestApp;
-use crate::shell::tiles;
+use omgui_ui_shell::shell::tiles;
 
 struct Recorder(Arc<Mutex<Vec<PathBuf>>>);
 
@@ -230,12 +230,12 @@ fn long_path_keeps_the_editor_visible_in_the_narrow_dock() {
     open(&mut test, &short, Some(1), None, false);
     let size = iced::Size::new(640.0, 480.0);
     let single_line_gap = {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, crate::shell::view(&test.app));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, omgui_ui_shell::shell::view(&test.app));
         let editor = ui.find(iced::widget::Id::from(format!("omgui-{}", tab_id(&short)))).unwrap().bounds();
         editor.y - ui.find("Saved").unwrap().bounds().y // lint:allow
     };
     let path = open_long_path(&mut test);
-    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, crate::shell::view(&test.app));
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, omgui_ui_shell::shell::view(&test.app));
     let id = tab_id(&path);
     let editor_id = iced::widget::Id::from(format!("omgui-{id}"));
     let editor = ui.find(editor_id.clone()).unwrap().bounds();

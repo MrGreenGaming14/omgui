@@ -44,18 +44,18 @@ fn workspace_folder_and_project_moves_restart_plugins_only_on_real_cwd_changes()
     let mut test = crate::app::tests::TestApp::test("fake");
     test.app.tools_mut().section = Section::Plugins;
     let roots = [test.dir.path().join("a"), test.dir.path().join("b")];
-    drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
+    drop(omgui_ui_shell::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
     assert_eq!(generations(&test), [1; 4]);
     assert_eq!(test.app.tools().plugins.cwd, roots[0]);
-    drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
+    drop(omgui_ui_shell::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
     assert_eq!(generations(&test), [1; 4], "setting the same folder is not a move");
-    drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
+    drop(omgui_ui_shell::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
     assert_eq!(generations(&test), [2; 4]);
     assert_eq!(test.app.tools().plugins.cwd, roots[1]);
-    drop(crate::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
+    drop(omgui_ui_shell::shell::workspace::activate_project(&mut test.app, "p".to_owned(), Some(roots[1].clone())));
     assert_eq!(generations(&test), [2; 4], "reactivating the same project and folder is not a move");
     test.app.tools_mut().section = Section::Builtin;
-    drop(crate::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
+    drop(omgui_ui_shell::shell::workspace::set_folder(&mut test.app, roots[0].clone()));
     assert_eq!(generations(&test), [2; 4], "an inactive Plugins section is not listed");
     assert_eq!(test.app.shell.workspace.cwd, roots[0]);
 }

@@ -13,7 +13,7 @@ use crate::app::tests::TestApp;
 const PICKER_ZIP: &str = "OMGUI_TEST_JAM_IMPORT_ZIP";
 
 fn tile(app: &App) -> Simulator<'_, Message> {
-    Simulator::with_size(iced::Settings::default(), Size::new(1180.0, 760.0), crate::shell::tiles::view_kind(app, "jam"))
+    Simulator::with_size(iced::Settings::default(), Size::new(1180.0, 760.0), omgui_ui_shell::shell::tiles::view_kind(app, "jam"))
 }
 
 fn click(test: &mut TestApp, label: &str) -> Task<Message> {

@@ -10,7 +10,7 @@ use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
 use crate::app::tests::TestApp;
 
 fn surface(app: &App, size: Size) -> Simulator<'_, Message> {
-    let tile = crate::shell::tiles::view_kind(app, "jam");
+    let tile = omgui_ui_shell::shell::tiles::view_kind(app, "jam");
     let composer = container(omgui_ui_jam::chip(app).unwrap_or_else(|| Element::from(iced::widget::Space::new())))
         .padding([sp(S::Xs), sp(S::M)]).width(Fill).style(style::container(Surface::Side));
     Simulator::with_size(iced::Settings::default(), size, column![container(tile).height(Fill), composer])

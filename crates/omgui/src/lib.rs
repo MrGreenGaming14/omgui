@@ -1,8 +1,6 @@
 pub mod app;
 pub mod commands;
-pub mod kit;
-mod process_manager;
-pub mod shell;
+pub mod quit;
 #[cfg(test)]
 mod tests;
 

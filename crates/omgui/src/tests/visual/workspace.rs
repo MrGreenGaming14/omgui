@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell;
+use omgui_ui_shell::shell;
 use omgui_contracts_harness::{Capabilities, Feature, HarnessModel};
 use omgui_core::{DomWriter, Draft, ElementKind as K, IntoAttrs, attr};
 use omgui_projects::{FileSettingsStore, LiveSessions, ProjectService};

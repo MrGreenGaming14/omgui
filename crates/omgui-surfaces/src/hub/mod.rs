@@ -1,5 +1,8 @@
+mod browser_backend;
+mod catalog;
 pub mod dom;
 mod endpoint;
+mod mcp_backend;
 mod mcp_surface;
 mod tools;
 #[cfg(feature = "remote-video")]
@@ -9,17 +12,18 @@ pub use endpoint::{McpEndpoint, SERVER_PREFIX};
 #[cfg(feature = "remote-video")]
 pub use video::{RemoteVideo, VideoConfig};
 
-use crate::browser::{BrowserConfig, BrowserServer, Tab};
+use browser_backend::BrowserBackend;
+use catalog::Catalog;
+use mcp_backend::McpBackend;
+use crate::browser::{BrowserConfig, Tab};
 use crate::docs::{DocSurface, DocsServer, Fonts};
 use crate::not_found;
 use crate::vnc::RfbServer;
 use omgui_contracts_base::surface::{Surface, SurfaceInfo, SurfaceUri};
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_mcp::{Manager, Status};
+use omgui_mcp::Manager;
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result};
-use mcp_surface::{McpSurface, declared_info};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -155,12 +159,10 @@ pub enum HubEvent {
 pub struct SurfaceHub {
     config: HubConfig,
     tool_input_seq: AtomicU64,
-    capture: Mutex<CaptureMode>,
-    browser: tokio::sync::Mutex<Option<Arc<BrowserServer>>>,
+    browser: BrowserBackend,
     docs: DocsServer,
     vnc: RfbServer,
-    declared: Mutex<BTreeMap<String, Vec<SurfaceInfo>>>,
-    manager: Mutex<Option<Manager>>,
+    mcp: McpBackend,
     open: Mutex<Vec<Opened>>,
     events: broadcast::Sender<HubEvent>,
     #[cfg(feature = "remote-video")]
@@ -173,12 +175,10 @@ impl SurfaceHub {
             #[cfg(feature = "remote-video")]
             video: RemoteVideo::new(&config.video),
             tool_input_seq: AtomicU64::new(0),
-            capture: Mutex::new(config.capture),
-            browser: tokio::sync::Mutex::new(None),
+            browser: BrowserBackend::new(config.capture),
             docs: DocsServer::new(config.fonts.clone()),
             vnc: RfbServer::default(),
-            declared: Mutex::default(),
-            manager: Mutex::new(None),
+            mcp: McpBackend::default(),
             open: Mutex::new(Vec::new()),
             events: broadcast::channel(64).0,
             config,
@@ -202,7 +202,7 @@ impl SurfaceHub {
     }
 
     pub async fn open_browser(&self, url: &str, owner: Option<String>) -> Result<Opened> {
-        let tab = self.browser_server().await?.open_tab(&normalize_url(url)).await?;
+        let tab = self.browser.open_tab(url, &self.config).await?;
         Ok(self.register(Opened::new(tab, Origin::Browser, owner)))
     }
 
@@ -213,9 +213,11 @@ impl SurfaceHub {
 
     /// Re-reads a document, or reloads a browser page, after the file behind it changed.
     pub async fn reload(&self, uri: &SurfaceUri) -> Result<()> {
-        match uri.server() {
-            crate::docs::SERVER_NAME => self.docs.surface(uri)?.reload().await,
-            crate::browser::SERVER_NAME => self.tab(uri).await?.reload().await,
+        let origin = self.open.locked().iter().find(|o| &o.info.uri == uri).map(|o| o.origin.clone());
+        match origin {
+            Some(Origin::Browser) => self.tab(uri).await?.reload().await,
+            Some(Origin::Document) => self.document(uri)?.reload().await,
+            None if matches!(uri.server(), crate::browser::SERVER_NAME | crate::docs::SERVER_NAME) => Err(not_found(uri)),
             _ => Ok(()),
         }
     }
@@ -225,20 +227,23 @@ impl SurfaceHub {
         self.open(&uri, owner).await
     }
 
+    fn catalogs(&self) -> [&dyn Catalog; 2] {
+        [&self.vnc, &self.mcp]
+    }
+
     pub async fn open(&self, uri: &SurfaceUri, owner: Option<String>) -> Result<Opened> {
         if let Some(opened) = self.opened(uri) {
             return Ok(opened);
         }
-        let found = self.closed().into_iter().find(|l| &l.info.uri == uri).ok_or_else(|| not_found(uri))?;
-        let surface: Arc<dyn Surface> = match &found.origin {
-            Origin::Mcp(server) => {
-                let manager = self.manager.locked().clone();
-                let manager = manager.ok_or_else(|| Error::new(Errc::Closed, "the MCP servers aren't connected"))?;
-                Arc::new(McpSurface::new(manager, server.clone(), found.info))
+        let mut listed = Vec::new();
+        for catalog in self.catalogs() {
+            catalog.list(&mut listed);
+            if let Some(found) = listed.drain(..).find(|l| &l.info.uri == uri) {
+                let surface = catalog.open(found.origin.server(), found.info).await?;
+                return Ok(self.register(Opened::new(surface, found.origin, owner)));
             }
-            _ => self.vnc.open(uri).await?,
-        };
-        Ok(self.register(Opened::new(surface, found.origin, owner)))
+        }
+        Err(not_found(uri))
     }
 
     #[cfg(feature = "remote-video")]
@@ -253,53 +258,19 @@ impl SurfaceHub {
     }
 
     pub fn capture(&self) -> CaptureMode {
-        *self.capture.locked()
+        self.browser.capture()
     }
 
     pub fn set_capture(&self, mode: CaptureMode) -> Result<()> {
-        if mode == CaptureMode::VirtualDisplay {
-            self.display()?;
-        }
-        *self.capture.locked() = mode;
-        Ok(())
-    }
-
-    fn display(&self) -> Result<VirtualDisplaySetup> {
-        let unavailable = |e| Error::new(Errc::Unsupported, format!("the virtual display can't run here: {e}"));
-        self.config.virtual_display.clone().map_err(unavailable)
+        self.browser.set_capture(mode, &self.config)
     }
 
     pub async fn capture_pending(&self) -> bool {
-        let server = self.browser.lock().await.clone();
-        server.is_some_and(|s| mode_of(&s) != self.capture() && !s.tabs().is_empty())
-    }
-
-    async fn browser_server(&self) -> Result<Arc<BrowserServer>> {
-        let mut slot = self.browser.lock().await;
-        let mode = self.capture();
-        if let Some(server) = &*slot {
-            if mode_of(server) == mode || !server.tabs().is_empty() {
-                return Ok(server.clone());
-            }
-            if let Err(error) = server.shutdown().await {
-                tracing::warn!(%error, "stopping the browser to switch its capture");
-            }
-            *slot = None;
-        }
-        let no_browser = "no Chrome or Chromium is installed (looked on PATH, in the usual install locations and in ~/.cache/ms-playwright)";
-        let mut config = self.config.browser.clone().ok_or_else(|| Error::new(Errc::NotFound, no_browser))?;
-        if mode == CaptureMode::VirtualDisplay {
-            let setup = self.display()?;
-            (config.executable, config.xvfb) = (setup.chrome, Some(setup.xvfb));
-        }
-        let server = Arc::new(BrowserServer::launch(config).await?);
-        *slot = Some(server.clone());
-        Ok(server)
+        self.browser.capture_pending().await
     }
 
     pub async fn tab(&self, uri: &SurfaceUri) -> Result<Arc<Tab>> {
-        let server = self.browser.lock().await.clone().ok_or_else(|| not_found(uri))?;
-        server.tab(uri)
+        self.browser.tab(uri).await
     }
 
     /// The HTML of a browser surface's current page; other surfaces have no page source.
@@ -344,25 +315,12 @@ impl SurfaceHub {
         #[cfg(feature = "remote-video")]
         self.video.forget(uri);
         match opened.origin {
-            Origin::Browser => {
-                let server = self.browser.lock().await.clone();
-                if let Some(server) = server {
-                    server.close_tab(uri).await?;
-                }
-            }
+            Origin::Browser => self.browser.close(uri).await?,
             Origin::Document => self.docs.close(uri),
             Origin::Vm | Origin::Mcp(_) => {}
         }
         self.emit(HubEvent::Closed { uri: uri.clone() });
         Ok(())
-    }
-
-    fn closed(&self) -> Vec<Listed> {
-        let vms = self.vnc.list().into_iter().map(|info| Listed { info, origin: Origin::Vm, open: false, owner: None });
-        let declared = self.declared.locked();
-        let all = declared.iter().flat_map(|(server, infos)| infos.iter().map(move |i| (server, i)));
-        let mcp = all.map(|(server, info)| Listed { info: info.clone(), origin: Origin::Mcp(server.clone()), open: false, owner: None });
-        vms.chain(mcp).collect()
     }
 
     pub async fn list(&self) -> Vec<Listed> {
@@ -371,33 +329,18 @@ impl SurfaceHub {
             .iter()
             .map(|o| Listed { info: o.surface.info(), origin: o.origin.clone(), open: true, owner: o.owner.clone() })
             .collect();
-        listed.extend(self.closed().into_iter().filter(|l| !open.iter().any(|o| o.info.uri == l.info.uri)));
+        for catalog in self.catalogs() {
+            catalog.list(&mut listed);
+        }
+        listed.retain(|item| item.open || !open.iter().any(|o| o.info.uri == item.info.uri));
         listed
     }
 
     pub async fn refresh_declared(&self, manager: &Manager) -> Vec<(String, String)> {
-        *self.manager.locked() = Some(manager.clone());
-        let (mut declared, mut failed) = (BTreeMap::new(), Vec::new());
-        for view in manager.view(&omgui_mcp::allow_all).into_iter().filter(|v| v.status == Status::Running) {
-            let name = view.spec.name;
-            match manager.surfaces(&name).await {
-                Ok(surfaces) => {
-                    let infos: Vec<SurfaceInfo> = surfaces.into_iter().map(|(uri, r)| declared_info(uri, &r)).collect();
-                    if !infos.is_empty() {
-                        declared.insert(name, infos);
-                    }
-                }
-                Err(error) => failed.push((name, error.to_string())),
-            }
-        }
-        *self.declared.locked() = declared;
+        let failed = self.mcp.refresh_declared(manager).await;
         self.emit(HubEvent::Declared);
         failed
     }
-}
-
-fn mode_of(server: &BrowserServer) -> CaptureMode {
-    if server.config().xvfb.is_some() { CaptureMode::VirtualDisplay } else { CaptureMode::Screencast }
 }
 
 pub fn normalize_url(url: &str) -> String {

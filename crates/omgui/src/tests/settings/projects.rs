@@ -19,7 +19,7 @@ fn jam_settings_save_app_defaults_and_keep_project_overrides_local() {
     const VIEWPORT: Size = Size::new(1280.0, 800.0);
 
     fn render(app: &App) -> iced_test::Simulator<'_, Message> {
-        let view = app.shell.windows.overlay.map_or_else(|| view_screen(app), |overlay| crate::shell::windows::overlay_view(app, overlay));
+        let view = app.shell.windows.overlay.map_or_else(|| view_screen(app), |overlay| omgui_ui_shell::shell::windows::overlay_view(app, overlay));
         iced_test::Simulator::with_size(iced::Settings::default(), VIEWPORT, view)
     }
     fn enter(test: &mut TestApp, field: jams::Field, value: &str) {
