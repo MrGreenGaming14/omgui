@@ -75,6 +75,7 @@ struct SubagentJob {
     shown: Vec<(&'static str, Option<Value>)>,
     usage: Option<NodeId>,
     usage_shown: Vec<(&'static str, Value)>,
+    delegates: HashMap<String, NodeId>,
 }
 
 #[derive(Debug)]
@@ -458,8 +459,36 @@ impl Mapper {
                 }
                 None => self.ext(w, COMMAND_OUTPUT, raw)?,
             }
+        } else if raw["type"] == "subagent_event" {
+            self.worker_delegate(w, &raw["payload"])?;
         } else {
             tracing::debug!(kind = %raw["type"], "omp event without an element, ignored");
+        }
+        Ok(())
+    }
+
+    fn worker_delegate(&mut self, w: &DomWriter, payload: &Json) -> Result<()> {
+        let event = &payload["event"];
+        let Some(call_id) = event["toolCallId"].as_str() else { return Ok(()) };
+        let Some(runs) = payload["id"].as_str().and_then(|id| self.subagents.get_mut(id)) else { return Ok(()) };
+        let mut running = runs.iter_mut().filter(|job| job.status == JobStatus::Running);
+        let Some(job) = running.next().filter(|_| running.next().is_none()) else { return Ok(()) };
+        match event["type"].as_str() {
+            Some("tool_execution_start") if !job.delegates.contains_key(call_id) => {
+                let Some(tool) = event["toolName"].as_str().filter(|name| name.starts_with("mcp__")
+                    && omgui_contracts_base::tools::interop_tool(name) == Some("delegate")) else { return Ok(()) };
+                let (Some(turn), Some(args)) = (job.turn.or_else(|| self.turns.last().copied()), event.get("args")) else { return Ok(()) };
+                // Project the real worker call; the spawning task or eval may have already ended.
+                let call = w.insert(turn, K::Call, [(attr::TOOL, Value::from(tool)), (attr::CALL_ID, call_id.into()),
+                    (attr::STATUS, CallStatus::Running.into()), (native_attr::OMP_WORKER, job.node.into()), (attr::STARTED, w.now().into())], "")?;
+                w.insert(call, K::Input, [(attr::FORMAT, "json")], json_text(args))?;
+                job.delegates.insert(call_id.to_owned(), call);
+            }
+            Some("tool_execution_end") => if let Some(call) = job.delegates.remove(call_id) {
+                let failed = event["isError"].as_bool().unwrap_or_default();
+                w.close(call, if failed { CallStatus::Error } else { CallStatus::Done })?;
+            },
+            _ => {}
         }
         Ok(())
     }
@@ -697,7 +726,7 @@ impl Mapper {
         let encoded = details.encode();
         w.set(node, attr::RUN_DETAILS, encoded.as_str())?;
         let turn = self.turn();
-        self.subagents.entry(id.to_owned()).or_default().push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: Some(encoded), shown: Vec::new(), usage: None, usage_shown: Vec::new() });
+        self.subagents.entry(id.to_owned()).or_default().push(SubagentJob { node, status, owner, turn, call, session, details, last_encoded: Some(encoded), shown: Vec::new(), usage: None, usage_shown: Vec::new(), delegates: HashMap::new() });
         Ok(())
     }
 
@@ -1083,6 +1112,9 @@ fn sync_current_tool(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
 
 /// Persist a single encoded snapshot when the effective details changed.
 fn persist_details(w: &DomWriter, job: &mut SubagentJob) -> Result<()> {
+    if job.status != JobStatus::Running {
+        for (_, call) in job.delegates.drain() { w.close(call, CallStatus::Cancelled)?; }
+    }
     job.details.last_update_ms = Some(w.now());
     let encoded = job.details.encode();
     if job.last_encoded.as_deref() != Some(encoded.as_str()) {
