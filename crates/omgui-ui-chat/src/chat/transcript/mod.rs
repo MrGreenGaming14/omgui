@@ -107,8 +107,12 @@ pub struct State {
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
+    /// Nested activity entries the user folded while expansion is on.
+    collapsed_entries: HashSet<NodeId>,
     /// Activity rows opened because their turn was running; they fold when it finishes, and a user fold sticks meanwhile.
     live: HashSet<NodeId>,
+    /// Activity rows the user folded while expansion is on.
+    collapsed: HashSet<NodeId>,
     metrics: ScrollMetrics,
     known: bool,
     follow: bool,
@@ -117,6 +121,8 @@ pub struct State {
     look: std::cell::Cell<prose::Look>,
     /// Configured transcript line length in characters (`None` = theme default).
     line_length: Option<u16>,
+    /// Expand activity groups and their nested thoughts/tool calls by default.
+    expand_activity: bool,
     /// Cached pixel width for `line_length` at the current theme generation.
     width: std::cell::Cell<Option<(u64, f32)>>,
     scroll_id: widget::Id,
@@ -139,13 +145,16 @@ impl Default for State {
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
+            collapsed_entries: HashSet::new(),
             live: HashSet::new(),
+            collapsed: HashSet::new(),
             metrics: ScrollMetrics::default(),
             known: false,
             follow: true,
             restoring: None,
             look: prose::Look::new(&tokens()).into(),
             line_length: None,
+            expand_activity: false,
             width: std::cell::Cell::new(None),
             scroll_id: widget::Id::unique(),
         }
@@ -198,6 +207,28 @@ impl State {
         }
     }
 
+    /// Applies the configured activity expansion and re-estimates the affected virtual rows.
+    pub fn set_expand_activity(&mut self, on: bool, dom: Option<&Dom>) {
+        if self.expand_activity == on { return }
+        self.expand_activity = on;
+        for (index, item) in self.items.iter().enumerate() {
+            if item.kind != ItemKind::Activity { continue }
+            self.measured.remove(&item.key);
+            if let Some(dom) = dom {
+                let height = self.projected_height(dom, item);
+                self.heights.get_mut().set(index, height);
+            }
+        }
+    }
+
+    fn group_open(&self, item: &Item) -> bool {
+        if self.expand_activity && item.kind == ItemKind::Activity {
+            !self.collapsed.contains(&item.key)
+        } else {
+            self.expanded.contains(&item.key)
+        }
+    }
+
     /// Pixel width for the configured line length: a measured representative Body-glyph average
     /// times the character count, refreshed only when the theme generation changes.
     fn line_width(&self) -> Option<f32> {
@@ -226,7 +257,9 @@ impl State {
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
+        self.collapsed_entries.clear();
         self.live.clear();
+        self.collapsed.clear();
         let root = dom.root().filter(|r| r.kind == ElementKind::Session);
         self.session = root.map(|r| r.id);
         self.root_todos = first_root_todo(dom);
@@ -273,9 +306,12 @@ impl State {
             Message::Mounted => self.restore(self.saved_scroll()),
             Message::Measured { key, height } => self.measure(key, height),
             Message::Toggle(key) => {
-                if !self.expanded.remove(&key) {
-                    self.expanded.insert(key);
-                }
+                let folds = if self.expand_activity && self.activities.contains_key(&key) {
+                    &mut self.collapsed
+                } else {
+                    &mut self.expanded
+                };
+                if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
             Message::ActivityPage(key, page) => {
@@ -286,9 +322,8 @@ impl State {
                 self.restore(Some(offset))
             }
             Message::ToggleActivityEntry(key) => {
-                if !self.expanded_entries.remove(&key) {
-                    self.expanded_entries.insert(key);
-                }
+                let folds = if self.expand_activity { &mut self.collapsed_entries } else { &mut self.expanded_entries };
+                if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
             Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
@@ -304,7 +339,8 @@ impl State {
         let node = dom.get(item.key)?;
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
-        Some(RowCtx { dom, node, expanded: self.expanded.contains(&item.key), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), expanded_entries: &self.expanded_entries, root })
+        let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
@@ -629,6 +665,7 @@ impl State {
             for id in &old.entries {
                 if !dom.contains(*id) {
                     self.expanded_entries.remove(id);
+                    self.collapsed_entries.remove(id);
                 }
             }
             if !kept.contains(&old.key) {
@@ -637,6 +674,7 @@ impl State {
                 self.measured.remove(&old.key);
                 self.assistants.remove(&old.key);
                 self.expanded.remove(&old.key);
+                self.collapsed.remove(&old.key);
             }
         }
         for item in fresh.iter().filter(|item| item.kind == ItemKind::Activity) {

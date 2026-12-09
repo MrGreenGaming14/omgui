@@ -530,3 +530,191 @@ fn removing_the_first_live_todo_keeps_the_list_fold_and_leaves_plan_steps_inline
     assert!(with_composer.find("Retained task").is_err());
     assert!(with_composer.find("Plan step").is_ok());
 }
+#[test]
+fn configured_expansion_opens_mixed_completed_groups_and_their_entries() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::Assistant)), (attr::KIND, MessageKind::Thinking.into()),
+        (attr::STATUS, MessageStatus::Done.into()),
+    ], "pondering the numbers"));
+    let read = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""));
+    apply(&mut dom, &mut state, Draft::insert(read, ElementKind::Input, Attrs::new(), "read input"));
+    let bash = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], ""));
+    apply(&mut dom, &mut state, Draft::insert(bash, ElementKind::Result, Attrs::new(), "bash output"));
+
+    let key = state.items[0].key;
+    assert!(state.items[0].mixed);
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    for hidden in ["pondering the numbers", "read input", "bash output"] {
+        assert!(ui.find(hidden).is_err(), "{hidden} stays folded without the setting");
+    }
+    drop(ui);
+
+    state.set_expand_activity(true, Some(&dom));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    for visible in ["pondering the numbers", "read input", "bash output"] {
+        assert!(ui.find(visible).is_ok(), "{visible} shows under configured expansion");
+    }
+    ui.click("Read 1 file · Ran 1 command · 1 thought").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    assert!(state.collapsed.contains(&key), "folding under configured expansion stays folded");
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    for hidden in ["pondering the numbers", "read input", "bash output"] {
+        assert!(ui.find(hidden).is_err(), "{hidden} hides after folding the group");
+    }
+}
+
+#[test]
+fn configured_expansion_preserves_manual_disclosure_from_before_the_setting() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let thought = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::Assistant)), (attr::KIND, MessageKind::Thinking.into()),
+        (attr::STATUS, MessageStatus::Done.into()),
+    ], "pondering the numbers"));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], ""));
+    let key = state.items[0].key;
+
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    ui.click("Read 1 file · Ran 1 command · 1 thought").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    assert!(state.expanded.contains(&key));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    ui.click("Thought").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    assert!(state.expanded_entries.contains(&thought));
+
+    state.set_expand_activity(true, Some(&dom));
+    assert!(iced_test::simulator(render(&state, &dom)).find("pondering the numbers").is_ok(), "explicit opens survive the toggle on");
+    state.set_expand_activity(false, Some(&dom));
+    assert!(iced_test::simulator(render(&state, &dom)).find("pondering the numbers").is_ok(), "disclosure made while off is not disturbed by toggling");
+
+    // While on, closing the entry sticks in the folded set instead of touching the manual record.
+    state.set_expand_activity(true, Some(&dom));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    ui.click("Thought").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    assert!(iced_test::simulator(render(&state, &dom)).find("pondering the numbers").is_err());
+    state.set_expand_activity(false, Some(&dom));
+    assert!(iced_test::simulator(render(&state, &dom)).find("pondering the numbers").is_ok(), "a fold in the expanded view does not change the usual view");
+}
+
+#[test]
+fn configured_expansion_streams_live_and_later_inserts_but_respects_manual_folds() {
+    use omgui_core::TurnStatus;
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("live")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running.as_str())], ""));
+    state.set_expand_activity(true, Some(&dom));
+
+    let read = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""));
+    apply(&mut dom, &mut state, Draft::insert(read, ElementKind::Result, Attrs::new(), "read output"));
+    let key = state.items[0].key;
+    assert!(state.live.contains(&key));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("read output").is_ok());
+    ui.click("Read 1 file").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    assert!(state.collapsed.contains(&key));
+
+    let grep = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "grep")], ""));
+    apply(&mut dom, &mut state, Draft::insert(grep, ElementKind::Result, Attrs::new(), "grep output"));
+    assert!(state.items[0].mixed, "the new tool joins the same run and makes it mixed");
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("grep output").is_err(), "a later insert stays inside the manually folded group");
+    drop(ui);
+
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    ui.click("Read 1 file · Searched 1 pattern").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() { let _ = state.update(message); }
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("read output").is_ok());
+    assert!(ui.find("grep output").is_ok());
+    drop(ui);
+
+    apply(&mut dom, &mut state, Draft::set(turn, attr::STATUS, TurnStatus::Done.as_str()));
+    assert!(!state.live.contains(&key));
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("read output").is_ok(), "a completed turn stays expanded under configured expansion");
+    assert!(ui.find("grep output").is_ok());
+}
+
+#[test]
+fn configured_expansion_reestimates_only_activity_heights() {
+    let mut dom = Dom::new();
+    let session = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("heights")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""), 0).unwrap().node;
+    dom.commit(Draft::insert(session, ElementKind::Todo, [(attr::STATE, "done")], "prepare notes"), 0).unwrap();
+    let turn = dom.commit(Draft::insert(session, ElementKind::Turn, Attrs::new(), ""), 0).unwrap().node;
+    dom.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "A reply"), 0).unwrap();
+    let call = dom.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read")], ""), 0).unwrap().node;
+    dom.commit(Draft::insert(call, ElementKind::Result, Attrs::new(), "output"), 0).unwrap();
+    let mut state = State::default();
+    state.load(&dom);
+
+    let todo = state.items.iter().position(|i| i.kind == super::ItemKind::Todo).unwrap();
+    let activity = state.items.iter().position(|i| i.kind == super::ItemKind::Activity).unwrap();
+    let assistant = state.items.iter().position(|i| i.kind == super::ItemKind::Assistant).unwrap();
+    let height = |state: &State, i: usize| state.heights.borrow().get(i).unwrap();
+    let before = [height(&state, todo), height(&state, activity), height(&state, assistant)];
+    let key = state.items[activity].key;
+    let _ = state.measure(key, 400.0);
+
+    state.set_expand_activity(true, Some(&dom));
+    assert!(!state.measured.contains_key(&key), "activity measurements drop with the setting");
+    assert!(height(&state, activity) > before[1], "expanded activity estimates grow: {} > {}", height(&state, activity), before[1]);
+    assert!(height(&state, activity) < 400.0, "the stale measured height is not reused");
+    assert_eq!(height(&state, todo), before[0]);
+    assert_eq!(height(&state, assistant), before[2]);
+
+    state.set_expand_activity(false, Some(&dom));
+    assert_eq!(height(&state, activity), before[1], "turning the setting off restores the collapsed estimate");
+    assert_eq!(height(&state, todo), before[0]);
+    assert_eq!(height(&state, assistant), before[2]);
+}
+
+#[test]
+fn configured_expansion_keeps_paging_and_long_content_truncation() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("paged")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let first = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, "read"), (attr::TITLE, "file-0"),
+    ], ""));
+    apply(&mut dom, &mut state, Draft::insert(first, ElementKind::Result, Attrs::new(), &format!("{}\ntail marker", "line\n".repeat(50))));
+    for i in 1..34 {
+        let tool = if i % 2 == 0 { "read" } else { "edit" };
+        apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+            (attr::TOOL, Value::from(tool)), (attr::TITLE, Value::from(format!("file-{i}"))),
+        ], ""));
+    }
+    state.set_expand_activity(true, Some(&dom));
+    assert_eq!(state.items[0].entries.len(), 34);
+    let mut ui = iced_test::simulator(render(&state, &dom));
+    assert!(ui.find("1–32 of 34").is_ok(), "pagination still bounds an expanded run");
+    assert!(ui.find("Edited file-31").is_ok());
+    assert!(ui.find("Read file-32").is_err(), "entries beyond the page stay out");
+    assert!(ui.find("tail marker").is_err(), "long results stay truncated inside an expanded entry");
+}

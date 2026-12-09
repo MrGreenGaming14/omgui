@@ -5,6 +5,7 @@ use omgui_ui_kit::theme::{self, ColorRole, TextRole};
 use crate::app::tests::TestApp;
 use omgui_ui_kit::theme::Variant;
 use omgui_ui_profiles::screens::appearance::Msg;
+use crate::shell::windows::appearance_settings;
 
 fn send(test: &mut TestApp, msg: Msg) {
     test.send(Message::from(msg));
@@ -103,7 +104,7 @@ fn theme_fonts_and_sizing_show_as_from_theme() {
     assert!(omgui_ui_profiles::screens::appearance::from_theme(overrides, "serif", "font.ui"));
     assert!(omgui_ui_profiles::screens::appearance::from_theme(overrides, "serif", "scale.space"));
     {
-        let mut ui = iced_test::Simulator::new(omgui_ui_profiles::screens::appearance::view(&test.app));
+        let mut ui = iced_test::Simulator::new(appearance_settings(&test.app));
         for value in ["150%", "300%", "0.80", "From theme"] {
             assert!(ui.find(value).is_ok(), "{value} must be shown");
         }
@@ -129,7 +130,7 @@ fn a_missing_font_override_gives_one_notice() {
 fn color_rows_are_labeled_with_role_names() {
     let mut test = crate::app::tests::TestApp::test("fake");
     send(&mut test, Msg::ToggleColors);
-    let mut ui = iced_test::Simulator::new(omgui_ui_profiles::screens::appearance::view(&test.app));
+    let mut ui = iced_test::Simulator::new(appearance_settings(&test.app));
     for role in ColorRole::ALL.iter() {
         assert!(ui.find(role.as_str()).is_ok(), "{role} not labeled");
     }
@@ -146,7 +147,7 @@ fn theme_switch_replaces_invalid_color_draft_in_the_view() {
     send(&mut test, Msg::ToggleColors);
     send(&mut test, Msg::Color(ColorRole::Accent, "#unfinished".to_owned()));
     test.command("theme.switch");
-    let mut ui = iced_test::Simulator::new(omgui_ui_profiles::screens::appearance::view(&test.app));
+    let mut ui = iced_test::Simulator::new(appearance_settings(&test.app));
     assert!(ui.find("#1276ab").is_ok(), "the new theme's colour is shown");
     assert!(ui.find("#unfinished").is_err(), "the old draft is discarded");
 }
@@ -214,7 +215,6 @@ fn picker_reserves_the_popup_and_row_padding_from_the_active_profile() {
 fn gallery_actions_do_not_create_a_session_or_edit_the_profile() {
     use iced::{Settings, Size};
     use iced_test::Simulator;
-    use omgui_ui_profiles::screens::appearance::view;
     use omgui_ui_session::sessions::StateAccess as _;
 
     let mut test = TestApp::test("fake");
@@ -222,14 +222,14 @@ fn gallery_actions_do_not_create_a_session_or_edit_the_profile() {
     let initial = test.app.sessions().active.clone();
     let size = Size::new(920.0, 980.0);
     let click = |test: &mut TestApp, label: &str| {
-        let mut ui = Simulator::with_size(Settings::default(), size, view(&test.app));
+        let mut ui = Simulator::with_size(Settings::default(), size, appearance_settings(&test.app));
         ui.click(label).unwrap();
         for message in ui.into_messages() { test.send(message); }
     };
     click(&mut test, "Appearance gallery");
     click(&mut test, "New session");
     click(&mut test, "Narrow");
-    let mut ui = Simulator::with_size(Settings::default(), size, view(&test.app));
+    let mut ui = Simulator::with_size(Settings::default(), size, appearance_settings(&test.app));
     assert!(ui.find("Untitled sample").is_ok(), "sample selection survives the compact layout");
     assert_eq!(test.app.sessions().active, initial);
     assert_eq!(test.app.shell.appearance, profile);

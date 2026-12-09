@@ -29,9 +29,21 @@ pub struct RowCtx<'a> {
     /// Characters assumed per wrapped line for height estimates.
     pub chars_per_line: usize,
     pub(super) activity: Option<&'a super::ActivityView>,
-    pub expanded_entries: &'a HashSet<NodeId>,
+    /// Manual opens in the usual view, or manual folds in the expanded view.
+    pub(super) entry_overrides: &'a HashSet<NodeId>,
+    pub(super) expand_activity: bool,
     /// The session's folder; file references inside it become links.
     pub root: Option<&'a std::path::Path>,
+}
+
+impl RowCtx<'_> {
+    fn entry_open(&self, id: NodeId) -> bool {
+        self.expand_activity != self.entry_overrides.contains(&id)
+    }
+
+    fn fold_entries(&self, item: &Item) -> bool {
+        item.mixed || self.activity.unwrap().individual_folds || self.expand_activity && item.entries.len() > 1
+    }
 }
 
 pub(super) fn view<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -> Element<'a, Message> {
@@ -167,8 +179,8 @@ pub(super) fn estimate(item: &Item, cx: &RowCtx<'_>, quiet: bool) -> f32 {
         ItemKind::Activity if cx.expanded => {
             let range = cx.activity.unwrap().range(item.entries.len());
             let page_controls = usize::from(range.len() < item.entries.len());
-            if item.mixed || cx.activity.unwrap().individual_folds {
-                let expanded = item.entries[range.clone()].iter().filter(|id| cx.expanded_entries.contains(id)).count();
+            if cx.fold_entries(item) {
+                let expanded = item.entries[range.clone()].iter().filter(|id| cx.entry_open(**id)).count();
                 ROW * (1 + page_controls + range.len()) as f32 + expanded as f32 * 12.0 * LINE
             } else {
                 ROW * (1 + page_controls) as f32 + range.len() as f32 * 12.0 * LINE
@@ -521,13 +533,14 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
                 control("Next", (range.end < item.entries.len()).then_some(page + 1)).into(),
             ]));
         }
+        let fold_entries = cx.fold_entries(item);
         for id in entries {
             let Some(node) = cx.dom.get(*id) else { continue };
-            body = body.push(if !item.mixed && !activity.individual_folds {
+            body = body.push(if !fold_entries {
                 call_details(cx, node, apps)
             } else {
                 let toggle = Message::ToggleActivityEntry(*id);
-                let expanded = cx.expanded_entries.contains(id);
+                let expanded = cx.entry_open(*id);
                 if node.kind == ElementKind::Job {
                     job(node, toggle, expanded, false)
                 } else if node.is_thinking() {
