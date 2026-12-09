@@ -65,9 +65,7 @@ fn candidate(path: &str) -> bool {
         && path.chars().any(char::is_alphabetic)
 }
 
-/// `root.join(path)` with `.` and `..` folded, when it stays inside `root`
-/// without touching the filesystem: an absolute, drive or UNC path elsewhere
-/// (or a `..` climbing out) is rejected before any lookup could reach it.
+/// Lexical preflight for inferred or relative links, before filesystem lookup.
 fn inside(root: &Path, joined: &Path) -> bool {
     use std::path::Component;
     let mut folded = PathBuf::new();
@@ -84,7 +82,11 @@ fn inside(root: &Path, joined: &Path) -> bool {
 fn check(root: &Path, path: &Path) -> Option<PathBuf> {
     let joined = root.join(path);
     if !inside(root, &joined) { return None }
-    let path = omgui_util::fs::canonicalize(joined).ok()?;
+    canonical_file_in(root, &joined)
+}
+
+fn canonical_file_in(root: &Path, path: &Path) -> Option<PathBuf> {
+    let path = omgui_util::fs::canonicalize(path).ok()?;
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
@@ -186,14 +188,14 @@ fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 /// session remain in-app only; relative links may not escape the session.
 pub(super) fn destination(uri: &str, root: Option<&Path>) -> Option<Result<(FileRef, bool), String>> {
     if let Some(minted) = file(uri) { return Some(minted.map(|file| (file, true))) }
-    let checked = |root: &Path, file: &FileRef| {
-        let root = root.is_absolute().then(|| omgui_util::fs::canonicalize(root).ok()).flatten()?;
-        let path = check(&root, &file.path)?;
-        Some(FileRef { path, ..file.clone() })
-    };
+    let root = root.filter(|path| path.is_absolute());
+    let canonical_root = || root.and_then(|path| omgui_util::fs::canonicalize(path).ok());
     if let Some(file) = explicit_file(uri) {
-        return Some(Ok(match root.and_then(|root| checked(root, &file)) {
-            Some(file) => (file, true),
+        // Explicit local absolute paths already support in-app opens anywhere.
+        // Compare their canonical paths before granting access to the OS opener:
+        // Windows short names and other aliases can spell the same folder differently.
+        return Some(Ok(match canonical_root().and_then(|root| canonical_file_in(&root, &file.path)) {
+            Some(path) => (FileRef { path, ..file }, true),
             None => (file, false),
         }));
     }
@@ -202,7 +204,7 @@ pub(super) fn destination(uri: &str, root: Option<&Path>) -> Option<Result<(File
     let path = if path.contains('%') { Cow::Owned(percent_decode(path)?) } else { Cow::Borrowed(path) };
     if path.contains(['\0', ':']) || path.starts_with(['/', '\\']) { return None }
     let file = FileRef { path: PathBuf::from(path.as_ref()), line, column };
-    let resolved = root.and_then(|root| checked(root, &file));
+    let resolved = canonical_root().and_then(|root| check(&root, &file.path)).map(|path| FileRef { path, ..file.clone() });
     Some(resolved.map(|file| (file, true)).ok_or_else(|| format!("{} is not a file in the session folder", file.path.display())))
 }
 
@@ -289,6 +291,19 @@ mod tests {
         for link in [absolute, url.as_str()] {
             assert!(destination(link, Some(dir.path())).unwrap().unwrap().1, "{link}");
             assert!(!destination(link, Some(other.path())).unwrap().unwrap().1, "external explicit links are in-app only");
+        }
+        #[cfg(windows)]
+        {
+            // A different directory spelling exercises the same containment
+            // check as an 8.3 alias, without relying on short-name generation.
+            let root = omgui_util::fs::canonicalize(dir.path()).unwrap();
+            let name = root.file_name().unwrap().to_str().unwrap();
+            let alias = root.with_file_name(name.to_ascii_uppercase()).join("release notes");
+            let canonical = omgui_util::fs::canonicalize(&inside).unwrap();
+            assert_eq!(
+                destination(alias.to_str().unwrap(), Some(dir.path())).unwrap().unwrap(),
+                (FileRef { path: canonical, line: None, column: None }, true)
+            );
         }
         assert!(open(None).is_err());
         assert!(destination("../release%20notes", Some(dir.path())).unwrap().is_err());
