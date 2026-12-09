@@ -122,8 +122,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return Task::none();
         }
         Msg::ShowDelegated(show) => (s.show_delegated, s.recents_pages) = (show, 0),
-        Msg::ToggleMoveMenu(id) => {
-            s.move_menu = (s.move_menu.as_deref() != Some(id.as_str())).then_some(id);
+        Msg::ToggleMoveMenu { id, nested } => {
+            let row = (id, nested);
+            s.move_menu = (s.move_menu.as_ref() != Some(&row)).then_some(row);
             return Task::none();
         }
         Msg::MoveTo { id, project } => {
@@ -276,12 +277,12 @@ fn sections(app: &App, compact: bool) -> Column<'_, Message> {
         let body = row_button(line(row![button_icon(Icon::Folder, T::Body, Tone::Muted, kind), title, status, pin]), on, open_project(project));
         let actions = [row_action(Icon::Plus, own(Msg::NewChatIn(project.clone()))), row_action(Icon::FileText, own(Msg::OpenNotes(project.clone()))), rename_action("Rename project", RenameTarget::Project(project.clone())), row_action(Icon::Pin, own(Msg::ToggleProjectPin(project.clone()))), row_action(Icon::X, own(Msg::AskDeleteProject(project.clone())))];
         lists = lists.push(hover(body, row_actions(actions, on)));
-        if on && !compact {
-            lists = project_sessions(app, lists, project, &projects, shown.is_some());
+        if on {
+            lists = project_sessions(app, lists, project, &projects, shown.is_some(), compact);
         }
     }
     lists = lists.push(section_row("Sessions", None));
-    let row = |summary| session_row(app, summary, &projects, shown.is_some(), compact);
+    let row = |summary| session_row(app, summary, &projects, shown.is_some(), compact, false);
     if !s.pinned_order.is_empty() {
         if !compact { lists = lists.push(header_row("Pinned")); }
         lists = lists.extend(listed(app, &s.pinned_order).map(row));
@@ -307,13 +308,13 @@ fn sections(app: &App, compact: bool) -> Column<'_, Message> {
 
 fn row_running(app: &App, s: &SessionSummary) -> bool { !s.waiting && app.sessions().get(&s.id).is_some_and(sessions::Session::busy) }
 
-fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool) -> Column<'a, Message> {
+fn project_sessions<'a>(app: &'a App, mut lists: Column<'a, Message>, project: &str, projects: &[String], on_page: bool, compact: bool) -> Column<'a, Message> {
     let s = &app.shell.sidebar;
     let mut sessions = listed(app, &s.pinned_order).chain(listed(app, &s.recent_order)).filter(|each| each.project.as_deref() == Some(project));
     let indent = |e: Element<'a, Message>| container(e).padding(Padding::ZERO.left(sp(Sp::M)));
     let mut shown = 0;
     for session in sessions.by_ref().take(PROJECT_SESSIONS) {
-        lists = lists.push(indent(session_row(app, session, projects, on_page, false)));
+        lists = lists.push(indent(session_row(app, session, projects, on_page, compact, true)));
         shown += 1;
     }
     if shown == 0 {
@@ -407,7 +408,7 @@ fn compact_footer(app: &App, in_picker: bool, usage_height: f32) -> Element<'_, 
     column![rule::horizontal(1).style(style::rule), usage, commands, utilities].spacing(sp(Sp::Xs)).width(Fill).into()
 }
 
-fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool, compact: bool) -> Element<'a, Message> {
+fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_page: bool, compact: bool, nested: bool) -> Element<'a, Message> {
     let sidebar = &app.shell.sidebar;
     let shown = app.sessions().is_active(&s.id) || (omgui_ui_core::shell::screen_is(app, "peers") && app.sessions().get(&s.id).is_some_and(|open| open.remote().is_some()));
     let selected = !on_page && shown;
@@ -418,7 +419,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     };
     let node = (sidebar.filter == NodeFilter::All).then(|| button_label(settings::peers::node(app, &s.node).name, T::Caption, Tone::Faint, ButtonKind::Row { selected }));
     let rename = (!sessions::remote::is_remote(&s.id)).then(|| rename_action("Rename chat", RenameTarget::Session(s.id.clone())));
-    let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu(s.id.clone())))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
+    let actions = [Some(row_action(Icon::Folder, own(Msg::ToggleMoveMenu { id: s.id.clone(), nested }))), rename, Some(row_action(Icon::Pin, own(Msg::TogglePin(s.id.clone())))), Some(row_action(Icon::X, own(Msg::Delete(s.id.clone()))))];
     let status: Option<Element<'a, Message>> = if s.waiting {
         Some(if compact { dot(Tone::Warn) } else { label("Needs you", T::Caption, Tone::Warn).into() })
     } else if row_running(app, s) {
@@ -429,7 +430,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
         None
     };
     let content = if compact {
-        let project = s.project.as_deref().map(chat_first::session_project);
+        let project = s.project.as_deref().filter(|_| !nested).map(chat_first::session_project);
         let marker = status.or_else(|| sidebar.pins.contains(&s.id).then(|| tinted(Icon::Pin, T::Caption, Tone::Muted).into()));
         line(row![column![title, project].width(Fill), marker, node])
     } else {
@@ -437,7 +438,7 @@ fn session_row<'a>(app: &'a App, s: &'a SessionSummary, projects: &[String], on_
     };
     let body = row_button(content, selected, own(Msg::OpenSession(s.id.clone())));
     let session = hover(body, row_actions(actions.into_iter().flatten(), selected));
-    if sidebar.move_menu.as_deref() != Some(s.id.as_str()) {
+    if !sidebar.move_menu.as_ref().is_some_and(|(id, inline)| id == &s.id && *inline == nested) {
         return session;
     }
     let choice = |name: String, project: Option<String>| {

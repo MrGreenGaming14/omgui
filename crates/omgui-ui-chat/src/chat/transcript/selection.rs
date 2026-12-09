@@ -14,7 +14,7 @@ pub(super) fn selectable<'a>(
     spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: text::LineHeight, font: Font,
 ) -> Element<'a, Message> {
     let group = Group::default();
-    let body = group.text(spans, size, line_height, font);
+    let body = group.text(spans, size, line_height, font, false);
     group.wrap(body)
 }
 
@@ -24,6 +24,7 @@ struct Selectable<'a> {
     line_height: text::LineHeight,
     font: Font,
     block: usize,
+    table_cell: bool,
     group: Group,
 }
 
@@ -112,7 +113,8 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
         let bounds = layout.bounds();
         let inside = || cursor.position_in(bounds).filter(|_| cursor.is_over(*viewport));
         let at = || cursor.land().position_from(bounds.position());
-        let in_block = |p: Point| p.y >= 0.0 && p.y < bounds.height && cursor.land().is_over(*viewport);
+        let in_block = |p: Point| p.y >= 0.0 && p.y < bounds.height && cursor.land().is_over(*viewport)
+            && (!self.table_cell || (p.x >= 0.0 && p.x < bounds.width));
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if !shell.is_event_captured() && let Some(at) = inside() && let Some(caret) = state.hit(at) {

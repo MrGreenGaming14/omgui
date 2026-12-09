@@ -1,5 +1,6 @@
 use super::math;
 use super::selection::Group;
+use super::table::{Width, Wrap};
 use super::Message;
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
@@ -11,6 +12,7 @@ use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, ge
 use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
 use std::cell::Cell;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 #[derive(Debug, Default)]
 pub struct Streamed {
@@ -90,7 +92,7 @@ impl Look {
 /// Renders assistant markdown; with a `root`, file references inside it become links.
 pub fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
     let selection = Group::default();
-    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root };
+    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, cell_cap: None };
     selection.wrap(NativeTheme::wrap(markdown::view_with(streamed.items(), look.markdown, &prose)))
 }
 
@@ -100,6 +102,7 @@ struct Prose<'a> {
     code_index: Cell<usize>,
     text_color: Color,
     root: Option<&'a std::path::Path>,
+    cell_cap: Option<Rc<Cell<f32>>>,
 }
 
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
@@ -134,16 +137,17 @@ impl<'a> Prose<'a> {
             None => spans.to_vec(),
         };
         let is_math = |s: &iced::widget::text::Span<'_, _>| s.highlight.is_some() && s.text.starts_with(math::INLINE_SENTINEL);
+        let table_cell = self.cell_cap.is_some();
         if !spans.iter().any(is_math) {
             let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
-            return self.selection.text(spans, size, line_height, settings.style.font);
+            return self.selection.text(spans, size, line_height, settings.style.font, table_cell);
         }
         let mut parts = Vec::<NativeElement<'a, Message>>::new();
         let mut run = Vec::new();
         for s in spans.iter() {
             if let Some(tex) = s.highlight.and_then(|_| s.text.strip_prefix(math::INLINE_SENTINEL)) {
                 if !run.is_empty() {
-                    parts.push(self.selection.text(std::mem::take(&mut run), size, line_height, settings.style.font));
+                    parts.push(self.selection.text(std::mem::take(&mut run), size, line_height, settings.style.font, table_cell));
                 }
                 parts.push(math::view_inline(tex, size.0, self.text_color));
             } else {
@@ -152,7 +156,7 @@ impl<'a> Prose<'a> {
             }
         }
         if !run.is_empty() {
-            parts.push(self.selection.text(run, size, line_height, settings.style.font));
+            parts.push(self.selection.text(run, size, line_height, settings.style.font, table_cell));
         }
         row(parts).align_y(Vertical::Center).wrap().into()
     }
@@ -162,7 +166,11 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
     fn on_link_click(url: markdown::Uri) -> Message { Message::Link(url) }
 
     fn paragraph(&self, settings: Settings, text: &Text) -> NativeElement<'a, Message> {
-        self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into())
+        let element = self.inline_text(settings, text, settings.text_size, line(LineRole::Prose).into());
+        match &self.cell_cap {
+            Some(cap) => NativeElement::new(Wrap { element, cap: Rc::clone(cap), width: Width::Cell }),
+            None => element,
+        }
     }
 
     fn heading(&self, settings: Settings, level: &'a HeadingLevel, text: &'a Text, index: usize) -> NativeElement<'a, Message> {
@@ -176,6 +184,17 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
         };
         let heading = self.inline_text(settings, text, size, LineHeight::default());
         container(heading).padding(Padding::ZERO.top(if index == 0 { 0.0 } else { settings.text_size.0 / 2.0 })).into()
+    }
+
+    fn table(&self, settings: Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> NativeElement<'a, Message> {
+        let cap = Rc::new(Cell::new(f32::INFINITY));
+        let cells = Prose { selection: self.selection.clone(), source: self.source, code_index: Cell::new(0), text_color: self.text_color, root: self.root, cell_cap: Some(Rc::clone(&cap)) };
+        let element = markdown::table(&cells, settings, columns, rows);
+        NativeElement::new(Wrap {
+            element,
+            cap,
+            width: Width::Table { columns: columns.len().max(1), padding: settings.spacing.0 * 2.0, minimum: settings.text_size.0 * 6.0 },
+        })
     }
     fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> NativeElement<'a, Message> {
         let line = settings.text_size.0 * line(LineRole::Prose);
@@ -220,7 +239,7 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
         }
         let line_height = LineHeight::Relative(t.line(LineRole::Code));
         let numbers = typed_plain(numbers, T::Mono).class(Some(Tone::Muted)).size(settings.code_size).line_height(line_height).align_x(iced::Right);
-        let content = self.selection.text(spans, settings.code_size, line_height, settings.style.code_block_font);
+        let content = self.selection.text(spans, settings.code_size, line_height, settings.style.code_block_font, false);
         let rail = sp(Sp::Xs);
         let bar = Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
         let body = row![numbers, scrollable(content).direction(Direction::Horizontal(bar))].spacing(sp(Sp::M)).padding(kit::surface_padding(Surface::Well, sp(Sp::M)));
@@ -243,6 +262,24 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
 mod tests {
     use super::*;
     use iced::{Event, Point, Size, keyboard, mouse};
+
+    #[test]
+    fn prose_in_table_cells_wraps_inside_the_transcript_width() {
+        let source = "| Area | Issues |\n|---|---|\n| Docker | Read the report for the full context and check whether the scrolling behavior hides the rest of this description. |\n| Desktop | [Short description.](https://example.com) |\n";
+        let streamed = Streamed::new(source);
+        let bounds = |width| {
+            let look = Look::new(&tokens());
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(width, 400.0), view(&streamed, source, look, None));
+            let cell = ui.find("Read the report for the full context and check whether the scrolling behavior hides the rest of this description.").unwrap().bounds();
+            let next = ui.find("Short description.").unwrap().bounds();
+            assert!(cell.x + cell.width <= width && cell.y + cell.height <= next.y);
+            assert_eq!(cell.x, next.x, "rows align in the same column");
+            ui.click("Short description.").unwrap();
+            assert!(ui.into_messages().any(|message| message == Message::Link("https://example.com".into())));
+            cell
+        };
+        assert!(bounds(340.0).height > bounds(840.0).height, "the narrower table wraps into taller rows");
+    }
 
     #[test]
     fn code_selection_and_copy_exclude_line_numbers() {

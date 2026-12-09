@@ -303,7 +303,7 @@ fn sidebar_utilities_replace_the_stock_rail_and_open_the_same_commands_when_coll
 }
 
 #[test]
-fn projects_and_sessions_share_search_and_navigation_without_duplicate_session_rows() {
+fn projects_show_their_sessions_inline_without_removing_them_from_sessions() {
     use omgui_projects::model::ProjectSettings;
     use omgui_ui_settings::settings::projects::{self, Msg as Project};
     use omgui_settings::app::{Layout, TilePresentation};
@@ -344,12 +344,15 @@ fn projects_and_sessions_share_search_and_navigation_without_duplicate_session_r
         let projects = ui.find("Projects").unwrap().bounds();
         let selected = ui.find("Design Studio").unwrap().bounds();
         let other = ui.find("Terminal Tools").unwrap().bounds();
-        let session = ui.find("Journal review").unwrap().bounds();
-        assert!(projects.y < selected.y && selected.y < other.y && other.y < session.y, "the first session row must not be nested under the selected project at {width}px");
-        if !narrow {
-            let sessions = ui.find("Sessions").unwrap().bounds();
-            assert!(other.y < sessions.y && sessions.y < session.y);
-        }
+        let find_review = |after: f32| move |candidate: iced_test::selector::Candidate<'_>| match candidate {
+            iced_test::selector::Candidate::Text { bounds, content, .. }
+                if content == "Journal review" && bounds.y > after => Some(bounds),
+            _ => None,
+        };
+        let nested = ui.find(find_review(selected.y)).unwrap();
+        let general = ui.find("Release notes").unwrap().bounds();
+        assert!(projects.y < selected.y && nested.y < other.y && other.y < general.y, "only the selected project's sessions belong under its project at {width}px");
+        assert!(ui.find(find_review(other.y)).is_ok(), "the same session remains in the general list");
     }
 
     let mut ui = render(&test.app, 620.);
