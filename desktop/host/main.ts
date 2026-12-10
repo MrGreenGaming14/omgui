@@ -27,6 +27,8 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
   listProjectPins(dataDir: string): Promise<string[]>;
   setProjectPinned(dataDir: string, project: string, pinned: boolean): Promise<void>;
+  renameProject(dataDir: string, from: string, to: string): Promise<void>;
+  deleteProject(dataDir: string, project: string): Promise<void>;
   renameSession(dataDir: string, id: string, title: string): Promise<void>;
   moveSession(dataDir: string, id: string, project?: string): Promise<void>;
   deleteSession(dataDir: string, id: string): Promise<void>;
@@ -135,6 +137,7 @@ async function start(): Promise<void> {
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
+    "renameProject", "deleteProject",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng",
   ] as const) {
@@ -226,6 +229,8 @@ async function start(): Promise<void> {
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
   handle(requests.setProjectPinned, (_window, project, pinned) => native.setProjectPinned(dataDir, project, pinned));
+  handle(requests.renameProject, (_window, from, to) => native.renameProject(dataDir, from, to));
+  handle(requests.deleteProject, (_window, project) => native.deleteProject(dataDir, project));
   handle(requests.renameSession, (_window, id, title) => native.renameSession(dataDir, id, title));
   handle(requests.moveSession, (_window, id, project) => native.moveSession(dataDir, id, project ?? undefined));
   handle(requests.deleteSession, (_window, id) => native.deleteSession(dataDir, id));

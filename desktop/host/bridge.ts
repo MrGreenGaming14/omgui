@@ -33,6 +33,8 @@ export function createOmguiBridge(
     setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
     listProjectPins: (...args: unknown[]) => invoke(requests.listProjectPins, args),
     setProjectPinned: (...args: unknown[]) => invoke(requests.setProjectPinned, args),
+    renameProject: (...args: unknown[]) => invoke(requests.renameProject, args),
+    deleteProject: (...args: unknown[]) => invoke(requests.deleteProject, args),
     renameSession: (...args: unknown[]) => invoke(requests.renameSession, args),
     moveSession: (...args: unknown[]) => invoke(requests.moveSession, args),
     deleteSession: (...args: unknown[]) => hasUserActivation()

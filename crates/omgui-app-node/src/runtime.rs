@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use napi::{Error, Result, Status};
 use omgui_app::Application;
 use omgui_bus::NodeKey;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;
 use crate::updates;
@@ -15,7 +15,7 @@ use crate::updates;
 struct State {
     app: OnceCell<Application>,
     user_tiles: Arc<AsyncMutex<()>>,
-    notes: Arc<AsyncMutex<()>>,
+    projects: Arc<AsyncMutex<()>>,
     updates: Arc<updates::Slot>,
     closed: bool,
 }
@@ -72,9 +72,13 @@ impl Lease {
             return read(None);
         }
         // Reading history must work without starting adapters or loading the user's identity.
-        let app = Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
-            .map_err(|error| operation_error("Open session store", error))?;
+        let app = self.open_history()?;
         read(Some(&app))
+    }
+
+    pub(crate) fn open_history(&self) -> Result<Application> {
+        Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
+            .map_err(|error| operation_error("Open session store", error))
     }
 
     pub(crate) async fn user_tiles<T: Send + 'static>(
@@ -88,11 +92,16 @@ impl Lease {
         }).await
     }
 
-    pub(crate) async fn notes<T: Send + 'static>(
+    // Hold across launch until its initial project membership has been recorded.
+    pub(crate) async fn lock_projects(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.state.projects).lock_owned().await
+    }
+
+    pub(crate) async fn projects<T: Send + 'static>(
         self,
         operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let transaction = self.state.notes.clone().lock_owned().await;
+        let transaction = self.lock_projects().await;
         blocking(move || {
             let _transaction = transaction;
             operation(&self)

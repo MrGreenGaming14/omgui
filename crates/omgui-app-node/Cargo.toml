@@ -22,6 +22,7 @@ omgui-projects = { path = "../omgui-projects" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-tile-api = { path = "../omgui-tile-api" }
+omgui-trust = { path = "../omgui-trust" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-util.workspace = true
 semver = "1"

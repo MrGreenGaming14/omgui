@@ -4819,6 +4819,7 @@ dependencies = [
  "omgui-session",
  "omgui-settings",
  "omgui-tile-api",
+ "omgui-trust",
  "omgui-updater",
  "omgui-util",
  "rustix 1.1.6",

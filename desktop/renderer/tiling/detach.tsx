@@ -13,7 +13,7 @@ interface OpenWindow extends DetachedWindow {
   dispose(): void;
 }
 
-const themeAttributes = ['class', 'lang', 'dir', 'data-astryx-theme', 'data-astryx-scheme', 'data-theme'];
+const themeAttributes = ['class', 'lang', 'dir', 'data-astryx-theme', 'data-astryx-scheme', 'data-theme', 'data-omgui-reduce-motion'];
 
 function prepareDocument(child: Document, title: string) {
   child.title = `${title} — Oh My GUI`;

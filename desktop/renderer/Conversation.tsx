@@ -2,10 +2,13 @@ import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, u
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
+import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
@@ -14,14 +17,17 @@ import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
-import {pasteLimit, type Draft} from './promptDraft';
+import {activeImages, changeDraftText, imageColor, imageTokens, pasteImages, removeImage, type Draft} from './promptDraft';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
+import {ComposerTextarea} from './ComposerTextarea';
+import {ComposerStatus} from './ComposerStatus';
 
 interface TranscriptRead {
   id: string | null;
   data?: Transcript;
   error?: boolean;
   revision?: number;
+  startedAt?: number;
 }
 
 function sameTranscript(previous: Transcript, next: Transcript) {
@@ -29,7 +35,10 @@ function sameTranscript(previous: Transcript, next: Transcript) {
     && previous.messages.length === next.messages.length
     && previous.messages.every((message, index) => {
       const other = next.messages[index];
+      const a = message.activity;
+      const b = other.activity;
       return message.id === other.id && message.role === other.role && message.text === other.text
+        && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
         && message.images?.length === other.images?.length
         && (!message.images || message.images.every((image, i) =>
           image.key === other.images![i].key && image.label === other.images![i].label));
@@ -39,6 +48,9 @@ function sameTranscript(previous: Transcript, next: Transcript) {
 
 function useTranscript(id: string | null, revision: number, sending: boolean) {
   const [read, setRead] = useState<TranscriptRead>(() => ({id}));
+  // The projection does not expose turn timestamps. Remember when we first
+  // observed this prompt running so reselecting its session does not reset it.
+  const [starts] = useState(() => new Map<string, {prompt: string | undefined; at: number}>());
   const current: TranscriptRead = read.id === id ? read : {id};
   if (current !== read) setRead(current);
   useEffect(() => {
@@ -55,12 +67,33 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
       try {
         const data = await window.omgui.transcript(session);
         working ||= data.working;
-        if (!cancelled) setRead(previous => {
-          if (previous.id !== session) return previous;
-          const changed = !previous.data || !sameTranscript(previous.data, data);
-          return !changed && !previous.error && previous.revision === revision
-            ? previous : {id: session, data: changed ? data : previous.data, revision};
-        });
+        if (!cancelled) {
+          let startedAt: number | undefined;
+          if (data.working) {
+            let prompt: string | undefined;
+            for (let index = data.messages.length - 1; index >= 0; index--) {
+              const message = data.messages[index];
+              if (message.role !== 'user') continue;
+              prompt = message.id;
+              break;
+            }
+            const start = starts.get(session);
+            if (start && start.prompt === prompt) {
+              startedAt = start.at;
+            } else {
+              startedAt = performance.now();
+              starts.set(session, {prompt, at: startedAt});
+            }
+          } else {
+            starts.delete(session);
+          }
+          setRead(previous => {
+            if (previous.id !== session) return previous;
+            const changed = !previous.data || !sameTranscript(previous.data, data);
+            return !changed && !previous.error && previous.revision === revision
+              ? previous : {id: session, data: changed ? data : previous.data, revision, startedAt};
+          });
+        }
       } catch {
         if (!cancelled) setRead(previous => previous.id !== session || previous.error && previous.revision === revision
           ? previous : {...previous, error: true, revision});
@@ -76,22 +109,44 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
       clearTimeout(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [id, revision, sending]);
+  }, [id, revision, sending, starts]);
   return current;
 }
 
-const Message = memo(function Message({sessionId, role, text, images}:
+const Message = memo(function Message({sessionId, role, text, images, activity}:
   Transcript['messages'][number] & {sessionId: string}) {
   if (role === 'user') {
+    let parts: ReactNode[] | undefined;
+    let numberByIndex: number[] | undefined;
+    let end = 0;
+    if (images?.length) {
+      const numbers = new Set<number>();
+      for (const {number, digits, token, start} of imageTokens(text)) {
+        if (digits !== String(number)) continue;
+        numbers.add(number);
+        (parts ??= []).push(text.slice(end, start), <mark key={start} className="composer-image-token"
+          data-image-color={imageColor(number)} data-image-number={number}>{token}</mark>);
+        end = start + token.length;
+      }
+      // Files sent from this editor follow first-reference order. If the
+      // transcript does not establish a one-to-one mapping, keep native labels.
+      if (numbers.size === images.length && images.every(image => image.key)) numberByIndex = [...numbers];
+    }
     return (
       <ChatMessage sender="user">
         <ChatMessageBubble className="user-bubble">
-          {text && <MessageContent role={role} text={text} />}
+          {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
+            : text && <MessageContent role={role} text={text} />}
           {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
-            {images.map(({key, label}, index) => key
-              ? <ImageInspector key={key} label={`Open ${label.toLowerCase()}`} alt={label}
-                  load={() => window.omgui.sentImage(sessionId, key)} />
-              : <Text key={index}>{label} unavailable</Text>)}
+            {images.map(({key, label}, index) => {
+              if (!key) return <Text key={index}>{label} unavailable</Text>;
+              const number = numberByIndex?.[index];
+              const name = number === undefined ? label : `Image #${number}`;
+              const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
+                load={() => window.omgui.sentImage(sessionId, key)} />;
+              return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
+                data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
+            })}
           </HStack>}
         </ChatMessageBubble>
       </ChatMessage>
@@ -100,7 +155,7 @@ const Message = memo(function Message({sessionId, role, text, images}:
   if (role === 'assistant') {
     return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
   }
-  return <MessageContent role={role} text={text} />;
+  return <MessageContent role={role} text={text} activity={activity} />;
 });
 
 interface NewSession {
@@ -111,6 +166,78 @@ interface NewSession {
   chooseHarness: (harness: string) => void;
   retryHarnesses: () => void;
   start: (sendDraft: boolean) => void;
+}
+
+const harnessNames: Record<string, string> = {
+  'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', acp: 'ACP', antigravity: 'Antigravity',
+};
+
+function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness, retryHarnesses}: NewSession) {
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const recovery = useMemo(() => harnesses && harnessRecovery(harnesses), [harnesses]);
+  const options = useMemo(() => harnesses?.map(({id, unavailableReason}) => ({
+    value: id,
+    label: harnessNames[id] ?? id,
+    disabled: unavailableReason !== null,
+    description: unavailableReason === null ? undefined : 'Unavailable',
+  })), [harnesses]);
+  const checking = harnesses === null && !loadFailed;
+  const status = loadFailed ? 'Could not check harnesses.' : checking ? 'Checking harnesses…' : 'No harnesses available.';
+  const recoveryRows = recoveryOpen && recovery?.size ? [...recovery] : null;
+
+  return (
+    <>
+      {options?.length ? (
+        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="above"
+          containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
+          placeholder="No available harness" onChange={chooseHarness} />
+      ) : (
+        <Text role="status" type="supporting" color="secondary">{status}</Text>
+      )}
+      {(recovery?.size || recoveryOpen) ? (
+        <Button label="Harness recovery" tooltip="Harness recovery" variant="ghost" size="sm" isIconOnly={Boolean(harness)}
+          aria-haspopup="dialog" icon={<Icon icon="warning" size="sm" />} onClick={() => setRecoveryOpen(true)} />
+      ) : !options?.length && !checking && (
+        <Button label="Retry harnesses" variant="ghost" size="sm" isDisabled={starting} onClick={retryHarnesses} />
+      )}
+      {recoveryOpen && (
+        <Dialog isOpen onOpenChange={setRecoveryOpen} width="min(90vw, 32rem)">
+          <DialogHeader title="Harness recovery" onOpenChange={setRecoveryOpen} />
+          <VStack gap={3} paddingBlockStart={3} hAlign="start">
+            <Button label="Retry harnesses" size="sm" isLoading={checking} isDisabled={starting} onClick={retryHarnesses} />
+            {recoveryRows ? (
+              <>
+                <VStack as="ul" gap={2} className="harness-recovery-list">
+                  {recoveryRows.map(([id, {label, reason, action, executableKey}]) => (
+                    <VStack as="li" key={id} gap={1}>
+                      <Text weight="semibold">{label}</Text>
+                      <Text as="p" type="supporting" wordBreak="break-word">{reason}</Text>
+                      <Text as="p" type="supporting" color="secondary" wordBreak="break-word">{action}{executableKey &&
+                        <> TOML key: <code>{executableKey}</code> under <code>[harness.executables]</code>.</>}</Text>
+                    </VStack>
+                  ))}
+                </VStack>
+                {recoveryRows.some(([, row]) => row.executableKey) && (
+                  <Text as="p" type="supporting" color="secondary" wordBreak="break-word">
+                    {harnessConfigLocation(navigator.platform)} Under <code>[harness.executables]</code>, set the key
+                    listed for your harness to its quoted absolute path, or remove the key to use PATH.
+                    If creating the file, put <code>version = 1</code> at the top.
+                  </Text>
+                )}
+                <Text as="p" type="supporting" color="secondary">
+                  Relaunch OMGUI if you changed PATH itself. Detection does not check model setup or provider sign-in.
+                </Text>
+              </>
+            ) : (
+              <Text role="status" type="supporting" color="secondary">
+                {options?.length ? 'All harnesses are available.' : status}
+              </Text>
+            )}
+          </VStack>
+        </Dialog>
+      )}
+    </>
+  );
 }
 
 interface ConversationOptions {
@@ -139,23 +266,24 @@ interface ConversationOptions {
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt' | 'interrupting' | 'revision'>;
+    | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt'>;
   canStart: boolean;
   canSend: boolean;
   working: boolean;
-  readRevision?: number;
+  canInterrupt: boolean;
+  canEscapeInterrupt: boolean;
+  status: ReactNode;
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, editor, working, canStart: cliReady, canSend: sendAllowed, readRevision}: ComposerProps) {
-  const {id, harness, draft, updateDraft, error, newSession, send, interrupt, interrupting, revision} = options;
+function Composer({options, editor, working, canStart: cliReady, canSend: sendAllowed, canInterrupt, canEscapeInterrupt, status}: ComposerProps) {
+  const {id, harness, draft, updateDraft, error, newSession, send, interrupt, pasteError} = options;
   const shortcuts = useId();
-  const recovery = useMemo(() => !id && newSession.harnesses ? harnessRecovery(newSession.harnesses) : null,
-    [id, newSession.harnesses]);
-  const recoveryRows = useMemo(() => recovery?.size ? Array.from(recovery) : null, [recovery]);
+  const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
   const [modelReady, setModelReady] = useState(false);
   const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
   const canSend = sendAllowed && (id !== null || canStart);
+  const images = useMemo(() => activeImages(draft), [draft]);
 
   function sendDraft() {
     if (!canSend) return;
@@ -165,108 +293,99 @@ function Composer({options, editor, working, canStart: cliReady, canSend: sendAl
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Escape' && canEscapeInterrupt) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) interrupt();
+      return;
+    }
+    if (event.key !== 'Enter') return;
     event.preventDefault();
     if (!event.repeat) sendDraft();
   }
 
+  function remove(number: number) {
+    const input = editor.current;
+    if (!input) return;
+    const {selectionStart, selectionEnd, selectionDirection} = input;
+    const edit = removeImage(input.value, number, selectionStart, selectionEnd);
+    if (!edit) return;
+    input.focus({preventScroll: true});
+    input.setSelectionRange(edit.start, edit.end);
+    // A Chromium editing command keeps deletion/replacement in native undo.
+    input.ownerDocument.execCommand(edit.inserted ? 'insertText' : 'delete', false, edit.inserted);
+    input.setSelectionRange(edit.selectionStart, edit.selectionEnd, selectionDirection);
+    pasteError(undefined);
+  }
+
   return (
     <VStack gap={2} className="composer-area">
-      {!id && (
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <select className="harness-picker" aria-label="Harness" value={newSession.harness}
-            disabled={!newSession.harnesses?.length || newSession.starting || newSession.loadFailed}
-            onChange={event => newSession.chooseHarness(event.target.value)}>
-            {!newSession.harness && <option value="" disabled>{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
-            {newSession.harnesses?.map(({id, unavailableReason}) => (
-              <option key={id} value={id} disabled={unavailableReason !== null}>
-                {unavailableReason === null ? id : `${id} · ${recovery?.get(id)?.reason ?? 'Unavailable'}`}
-              </option>
-            ))}
-          </select>
-          <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />
-          {(newSession.loadFailed || recoveryRows || (newSession.harnesses && !newSession.harness))
-            && <Button label="Retry harnesses" variant="secondary" size="sm" isDisabled={newSession.starting}
-              onClick={newSession.retryHarnesses} />}
-        </HStack>
-      )}
-      {recoveryRows && (
-        <details>
-          <summary>Fix unavailable harnesses</summary>
-          <VStack isScrollable gap={2} paddingBlock={2} tabIndex={0} role="region" aria-label="Harness recovery"
-            style={{maxBlockSize: '35dvh', overflowWrap: 'anywhere'}}>
-            <Text as="p" type="supporting">
-              After a change, select <strong>Retry harnesses</strong>. If you changed PATH itself, relaunch OMGUI
-              so it inherits the change. Harness detection does not verify model setup or provider sign-in.
-            </Text>
-            {recoveryRows.some(([, row]) => row.executableKey) && (
-              <Text as="p" type="supporting">
-                {harnessConfigLocation(navigator.platform)} In that TOML file, set the key listed for your harness
-                under <code>[harness.executables]</code> to the quoted absolute executable path, or remove its override
-                to use PATH. If creating the file, put <code>version = 1</code> at the top.
-              </Text>
-            )}
-            <VStack as="ul" gap={2} style={{listStyle: 'none', margin: 0, padding: 0}}>
-              {recoveryRows.map(([harnessId, {label, reason, action, executableKey}]) => (
-                <VStack as="li" key={harnessId} gap={0}>
-                  <Text as="p" type="supporting"><strong>{label}</strong> · {reason}</Text>
-                  <Text as="p" type="supporting" color="secondary">{action}{executableKey &&
-                    <> TOML key: <code>{executableKey}</code> under <code>[harness.executables]</code>.</>}</Text>
-                </VStack>
-              ))}
-            </VStack>
-          </VStack>
-        </details>
-      )}
-      <HStack gap={1} vAlign="center" wrap="wrap">
-        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
-          onModelReady={setModelReady} chooseProjectModel={cliReady ? () => newSession.start(false) : undefined} />
-      </HStack>
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
-      {draft.images.length > 0 && <VStack gap={1} className="composer-images" aria-label="Pasted images">
-        {draft.images.map((file, index) => <PastedImage key={index} file={file} number={index + 1}
-          remove={() => {
-            updateDraft({...draft, images: draft.images.filter((_, position) => position !== index)});
-            options.pasteError(undefined);
-          }} />)}
-      </VStack>}
       <ChatComposer
         onSubmit={sendDraft}
         value={draft.text}
+        density={id ? 'balanced' : 'compact'}
         elevation="none"
         className="conversation-composer"
         input={
-          <textarea
-            ref={editor}
-            aria-label="Message"
-            aria-describedby={shortcuts}
-            className="composer-input"
-            placeholder={working ? 'Draft your next message…' : harness ? `Ask ${harness} anything…` : 'Ask anything…'}
-            enterKeyHint="send"
-            rows={2}
-            value={draft.text}
-            onChange={event => updateDraft({...draft, text: event.target.value})}
-            onPaste={event => {
-              const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
-              if (!files.length) return; // Keep the browser's ordinary text paste and selection handling.
-              event.preventDefault();
-              const warning = pasteLimit(draft.images, files);
-              options.pasteError(warning);
-              if (!warning) updateDraft({...draft, images: [...draft.images, ...files]});
-            }}
-            onKeyDown={onEditorKey}
-          />
+          <VStack gap={2}>
+            {status}
+            {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
+              {images.map(({file, number}) => <PastedImage key={number} file={file} number={number} remove={() => remove(number)} />)}
+            </HStack>}
+            <ComposerTextarea
+              ref={editor}
+              aria-label="Message"
+              aria-describedby={shortcuts}
+              aria-keyshortcuts={canEscapeInterrupt ? 'Escape' : undefined}
+              className="composer-input"
+              placeholder={working ? 'Draft your next message…' : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
+              enterKeyHint="send"
+              rows={2}
+              value={draft.text}
+              onChange={event => updateDraft(changeDraftText(draft, event.target.value))}
+              onPaste={event => {
+                const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
+                if (!files.length) return; // Ordinary clipboard text stays native.
+                event.preventDefault();
+                const input = event.currentTarget;
+                const paste = pasteImages(draft, files, input.selectionStart, input.selectionEnd);
+                pasteError(paste.warning);
+                if (!paste.draft) return;
+                // Chromium can reject a nested editing command during native paste.
+                if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
+                  input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
+                }
+                updateDraft(paste.draft);
+              }}
+              onKeyDown={onEditorKey}
+            />
+          </VStack>
         }
-        footerActions={
-          <HStack gap={2} vAlign="center" className="composer-meta">
-            {harness && id && <Text type="supporting" color="secondary" maxLines={1}>{harness}</Text>}
-            <Text type="supporting" color="secondary" id={shortcuts} className="composer-shortcuts">Shift+Enter for a new line</Text>
-          </HStack>
-        }
+        footerActions={(
+          <>
+            {id ? (
+              <HStack gap={2} wrap="wrap" vAlign="center" className="composer-meta">
+                {harness && <Text type="supporting" color="secondary" maxLines={1}>{harness}</Text>}
+                <SessionControls session={id} harness={harness ?? null} onModelReady={setModelReady} />
+              </HStack>
+            ) : (
+              <>
+                <HarnessPicker {...newSession} />
+                <SessionControls session={null} harness={newSession.harness || null}
+                  onModelReady={setModelReady} chooseProjectModel={cliReady ? () => newSession.start(false) : undefined} />
+              </>
+            )}
+            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line</VisuallyHidden>
+          </>
+        )}
+        sendActions={!id && <Button label="Start session" tooltip="Start without sending your draft" variant="secondary" size="sm"
+          isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
         sendButton={working ? (
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
-            isDisabled={interrupting || readRevision !== revision} icon={<Icon icon="stop" size="sm" />} onClick={() => {
+            isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
               editor.current?.focus({preventScroll: true});
               interrupt();
             }} />
@@ -363,9 +482,8 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
         : <Spinner label="Loading conversation…" />}
     </VStack>
   ) : (
-    <VStack gap={2} hAlign="center" className="chat-empty">
+    <VStack hAlign="center" className="chat-empty">
       <Heading level={2}>What should we work on?</Heading>
-      <Text color="secondary">Choose a harness and a working folder to start a local session.</Text>
     </VStack>
   );
   const messages = data?.messages;
@@ -418,7 +536,7 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
 // remounting the textarea or discarding a decision's form/submission state.
 function usePaneSlot(onAttach?: () => void) {
   const [host] = useState(() => document.createElement('div'));
-  const attach = useCallback((slot: HTMLDivElement | null) => {
+  const attach = useCallback((slot: HTMLElement | null) => {
     if (!slot) return;
     slot.appendChild(host);
     onAttach?.();
@@ -434,7 +552,7 @@ export function useConversationTiles(options: ConversationOptions) {
   const read = useTranscript(id, revision, sending);
   // Per-workspace and in memory only; no transcript data is retained here.
   const [positions] = useState(() => new Map<string, number>());
-  const {data, error: readFailed, revision: readRevision} = read;
+  const {data, error: readFailed, revision: readRevision, startedAt} = read;
   const working = data?.working ?? false;
   const lastTurn = useRef<{id: string | null; working: boolean}>(null);
   useEffect(() => {
@@ -444,14 +562,17 @@ export function useConversationTiles(options: ConversationOptions) {
   }, [id, data, working, onSettled]);
 
   const decisions = data?.decisions;
-  const needsInput = Boolean(decisions?.length || (!data && waiting));
+  const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
   const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
-  const canSend = Boolean((draft.text.trim() || draft.images.length) && (id
+  const canSend = Boolean(draft.text.trim() && (id
     ? data && readRevision === revision && !readFailed && !working && !needsInput && !sending
     : canStart));
-  const status = starting ? 'Starting…' : needsInput ? 'Needs you'
-    : (working || sending) ? (working && data?.status.trim() || 'Working…') : data?.status.trim();
+  const canInterrupt = working && readRevision === revision && !readFailed && !options.interrupting;
+  const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
+  const phase = options.interrupting ? 'interrupting' : needsInput ? 'waiting' : working ? 'working'
+    : sending ? 'sending' : starting ? 'starting' : undefined;
+  const status = needsInput ? 'Needs you' : phase ? undefined : data?.status.trim();
   const editor = useRef<HTMLTextAreaElement>(null);
   const requestedFocus = useRef(0);
   const focusedRequest = useRef(0);
@@ -472,11 +593,13 @@ export function useConversationTiles(options: ConversationOptions) {
 
   const composer = usePaneSlot(requestEditorFocus);
   const decision = usePaneSlot();
-  const decisionSlot = decisions?.length ? <div className="decision-slot" ref={decision.attach} /> : null;
+  const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} working={working} canStart={canStart}
-        canSend={canSend} readRevision={readRevision} editor={editor} />, composer.host)}
+      {createPortal(<Composer options={options} working={working} canStart={canStart} canSend={canSend}
+        canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
+        status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
+          canInterrupt={canEscapeInterrupt} />} />, composer.host)}
       {decisions?.length ? createPortal(decisions.map(item => (
         <DecisionCard key={item.id} decision={item} onAnswer={(values, reason) => answer(item.id, values, reason)} />
       )), decision.host, id) : null}

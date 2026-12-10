@@ -3,28 +3,22 @@
   color: var(--color-text-secondary);
 }
 
-.session-controls-fields {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--spacing-1) var(--spacing-2);
-}
-
 .session-controls-fields > * {
   min-inline-size: 0;
   max-inline-size: 100%;
 }
 
-.session-controls-ceiling,
-.session-controls-message {
-  font-size: var(--text-supporting-size);
-  overflow-wrap: anywhere;
+.session-model-id-field {
+  flex: 1;
+  min-inline-size: min(100%, 12ch);
 }
 
 .session-controls-message {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-1) var(--spacing-2);
+  overflow-wrap: anywhere;
+}
+
+.session-controls-message:empty {
+  display: none;
 }
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }

@@ -242,6 +242,8 @@ export const requests = {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid project pin state');
     return [parseNoteProject(project), pinned];
   }),
+  renameProject: request<[string, string]>('renameProject', 2, ([from, to]) => [parseNoteProject(from), parseNoteProject(to)]),
+  deleteProject: request<[string]>('deleteProject', 1, ([project]) => [parseNoteProject(project)]),
   renameSession: request<[string, string]>('renameSession', 2, ([id, value]) => {
     const title = typeof value === 'string' ? value.trim() : '';
     if (!title || /[\p{Cc}\uD800-\uDFFF]/u.test(title) || !fitsUtf8(title, 4096)) {

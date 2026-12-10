@@ -179,14 +179,26 @@ body,
   padding-block: var(--spacing-1);
 }
 
-@media (hover: hover) {
-  .session-entry:not(:hover):not(:focus-within) .session-pin {
-    opacity: 0;
-  }
+.sidebar-row-actions,
+.sidebar-row-status {
+  flex: none;
 }
 
-.session-row[aria-current='true'],
-.project-row[data-active='true'] {
+.sidebar-row-action svg {
+  inline-size: var(--spacing-4);
+  block-size: var(--spacing-4);
+}
+
+.sidebar-row-status {
+  padding-inline: var(--spacing-1);
+}
+
+.session-entry {
+  min-inline-size: 0;
+  border-radius: var(--radius-element);
+}
+
+.session-entry[data-active='true'] {
   background: var(--color-accent-muted);
 }
 
@@ -194,13 +206,6 @@ body,
 .row-label {
   inline-size: 100%;
   min-inline-size: 0;
-}
-
-.folder-icon {
-  flex: none;
-  inline-size: var(--spacing-4);
-  block-size: var(--spacing-4);
-  color: var(--color-icon-secondary);
 }
 
 .project-sessions {
@@ -258,6 +263,29 @@ body,
 .composer-images {
   max-block-size: 24dvh;
   overflow-y: auto;
+  padding: var(--spacing-1);
+}
+
+.composer-image,
+.sent-image-border {
+  border: thin solid var(--prompt-image-color);
+  border-radius: var(--radius-element);
+  color: var(--prompt-image-color);
+}
+
+.composer-image {
+  inline-size: min(100%, calc(7 * var(--spacing-4)));
+}
+
+.composer-image-header {
+  inline-size: 100%;
+  justify-content: space-between;
+}
+
+.composer-image-preview {
+  inline-size: 100%;
+  block-size: calc(2 * var(--spacing-6));
+  object-fit: contain;
 }
 
 .chat-empty {
@@ -286,33 +314,25 @@ body,
   overflow-y: auto;
 }
 
-.conversation-composer:focus-within {
-  border-radius: var(--radius-chat);
-  outline: thin solid var(--color-info);
+/* The composer body owns the border and keyboard focus outline; don't add a
+ * second edge with the default hover/focus inset ring. */
+.conversation-composer > :first-child:is(:hover, :focus-within) {
+  box-shadow: none;
 }
 
 .composer-meta {
   min-inline-size: 0;
 }
 
-.harness-picker {
+.composer-harness {
   min-inline-size: 0;
   max-inline-size: 100%;
-  min-block-size: var(--spacing-8);
-  padding-inline: var(--spacing-2);
-  border: thin solid var(--color-border);
-  border-radius: var(--radius-element);
-  background: var(--color-background-card);
-  color: var(--color-text-primary);
-  font: inherit;
 }
 
-.harness-picker:focus-visible {
-  outline: thin solid var(--color-info);
-}
-
-.harness-picker:disabled {
-  color: var(--color-text-secondary);
+.harness-recovery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .action-error,
@@ -338,13 +358,31 @@ body,
   .chat-status {
     max-inline-size: 20%;
   }
+}
 
-  .composer-shortcuts {
-    position: absolute;
-    inline-size: 0.0625rem;
-    block-size: 0.0625rem;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
+.transcript-activity {
+  min-inline-size: 0;
+}
+
+/* Keep the regular message rhythm, but use a tight gap inside an activity run. */
+.transcript-activity + .transcript-activity {
+  margin-block-start: calc(var(--spacing-1) - var(--spacing-4));
+}
+
+.transcript-activity > .transcript-activity-trigger {
+  align-self: start;
+  min-block-size: var(--spacing-6);
+  padding-block: var(--spacing-0);
+  padding-inline: var(--spacing-2);
+}
+
+.transcript-activity[data-status='error'] .transcript-activity-status {
+  color: var(--color-text-error);
+}
+
+.transcript-activity-detail {
+  min-inline-size: 0;
+  margin-inline-start: var(--spacing-8);
+  padding-inline-start: var(--spacing-2);
+  border-inline-start: thin solid var(--color-border);
 }

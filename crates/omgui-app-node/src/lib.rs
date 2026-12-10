@@ -16,6 +16,7 @@ mod notes;
 mod project_files;
 mod project_diff;
 mod sidebar_sessions;
+mod sidebar_projects;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -151,9 +152,10 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         return Err(Error::new(Status::InvalidArg, "Invalid project name"));
     }
     let lease = Lease::acquire(data_dir).await?;
+    let _projects = lease.lock_projects().await;
     let cwd = PathBuf::from(cwd);
-    let projects = FileSettingsStore::in_data_dir(lease.data_dir());
-    let (cwd, project) = blocking(move || {
+    let (lease, cwd, project) = blocking(move || {
+        let projects = FileSettingsStore::in_data_dir(lease.data_dir());
         if !cwd.is_absolute() {
             return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
         }
@@ -161,13 +163,16 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         if !metadata.is_dir() {
             return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
         }
+        if let Some(project) = project.as_deref() {
+            notes::require_project(&lease, &projects, project)?;
+        }
         // An unreadable registration cannot authorize sharing, but it must
         // not prevent starting an ordinary session in the chosen folder.
         let project = project.or_else(|| projects.project_for_folder(&cwd).unwrap_or_else(|error| {
             eprintln!("Starting without project context: {error}");
             None
         }));
-        Ok((cwd, project))
+        Ok((lease, cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
@@ -219,10 +224,14 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
 
 async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?;
-    if app.binding(&id).is_none() {
-        updates::resume(&lease, &id, SessionConfig::default()).await?;
-    }
+    let app = {
+        let _projects = lease.lock_projects().await;
+        let app = lease.load().await?;
+        if app.binding(&id).is_none() {
+            updates::resume(&lease, &id, SessionConfig::default()).await?;
+        }
+        app
+    };
     let mut prompt = Prompt { text, ..Prompt::default() };
     if images.is_empty() {
         return app.send(&id, prompt).await.map_err(|error| operation_error("Send message", error));

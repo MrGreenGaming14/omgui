@@ -40,7 +40,7 @@ async fn rename_session(data_dir: String, id: String, title: String) -> Result<(
 #[napi]
 async fn move_session(data_dir: String, id: String, project: Option<String>) -> Result<()> {
     validate_session_id(&id)?;
-    Lease::acquire(data_dir).await?.notes(move |lease| {
+    Lease::acquire(data_dir).await?.projects(move |lease| {
         if let Some(project) = project.as_deref() {
             crate::notes::require_project(lease, &FileSettingsStore::in_data_dir(lease.data_dir()), project)?;
         }
@@ -63,7 +63,7 @@ async fn move_session(data_dir: String, id: String, project: Option<String>) -> 
 
 #[napi]
 async fn project_session_folder(data_dir: String, project: String) -> Result<Option<String>> {
-    Lease::acquire(data_dir).await?.notes(move |lease| {
+    Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         crate::notes::require_project(lease, &store, &project)?;
         let folder = store.load(&project).map_err(|error| operation_error("Read project folder", error))?.folder;
@@ -75,6 +75,7 @@ async fn project_session_folder(data_dir: String, project: String) -> Result<Opt
 async fn delete_session(data_dir: String, id: String) -> Result<()> {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir.clone()).await?;
+    let _projects = lease.lock_projects().await;
     // Use the same coordinator for both stored and live sessions, including when a
     // launch is initializing the workspace concurrently with this request.
     let app = lease.load().await?;

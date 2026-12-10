@@ -104,6 +104,8 @@ export interface OmguiApi extends FeatureApi {
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
   listProjectPins(): Promise<string[]>;
   setProjectPinned(project: string, pinned: boolean): Promise<void>;
+  renameProject(from: string, to: string): Promise<void>;
+  deleteProject(project: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;
   moveSession(id: string, project: string | null): Promise<void>;
   deleteSession(id: string): Promise<void>;
