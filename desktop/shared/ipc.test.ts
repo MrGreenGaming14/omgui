@@ -49,7 +49,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'queue', '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],

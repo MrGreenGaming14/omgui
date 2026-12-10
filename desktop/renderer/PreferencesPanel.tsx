@@ -1,17 +1,20 @@
 import {useCallback, useEffect, useState, type FormEvent, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type DocumentKey, type DocumentRow,
+import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
   type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
   type Selectors, type SettingEdit} from '../shared/preferences';
 import './preferences.css';
 
 const utf8 = new TextEncoder();
-let appearanceRevision = 0;
+let preferencesRevision = 0;
 let chosenProject: PreferencesProject | null = null;
 
-function applyAppearance({colorScheme, reduceMotion, chatLineLength}: PreferencesSettings) {
-  appearanceRevision++;
+const busyMessageModeChanged = 'omgui-busy-message-mode-changed';
+
+function applyPreferences({colorScheme, reduceMotion, chatLineLength, busyMessageMode}: PreferencesSettings) {
+  preferencesRevision++;
   const root = document.documentElement;
   if (colorScheme === null) delete root.dataset.theme;
   else root.dataset.theme = colorScheme;
@@ -19,26 +22,32 @@ function applyAppearance({colorScheme, reduceMotion, chatLineLength}: Preference
   else root.dataset.omguiReduceMotion = String(reduceMotion);
   if (chatLineLength === null) root.style.removeProperty('--omgui-chat-width');
   else root.style.setProperty('--omgui-chat-width', `${chatLineLength}ch`);
+  window.dispatchEvent(new CustomEvent(busyMessageModeChanged, {detail: busyMessageMode}));
 }
 
 export function useDesktopPreferences() {
+  const [busyMessageMode, setBusyMessageMode] = useState<BusySendMode>('queue');
   useEffect(() => {
     let active = true;
     const refresh = () => {
-      const revision = appearanceRevision;
+      const revision = ++preferencesRevision;
       void window.omgui.preferencesSettings().then(settings => {
-        if (active && revision === appearanceRevision) applyAppearance(settings);
+        if (active && revision === preferencesRevision) applyPreferences(settings);
       }, () => {
-        // A failed read leaves the appearance unchanged. The Settings panel shows the error.
+        // A failed read leaves preferences unchanged. The Settings panel shows the error.
       });
     };
+    const changeMode = (event: Event) => setBusyMessageMode((event as CustomEvent<BusySendMode>).detail);
+    window.addEventListener(busyMessageModeChanged, changeMode);
     refresh();
     window.addEventListener('focus', refresh);
     return () => {
       active = false;
       window.removeEventListener('focus', refresh);
+      window.removeEventListener(busyMessageModeChanged, changeMode);
     };
   }, []);
+  return busyMessageMode;
 }
 
 function useResource<T>(load: () => Promise<T>) {
@@ -329,7 +338,7 @@ function Settings({tab}: {tab: SettingsTab}) {
       const saved = await window.omgui.preferencesEditSetting(edit);
       if (saved) {
         setValue(saved);
-        applyAppearance(saved);
+        applyPreferences(saved);
         setNotice('Setting saved.');
         if (edit.kind === 'chatLineLength') setLengthDraft(undefined);
         if (edit.kind === 'defaultHarness') window.dispatchEvent(new Event('omgui-default-harness-changed'));
@@ -355,6 +364,15 @@ function Settings({tab}: {tab: SettingsTab}) {
           {value.harnesses.map(h => <option key={h.id} value={h.id}>{h.label}</option>)}
         </select></label>
         <Text type="supporting">Used when opening the new-session picker if that harness is available.</Text>
+        <Heading level={3}>Messages while busy</Heading>
+        <SegmentedControl label="Messages while busy" value={value.busyMessageMode} size="sm" isDisabled={busy}
+          onChange={mode => {
+            if (mode === 'queue' || mode === 'steer') void save({kind: 'busyMessageMode', value: mode});
+          }}>
+          <SegmentedControlItem value="queue" label="Queue" />
+          <SegmentedControlItem value="steer" label="Steer" />
+        </SegmentedControl>
+        <Text type="supporting">Queue waits for the current response to finish. Steer sends the message to the running session. Ctrl+Enter uses the other mode for one message.</Text>
       </>}
       {tab === 'Appearance' && <>
         <label>Theme<select value={value.colorScheme ?? 'system'} disabled={busy}

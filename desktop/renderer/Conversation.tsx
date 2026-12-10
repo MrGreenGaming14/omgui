@@ -10,6 +10,7 @@ import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
+import type {BusySendMode} from '../shared/preferences';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -260,7 +261,8 @@ interface ConversationOptions {
   newSession: NewSession;
   compactNav?: ReactNode;
   compactNew?: ReactNode;
-  send: () => void;
+  busyMessageMode: BusySendMode;
+  send: (mode: BusySendMode) => void;
   interrupt: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
   retry: () => void;
@@ -269,7 +271,7 @@ interface ConversationOptions {
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'project' | 'openRules' | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt'>;
+    | 'project' | 'openRules' | 'pasteError' | 'error' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
   voice: ReactNode;
   canStart: boolean;
@@ -290,17 +292,20 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
   const canSend = sendAllowed && (id !== null || canStart);
   const images = useMemo(() => activeImages(draft), [draft]);
 
-  function sendDraft() {
+  const mode = options.busyMessageMode;
+  const alternate = mode === 'queue' ? 'steer' : 'queue';
+  const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
+  function sendDraft(override = false) {
     if (!canSend) return;
     editor.current?.focus({preventScroll: true});
-    if (id) send();
+    if (id) send(override ? alternate : mode);
     else newSession.start(true);
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+    if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.key === 'Escape' && canEscapeInterrupt) {
+    if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) interrupt();
@@ -308,7 +313,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     }
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    if (!event.repeat) sendDraft();
+    if (!event.repeat) sendDraft(event.ctrlKey);
   }
 
   function remove(number: number) {
@@ -355,7 +360,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
       </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       <ChatComposer
-        onSubmit={sendDraft}
+        onSubmit={() => sendDraft()}
         value={draft.text}
         density="balanced"
         elevation="none"
@@ -370,9 +375,9 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               ref={editor}
               aria-label="Message"
               aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Escape' : undefined}
+              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : 'Enter Control+Enter Shift+Enter'}
               className="composer-input"
-              placeholder={working ? 'Draft your next message…' : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
+              placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
               enterKeyHint="send"
               rows={2}
               value={draft.text}
@@ -394,19 +399,19 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
             <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
-            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line</VisuallyHidden>
+            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, Enter to {mode}; Ctrl+Enter to {alternate}.</VisuallyHidden>
           </>
         )}
-        sendButton={working ? (
+        sendButton={<HStack gap={1} vAlign="center">
+          {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
               editor.current?.focus({preventScroll: true});
               interrupt();
-            }} />
-        ) : (
-          <Button label="Send" tooltip="Send" variant="primary" size="sm" isIconOnly
-            isDisabled={!canSend} icon={<Icon icon="arrowUp" size="sm" />} onClick={sendDraft} />
-        )}
+            }} />}
+          <Button label={sendLabel} tooltip={working ? `Enter to ${mode}; Ctrl+Enter to ${alternate}` : 'Send'} variant="primary" size="sm" isIconOnly={!working}
+            isDisabled={!canSend} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
+        </HStack>}
       />
     </VStack>
   );
@@ -580,7 +585,7 @@ export function useConversationTiles(options: ConversationOptions) {
   const starting = !id && newSession.starting;
   const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
   const canSend = Boolean(draft.text.trim() && (id
-    ? data && readRevision === revision && !readFailed && !working && !needsInput && !sending
+    ? data && readRevision === revision && !readFailed && !needsInput && !sending && !options.interrupting
     : canStart));
   const canInterrupt = working && readRevision === revision && !readFailed && !options.interrupting;
   const canEscapeInterrupt = canInterrupt && !needsInput && !sending;

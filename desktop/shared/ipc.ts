@@ -1,3 +1,4 @@
+import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
@@ -88,15 +89,17 @@ function parsePromptImages(value: unknown): Uint8Array[] {
   return value;
 }
 
-function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?] {
-  if (args.length !== 2 && args.length !== 3) throw new TypeError('send expects 2 or 3 arguments');
-  const [id, text, images] = args;
+function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
+  if (args.length < 2 || args.length > 4) throw new TypeError('send expects 2 to 4 arguments');
+  const [id, text, images, mode] = args;
+  if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
   const session = parseSessionId(id);
   const attachments = images === undefined ? undefined : parsePromptImages(images);
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH || text.includes('\0') ||
       (!attachments?.length && !/\S/.test(text))) {
     throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one image`);
   }
+  if (mode !== undefined) return [session, text, attachments, mode];
   return attachments === undefined ? [session, text] : [session, text, attachments];
 }
 

@@ -15,11 +15,14 @@ export interface Selectors {candidates: string[]; fallbacks: string[]}
 export interface ModelRole extends Selectors {role: string}
 export interface ModelRoleEdit {role: string; before: Selectors; after: Selectors}
 
+export type BusySendMode = 'queue' | 'steer';
+
 export interface PreferencesSettings {
   defaultHarness: string;
   colorScheme: 'light' | 'dark' | null;
   reduceMotion: boolean | null;
   chatLineLength: number | null;
+  busyMessageMode: BusySendMode;
   interopEnabled: boolean;
   harnesses: {id: string; label: string; appRules: boolean | null}[];
 }
@@ -32,6 +35,7 @@ export type SettingEdit =
   | {kind: 'colorScheme'; value: PreferencesSettings['colorScheme']}
   | {kind: 'reduceMotion'; value: boolean | null}
   | {kind: 'chatLineLength'; value: number | null}
+  | {kind: 'busyMessageMode'; value: BusySendMode}
   | {kind: 'interopEnabled'; value: boolean}
   | {kind: 'appRules'; harness: string; value: boolean};
 export interface PreferencesApi {
@@ -142,6 +146,9 @@ function settingEdit(raw: unknown): SettingEdit {
     case 'chatLineLength':
       if (value === null || typeof value === 'number' && Number.isInteger(value) &&
           value >= CHAT_LINE_LENGTH_MIN && value <= CHAT_LINE_LENGTH_MAX) return {kind, value};
+      break;
+    case 'busyMessageMode':
+      if (value === 'queue' || value === 'steer') return {kind, value};
       break;
     case 'interopEnabled':
       if (typeof value === 'boolean') return {kind, value};

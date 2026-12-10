@@ -17,6 +17,7 @@ import {DiffPanel} from './DiffPanel';
 import {JamPanel} from './JamPanel';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
+import type {BusySendMode} from '../shared/preferences';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {Sidebar, type SidebarPage} from './Sidebar';
@@ -74,7 +75,7 @@ function explain(message: string, error: unknown) {
 
 function Workspace() {
   const compact = useCompact();
-  useDesktopPreferences();
+  const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection; rules?: boolean} | null>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
@@ -361,9 +362,9 @@ function Workspace() {
     setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
   }
 
-  async function send(session: string, submitted: Draft) {
+  async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
     takeDraft(session, submitted);
-    await run(session, 'send', () => deliverDraft(session, submitted), () => bringBackDraft(session, submitted));
+    await run(session, 'send', () => deliverDraft(session, submitted, mode), () => bringBackDraft(session, submitted));
   }
 
   async function start(sendDraft: boolean) {
@@ -477,7 +478,8 @@ function Workspace() {
     newSession: {harness, harnesses, loadFailed, starting,
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
-    send: () => { if (id) void send(id, draft); },
+    busyMessageMode,
+    send: mode => { if (id) void send(id, draft, mode); },
     interrupt: () => { if (id) void run(id, 'interrupt', () => window.omgui.interrupt(id)); },
     answer: async (decision, values, reason) => {
       if (!id) return;
