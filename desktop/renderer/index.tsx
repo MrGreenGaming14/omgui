@@ -9,7 +9,7 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
-import type {SessionRow, UserTileDef} from '../shared/api';
+import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {createSessionHistoryLoader, sessionTitle, type HistoryState} from './history';
 import {Sidebar, type SidebarPage} from './Sidebar';
@@ -100,7 +100,7 @@ function Workspace() {
   const [focusRequest, setFocusRequest] = useState(0);
   const [drafts, setDrafts] = useState(new Map<SessionKey, string>());
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
-  const [harnesses, setHarnesses] = useState<string[] | null>(null);
+  const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
@@ -179,6 +179,7 @@ function Workspace() {
   useEffect(() => {
     if (id !== null) return;
     let cancelled = false;
+    setHarnesses(null);
     setLoadFailed(false);
     window.omgui.harnesses().then(
       available => { if (!cancelled) setHarnesses(available); },
@@ -207,7 +208,8 @@ function Workspace() {
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const active = rows.find(row => row.id === id);
-  const harness = harnesses?.includes(preferredHarness) ? preferredHarness : harnesses?.[0] ?? '';
+  const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
+    ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
   const draft = drafts.get(id) ?? '';
   const operation = operations.get(id);
 

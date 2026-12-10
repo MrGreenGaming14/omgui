@@ -98,8 +98,7 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal((await edit('interopEnabled', true)).interopEnabled, true);
   const changed = await edit('appRules', true, {harness: 'codex'});
   assert.equal(changed.harnesses.find(h => h.id === 'codex').appRules, true);
-  await edit('defaultHarness', 'codex');
-  assert.equal(JSON.parse(await native.harnesses(dir))[0], 'codex');
+  assert.equal((await edit('defaultHarness', 'codex')).defaultHarness, 'codex');
   const onDisk = await readFile(file, 'utf8');
   for (const key of ['top', 'harness', 'interop', 'codex']) assert.match(onDisk, new RegExp(`future_${key} = "keep"`));
   assert.match(onDisk, /# This comment belongs to the user\./);

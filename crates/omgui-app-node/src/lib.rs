@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_contracts_harness::{Prompt, SessionConfig};
-use omgui_harness::registry::{HARNESSES, find};
+use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
 use serde_json::Value;
@@ -72,15 +72,27 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
 #[napi]
 async fn harnesses(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
-    blocking(move || {
+    let adapters = blocking(move || {
         let settings = ConfigStore::in_dir(lease.data_dir()).load()
             .map_err(|error| operation_error("Load harness settings", error))?;
-        let mut ids: Vec<_> = HARNESSES.iter().map(|entry| entry.id).collect();
-        if let Some(index) = ids.iter().position(|id| *id == settings.harness.default.as_str()) {
-            ids[..=index].rotate_right(1);
+        let mut adapters: Vec<_> = HARNESSES.iter().map(|entry| {
+            lease.app().and_then(|app| app.adapter(entry.id)).unwrap_or_else(|| {
+                (entry.build)(&HarnessEnv::default(), settings.harness.executables.get(entry.id).cloned())
+            })
+        }).collect();
+        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == settings.harness.default) {
+            adapters[..=index].rotate_right(1);
         }
-        serde_json::to_string(&ids).map_err(|error| operation_error("Serialize harnesses", error))
-    }).await
+        Ok(adapters)
+    }).await?;
+    let choices = futures::future::join_all(adapters.into_iter().map(|adapter| async move {
+        let availability = adapter.availability().await;
+        let reason = if availability.is_ready() { None } else {
+            Some(availability.detail.unwrap_or_else(|| "Unavailable".into()))
+        };
+        serde_json::json!({ "id": adapter.harness(), "unavailableReason": reason })
+    })).await;
+    serde_json::to_string(&choices).map_err(|error| operation_error("Serialize harnesses", error))
 }
 
 #[napi]

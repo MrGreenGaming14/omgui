@@ -6,7 +6,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {Transcript} from '../shared/api';
+import type {HarnessChoice, Transcript} from '../shared/api';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -88,7 +88,7 @@ const Message = memo(function Message({role, text}: {role: string; text: string}
 });
 
 interface NewSession {
-  harnesses: string[] | null;
+  harnesses: HarnessChoice[] | null;
   harness: string;
   loadFailed: boolean;
   starting: boolean;
@@ -155,12 +155,16 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
           <select className="harness-picker" aria-label="Harness" value={newSession.harness}
             disabled={!newSession.harnesses?.length || newSession.starting || newSession.loadFailed}
             onChange={event => newSession.chooseHarness(event.target.value)}>
-            {!newSession.harnesses?.length && <option value="">{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
-            {newSession.harnesses?.map(option => <option key={option} value={option}>{option}</option>)}
+            {!newSession.harness && <option value="" disabled>{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
+            {newSession.harnesses?.map(({id, unavailableReason}) => (
+              <option key={id} value={id} disabled={unavailableReason !== null}>
+                {unavailableReason === null ? id : `${id} · ${unavailableReason}`}
+              </option>
+            ))}
           </select>
-          {newSession.loadFailed || newSession.harnesses?.length === 0
-            ? <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />
-            : <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />}
+          <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />
+          {(newSession.loadFailed || (newSession.harnesses && !newSession.harness))
+            && <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />}
         </HStack>
       )}
       <HStack gap={1} vAlign="center" wrap="wrap">
