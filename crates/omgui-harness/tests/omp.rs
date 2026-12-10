@@ -392,6 +392,39 @@ fn omp_exported_live_history_keeps_the_response_and_resume_models() {
 }
 
 #[test]
+fn omp_reexport_extends_native_history_without_inventing_a_model_selector() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.jsonl");
+    let native = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"source\",\"cwd\":\"/fixture\"}\n",
+        "{\"type\":\"model_change\",\"id\":\"m\",\"parentId\":null,\"model\":\"old/selected\"}\n",
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":\"m\",\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
+    );
+    std::fs::write(&path, native).unwrap();
+    let imported = MemorySink::new();
+    <OmpNative as NativeCodec>::import(&path, &imported).unwrap();
+    let root = imported.with_dom(|dom| dom.root().unwrap().id);
+    let w = DomWriter::new(&imported);
+    let turn = w.insert(root, ElementKind::Turn, [(attr::STARTED, 1_000_i64)], "").unwrap();
+    w.insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "Later prompt").unwrap();
+    let answer = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "Later response").unwrap();
+    w.insert(answer, ElementKind::Usage, [(attr::MODEL, "observed/model")], "").unwrap();
+
+    for (selector, expected) in [("next/selected", "next/selected"), ("unqualified", "old/selected")] {
+        w.set(root, attr::MODEL, selector).unwrap();
+        <OmpNative as NativeCodec>::export(&imported.dom(), &path).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(native));
+        let restored = MemorySink::new();
+        <OmpNative as NativeCodec>::import(&path, &restored).unwrap();
+        restored.with_dom(|dom| {
+            assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some(expected));
+            let answer = dom.iter().find(|node| node.text == "Later response").unwrap();
+            assert_eq!(answer.str_attr(attr::MODEL), Some("observed/model"));
+        });
+    }
+}
+
+#[test]
 fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let (agent, project, other) = (dir.path().join("agent"), dir.path().join("p"), dir.path().join("o"));
