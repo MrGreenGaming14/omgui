@@ -356,6 +356,133 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
 }
 
 #[test]
+fn omp_exported_live_history_keeps_the_response_and_resume_models() {
+    let (_, dom) = feed(Mapper::new, &[
+        json!({"$":"send", "id":"p", "text":"What is two plus two?"}),
+        json!({"type":"agent_start"}),
+        json!({"type":"message_start", "messageId":"m", "message":{"role":"assistant"}}),
+        json!({"type":"message_update", "messageId":"m", "message":{"role":"assistant"},
+            "assistantMessageEvent":{"type":"text_start","contentIndex":0}}),
+        json!({"type":"message_update", "messageId":"m", "message":{"role":"assistant"},
+            "assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Four."}}),
+        json!({"type":"message_end", "messageId":"m", "message":{"role":"assistant",
+            "api":"openai-completions", "provider":"original", "model":"route/model", "usage":{"input":12,"output":2}}}),
+        json!({"type":"prompt_result", "id":"p", "agentInvoked":true, "status":"completed"}),
+        json!({"type":"config_update", "model":{"provider":"selected","id":"next-model"}}),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.jsonl");
+    <OmpNative as NativeCodec>::export(&dom, &path).unwrap();
+    let exported = std::fs::read_to_string(&path).unwrap();
+    let entries: Vec<Value> = exported.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let assistant = entries.iter().find(|entry| entry["message"]["role"] == "assistant").unwrap();
+    assert_eq!(assistant["message"]["api"], "openai-completions");
+    assert_eq!(assistant["message"]["provider"], "original");
+    assert_eq!(assistant["message"]["model"], "route/model");
+    assert_eq!(assistant["message"]["usage"]["input"], 12);
+
+    let imported = MemorySink::new();
+    <OmpNative as NativeCodec>::import(&path, &imported).unwrap();
+    imported.with_dom(|dom| {
+        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some("selected/next-model"));
+        let answer = dom.iter().find(|node| node.text == "Four.").unwrap();
+        assert_eq!(answer.str_attr(attr::MODEL), Some("original/route/model"));
+    });
+}
+
+#[test]
+fn omp_reexport_extends_native_history_without_inventing_a_model_selector() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.jsonl");
+    let native = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"source\",\"cwd\":\"/fixture\"}\n",
+        "{\"type\":\"model_change\",\"id\":\"m\",\"parentId\":null,\"model\":\"old/selected\"}\n",
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":\"m\",\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
+    );
+    std::fs::write(&path, native).unwrap();
+    let imported = MemorySink::new();
+    <OmpNative as NativeCodec>::import(&path, &imported).unwrap();
+    let root = imported.with_dom(|dom| dom.root().unwrap().id);
+    let w = DomWriter::new(&imported);
+    let turn = w.insert(root, ElementKind::Turn, [(attr::STARTED, 1_000_i64)], "").unwrap();
+    w.insert(turn, ElementKind::Message, [(attr::ROLE, "user")], "Later prompt").unwrap();
+    let answer = w.insert(turn, ElementKind::Message, [(attr::ROLE, "assistant")], "Later response").unwrap();
+    w.insert(answer, ElementKind::Usage, [(attr::MODEL, "observed/model")], "").unwrap();
+
+    for (selector, expected) in [("next/selected", "next/selected"), ("unqualified", "old/selected")] {
+        w.set(root, attr::MODEL, selector).unwrap();
+        <OmpNative as NativeCodec>::export(&imported.dom(), &path).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(native));
+        let restored = MemorySink::new();
+        <OmpNative as NativeCodec>::import(&path, &restored).unwrap();
+        restored.with_dom(|dom| {
+            assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some(expected));
+            let answer = dom.iter().find(|node| node.text == "Later response").unwrap();
+            assert_eq!(answer.str_attr(attr::MODEL), Some("observed/model"));
+        });
+    }
+}
+
+#[test]
+fn omp_reexport_persists_a_new_selector_without_a_turn() {
+    check_omp_selector_switch("fallback", "fixture/a", "fixture/b");
+}
+
+#[test]
+fn omp_reexport_persists_a_switch_back_to_default_without_a_turn() {
+    check_omp_selector_switch("smol", "fixture/b", "fixture/a");
+}
+
+fn check_omp_selector_switch(role: &str, initial: &str, selection: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("switched.jsonl");
+    let native = [
+        r#"{"type":"session","version":3,"id":"source","cwd":"/fixture"}"#,
+        r#"{"type":"model_change","id":"a","parentId":null,"model":"fixture/a"}"#,
+        r#"{"type":"message","id":"u","parentId":"a","message":{"role":"user","content":"Earlier prompt"}}"#,
+        r#"{"type":"message","id":"answer","parentId":"u","message":{"role":"assistant","api":"openai-completions","provider":"fixture","model":"a","content":[{"type":"text","text":"Earlier response"}]}}"#,
+        r#"{"type":"model_change","id":"abandoned","parentId":"u","model":"fixture/c"}"#,
+        &format!(r#"{{"type":"model_change","id":"leaf","parentId":"answer","role":"{role}","model":"fixture/b"}}"#),
+        "",
+    ].join("\n");
+    let import = || {
+        let sink = MemorySink::new();
+        <OmpNative as NativeCodec>::import(&path, &sink).unwrap();
+        sink
+    };
+    let export = |sink: &MemorySink| {
+        <OmpNative as NativeCodec>::export(&sink.dom(), &path).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+
+    std::fs::write(&path, &native).unwrap();
+    let imported = import();
+    let (root, initial_model) = imported.with_dom(|dom| {
+        let root = dom.root().unwrap();
+        (root.id, root.str_attr(attr::MODEL).unwrap().to_owned())
+    });
+    assert_eq!(export(&imported), native, "an untouched export must preserve the active branch and native selection");
+
+    // This is the saved selection updated by set_model; no turn is added.
+    DomWriter::new(&imported).set(root, attr::MODEL, selection).unwrap();
+    let switched = export(&imported);
+    let appended = switched.strip_prefix(&native).expect("historical response and other native entries must remain byte-identical");
+    let change: Value = serde_json::from_str(appended).expect("the pending selection must be appended as a single entry");
+    assert_eq!(change["type"], "model_change");
+    assert_eq!(change["parentId"], "leaf");
+    assert_eq!(change["model"], selection);
+    assert_eq!(initial_model, initial);
+    let restored = import();
+    restored.with_dom(|dom| {
+        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some(selection));
+        let answer = dom.iter().find(|node| node.text == "Earlier response").unwrap();
+        assert_eq!(answer.str_attr(attr::MODEL), Some("fixture/a"));
+    });
+    assert_eq!(export(&restored), switched, "the appended selection must round-trip without further changes");
+}
+
+#[test]
 fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let (agent, project, other) = (dir.path().join("agent"), dir.path().join("p"), dir.path().join("o"));

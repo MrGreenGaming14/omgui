@@ -412,6 +412,40 @@ async fn rewind_recovers_the_omp_todo_snapshot_without_touching_plan_rows() {
 }
 
 #[tokio::test]
+async fn rewind_recovers_with_omp_extension_status_changes_during_navigation() {
+    use omgui_contracts_harness::{RewindBinding, RewindReceipt};
+    use omgui_session::rewind::{self, Recovery};
+
+    let dir = tempfile::tempdir().unwrap();
+    let lib = library(dir.path());
+    let turns = two_turns(&lib, &EchoAdapter::default()).await;
+    let (retained, target) = (turns[0], turns[1]);
+    let live = lib.open("s1").unwrap();
+    let root = root_of(&lib, "s1").id;
+    live.writer.commit(Draft::set(root, attr::HARNESS, "omp")).unwrap();
+    live.writer.commit(Draft::set(root, attr::STATUS, "Old status")).unwrap();
+    let op = rewind::begin(&live, live.writer.seq(), target, "second").unwrap();
+    live.writer.commit(Draft::clear(root, attr::STATUS)).unwrap();
+    let receipt = RewindReceipt {
+        binding: RewindBinding { session_id: "s1".into(), operation_id: op.to_string(), target },
+        editor_text: "second".into(),
+        root_attrs: vec![("x-rewind-entry".into(), Some("native-target".into()))],
+    };
+    rewind::confirm(&live, op, &receipt).unwrap();
+    live.writer.commit(Draft::set(root, attr::STATUS, "New status")).unwrap();
+    lib.close("s1").unwrap();
+
+    let reopened = lib.open("s1").unwrap();
+    assert_eq!(rewind::recover(&reopened).unwrap(), Some(Recovery::Completed { operation: op, draft: "second".into() }));
+    reopened.writer.with_dom(|dom| {
+        assert!(dom.contains(retained) && !dom.contains(target));
+        let root = dom.root().unwrap();
+        assert_eq!(root.str_attr("x-rewind-entry"), Some("native-target"));
+        assert_eq!(root.str_attr(attr::STATUS), Some("New status"));
+    });
+}
+
+#[tokio::test]
 async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
     use omgui_contracts_harness::{RewindBinding, RewindReceipt};
     use omgui_session::rewind;
@@ -420,8 +454,10 @@ async fn rewind_preserves_concurrent_history_and_its_confirmed_receipt() {
     let turns = two_turns(&lib, &EchoAdapter::default()).await;
     let live = lib.open("s1").unwrap();
     let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+    live.writer.commit(Draft::set(root, attr::HARNESS, "omp")).unwrap();
     let target = turns[1];
     let op = rewind::begin(&live, live.writer.seq(), target, "draft").unwrap();
+    live.writer.commit(Draft::clear(root, attr::STATUS)).unwrap();
     let concurrent = live.writer.commit(Draft::insert(root, K::Turn, [(attr::STATUS, Value::from("done"))], "")).unwrap().node;
     let receipt = RewindReceipt { binding: RewindBinding { session_id: "s1".into(), operation_id: op.to_string(), target }, editor_text: "second".into(), root_attrs: vec![] };
     rewind::confirm(&live, op, &receipt).unwrap();

@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::mapper::{message_model, usage};
+use super::mapper::{X_API, message_model, usage};
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
@@ -119,12 +119,18 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
         previous = entry.ts;
     }
 
+    let path = active_path(&entries);
     let title = title_slot.as_ref().and_then(|slot| slot.str("title")).or_else(|| header.str("title"));
     let id = header.str("id").unwrap_or_default();
     let mut attrs: Vec<(&str, Value)> = vec![(attr::ID, id.into()), (attr::HARNESS, HARNESS.into()), (attr::NODE, node.into()), (attr::CREATED, header.ts.into())];
     attrs.extend([(attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::NATIVE_ID, id.into())]);
     attrs.extend(header.str("cwd").map(|cwd| (attr::CWD, cwd.into())));
     attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+    let changes = path.iter().rev().filter_map(|&index| {
+        let entry = &entries[index];
+        model_change(entry.str("type"), entry.str("role"), entry.str("model"))
+    });
+    attrs.extend(resume_selector(changes).map(|model| (attr::MODEL, model.into())));
     attrs.extend([(X_ENTRY, header.raw.as_str().into()), (X_LINE, header.line.into())]);
     let session = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
 
@@ -132,7 +138,6 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     if let Some(slot) = &title_slot {
         importer.insert(session, K::Ext, ext_attrs("title", slot), slot.raw.as_str(), header.ts)?;
     }
-    let path = active_path(&entries);
     for &index in &path {
         importer.entry(&entries[index])?;
     }
@@ -179,20 +184,43 @@ fn migrate(header: &mut Line, entries: &mut [Line]) {
 }
 
 fn active_path(entries: &[Line]) -> Vec<usize> {
-    let by_id: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.str("id")?, index))).collect();
-    let mut path = Vec::new();
-    let mut seen = HashSet::new();
-    let mut current = entries.len().checked_sub(1);
-    while let Some(index) = current {
-        let entry = &entries[index];
-        if entry.str("id").is_some_and(|id| !seen.insert(id)) {
-            break;
-        }
-        path.push(index);
-        current = entry.str("parentId").and_then(|parent| by_id.get(parent).copied());
-    }
+    let mut path: Vec<_> = leaf_to_root(entries, |entry| (entry.str("id"), entry.str("parentId"))).collect();
     path.reverse();
     path
+}
+
+fn leaf_to_root<T>(entries: &[T], links: impl Fn(&T) -> (Option<&str>, Option<&str>)) -> impl Iterator<Item = usize> {
+    let by_id: HashMap<_, _> = entries.iter().enumerate().filter_map(|(i, entry)| Some((links(entry).0?, i))).collect();
+    let mut seen = HashSet::new();
+    let mut current = entries.len().checked_sub(1);
+    std::iter::from_fn(move || {
+        let index = current.take()?;
+        let (id, parent) = links(&entries[index]);
+        if id.is_some_and(|id| !seen.insert(id)) {
+            return None;
+        }
+        current = parent.and_then(|parent| by_id.get(parent).copied());
+        Some(index)
+    })
+}
+
+fn qualified_selector(model: &str) -> bool {
+    model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+}
+
+fn model_change<'a>(kind: Option<&str>, role: Option<&'a str>, model: Option<&'a str>) -> Option<(Option<&'a str>, &'a str)> {
+    if kind != Some("model_change") { return None }
+    Some((role, model.filter(|model| qualified_selector(model))?))
+}
+
+// omp tries the last selected role's model first, except for ephemeral retry
+// fallbacks, which restore the default. Import has no model registry to resolve
+// availability, so project the recorded first choice.
+fn resume_selector<'a>(mut changes: impl Iterator<Item = (Option<&'a str>, &'a str)>) -> Option<&'a str> {
+    match changes.next()? {
+        (Some("fallback"), _) => changes.find_map(|(role, model)| matches!(role, None | Some("default")).then_some(model)),
+        (_, model) => Some(model),
+    }
 }
 
 struct OpenTurn {
@@ -235,7 +263,6 @@ impl Importer<'_> {
                 mark(&mut attrs, entry);
                 return self.insert(session, K::Compaction, attrs, entry.str("summary").unwrap_or_default(), ts).map(drop);
             }
-            "model_change" if matches!(entry.str("role"), None | Some("default")) => entry.str("model").map(|m| self.set(session, attr::MODEL, m, ts)),
             "thinking_level_change" => entry.str("thinkingLevel").map(|level| self.set(session, attr::EFFORT, level, ts)),
             "mode_change" => Some(self.set(session, attr::MODE, if entry.str("mode") == Some("plan") { SessionMode::Plan } else { SessionMode::Normal }, ts)),
             "title_change" => entry.str("title").map(|title| self.set(session, attr::TITLE, title, ts)),
@@ -412,6 +439,25 @@ pub(crate) fn content_text(content: Option<&Json>) -> String {
     }
 }
 
+// Export needs the native links and selectors, not a second copy of the messages.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ArchivedEntry {
+    #[serde(rename = "type")]
+    kind: Json,
+    id: Json,
+    parent_id: Json,
+    model: Json,
+    role: Json,
+    timestamp: Json,
+}
+
+impl ArchivedEntry {
+    fn model_change(&self) -> Option<(Option<&str>, &str)> {
+        model_change(self.kind.as_str(), self.role.as_str(), self.model.as_str())
+    }
+}
+
 pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| Error::new(Errc::Parse, "the DOM has no <session> root"))?;
     let mut raws: Vec<(i64, &str)> = Vec::new();
@@ -427,13 +473,17 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
 
     let mut out = String::new();
     let mut writer = Writer { parent: Json::Null, used: HashSet::new(), first_kept: Vec::new(), entries: Vec::new() };
-    let mut last = None;
-    for (_, raw) in &raws {
+    let header_line = session.int_attr(X_LINE);
+    let mut archive = Vec::new();
+    for (line, raw) in &raws {
         out.push_str(raw);
         out.push('\n');
-        last = serde_json::from_str::<Json>(raw).ok();
-        if let Some(id) = last.as_ref().and_then(|entry| entry["id"].as_str()) {
+        let entry: ArchivedEntry = serde_json::from_str(raw).unwrap_or_default();
+        if let Some(id) = entry.id.as_str() {
             writer.used.insert(id.to_owned());
+        }
+        if header_line.is_some_and(|header| *line > header) {
+            archive.push(entry);
         }
     }
     if raws.is_empty() {
@@ -445,13 +495,30 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         }
         out.push_str(&header.to_string());
         out.push('\n');
-    } else if let Some(leaf) = last.filter(|leaf| leaf["type"].as_str().is_some_and(|kind| kind != "title" && kind != "session") && leaf["id"].is_string()) {
-        writer.parent = leaf["id"].clone();
+    } else if let Some(id) = archive.last().filter(|leaf| leaf.kind.as_str().is_some_and(|kind| kind != "title" && kind != "session")).and_then(|leaf| leaf.id.as_str()) {
+        writer.parent = id.into();
     }
-    for child in dom.children(session.id) {
+    let mut generated = dom.children(session.id).filter(|child| match child.kind {
+        K::Turn => !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)),
+        K::Compaction => !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty(),
+        _ => false,
+    }).peekable();
+    // Record a selection even if no turn followed the switch, but don't rewrite
+    // an unchanged native archive or infer a selector from a response model.
+    if let Some(model) = session.str_attr(attr::MODEL).filter(|model| qualified_selector(model)) {
+        let changes = leaf_to_root(&archive, |entry| (entry.id.as_str(), entry.parent_id.as_str())).filter_map(|i| archive[i].model_change());
+        let native = resume_selector(changes);
+        if native != Some(model) {
+            let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
+                .or_else(|| archive.last()?.timestamp.as_str().and_then(time::parse_iso_ms))
+                .unwrap_or_else(|| session.int_attr(attr::CREATED).unwrap_or(0));
+            writer.emit(session.id, ts, json!({"type": "model_change", "model": model, "resolvedModelIsFallback": false}));
+        }
+    }
+    for child in generated {
         match child.kind {
-            K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child),
-            K::Compaction if !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty() => {
+            K::Turn => writer.turn(dom, child),
+            K::Compaction => {
                 if child.text == super::session::CONTEXT_CLEARED {
                     writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "reset_boundary"}));
                 } else {
@@ -539,9 +606,12 @@ impl Writer {
                 }
             })
             .collect();
-        let (provider, model) = model.and_then(|model| model.split_once('/')).unwrap_or(("unknown", model.unwrap_or("unknown")));
+        // Live OMP text blocks omit the assistant metadata; message_end projects it into Usage.
         let usage = group.iter().filter(|item| item.kind == K::Message).find_map(|item| dom.children_of_kind(item.id, K::Usage).next());
         let usage = usage.or_else(|| dom.children_of_kind(turn, K::Usage).next());
+        let model = model.or_else(|| usage.and_then(|usage| usage.str_attr(attr::MODEL)));
+        let (provider, model) = model.and_then(|model| model.split_once('/')).unwrap_or(("unknown", model.unwrap_or("unknown")));
+        let api = usage.and_then(|usage| usage.str_attr(X_API)).unwrap_or("unknown");
         let count = |name| usage.and_then(|usage| usage.int_attr(name)).unwrap_or(0);
         let cost = usage.and_then(|usage| usage.attr(attr::COST)).and_then(Value::as_float).unwrap_or(0.0);
         let stop_reason = match dom.get(turn).and_then(|turn| turn.str_attr(attr::STATUS)) {
@@ -553,7 +623,7 @@ impl Writer {
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
         let usage = json!({"input": input, "output": output, "cacheRead": count(attr::CACHE_READ_TOKENS), "cacheWrite": count(attr::CACHE_WRITE_TOKENS), "totalTokens": input + output,
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": cost}});
-        let message = json!({"role": "assistant", "content": content, "api": "unknown", "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
+        let message = json!({"role": "assistant", "content": content, "api": api, "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
         self.emit(first, ts, json!({"type": "message", "message": message}));
         for call in group.drain(..).filter(|item| item.kind == K::Call) {
             let id = call.str_attr(attr::CALL_ID).unwrap_or_default();
