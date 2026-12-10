@@ -345,6 +345,19 @@ async fn run_user_tile(data_dir: String, instance: String, session: Option<Strin
     user_tiles::run(data_dir, instance, session, event).await
 }
 
+#[napi]
+fn init_workload() -> Option<String> {
+    match omgui_util::workload::init() {
+        omgui_util::workload::Protection::Unavailable(reason) if cfg!(target_os = "linux") => Some(reason),
+        _ => None,
+    }
+}
+
+#[napi]
+fn shutdown_workload() {
+    omgui_util::workload::shutdown();
+}
+
 // Native host only: quitting must release live harnesses and journal writers.
 #[napi]
 async fn shutdown(data_dir: String) -> Result<()> {

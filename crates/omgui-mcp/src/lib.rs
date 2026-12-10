@@ -14,6 +14,33 @@ pub use spec::{ServerSpec, http, parse_command, parse_header, validate_name};
 
 pub use rmcp::model;
 
+/// Run the stdio bridge in its own process, without a desktop runtime.
+pub fn run_bridge_command(command: &str, args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    if !matches!(command, "omp-bridge" | "mcp-bridge") {
+        eprintln!("usage: omgui-bridge <omp-bridge|mcp-bridge> [args...]");
+        return ExitCode::FAILURE;
+    }
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("bridge: can't start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if command == "omp-bridge" {
+        return runtime.block_on(bridge::run_cli(args));
+    }
+    match runtime.block_on(run_loa_bridge()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("mcp-bridge: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub type Filter = dyn Fn(&str, &str) -> bool + Send + Sync;
 
 pub fn allow_all(_: &str, _: &str) -> bool {

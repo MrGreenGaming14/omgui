@@ -19,7 +19,7 @@
 
 ## A companion or harness is unavailable
 
-- Keep `omgui-netd` and `omgui-sandbox-stub` beside the app (with `.exe` on Windows). The networking and local sandbox components use those companions, respectively. If a companion is missing or mismatched, re-extract the complete verified archive or rebuild the companions from the same checkout using [Install](install.md). If you set `OMGUI_NETD` or `OMGUI_SANDBOX_STUB`, check that it points to the intended executable rather than a stale copy or test binary.
+- Keep the complete extracted archive together. The networking and local sandbox components use `omgui-netd` and `omgui-sandbox-stub`, respectively, and the Electron app uses `omgui-bridge` for MCP bridging (all with `.exe` on Windows). If a companion is missing or mismatched, re-extract the complete verified archive or rebuild it from the same checkout using [Install](install.md). If you set `OMGUI_NETD` or `OMGUI_SANDBOX_STUB`, check that it points to the intended executable rather than a stale copy or test binary.
 - Harnesses are separate from the archive. For OMP, check `omp --version` in the terminal you launch the app from. For another harness, check its own executable and installation instructions. Reopen the app after changing `PATH`, and check any configured executable path. See [First run](first-run.md).
 - In the Electron desktop's **New session** picker, use the unavailable harness guidance for the adapter you want. For a CLI, correct its entry under `[harness.executables]` in the desktop data directory's `config.toml`, or remove that entry to use `PATH`. Choose **Retry harnesses**; choosing a different default in Settings does not repair the executable.
 
