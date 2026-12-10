@@ -375,7 +375,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               ref={editor}
               aria-label="Message"
               aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : 'Enter Control+Enter Shift+Enter'}
+              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSend ? 'Enter Control+Enter Shift+Enter' : undefined}
               className="composer-input"
               placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
               enterKeyHint="send"

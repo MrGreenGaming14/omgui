@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use omgui_app::{AppEvent, Application};
+use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode};
 use omgui_bus::NodeKey;
-use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
+use omgui_contracts_harness::{Answer, DeliveryError, Prompt, SessionConfig};
 use omgui_core::{DecisionKind, DecisionStatus, ElementKind, NodeId, SessionMode, TurnStatus, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use tempfile::TempDir;
@@ -69,6 +69,37 @@ async fn a_dropped_close_request_releases_the_journal_reservation() {
     app.close("session", false).await.unwrap();
     let saved = app.snapshot("session").unwrap();
     assert!(saved.iter().any(|node| node.is_user_message() && node.text == "continue after cancelling close"));
+}
+
+#[tokio::test]
+async fn busy_delivery_rejects_unsupported_steer_and_drains_followups_fifo() {
+    let (data, app) = application();
+    let mut feed = app.subscribe();
+    let id = "session";
+    app.start("scripted", SessionConfig { session_id: id.into(), cwd: data.path().to_owned(), ..SessionConfig::default() }).await.unwrap();
+    assert!(matches!(app.send_with_mode(id, prompt("ask"), Some(PromptMode::Steer)).await.unwrap(), PromptDelivery::Sent));
+    let decision = waiting(&app, id, DecisionKind::Approval, &mut feed).await;
+
+    let rejected = app.send_with_mode(id, prompt("must not send"), Some(PromptMode::Steer)).await.unwrap_err();
+    assert!(matches!(rejected, DeliveryError::Rejected(error) if error.code == Errc::Unsupported));
+    let PromptDelivery::Queued(mut first) = app.send_with_mode(id, prompt("ask"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the next approval must wait for the first turn"); };
+    let PromptDelivery::Queued(mut second) = app.send_with_mode(id, prompt("follow up"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the last prompt must wait for both turns"); };
+    assert!(matches!(first.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+
+    app.answer(id, decision, decide(answer::ALLOW_ONCE)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), first).await.unwrap().unwrap().unwrap();
+    let next = waiting(&app, id, DecisionKind::Approval, &mut feed).await;
+    assert_ne!(decision, next);
+    assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+
+    app.answer(id, next, decide(answer::ALLOW_ONCE)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), second).await.unwrap().unwrap().unwrap();
+    assert_eq!(app.snapshot(id).unwrap().iter().filter(|node| node.is_user_message())
+        .map(|node| node.text.as_str()).collect::<Vec<_>>(), ["ask", "ask", "follow up"]);
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

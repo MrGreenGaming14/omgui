@@ -293,6 +293,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       const busy = await native.startSession(data, 'codex', stationDir);
       await native.send(data, busy, busyText);
       await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')]), /turn is already running/);
+      await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer'), /codex cannot steer.*use Queue/i);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -360,6 +361,133 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   await rm(dirname(paths[0]));
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Missing original is unavailable');
   assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
+});
+
+test('busy message delivery steers OMP before draining queued followups with images', {
+  skip: process.platform === 'win32', // The offline OMP executable uses a POSIX shebang.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const omp = join(root, 'fake-omp');
+  await Promise.all([mkdir(data), mkdir(home)]);
+  await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
+  await writeFile(omp, `#!/usr/bin/env node
+const assert = require('node:assert/strict');
+const {appendFileSync} = require('node:fs');
+const {createInterface} = require('node:readline');
+if (!process.argv.includes('rpc-ui')) {
+  console.log('omp 19.0.0');
+  process.exit(0);
+}
+const emit = event => console.log(JSON.stringify(event));
+const answer = ({id, type}, data) => emit({type:'response', id, command:type, success:true, data});
+const echo = message => emit({type:'message_start', message:{role:'user', content:message}});
+const finish = id => emit({type:'prompt_result', id, status:'completed', agentInvoked:true});
+let running;
+emit({type:'ready', protocolVersion:1, supportedProtocolVersions:[1,2], maxFrameBytes:1048576});
+createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
+  const frame = JSON.parse(line);
+  switch (frame.type) {
+    case 'negotiate_protocol':
+      return answer(frame, {protocolVersion:2});
+    case 'set_event_filter':
+    case 'set_subagent_subscription':
+    case 'set_ask_dialog':
+    case 'set_host_tools':
+      return answer(frame, {});
+    case 'get_state':
+      return answer(frame, {sessionId:'busy-native', isStreaming:!!running});
+    case 'live_stop':
+      return answer(frame, null);
+    case 'prompt': {
+      const {id, message, images, streamingBehavior} = frame;
+      if (message === '/rename') return answer(frame, {agentInvoked:false});
+      appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
+      if (running) {
+        assert.equal(message, 'Steer the active turn');
+        assert.equal(streamingBehavior, 'steer');
+        answer(frame, {agentInvoked:true});
+        echo(message);
+        finish(running);
+        running = undefined;
+        return;
+      }
+      answer(frame, {agentInvoked:true});
+      emit({type:'agent_start'});
+      echo(message);
+      if (message === 'Open the active turn') running = id;
+      else finish(id);
+      return;
+    }
+    default:
+      assert.fail('Unexpected OMP request: ' + frame.type);
+  }
+});
+`, {mode: 0o700});
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {readFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root, png] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const opening = 'Open the active turn';
+    const steering = 'Steer the active turn';
+    const first = 'First queued followup';
+    const second = 'Second queued followup';
+    const frames = async () => (await readFile(join(root, 'omp-prompts.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
+    const waitFor = async read => {
+      for (let attempt = 0; attempt < 300; attempt++) {
+        const value = await read();
+        if (value) return value;
+        await delay(10);
+      }
+      assert.fail('Timed out waiting for OMP delivery');
+    };
+    try {
+      const id = await native.startSession(data, 'omp', root);
+      const chat = async () => JSON.parse(await native.transcript(data, id));
+      await assert.rejects(native.send(data, id, opening, undefined, 'other'), /delivery must be 'steer' or 'queue'/);
+      await native.send(data, id, opening, undefined, 'queue');
+      await waitFor(async () => (await chat()).working);
+      await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue');
+      await native.send(data, id, second, undefined, 'queue');
+      assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
+
+      await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer');
+      const messages = await waitFor(async () => {
+        const {messages, working} = await chat();
+        return !working && messages.some(message => message.text === second) && messages;
+      });
+      assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.text), [opening, steering, first, second]);
+      for (const text of [steering, first]) {
+        const [{key}] = messages.find(message => message.text === text).images;
+        assert.equal((await native.sentImage(data, id, key)).toString('base64'), png);
+      }
+      const submitted = await frames();
+      assert.deepEqual(submitted.map(frame => frame.message), [opening, steering, first, second]);
+      assert.equal(submitted[1].streamingBehavior, 'steer');
+      for (const index of [1, 2]) {
+        assert.deepEqual(submitted[index].images, [{type:'image', data:png, mimeType:'image/png'}]);
+      }
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root, png], {
+    env: {
+      PATH: dirname(process.execPath),
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
 });
 
 test('shutdown fences subsequent access to the same workspace, including path aliases', async t => {
