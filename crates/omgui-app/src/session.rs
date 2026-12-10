@@ -6,7 +6,7 @@ use futures::FutureExt as _;
 use futures::future::{BoxFuture, Shared};
 use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig, SessionState};
+use omgui_contracts_harness::{DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, PatchSink, SessionMode, TurnStatus, answer, attr};
 use omgui_session::{library::{Closing, Live}, plan, rewind};
 use omgui_util::LockExt;
@@ -435,30 +435,37 @@ impl Application {
     }
 
     pub async fn send(&self, id: &str, prompt: Prompt) -> Result<()> {
+        self.send_with_delivery(id, prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    pub async fn send_with_delivery(&self, id: &str, prompt: Prompt) -> Result<(), DeliveryError> {
         self.send_inner(id, None, None, true, prompt, None).await
     }
 
     pub(super) async fn send_in(&self, id: &str, expected: &Arc<SessionWriter>, prompt: Prompt) -> Result<()> {
-        self.send_inner(id, None, Some(expected), true, prompt, None).await
+        self.send_inner(id, None, Some(expected), true, prompt, None).await.map_err(DeliveryError::into_error)
     }
 
     pub async fn send_bound(&self, id: &str, binding: &Arc<dyn HarnessSession>, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, Some(binding), None, false, prompt, shell).await
+        self.send_inner(id, Some(binding), None, false, prompt, shell).await.map_err(DeliveryError::into_error)
     }
 
     pub async fn send_prepared(&self, id: &str, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, None, None, false, prompt, shell).await
+        self.send_inner(id, None, None, false, prompt, shell).await.map_err(DeliveryError::into_error)
     }
 
     async fn send_inner(&self, id: &str, expected: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>,
-        orchestrate: bool, mut prompt: Prompt, shell: Option<(String, bool)>) -> Result<()>
+        orchestrate: bool, mut prompt: Prompt, shell: Option<(String, bool)>) -> Result<(), DeliveryError>
     {
-        let slot = self.existing_slot(id).ok_or_else(|| missing_binding(id))?;
+        use DeliveryError::{Rejected, Uncertain};
+        let slot = self.existing_slot(id).ok_or_else(|| Rejected(missing_binding(id)))?;
         let _lane = slot.lane.read().await;
-        let (running, live) = self.running_journal(id, &slot)?;
-        check_binding(&running, expected)?;
-        if writer.is_some_and(|expected| !Arc::ptr_eq(expected, &live.writer)) { return fail(Errc::Conflict, "the selected journal was replaced"); }
-        let reg = self.require_adapter(running.harness())?;
+        let (running, live) = self.running_journal(id, &slot).map_err(Rejected)?;
+        check_binding(&running, expected).map_err(Rejected)?;
+        if writer.is_some_and(|expected| !Arc::ptr_eq(expected, &live.writer)) {
+            return Err(Rejected(Error::new(Errc::Conflict, "the selected journal was replaced")));
+        }
+        let reg = self.require_adapter(running.harness()).map_err(Rejected)?;
         let plan = live.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Ok(false); }
             let pref = session_controls::journal_approval(dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(running.harness()));
@@ -466,9 +473,9 @@ impl Application {
             check_plan(&reg, Some(running.as_ref()), Some(dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
             if dom.iter().any(|node| waiting(node) && plan::is_app_plan(dom, node.id)) { return fail(Errc::Busy, "Answer the plan review before sending another prompt"); }
             Ok(true)
-        })?;
+        }).map_err(Rejected)?;
         if orchestrate {
-            self.reserve_delegated_turn(id).map_err(|reason| Error::new(Errc::Busy, reason))?;
+            self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)))?;
             self.prepare_orchestrated_prompt(id, &mut prompt);
         }
         if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
@@ -477,14 +484,16 @@ impl Application {
             self.before_turn(running.as_ref(), &live.writer, policy, &mut prompt);
         }
         if plan {
-            if shell.is_some() { return fail(Errc::PermissionDenied, "Shell commands are blocked in Plan mode"); }
+            if shell.is_some() {
+                return Err(Rejected(Error::new(Errc::PermissionDenied, "Shell commands are blocked in Plan mode")));
+            }
             if !prompt.text.contains(plan::PLAN_STEP) { prompt.text = plan::wrap_prompt(&prompt.text); }
         }
         self.track_orchestration_send(id);
         let role_note = if shell.is_none() { session_controls::prepare_role_note(&live.writer, &mut prompt) } else { None };
         let result = match shell {
-            Some((command, exclude)) => running.shell(command, exclude).await,
-            None => running.send(prompt).await,
+            Some((command, exclude)) => running.shell(command, exclude).await.map_err(Uncertain),
+            None => running.send_with_delivery(prompt).await,
         };
         if result.is_err() {
             self.clear_orchestration_send(id);

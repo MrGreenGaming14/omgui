@@ -9,7 +9,7 @@ use crate::kit::{Cmd, Dialect, Engine, Frame, Fut, JsonRpc2, Out, Probe, RpcErro
 use host::Host;
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts_harness::{Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSwitch, Prompt, SessionConfig, unsupported};
 use omgui_core::{DecisionKind, Dom, DomWriter, SCHEMA_VERSION, attr};
 use omgui_util::error::{Errc, Error, Result, fail};
 pub(crate) use mapper::AcpMapper;
@@ -31,6 +31,7 @@ pub static DIALECT: Dialect<AcpMapper> = Dialect {
     launch,
     setup,
     decode,
+    prompt,
     command,
     approval_mode: |_, _| None,
     models: |offered| Ok(offered_models(&offered)),
@@ -380,24 +381,28 @@ fn decode(m: &mut AcpMapper, w: &DomWriter, frame: Frame<'_>) -> Result<Vec<Out>
     Ok(frames.into_iter().map(Out::Frame).collect())
 }
 
+fn prompt(e: Engine<AcpMapper>, prompt: Prompt) -> Fut<'static, (), DeliveryError> {
+    Box::pin(async move {
+        let id = e.next_id();
+        let sent = e.with(|m, w| {
+            if m.policy.is_read_only() && m.mode_id() != Some(ASK_MODE) {
+                return fail(Errc::Unsupported, "read-only Antigravity cannot run outside default mode");
+            }
+            m.prompt(w, id.to_string(), &prompt)?;
+            let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
+            Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
+        }).map_err(DeliveryError::Rejected)?;
+        if let Err(error) = sent {
+            e.feed(|m, w| m.response(w, &id.to_string(), Err(error.msg.clone()))).map_err(DeliveryError::Uncertain)?;
+            return Err(DeliveryError::Uncertain(error));
+        }
+        Ok(())
+    })
+}
+
 fn command(e: Engine<AcpMapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
-            Cmd::Prompt(prompt) => {
-                let id = e.next_id();
-                let sent = e.with(|m, w| {
-                    if m.policy.is_read_only() && m.mode_id() != Some(ASK_MODE) {
-                        return fail(Errc::Unsupported, "read-only Antigravity cannot run outside default mode");
-                    }
-                    m.prompt(w, id.to_string(), &prompt)?;
-                    let params = json!({ "sessionId": m.native(), "prompt": prompt_blocks(&prompt) });
-                    Ok(e.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params })))
-                })?;
-                if let Err(error) = sent {
-                    e.feed(|m, w| m.response(w, &id.to_string(), Err(error.msg.clone())))?;
-                    return Err(error);
-                }
-            }
             Cmd::Interrupt => e.feed(|m, w| m.interrupt(w))?,
             Cmd::Answer(decision, answer) => e.feed(|m, w| Ok(vec![m.answer(decision, &answer, w)?]))?,
             Cmd::SetModel(selection) => {

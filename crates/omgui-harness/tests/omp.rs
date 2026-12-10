@@ -1211,6 +1211,51 @@ async fn a_session_streams_asks_and_settles_against_a_fake_omp() {
 }
 
 #[tokio::test]
+async fn acknowledged_image_prompts_are_journaled_without_assistant_events() {
+    use base64::Engine as _;
+    use omgui_contracts_harness::Attachment;
+    use omgui_core::schema::native_attr;
+
+    let mut script = session_script(r#"{"sessionId":"native-1","isStreaming":false}"#, false);
+    for _ in 0..2 {
+        script.push_str(&reply("prompt", r#"{"agentInvoked":false}"#));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let pngs = [
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==",
+    ];
+    let attachments = pngs.iter().enumerate().map(|(index, encoded)| {
+        let path = dir.path().join(format!("{index}.png"));
+        std::fs::write(&path, base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()).unwrap();
+        Attachment { path, mime: Some("image/png".into()) }
+    }).collect::<Vec<_>>();
+    let sink = Arc::new(MemorySink::new());
+    let config = SessionConfig { session_id: "app-1".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+
+    let image_only = vec!["a".repeat(24) + "1", "a".repeat(24) + "2"];
+    let mixed = vec!["b".repeat(24) + "1"];
+    session.send(Prompt { attachments: attachments.clone(), sent_images: image_only.clone(), ..Default::default() }).await.unwrap();
+    session.send(Prompt { text: "Check the second image".into(), attachments: vec![attachments[1].clone()], sent_images: mixed.clone(), ..Default::default() }).await.unwrap();
+
+    let dom = sink.dom();
+    let messages = dom.iter().filter(|n| n.kind == ElementKind::Message).collect::<Vec<_>>();
+    assert!(messages.iter().all(|m| m.is_user_message()));
+    assert_eq!(messages.iter().map(|m| (m.text.as_str(), m.attr(native_attr::SENT_IMAGES).cloned())).collect::<Vec<_>>(),
+        [("", Some(image_only.into())), ("Check the second image", Some(mixed.into()))]);
+
+    session.shutdown().await.unwrap();
+    let frames = fake.received();
+    let wire = frames.iter().filter(|f| f["type"] == "prompt").collect::<Vec<_>>();
+    assert_eq!(wire.len(), 2);
+    assert_eq!(wire[0]["message"], "");
+    assert_eq!(wire[0]["images"], json!(pngs.map(|data| json!({"type":"image","data":data,"mimeType":"image/png"}))));
+    assert_eq!(wire[1]["images"], json!([{"type":"image","data":pngs[1],"mimeType":"image/png"}]));
+}
+
+#[tokio::test]
 async fn live_voice_events_stay_ephemeral() {
     let mut script = session_script(r#"{"sessionId":"audio","isStreaming":false}"#, true);
     script.push_str(&reply("live_start", r#"{"voice":"sol"}"#));

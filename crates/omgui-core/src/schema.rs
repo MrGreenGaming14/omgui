@@ -176,6 +176,7 @@ pub mod native_attr {
         };
     }
     pub const OMP_WORKER: &str = "x-omgui-host-omp-worker";
+    pub const SENT_IMAGES: &str = "x-omgui-host-sent-images";
     existing! {
         CLAUDE_FORK = "x-claude-recovery-fork",
         CLAUDE_RESET = "x-claude-rewind-reset",

@@ -5,7 +5,7 @@ pub use mapper::Omp2Mapper;
 
 use crate::kit::rpc::{id_key, v1_command, v1_result};
 use crate::kit::{Cmd, Dialect, Engine, Frame, Framing, Fut, Incoming, Probe, RpcError, Start};
-use omgui_contracts_harness::{Capabilities, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
+use omgui_contracts_harness::{Capabilities, DeliveryError, Feature, HarnessModel, ModelSwitch, Prompt, SessionConfig, unsupported};
 use omgui_core::{DecisionKind, SCHEMA_VERSION, SessionMode, TurnStatus};
 use omgui_util::error::{Errc, Error, Result, fail};
 use serde::Deserialize;
@@ -49,6 +49,7 @@ pub static DIALECT: Dialect<Omp2Mapper> = Dialect {
         Frame::Note(_, frame) => m.input(w, Input::deserialize(frame)?).map(|()| Vec::new()),
         Frame::Request(..) | Frame::Response(..) | Frame::Closed(_) => Ok(Vec::new()),
     },
+    prompt,
     command,
     approval_mode: |_, _| None,
     models,
@@ -103,18 +104,21 @@ fn setup<'a>(e: Engine<Omp2Mapper>, _: &'a SessionConfig, _: &'a Start<'a>) -> F
     })
 }
 
+fn prompt(e: Engine<Omp2Mapper>, prompt: Prompt) -> Fut<'static, (), DeliveryError> {
+    Box::pin(async move {
+        let params = prompt_params(&prompt).await.map_err(DeliveryError::Rejected)?;
+        e.with(|m, w| m.begin(w, &prompt).map(drop)).map_err(DeliveryError::Rejected)?;
+        let sent = e.request("prompt", params).await;
+        if sent.is_err() {
+            e.with(|m, w| m.finish(w, TurnStatus::Error)).map_err(DeliveryError::Uncertain)?;
+        }
+        sent.map(drop).map_err(DeliveryError::Uncertain)
+    })
+}
+
 fn command(e: Engine<Omp2Mapper>, cmd: Cmd) -> Fut<'static, Json> {
     Box::pin(async move {
         match cmd {
-            Cmd::Prompt(prompt) => {
-                let params = prompt_params(&prompt).await?;
-                e.with(|m, w| m.begin(w, &prompt).map(drop))?;
-                let sent = e.request("prompt", params).await;
-                if sent.is_err() {
-                    e.with(|m, w| m.finish(w, TurnStatus::Error))?;
-                }
-                sent
-            }
             Cmd::Interrupt => e.request("abort", json!({})).await,
             Cmd::Answer(decision, answer) => {
                 let reply = e.with(|m, w| m.answer(decision, &answer, w))?;
