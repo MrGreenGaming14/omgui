@@ -49,12 +49,12 @@ opt-level = 0
 [profile.ci]
 inherits = "dev"
 opt-level = 0
+lto = "off"
 debug = false
-# sccache refuses incremental builds; CI never reuses incremental state anyway (#657).
 incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0
 
-[profile.ci.package.jpeg-decoder]
-opt-level = 3
+[profile.ci.build-override]
+opt-level = 0

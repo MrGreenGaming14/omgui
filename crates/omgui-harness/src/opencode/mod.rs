@@ -164,9 +164,11 @@ impl Adapter for OpenCodeAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let (mut mapper, id) = resumed(dom)?;
+        let config_model = config.model.clone();
         self.attach(config, sink, async move |client: &Client, w: &DomWriter| {
             client.endpoint(Method::GET, &format!("/session/{id}"), None).await?;
             mapper.cancel_turn(w)?;
+            if let Some(model) = config_model.as_deref() { mapper.set_model(w, model)?; }
             Ok(mapper)
         })
         .await

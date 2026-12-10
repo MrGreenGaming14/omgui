@@ -53,6 +53,9 @@ async function launch() {
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_CACHE_HOME: join(root, 'cache'),
       XDG_RUNTIME_DIR: join(root, 'runtime'),
+      // Exercise offline usage and update states without contacting release feeds.
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+      HTTP_PROXY: 'http://127.0.0.1:1',
       // Force the application's normal scratch-file identity fallback. An
       // unset bus address can autolaunch against the display's user session.
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
@@ -225,7 +228,9 @@ function pressKey(contents, keyCode, modifiers = []) {
 
 async function chooseByKeyboard(contents, title) {
   await expectPage(contents, `the ${title} menu choice`, ({button, menu, ready}, title) => ready(button(title, menu)), title);
-  for (let steps = 0; steps < 24; steps++) {
+  const tabStops = await evaluate(contents, ({visible}) => [...document.querySelectorAll(
+    'button, a[href], input, select, textarea, [tabindex]')].filter(visible).length + 2);
+  for (let steps = 0; steps < tabStops; steps++) {
     const focused = await evaluate(contents, ({menu, name}, title) => {
       const element = document.activeElement;
       return menu?.contains(element) && element.matches('button') && name(element) === title;
@@ -474,6 +479,16 @@ async function exercise(window, BrowserWindow, consent) {
 
   await selectSession(contents, orchard, station);
   await viewport(window, 1280, 800, false);
+  for (const title of ['Usage', 'Updates', 'Configs', 'Settings']) {
+    await clickButton(contents, title, 'nav');
+    await expectPage(contents, `the ${title} workspace panel`, ({button, point}, title) => {
+      const panel = document.querySelector(`dialog[open][aria-label="${title}"]`);
+      return panel && point(button('Close', panel));
+    }, title);
+    pressKey(contents, 'Escape');
+    await expectPage(contents, `dismissed ${title} panel`, (_page, title) =>
+      !document.querySelector(`dialog[open][aria-label="${title}"]`), title);
+  }
   await selectSession(contents, station, orchard);
   assert.deepEqual(await protocolFrames(), [], 'Reading stored transcripts must not launch a harness');
 
@@ -493,6 +508,9 @@ async function exercise(window, BrowserWindow, consent) {
   assert.equal(interrupted.find(frame => frame.method === 'turn/start')?.params.input[0].text, interruptTurn.prompt);
   assert.equal(interrupted.find(frame => frame.method === 'turn/interrupt')?.params.threadId, stationResume.params.threadId);
 
+  await expectPage(contents, 'a live model picker populated by Codex',
+    ({main, ready}) => ready(main.querySelector('.session-controls [role="combobox"]')));
+
   await clickButton(contents, 'New session', 'nav');
   await expectPage(contents, 'the new workspace with Codex available, an enabled Start session, and no old transcript',
     ({button, composer, harness, hasMessage, headingIs, main, ready}, oldReply) =>
@@ -507,6 +525,27 @@ async function exercise(window, BrowserWindow, consent) {
     ({composer}, draft) => document.activeElement === composer && composer.value === draft,
     'An unsent draft for a new workspace');
   await selectSession(contents, orchard, station);
+  const beforeModelPick = await protocolFrames();
+  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point}) => {
+    const field = point(main.querySelector('input[aria-label="Model ID"]'));
+    const combo = point(main.querySelector('.session-controls [role="combobox"]'));
+    return field ? {location: field, manual: true} : combo ? {location: combo, manual: false} : null;
+  });
+  mouseClick(contents, picker.location);
+  if (picker.manual) {
+    await contents.insertText('offline-alternate');
+    await clickButton(contents, 'Set model', 'main');
+  } else {
+    mouseClick(contents, await expectPage(contents, 'the alternate Codex model', ({point, visible}) =>
+      point([...document.querySelectorAll('[role="option"]')].find(option =>
+        visible(option) && option.innerText.includes('Alternate smoke model')))));
+  }
+  await expectPage(contents, 'the orchard model queued for its next launch', ({main}) => {
+    const controls = main.querySelector('.session-controls');
+    return controls?.innerText.includes('applies when this session resumes');
+  });
+  mouseClick(contents, await expectPage(contents, 'the message composer after choosing a model', ({composer, point}) => point(composer)));
+  assert.deepEqual(await protocolFrames(), beforeModelPick, 'Choosing a model for a saved session must not contact a harness');
 
   await typeMessage(contents, approvalTurn.prompt);
   await expectPage(contents, 'Send to be enabled', ({button, main, ready}) => ready(button('Send', main)));
@@ -525,7 +564,9 @@ async function exercise(window, BrowserWindow, consent) {
   const replied = (await protocolFrames()).slice(interrupted.length);
   const orchardResume = replied.find(frame => frame.method === 'thread/resume');
   assert.equal(orchardResume?.params.cwd, join(process.env.OMGUI_SMOKE_ROOT, 'orchard'));
+  assert.equal(orchardResume?.params.model, 'offline-alternate');
   assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.input[0].text, approvalTurn.prompt);
+  assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.model, 'offline-alternate');
   assert.deepEqual(replied.find(frame => frame.id === approvalId)?.result, {decision: 'decline'});
   await exerciseTiling(window, BrowserWindow);
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);

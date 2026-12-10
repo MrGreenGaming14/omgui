@@ -1,0 +1,144 @@
+use std::sync::Arc;
+
+use omgui_app::{Application, session_controls::{LaunchChoices, Selection}};
+use omgui_bus::NodeKey;
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Capabilities, ModelSwitch, SessionConfig};
+use omgui_core::attr;
+use omgui_harness::testing::ScriptedAdapter;
+use omgui_settings::app::ApprovalPreference;
+use omgui_util::error::Errc;
+use serde_json::{Value, json};
+
+const MODES: &[&str] = &["always-ask", "write", "yolo"];
+
+fn application(directory: &std::path::Path) -> (Application, ScriptedAdapter) {
+    let app = Application::open_local(directory.to_owned(), NodeKey([5; 32]), "local".into()).unwrap();
+    let harness = ScriptedAdapter::new("fixture")
+        .with_delegation_access(&AccessLevel::ALL)
+        .capabilities(Capabilities::builder().model_switch(ModelSwitch::PerTurn).build())
+        .models(&[("example/small", &[]), ("example/large", &[])]);
+    app.register_adapter(Arc::new(harness.clone()), MODES);
+    (app, harness)
+}
+
+async fn controls(app: &Application, id: &str, catalog: bool) -> Value {
+    serde_json::to_value(app.session_controls(Some(id), Some("different-harness"), catalog).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn denied_permission_escalation_never_changes_a_delegated_binding_or_its_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, harness) = application(directory.path());
+    app.config().edit(|config| {
+        config.harness.approval_modes.insert("fixture".into(), ApprovalPreference { mode: "yolo".into(), selection: "global".into() });
+    }).unwrap();
+    let initial = app.start("fixture", SessionConfig {
+        session_id: "worker".into(), cwd: directory.path().to_owned(), delegated_access: Some(AccessLevel::ReadOnly), ..Default::default()
+    }).await.unwrap();
+    let state = controls(&app, "worker", true).await;
+    assert_eq!(state["delegatedAccess"], "read-only");
+    assert_eq!(state["permissions"], json!([]));
+    assert!(state["permission"].is_null());
+    let untouched = app.snapshot("worker").unwrap().seq();
+    let error = app.set_session_control("worker", Selection::Permission("yolo".into())).await.unwrap_err();
+    assert_eq!(error.code, Errc::PermissionDenied);
+    assert!(Arc::ptr_eq(&app.binding("worker").unwrap(), &initial));
+    assert_eq!(app.snapshot("worker").unwrap().seq(), untouched);
+    assert_eq!(harness.seen().configs.len(), 1);
+    app.shutdown().await.unwrap();
+    drop(app);
+
+    let (reopened, harness) = application(directory.path());
+    let error = reopened.set_session_control("worker", Selection::Permission("write".into())).await.unwrap_err();
+    assert_eq!(error.code, Errc::PermissionDenied);
+    assert!(harness.seen().configs.is_empty());
+    reopened.resume("worker", SessionConfig::default()).await.unwrap();
+    let launched = &harness.seen().configs[0];
+    assert_eq!(launched.delegated_access, Some(AccessLevel::ReadOnly));
+    assert!(launched.approval_mode.is_none());
+    assert_eq!(controls(&reopened, "worker", false).await["delegatedAccess"], "read-only");
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn launch_and_permission_picks_are_local_and_offline_model_pick_waits_for_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, harness) = application(directory.path());
+    let config = |id: &str| SessionConfig { session_id: id.into(), cwd: directory.path().to_owned(), ..Default::default() };
+    let mut first = config("first");
+    app.configure_session_launch("fixture", &mut first, LaunchChoices {
+        model: Some("example/small".into()), permission: Some("write".into()), ..Default::default()
+    }).unwrap();
+    app.start("fixture", first).await.unwrap();
+    let second = app.start("fixture", config("second")).await.unwrap();
+    let first_controls = controls(&app, "first", true).await;
+    assert_eq!(first_controls["model"], "example/small");
+    assert_eq!(first_controls["permission"], "write");
+    assert_eq!(first_controls["models"][0]["id"], "example/large");
+    assert_eq!(controls(&app, "second", false).await["permission"], "always-ask");
+
+    app.set_session_control("first", Selection::Model("example/large".into())).await.unwrap();
+    assert_eq!(app.snapshot("first").unwrap().root().unwrap().str_attr(attr::MODEL), Some("example/large"));
+    assert_eq!(harness.seen().calls, ["model:example/large"]);
+    app.set_session_control("first", Selection::Permission("always-ask".into())).await.unwrap();
+    assert!(app.binding("first").is_none());
+    assert!(Arc::ptr_eq(&app.binding("second").unwrap(), &second));
+
+    app.set_session_control("first", Selection::Model("example/small".into())).await.unwrap();
+    let pending = controls(&app, "first", false).await;
+    assert_eq!(pending["model"], "example/small");
+    assert_eq!(pending["modelPending"], true);
+    assert_eq!(pending["permissionOnResume"], true);
+    assert_eq!(app.snapshot("first").unwrap().root().unwrap().str_attr(attr::MODEL), Some("example/large"));
+    app.shutdown().await.unwrap();
+    drop(app);
+
+    let (reopened, harness) = application(directory.path());
+    let pending = controls(&reopened, "first", false).await;
+    assert_eq!(pending["modelPending"], true);
+    assert!(harness.seen().configs.is_empty());
+    reopened.resume("first", SessionConfig::default()).await.unwrap();
+    let config = &harness.seen().configs[0];
+    assert_eq!(config.model.as_deref(), Some("example/small"));
+    assert_eq!(config.approval_mode.as_deref(), Some("always-ask"));
+    assert_eq!(controls(&reopened, "first", false).await["modelPending"], false);
+    assert!(reopened.config().load().unwrap().harness.approval_modes.is_empty());
+    reopened.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_omp_role_uses_native_candidates_and_the_next_prompt_announces_the_new_role() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use omgui_contracts_harness::Prompt;
+
+    let data = tempfile::tempdir().unwrap();
+    let executable = data.path().join("omp");
+    let files = data.path().join("agent");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("config.yml"), "modelRoles:\n  default: example/small\n  build: example/missing, example/large:low\n").unwrap();
+    std::fs::write(&executable, format!("#!/bin/sh\n[ \"$1 $2\" = 'config path' ] || exit 2\nprintf '%s\\n' '{}'\n", files.display())).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let app = Application::open_local(data.path().to_owned(), NodeKey([7; 32]), "local".into()).unwrap();
+    let harness = ScriptedAdapter::new("omp")
+        .capabilities(Capabilities::builder().model_switch(ModelSwitch::PerCall).build())
+        .models(&[("example/small", &[]), ("example/large", &["low"])]).effort();
+    app.register_adapter(Arc::new(harness.clone()), MODES);
+    app.config().edit(|config| { config.harness.executables.insert("omp".into(), executable); }).unwrap();
+    let config = SessionConfig { session_id: "s".into(), cwd: data.path().to_owned(), model: Some("example/small".into()), ..Default::default() };
+    app.start("omp", config).await.unwrap();
+    assert_eq!(controls(&app, "s", true).await["roles"], json!(["default", "build"]));
+    app.set_session_control("s", Selection::Role("build".into())).await.unwrap();
+    assert_eq!(controls(&app, "s", false).await["role"], "build");
+    assert_eq!(controls(&app, "s", false).await["model"], "example/large");
+    assert_eq!(harness.seen().calls, ["model:example/large", "effort:low"]);
+    app.send("s", Prompt { text: "First request".into(), ..Default::default() }).await.unwrap();
+    app.send("s", Prompt { text: "Second request".into(), ..Default::default() }).await.unwrap();
+    let seen = harness.seen();
+    assert!(seen.prompts[0].contains("`build`") && seen.prompts[0].ends_with("First request"));
+    assert_eq!(seen.prompts[1], "Second request");
+    app.set_session_control("s", Selection::Model("example/small".into())).await.unwrap();
+    assert!(controls(&app, "s", false).await["role"].is_null());
+    app.shutdown().await.unwrap();
+}

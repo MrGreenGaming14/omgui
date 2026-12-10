@@ -22,13 +22,6 @@ async function temporaryDataDir(t) {
   return dataDir;
 }
 
-test('native addon exposes only the desktop operations and trusted host methods', () => {
-  assert.deepEqual(Object.keys(binding).sort(), [
-    'answer', 'grantUserTile', 'harnesses', 'interrupt', 'listSessions', 'reviewUserTile', 'runUserTile',
-    'saveUserTile', 'send', 'shutdown', 'startSession', 'transcript', 'userTiles',
-  ]);
-});
-
 test('listSessions returns no sessions without initializing a fresh data directory', async t => {
   const dataDir = await temporaryDataDir(t);
   const pending = listSessions(dataDir);

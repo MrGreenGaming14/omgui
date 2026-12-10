@@ -27,6 +27,7 @@ export const approvalTurn = {
   command: 'cat planting-notes.txt',
 };
 export const approvalId = 'smoke-approval';
+export const alternateModel = {model: 'offline-alternate', displayName: 'Alternate smoke model'};
 export const protocolLog = root => join(root, 'codex.jsonl');
 
 // Offline stand-in for the Codex app-server binary, not for its Rust adapter.
@@ -84,7 +85,7 @@ async function serve() {
           threadId = readFileSync(threadFile, 'utf8');
           assert.equal(params.threadId, threadId);
         }
-        result(id, {thread: {id: threadId}, model: 'offline-smoke'});
+        result(id, {thread: {id: threadId}, model: params.model ?? 'offline-smoke'});
         break;
       case 'turn/start': {
         assert.ok(threadId && !active);
@@ -122,6 +123,10 @@ async function serve() {
         assert.deepEqual(frame.result, {decision: 'decline'});
         delta(approvalTurn.remainder);
         finish('completed', approvalTurn.partial + approvalTurn.remainder);
+        break;
+      case 'model/list':
+        assert.ok(threadId, 'Load models only after the native thread has attached');
+        result(id, {data: [{model: 'offline-smoke', displayName: 'Default smoke model'}, alternateModel]});
         break;
       default:
         assert.fail(`Unexpected Codex request: ${method}`);

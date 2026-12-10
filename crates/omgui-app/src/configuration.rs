@@ -30,6 +30,7 @@ impl Application {
         }
 
         let delegated = config.delegated_access.is_some();
+        if let Some(dom) = dom { crate::session_controls::saved_launch_approval(&mut config, dom); }
         if (config.executable.is_none() || (!delegated && config.approval_mode.is_none()))
             && let Ok(saved) = self.config().load()
         {

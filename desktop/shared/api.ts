@@ -1,3 +1,5 @@
+import type {FeatureApi} from './features';
+import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
 
 export interface SessionRow {
@@ -75,11 +77,11 @@ export interface TileEvent {
   value: unknown;
 }
 
-export interface OmguiApi {
+export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
   transcript(id: string): Promise<Transcript>;
   harnesses(): Promise<string[]>;
-  startSession(harness: string): Promise<string>;
+  startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
   send(id: string, text: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;

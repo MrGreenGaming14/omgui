@@ -8,6 +8,7 @@ pub mod host_prompts;
 pub mod jam;
 mod policy;
 mod session;
+pub mod session_controls;
 pub mod remote;
 mod session_branch;
 pub mod session_rewind;

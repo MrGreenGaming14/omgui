@@ -6,8 +6,7 @@ description: >-
 inputs:
   cache-key:
     description: >-
-      rust-cache shared-key. Jobs that compile different feature sets need
-      their own key. Empty skips rust-cache (warm-seed.yml, warm-target).
+      rust-cache shared-key for the release build.
     required: true
   save-cache:
     description: "'true' saves the rust-cache entry after the job."
@@ -35,8 +34,7 @@ runs:
         } else {
           Write-Warning "rust-lld.exe not found at $lld; falling back to default link.exe"
         }
-    - if: inputs.cache-key != ''
-      uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@v2
       with:
         shared-key: ${{ inputs.cache-key }}
         cache-on-failure: true

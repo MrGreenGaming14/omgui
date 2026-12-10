@@ -146,6 +146,14 @@ body,
   padding-block-end: var(--spacing-2);
 }
 
+.sidebar-tools {
+  flex: none;
+  padding-block-start: var(--spacing-2);
+  border-block-start: thin solid var(--color-border);
+}
+
+.sidebar-tools > button { justify-content: flex-start; }
+
 .rail-group,
 .project-group {
   display: grid;

@@ -3,6 +3,11 @@ mod runtime;
 mod transcript;
 mod user_tile_store;
 mod user_tiles;
+mod session_controls;
+mod voice;
+mod preferences;
+mod usage;
+mod updates;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -77,7 +82,7 @@ async fn harnesses(data_dir: String) -> Result<String> {
 }
 
 #[napi]
-async fn start_session(data_dir: String, harness: String, cwd: String) -> Result<String> {
+async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>) -> Result<String> {
     if find(&harness).is_none() {
         return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
     }
@@ -94,11 +99,13 @@ async fn start_session(data_dir: String, harness: String, cwd: String) -> Result
         Ok(cwd)
     }).await?;
     let id = omgui_util::text::unique("omgui");
-    lease.load().await?.start(&harness, SessionConfig {
+    let app = lease.load().await?;
+    let config = session_controls::launch_config(app, &harness, choices, SessionConfig {
         session_id: id.clone(),
         cwd,
         ..SessionConfig::default()
-    }).await.map_err(|error| operation_error("Start session", error))?;
+    })?;
+    updates::start(&lease, &harness, config).await?;
     Ok(id)
 }
 
@@ -111,8 +118,7 @@ async fn send(data_dir: String, id: String, text: String) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?;
     if app.binding(&id).is_none() {
-        app.resume(&id, SessionConfig::default()).await
-            .map_err(|error| operation_error("Resume session", error))?;
+        updates::resume(&lease, &id, SessionConfig::default()).await?;
     }
     app.send(&id, Prompt { text, ..Prompt::default() }).await
         .map_err(|error| operation_error("Send message", error))

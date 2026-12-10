@@ -12,7 +12,11 @@ import {Icon} from '@astryxdesign/core/Icon';
 import type {SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {createSessionHistoryLoader, type HistoryState} from './history';
-import {Sidebar, sessionTitle} from './Sidebar';
+import {Sidebar, sessionTitle, type SidebarPage} from './Sidebar';
+import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
+import {UsagePanel} from './Usage';
+import {UpdatesPanel} from './Updates';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -57,7 +61,10 @@ function explain(message: string, error: unknown) {
 
 function Workspace() {
   const compact = useCompact();
+  useDesktopPreferences();
   const [picker, setPicker] = useState(false);
+  const [page, setPage] = useState<SidebarPage | null>(null);
+  const openPage = useCallback((next: SidebarPage) => { setPicker(false); setPage(next); }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
   const [created, setCreated] = useState<SessionRow>();
@@ -136,6 +143,12 @@ function Workspace() {
     if (history.rows[0]) select(history.rows[0].id);
     else focusEditor();
   }, [history, select, focusEditor]);
+
+  useEffect(() => {
+    const reload = () => { setHarness(''); requestHarnesses(value => value + 1); };
+    window.addEventListener('omgui-default-harness-changed', reload);
+    return () => window.removeEventListener('omgui-default-harness-changed', reload);
+  }, []);
 
   useEffect(() => {
     if (id !== null) return;
@@ -227,12 +240,14 @@ function Workspace() {
     patchOperation(null, current => ({...current, error: undefined}));
     setStarting(true);
     try {
-      const session = await window.omgui.startSession(harness);
+      const choices = sessionLaunchChoices(harness);
+      const session = await window.omgui.startSession(harness, choices);
       const stillHere = navigation.current === request;
       if (!session) {
         if (stillHere) focusEditor();
         return;
       }
+      clearSessionLaunchChoices(harness, choices);
       setCreated({id: session, title: 'New session', project: null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
       setDrafts(current => {
         const latest = current.get(null);
@@ -262,6 +277,7 @@ function Workspace() {
     history, rows, selection: id, newSessionIcon,
     onSelect: selectFromRail,
     onRetry: refreshHistory,
+    onOpenPage: openPage,
   };
 
   const conversation = useConversationTiles({
@@ -311,9 +327,14 @@ function Workspace() {
     <div className="workspace" onKeyDown={newSessionShortcut}>
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
-        renderTile={(tile, visible) => tile === 'sidebar' ? <Sidebar {...sidebarProps} /> : conversation.renderTile(tile, visible)}
+        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} /> : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
+      {page && <Dialog aria-label={page} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+        onOpenChange={open => { if (!open) setPage(null); }}>
+        {page === 'Usage' ? <UsagePanel /> : page === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page} />}
+        <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+      </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}
         onMutationStart={invalidateTiles} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}

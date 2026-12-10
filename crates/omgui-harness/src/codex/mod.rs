@@ -89,7 +89,12 @@ impl Adapter for CodexAdapter {
 
     async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let open = Open::Resume { thread_id: native_thread(dom)? };
-        Ok(Box::new(CodexSession::open(self, config, sink, open, |_, _, w| Mapper::attach(dom, w)).await?))
+        let requested = config.model.clone();
+        Ok(Box::new(CodexSession::open(self, config, sink, open, |_, effective, w| {
+            let mut mapper = Mapper::attach(dom, w)?;
+            if let Some(requested) = requested.as_deref() { mapper.set_model(effective.unwrap_or(requested), w)?; }
+            Ok(mapper)
+        }).await?))
     }
 
     async fn fork(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {

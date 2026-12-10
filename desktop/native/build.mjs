@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {copyFile, realpath} from 'node:fs/promises';
+import {copyFile, realpath, rename, rm} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {extname} from 'node:path';
 import {createInterface} from 'node:readline';
 
@@ -35,4 +36,11 @@ const cargo = spawn(process.env.CARGO || 'cargo', [
 const [[status, signal], artifact] = await Promise.all([once(cargo, 'close'), addonArtifact(cargo.stdout)]);
 if (status !== 0) throw new Error(`cargo build failed (${signal ?? `exit ${status}`})`);
 if (!artifact) throw new Error(`Cargo did not report a shared library for ${packageName}`);
-await copyFile(artifact, output);
+// The current desktop may still have the previous shared library memory-mapped.
+const staging = new URL(`./omgui_app.${randomUUID()}.tmp`, import.meta.url);
+try {
+  await copyFile(artifact, staging);
+  await rename(staging, output);
+} finally {
+  await rm(staging, {force: true});
+}

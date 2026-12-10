@@ -9,11 +9,13 @@ use omgui_bus::NodeKey;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;
+use crate::updates;
 
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
     user_tiles: Arc<AsyncMutex<()>>,
+    updates: Arc<updates::Slot>,
     closed: bool,
 }
 
@@ -41,6 +43,10 @@ impl Lease {
 
     pub(crate) fn app(&self) -> Option<&Application> {
         self.state.app.get()
+    }
+
+    pub(crate) fn updates(&self) -> Arc<updates::Slot> {
+        Arc::clone(&self.state.updates)
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
@@ -80,6 +86,21 @@ impl Lease {
             operation(&self)
         }).await
     }
+}
+
+/// Stop new desktop operations from admitting a harness launch until activation finishes.
+pub(crate) async fn exclusive<T, F: Future<Output = Result<T>>>(
+    data_dir: String,
+    run: impl FnOnce(PathBuf, Option<Application>, Arc<updates::Slot>) -> F,
+) -> Result<T> {
+    let (path, slot) = workspace(data_dir).await?;
+    let state = slot.write().await;
+    if state.closed {
+        return Err(Error::from_reason("The desktop workspace has shut down"));
+    }
+    let result = run(path, state.app.get().cloned(), Arc::clone(&state.updates)).await;
+    drop(state);
+    result
 }
 
 pub(crate) async fn shutdown(data_dir: String) -> Result<()> {

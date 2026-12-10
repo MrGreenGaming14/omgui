@@ -1,7 +1,7 @@
 name: nightly
 # Publishes the release archives ci.yml's package jobs built, once the whole CI
-# run has passed: a nightly prerelease for every push to main, or a stable
-# release when ci.yml is dispatched on main with `publish`.
+# run has passed: a nightly prerelease for a pull request merged into main, or
+# a stable release when ci.yml is dispatched on main with `publish`.
 #
 # Keep this file's name. Installed apps accept only build attestations whose
 # certificate names .github/workflows/nightly.yml@refs/heads/main

@@ -975,6 +975,14 @@ impl Mapper {
         self.w().set(self.ledger.session, attr::MODEL, model)
     }
 
+    pub(super) fn record_launch_model(&mut self, applied: Option<&str>, configured: Option<&str>) -> Result<()> {
+        // `system/init` may already have supplied the canonical model. Otherwise use the
+        // acknowledged launch selection until native state is projected.
+        let model = applied.or_else(|| if self.confirmed_init { None } else { configured });
+        if let Some(model) = model { self.record_model(model)?; }
+        Ok(())
+    }
+
     pub fn permission_notice(&self, mode: &str, text: &str) -> Result<()> {
         if self.session.permission_mode.as_deref() == Some(mode) {
             self.w().insert(self.ledger.session, E::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "Permission mode")], text)?;

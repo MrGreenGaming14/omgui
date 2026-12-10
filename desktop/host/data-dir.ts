@@ -1,30 +1,41 @@
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, parse, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 
-function absoluteDir(path: string | undefined): string | undefined {
-  if (!path || !isAbsolute(path)) return undefined;
-  // On Windows, a leading slash without a volume still depends on the current drive.
-  if (process.platform === "win32" && parse(path).root.length === 1) return undefined;
-  return path;
+interface DataDirHost {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  homeDir: () => string;
+  tempDir: () => string;
+  cwd: string;
 }
 
-function osHome(): string | undefined {
+function osHome(homeDir: () => string): string | undefined {
   try {
-    return homedir();
+    return homeDir();
   } catch {
     return undefined;
   }
 }
 
-export function resolveDataDir(): string {
-  const xdg = absoluteDir(process.env.XDG_DATA_HOME);
-  if (xdg) return join(xdg, "omgui");
+export function resolveDataDir({
+  platform = process.platform, env = process.env, homeDir = homedir, tempDir = tmpdir, cwd,
+}: Partial<DataDirHost> = {}): string {
+  const path = platform === "win32" ? win32 : posix;
+  function absoluteDir(value: string | undefined): string | undefined {
+    if (!value || !path.isAbsolute(value)) return undefined;
+    // On Windows, a leading slash without a volume still depends on the current drive.
+    if (platform === "win32" && path.parse(value).root.length === 1) return undefined;
+    return value;
+  }
+
+  const xdg = absoluteDir(env.XDG_DATA_HOME);
+  if (xdg) return path.join(xdg, "omgui");
 
   // The Rust host honors any nonempty HOME; anchor a relative one to the host cwd.
-  const home = process.env.HOME || osHome();
-  if (home) return resolve(home, ".local", "share", "omgui");
+  const home = env.HOME || osHome(homeDir);
+  if (home) return path.resolve(cwd ?? "", home, ".local", "share", "omgui");
 
-  const base = absoluteDir(process.env.APPDATA) ?? absoluteDir(tmpdir());
+  const base = absoluteDir(env.APPDATA) ?? absoluteDir(tempDir());
   if (!base) throw new Error("No absolute omgui data directory is available");
-  return join(base, "omgui");
+  return path.join(base, "omgui");
 }

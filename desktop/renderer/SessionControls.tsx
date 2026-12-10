@@ -1,0 +1,202 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+
+import {Button} from '@astryxdesign/core/Button';
+import {Selector} from '@astryxdesign/core/Selector';
+import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import type {SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
+import './sessionControls.css';
+
+const emptyChoice = '\0';
+const draftChoices = new Map<string, SessionLaunchChoices>();
+const draftListeners = new Set<() => void>();
+const subscribe = (callback: () => void) => {
+  draftListeners.add(callback);
+  return () => { draftListeners.delete(callback); };
+};
+
+export function sessionLaunchChoices(harness: string): SessionLaunchChoices | undefined {
+  return draftChoices.get(harness);
+}
+
+export function clearSessionLaunchChoices(harness: string, consumed: SessionLaunchChoices | undefined) {
+  if (consumed && draftChoices.get(harness) === consumed) setDraftChoices(harness, {});
+}
+
+function setDraftChoices(harness: string, next: SessionLaunchChoices) {
+  if (Object.keys(next).length === 0) draftChoices.delete(harness);
+  else draftChoices.set(harness, next);
+  for (const listener of draftListeners) listener();
+}
+
+const permissionCopy: Record<string, [string, string]> = {
+  'always-ask': ['Ask first', 'Reads run; edits and commands ask'],
+  'always-ask-cached': ['Ask and remember', 'Asks before file reads and writes, and remembers answers'],
+  write: ['Auto-edit', 'Reads and edits run; commands ask'],
+  yolo: ['Full access', 'Tools can run without asking'],
+  default: ['Ask when needed', 'Ask before tools that require approval'],
+  plan: ['Plan', 'Review a plan before edits'],
+  dontAsk: ['Approved tools only', 'Deny tools outside the allow rules'],
+  acceptEdits: ['Accept edits', 'Allow file edits while keeping other permission rules'],
+  'accept-edits': ['Accept edits', 'Allow edits; commands still ask'],
+  bypassPermissions: ['Bypass permissions', 'Run tools without interactive approval'],
+  auto: ['Automatic', "Let Claude's classifier review tool calls"],
+};
+const ceilingLabels: Record<string, string> = {'read-only': 'Read-only', ask: 'Ask', edits: 'Edits', full: 'Full'};
+
+function permissionLabel(id: string) { return permissionCopy[id]?.[0] ?? id; }
+function permissionOption(id: string, harness: string) {
+  const description = harness === 'antigravity' && id === 'auto'
+    ? 'Antigravity’s most permissive mode; tools can run without asking'
+    : permissionCopy[id]?.[1];
+  return {value: id, label: permissionLabel(id), description};
+}
+
+function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
+
+export function SessionControls({session, harness}: {session: string | null; harness: string | null}) {
+  if (!session && !harness) return null;
+  return <Controls key={`${session ?? ''}:${harness ?? ''}`} session={session} harness={harness} />;
+}
+
+function Controls({session, harness}: {session: string | null; harness: string | null}) {
+  const draft = useSyncExternalStore(subscribe, () => harness ? sessionLaunchChoices(harness) : undefined);
+  const [state, setState] = useState<SessionControlState>();
+  const [readError, setReadError] = useState('');
+  const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
+  const [changing, setChanging] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [modelId, setModelId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const mutating = useRef(false);
+  const epoch = useRef(0);
+  const current = useRef<SessionControlState>(undefined);
+
+  useEffect(() => {
+    let disposed = false;
+    let activeRequest = false;
+    async function read(catalog: boolean) {
+      if (activeRequest || mutating.current) return;
+      activeRequest = true;
+      const started = epoch.current;
+      if (catalog) setLoading(true);
+      try {
+        const next = await window.omgui.sessionControls(session, harness, catalog);
+        if (disposed || started !== epoch.current) return;
+        const previous = current.current;
+        if (!catalog && previous && previous.bound === next.bound && previous.model === next.model && previous.role === next.role &&
+            previous.permission === next.permission && previous.delegatedAccess === next.delegatedAccess &&
+            previous.modelPending === next.modelPending && previous.permissionOnResume === next.permissionOnResume) return;
+        const value = !catalog && previous ? {...next, models: previous.models, roles: previous.roles,
+          modelUnavailable: previous.modelUnavailable, rolesUnavailable: previous.rolesUnavailable} : next;
+        current.current = value;
+        setState(value);
+        setReadError('');
+        if (!catalog && previous?.bound !== next.bound) setRefresh(n => n + 1);
+      } catch (error) {
+        if (!disposed && started === epoch.current && catalog) setReadError(errorText(error));
+      } finally {
+        activeRequest = false;
+        if (!disposed && catalog) setLoading(false);
+      }
+    }
+    void read(true);
+    const timer = session ? setInterval(() => {
+      if (!document.hidden && current.current) void read(false);
+    }, 1_500) : undefined;
+    return () => { disposed = true; clearInterval(timer); };
+  }, [session, harness, refresh]);
+
+  async function change(kind: Exclude<SessionControlSelection['kind'], 'resetModel'>, value: string) {
+    if (!session) {
+      if (!harness) return;
+      const next = {...draftChoices.get(harness)};
+      if (value === emptyChoice) delete next[kind];
+      else {
+        next[kind] = value;
+        if (kind === 'model') delete next.role;
+        if (kind === 'role') delete next.model;
+      }
+      setDraftChoices(harness, next);
+      return;
+    }
+    if (value !== emptyChoice) await applySelection(session, {kind, value});
+  }
+
+  async function applySelection(id: string, selection: SessionControlSelection) {
+    if (mutating.current) return;
+    mutating.current = true;
+    epoch.current++;
+    setChanging(true);
+    setActionMessage(undefined);
+    try {
+      const warning = await window.omgui.sessionControlsSet(id, selection);
+      if (warning) setActionMessage({text: warning, error: false});
+    } catch (error) {
+      setActionMessage({text: errorText(error), error: true});
+    } finally {
+      mutating.current = false;
+      setChanging(false);
+      setRefresh(n => n + 1);
+    }
+  }
+
+  if (!state) return readError ? (
+    <div className="session-controls">
+      <span role="status">{readError}</span>
+      <Button label="Retry session controls" size="sm" variant="ghost" onClick={() => setRefresh(n => n + 1)} />
+    </div>
+  ) : null;
+
+  const isDraft = session === null;
+  const model = isDraft ? draft?.model : state.model;
+  const role = isDraft ? draft?.role : state.role;
+  const permission = isDraft ? draft?.permission : state.permission;
+  const options = state.models.map(({id, name}) => ({value: id, label: name || id, description: name && name !== id ? id : undefined}));
+  if (model && !options.some(option => option.value === model)) options.unshift({value: model, label: model, description: undefined});
+  const modelDefault = state.model && isDraft && !role ? `Harness default (${state.model})` : isDraft && role ? `From role ${role}` : 'Harness default';
+  if (isDraft || !model) options.unshift({value: emptyChoice, label: modelDefault, description: undefined});
+  const roles = state.roles.map(name => ({value: name, label: name}));
+  if (role && !state.roles.includes(role)) roles.unshift({value: role, label: role});
+  roles.unshift({value: emptyChoice, label: 'No role'});
+  const permissions = state.permissions.map(id => permissionOption(id, state.harness));
+  const permissionDefault = state.permission && isDraft ? `Harness default (${permissionLabel(state.permission)})` : 'Harness default';
+  if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
+  const disabled = changing || loading;
+  const catalogProblem = readError || state.modelUnavailable || state.rolesUnavailable;
+  const hasModels = options.length > (isDraft || !model ? 1 : 0);
+  const showRole = roles.length > 1 || state.harness === 'omp';
+  return (
+    <div className="session-controls" role="group" aria-label="Session controls" aria-busy={changing || loading}>
+      <div className="session-controls-fields">
+        {state.modelUnavailable && !state.bound ? <form onSubmit={event => {
+          event.preventDefault();
+          if (modelId.trim()) void change('model', modelId.trim());
+        }}>
+          <input aria-label="Model ID" placeholder={model || 'Model ID'} value={modelId}
+            maxLength={256} onChange={event => setModelId(event.currentTarget.value)} />
+          <Button type="submit" label="Set model" variant="ghost" size="sm" isDisabled={disabled || !modelId.trim()} />
+        </form> : (hasModels || state.modelUnavailable) && <Selector label="Model" size="sm" variant="ghost" hasSearch={options.length > 8}
+          value={model ?? emptyChoice} options={options} isDisabled={disabled || !hasModels}
+          onChange={value => void change('model', value)} />}
+        {showRole && <Selector label="Role" size="sm" variant="ghost" value={role ?? emptyChoice} options={roles}
+          isDisabled={disabled || roles.length < 2} onChange={value => {
+            if (isDraft || value !== emptyChoice) void change('role', value);
+            else if (model) void change('model', model);
+          }} />}
+        {state.delegatedAccess ? <span className="session-controls-ceiling">Permissions: {ceilingLabels[state.delegatedAccess] ?? state.delegatedAccess} (delegated)</span>
+          : state.permissions.length > 0 && <Selector label="Permissions" size="sm" variant="ghost" options={permissions}
+            value={permission ?? emptyChoice} isDisabled={disabled} onChange={value => void change('permission', value)} />}
+        {session && state.modelPending && <Button label="Cancel pending model change" size="sm" variant="ghost"
+          isDisabled={disabled} onClick={() => void applySelection(session, {kind: 'resetModel'})} />}
+        {catalogProblem && <Button label="Reload choices" size="sm" variant="ghost" isDisabled={disabled}
+          onClick={() => setRefresh(n => n + 1)} />}
+      </div>
+      {(actionMessage || catalogProblem || state.modelPending || state.permissionOnResume) && <div className="session-controls-message" role="status">
+        {actionMessage && <span data-error={actionMessage.error}>{actionMessage.text}</span>}
+        {(state.modelPending || state.permissionOnResume) && <span>{state.modelPending && state.permissionOnResume
+          ? 'Model and permissions apply' : state.modelPending ? 'Model choice applies' : 'Permissions apply'} when this session resumes.</span>}
+        {catalogProblem && <span>{catalogProblem}</span>}
+      </div>}
+    </div>
+  );
+}

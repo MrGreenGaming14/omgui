@@ -16,6 +16,7 @@ use tokio::task::AbortHandle;
 
 use crate::policy::{effective_access, missing_resume_folder, plan_access_block};
 use crate::decision::DecisionWatch;
+use crate::session_controls;
 use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
 
@@ -24,6 +25,7 @@ pub type Retirement = Shared<BoxFuture<'static, Result<()>>>;
 #[derive(Default)]
 pub(super) struct Sessions {
     pub(super) slots: HashMap<String, Arc<Slot>>,
+    pub(super) model_catalogs: HashMap<String, Vec<session_controls::ModelChoice>>,
     stopping: bool,
 }
 
@@ -178,10 +180,15 @@ impl Application {
         Ok(OpenSession { live, dom, recovery })
     }
 
-    pub async fn start(&self, harness: &str, config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
+    pub async fn start(&self, harness: &str, mut config: SessionConfig) -> Result<Arc<dyn HarnessSession>> {
+        let saved_approval = session_controls::launch_approval(&config);
+        if config.model.is_none() && config.model_role.is_some() && config.executable.is_none() {
+            config.executable = self.config().load()?.harness.executables.remove(harness);
+        }
+        self.resolve_launch_role(harness, &mut config).await?;
         let mut config = self.session_config(harness, config, None);
         self.prepare_native_interop(harness, &mut config).await?;
-        self.start_inner(harness, config, None).await
+        self.start_inner(harness, config, None, saved_approval).await
     }
 
     pub(super) async fn prepare_native_interop(&self, harness: &str, config: &mut SessionConfig) -> Result<()> {
@@ -197,10 +204,12 @@ impl Application {
 
     /// Launch into a journal already created by the frontend to display startup state.
     pub async fn start_prepared(&self, harness: &str, config: SessionConfig, writer: Arc<SessionWriter>) -> Result<Arc<dyn HarnessSession>> {
-        self.start_inner(harness, config, Some(writer)).await
+        self.start_inner(harness, config, Some(writer), None).await
     }
 
-    async fn start_inner(&self, harness: &str, mut config: SessionConfig, writer: Option<Arc<SessionWriter>>) -> Result<Arc<dyn HarnessSession>> {
+    async fn start_inner(&self, harness: &str, mut config: SessionConfig, writer: Option<Arc<SessionWriter>>,
+        saved_approval: Option<omgui_settings::app::ApprovalPreference>) -> Result<Arc<dyn HarnessSession>>
+    {
         let reg = self.require_adapter(harness)?;
         let id = config.session_id.clone();
         if let Some(access) = config.delegated_access {
@@ -234,6 +243,7 @@ impl Application {
                 }
             };
             let admission = persist_ceiling(self, &id, &writer, ceiling)
+                .and_then(|()| session_controls::record_launch_approval(&writer, saved_approval.as_ref()))
                 .and_then(|()| if app_plan { plan::begin(&writer.with_dom(Dom::clone), &*writer).map(drop) } else { Ok(()) });
             if let Err(error) = admission {
                 let _ = running.shutdown().await;
@@ -278,6 +288,7 @@ impl Application {
             let ceiling = config.delegated_access;
             persist_ceiling(self, id, &live.writer, ceiling)?;
             if live.writer.seq() != dom.seq() { dom = live.writer.with_dom(Dom::clone); }
+            let pending_model = session_controls::apply_pending_model(&mut config, &dom);
             let mut config = self.session_config(&harness, config, Some(&dom));
             if let Some(reason) = missing_resume_folder(&config.cwd) { return fail(Errc::NotFound, reason); }
             if interop { self.prepare_native_interop(&harness, &mut config).await?; }
@@ -286,7 +297,12 @@ impl Application {
                 config.mode = reg.adapter.launch_session_mode(None);
             }
             self.stage_turn_hooks(&harness, &mut config);
-            let running = reg.adapter.resume(config, &dom, live.writer).await?;
+            let selected_role = pending_model.then(|| config.model_role.clone()).flatten();
+            let running = reg.adapter.resume(config, &dom, live.writer.clone()).await?;
+            if pending_model && let Err(error) = session_controls::finish_pending_model(&live.writer, selected_role.as_deref()) {
+                let _ = running.shutdown().await;
+                return Err(error);
+            }
             Ok(Arc::from(running))
         }).await
     }
@@ -445,8 +461,8 @@ impl Application {
         let reg = self.require_adapter(running.harness())?;
         let plan = live.writer.with_dom(|dom| {
             if !app_plan_active(&reg, dom) { return Ok(false); }
-            let settings = self.config().load().ok();
-            let pref = settings.as_ref().and_then(|config| config.harness.approval_modes.get(running.harness()));
+            let pref = session_controls::journal_approval(dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(running.harness()));
+            let pref = pref.as_ref();
             check_plan(&reg, Some(running.as_ref()), Some(dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
             if dom.iter().any(|node| waiting(node) && plan::is_app_plan(dom, node.id)) { return fail(Errc::Busy, "Answer the plan review before sending another prompt"); }
             Ok(true)
@@ -465,6 +481,7 @@ impl Application {
             if !prompt.text.contains(plan::PLAN_STEP) { prompt.text = plan::wrap_prompt(&prompt.text); }
         }
         self.track_orchestration_send(id);
+        let role_note = if shell.is_none() { session_controls::prepare_role_note(&live.writer, &mut prompt) } else { None };
         let result = match shell {
             Some((command, exclude)) => running.shell(command, exclude).await,
             None => running.send(prompt).await,
@@ -472,6 +489,9 @@ impl Application {
         if result.is_err() {
             self.clear_orchestration_send(id);
             if let Some(policy) = turn_policy { policy.locked().hooks.clear_rules(); }
+        }
+        if result.is_ok() && let Some(root) = role_note && let Err(error) = session_controls::finish_role_note(&live.writer, root) {
+            tracing::warn!(%error, "could not clear delivered role note");
         }
         result
     }
@@ -554,8 +574,8 @@ impl Application {
                 if dom.iter().any(|n| n.is_open_turn()) || running.as_ref().is_some_and(|h| h.has_pending_input() || h.state() != SessionState::Idle) {
                     return fail(Errc::Busy, "Wait until the current turn ends");
                 }
-                let settings = self.config().load().ok();
-                let pref = settings.as_ref().and_then(|config| config.harness.approval_modes.get(harness));
+                let pref = session_controls::journal_approval(&dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(harness));
+                let pref = pref.as_ref();
                 check_plan(&reg, running.as_deref(), Some(&dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
                 plan::begin(&dom, &*live.writer)?;
             }

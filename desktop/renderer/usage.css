@@ -1,0 +1,66 @@
+.usage-summary {
+  min-inline-size: 0;
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+  padding: var(--spacing-1);
+}
+
+.usage-compact-meters, .usage-summary-note {
+  padding-inline: var(--spacing-2);
+}
+
+.usage-meter {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+.usage-error {
+  color: var(--color-text-error);
+}
+
+.usage-meter > :first-child {
+  white-space: nowrap;
+}
+
+.usage-sidebar-providers {
+  max-block-size: 12rem;
+  overflow-y: auto;
+}
+
+.usage-sidebar-provider > summary, .usage-provider > summary {
+  cursor: pointer;
+  padding: var(--spacing-2);
+}
+
+.usage-sidebar-account {
+  margin: var(--spacing-2) 0 0 var(--spacing-2);
+  border-inline-start: thin solid var(--color-border);
+}
+
+.usage-panel {
+  min-inline-size: 0;
+}
+
+.usage-provider {
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+}
+
+.usage-account {
+  border-block-start: thin solid var(--color-border);
+  padding: var(--spacing-3);
+}
+
+.usage-capacity {
+  display: block;
+  padding: var(--spacing-2) var(--spacing-3);
+}
+
+.usage-limit {
+  min-inline-size: 0;
+}
+
+.usage-recorded {
+  padding-block-start: var(--spacing-2);
+  border-block-start: thin solid var(--color-border);
+}

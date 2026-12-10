@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
+
+const project = '4af7b6ba-ae04-42a9-8a0d-066a3d190e93';
+const rule = {kind: 'rules', scope: 'project', name: 'review.md'};
+
+test('configuration IPC uses a host-issued project grant and scoped file IDs, not filesystem paths', () => {
+  assert.throws(() => requests.preferencesDocuments.parse(['/home/user/project', 'rules']), /project selection/);
+  for (const name of ['../private.md', '/private.md', '..\\private.md', 'C:private.md', 'NUL.md', 'x.md\0']) {
+    assert.throws(() => requests.preferencesReadDocument.parse([project, {...rule, name}]), /document name/);
+  }
+  assert.throws(() => requests.preferencesReadDocument.parse([project,
+    {kind: 'instructions', scope: 'global', name: 'AGENTS.md'}]), /document name/);
+  assert.throws(() => requests.preferencesEditRule.parse([project,
+    {key: {kind: 'agents', scope: 'project', name: 'review.md'}, revision: null, text: '# Agent'}]), /Only rules/);
+  assert.deepEqual(requests.preferencesReadDocument.parse([project, {...rule, path: '/ignored'}]), [project, rule]);
+});
+
+test('rule edits reject oversized UTF-8 text and invalid delete revisions', () => {
+  const edit = {key: rule, revision: null, text: 'é'.repeat(MAX_RULE_BYTES / 2 + 1)};
+  assert.throws(() => requests.preferencesEditRule.parse([project, edit]), /256 KiB/);
+  assert.throws(() => requests.preferencesEditRule.parse([project, {...edit, text: null}]), /no saved rule/);
+  assert.throws(() => requests.preferencesEditRule.parse([project, {...edit, revision: '-1', text: null}]), /revision/);
+  const deletion = {key: rule, revision: 'a'.repeat(64), text: null};
+  assert.deepEqual(requests.preferencesEditRule.parse([project, deletion]), [project, deletion]);
+});
+
+test('settings IPC accepts discrete field edits only and validates numeric ranges', () => {
+  for (const value of [19, 241, 64.5, NaN, '64']) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value}]), /preference change/);
+  }
+  assert.throws(() => requests.preferencesEditSetting.parse([{profile: 'default', harness: {default: 'codex'}}]), /preference change/);
+  assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
+    [{kind: 'chatLineLength', value: null}]);
+});

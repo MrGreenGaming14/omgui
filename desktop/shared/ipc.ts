@@ -4,6 +4,7 @@ import {
   type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -185,7 +186,11 @@ export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
   harnesses: request<[]>('harnesses', 0, () => []),
-  startSession: request<[string]>('startSession', 1, ([harness]) => [parseHarnessId(harness)]),
+  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {
+    if (args.length !== 1 && args.length !== 2) throw new TypeError('startSession expects a harness and optional launch choices');
+    const harness = parseHarnessId(args[0]);
+    return args[1] === undefined ? [harness] : [harness, parseSessionLaunchChoices(args[1])];
+  }},
   send: request<[string, string]>('send', 2, ([id, text]) => [parseSessionId(id), parseMessage(text)]),
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),

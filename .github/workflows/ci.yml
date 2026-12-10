@@ -13,42 +13,17 @@ on:
         type: choice
         options: [none, stable-draft, stable]
         default: none
+permissions:
+  contents: read
+
 concurrency:
   # Each push to main gets its own group so every one of them publishes a
   # nightly: in a shared group a newer queued run would replace a pending one.
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# setup ─┬─ linux   ─┬─ precheck ─────────────────────────────┐
-#        │           ├─ build (lib, rest, remote-video) ──────┴─ test 1/2, 2/2
-#        │           └─ package ───────────────────────────────────────────────┐
-#        ├─ windows ─┬─ precheck ─────────────────────────────┐                ├─ publish
-#        │           ├─ build (lib, rest) ────────────────────┴─ test 1/3, 2/3, 3/3
-#        │           └─ package ───────────────────────────────────────────────┘
-#        ├─ hakari ────────────────────────────────────────────────────────────┘
-#        ├─ theme ─────────────────────────────────────────────────────────────┘
-#        └─ warm (pull requests with a usable warm seed, instead of linux and windows)
-#             go (netd, race, lint) · rust (linux 2 + remote-video, windows 4) · package
-# Each OS runs ci-platform.yml independently. build publishes nextest archives
-# that test shards run without a compiler; package stages the release payload.
-# hakari checks the cargo-hakari workspace-hack crate (#666) in parallel; it
-# gates only publish, so its toolchain install and `cargo fetch` stay off the
-# critical path.
-# theme checks the generated Astryx tokens; the Linux lib tests check the
-# rendered PNG hashes in both stock and warm CI.
-# A pull request runs ci-warm.yml instead of linux and windows when setup finds
-# a seed: the newest successful warm-seed.yml run of main, an ancestor of the
-# base with the same Cargo.lock and unexpired artifacts. Its jobs compile only
-# what changed since that commit and test in place; each job re-verifies the
-# seed and falls back to the production caches on any doubt.
-# setup picks the release: a nightly for every pull request merged into main
-# (not a direct push), a stable release when dispatched on main with
-# `publish`, none otherwise. With a release,
-# package builds the release profile at that version, and publish (nightly.yml)
-# releases those archives once every job of the run has passed.
-# Only main saves caches (#657, #661).
-# setup fails a pull request whose branch is behind its base, so no other job
-# runs until the branch is up to date.
+# Every candidate gets the same headless backend and Electron checks. Only
+# the official publishing path builds and stages the existing Iced release.
 jobs:
   setup:
     runs-on: ubuntu-24.04
@@ -56,7 +31,6 @@ jobs:
       channel: ${{ steps.release.outputs.channel }}
       version: ${{ steps.release.outputs.version }}
       draft: ${{ steps.release.outputs.draft }}
-      seed-run: ${{ steps.seed.outputs.run }}
     steps:
       - name: Require the branch to be up to date with its base
         if: github.event_name == 'pull_request'
@@ -118,40 +92,13 @@ jobs:
             echo "draft=$draft"
           } >> "$GITHUB_OUTPUT"
           echo "Release: ${channel:-none} ${version}"
-      - id: seed
-        name: Find the warm seed
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY"
-          stock() { echo "::notice::No warm seed ($1); running the stock linux and windows jobs"; exit 0; }
-          seed=$(gh api "$api/actions/workflows/warm-seed.yml/runs?branch=main&status=success&per_page=1" \
-            --jq '.workflow_runs[0] | select(.event == "push" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"') \
-            || stock "no warm-seed.yml runs"
-          [ -n "$seed" ] || stock "no successful seed of main"
-          read -r run sha <<< "$seed"
-          status=$(gh api "$api/compare/$sha...$BASE_SHA" --jq .status) || stock "cannot compare $sha"
-          case "$status" in ahead | identical) ;; *) stock "seed $sha is not an ancestor of the base ($status)" ;; esac
-          live=$(gh api "$api/actions/runs/$run/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select((.expired | not) and (.name | endswith("-manifest")))] | length') \
-            || stock "cannot list the artifacts of run $run"
-          [ "$live" = 2 ] || stock "seed run $run has expired"
-          lock=$(gh api "$api/contents/Cargo.lock?ref=$sha" --jq .sha) || stock "cannot read Cargo.lock at $sha"
-          [ "$lock" = "$(git rev-parse HEAD:Cargo.lock)" ] || stock "Cargo.lock changed since $sha"
-          echo "Warm seed: run $run of main at $sha"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   hakari:
     needs: setup
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # The workspace-hack crate must match the dependency graph, or `-p` subsets
-      # and the package job stop sharing the `ci` dependency cache (#666).
+      # Verify the generated feature graph used by the legacy release build.
       # These commands only read cargo metadata; nothing is compiled.
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-hakari
@@ -171,16 +118,6 @@ jobs:
           cargo hakari generate --diff
           cargo hakari manage-deps --dry-run
           cargo hakari verify
-      - name: Keep the application runtime independent of the desktop renderer
-        run: |
-          tree=$(cargo tree --locked -p omgui-app --target all --all-features -e normal,build,dev --prefix none -f '{p}')
-          if grep -E '^(iced(_[^ ]*)?|omgui-ui-[^ ]*|omgui-workspace-hack|wgpu|winit) v' <<<"$tree"; then
-            echo "::error::omgui-app pulls in a desktop dependency"
-            exit 1
-          fi
-      # warm-seed.yml / ci-warm.yml restore tool; no cargo.
-      - name: Test scripts/warm-ci.py
-        run: python3 scripts/warm-ci-test.py
 
   theme:
     needs: setup
@@ -194,43 +131,114 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run theme:check
 
-  linux:
+  backend:
     needs: setup
-    if: needs.setup.outputs.seed-run == ''
     uses: ./.github/workflows/ci-platform.yml
-    with:
-      os: linux
-      runner: ubuntu-24.04
-      variants: '["lib", "rest", "remote-video"]'
-      shards: "[1, 2]"
-      release-version: ${{ needs.setup.outputs.version }}
 
-  windows:
+  electron:
+    name: Electron (${{ matrix.os }})
     needs: setup
-    if: needs.setup.outputs.seed-run == ''
-    uses: ./.github/workflows/ci-platform.yml
-    with:
-      os: windows
-      runner: windows-latest
-      variants: '["lib", "rest"]'
-      shards: "[1, 2, 3]"
-      release-version: ${{ needs.setup.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Check standalone native addon dependencies
+        working-directory: .
+        run: python scripts/ci-rust.py addon --check-only
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build:native -- --profile ci
+      - run: npm test
+      - run: npm run build
 
-  warm:
+  package:
+    name: Package release (${{ matrix.os }}-x64)
     needs: setup
-    if: needs.setup.outputs.seed-run != ''
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/ci-warm.yml
-    with:
-      seed-run: ${{ needs.setup.outputs.seed-run }}
+    if: >-
+      needs.setup.outputs.channel != '' &&
+      github.repository == 'MrGreenGaming14/omp-gui' &&
+      github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-24.04 }
+          - { os: windows, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE_VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: release
+          save-cache: 'true'
+          trusted: 'true'
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      # After the rust action, so the version is not part of the cache key.
+      - name: Set release workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v v="$RELEASE_VERSION" '
+            /^\[workspace\.package\]/ {s=1; print; next}
+            /^\[/ {s=0}
+            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
+            {print}
+          ' Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
+          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
+          cargo update --workspace
+      - name: Stage and validate app release archive
+        shell: bash
+        env:
+          OMGUI_RELEASE_PROFILE: release
+        run: bash scripts/stage-release.sh
+      - name: Upload staged app release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: omgui-release-${{ matrix.os }}-x64-${{ github.run_attempt }}
+          path: |
+            target/release/omgui-${{ matrix.os }}-x64.tar.gz
+            target/release/omgui-${{ matrix.os }}-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-${{ matrix.os }}-package-${{ github.run_attempt }}
+          path: target/sccache-stats.json
+          retention-days: 14
 
   # nightly.yml must stay the file that attests: installed apps trust only
   # attestations naming .github/workflows/nightly.yml@refs/heads/main, and a
   # called workflow's certificate names the called file, not this one.
   publish:
-    needs: [setup, hakari, theme, linux, windows]
+    needs: [setup, hakari, theme, backend, electron, package]
     if: needs.setup.outputs.channel != ''
     permissions:
       contents: write

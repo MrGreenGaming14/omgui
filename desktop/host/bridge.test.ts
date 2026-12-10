@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { mock, test } from 'node:test';
+import { RENDERER_URL_ARG } from '../shared/ipc';
+import { createOmguiBridge, shouldExposeOmguiBridge } from './bridge';
+
+const rendererURL = 'file:///desktop/dist/renderer/index.html';
+const trustedArgv = [`${RENDERER_URL_ARG}${rendererURL}`];
+
+test('exposes desktop privileges only to the expected top-level renderer document', () => {
+  assert.equal(shouldExposeOmguiBridge(true, rendererURL, trustedArgv), true);
+  assert.equal(shouldExposeOmguiBridge(false, rendererURL, trustedArgv), false);
+  assert.equal(shouldExposeOmguiBridge(true, rendererURL, []), false);
+  for (const url of ['about:blank', `${rendererURL}?popup=true`, `${rendererURL}#popup`, 'file:///tmp/index.html']) {
+    assert.equal(shouldExposeOmguiBridge(true, url, trustedArgv), false);
+  }
+});
+
+test('starting live voice requires current user activation at every call', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => {});
+  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => active);
+  const start = () => api.voiceStart('local-session', '0123456789abcdef0123456789abcdef');
+
+  await assert.rejects(start(), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await start();
+  assert.equal(invoke.mock.callCount(), 1);
+
+  active = false;
+  await assert.rejects(start(), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 1);
+});
+
+test('popup authorization cannot reach the host without a user gesture or a valid tile', () => {
+  let active = false;
+  const popupName = 'omgui-tile-chat-test';
+  const sendSync = mock.fn(() => popupName);
+  const api = createOmguiBridge({ invoke: async () => assert.fail('Unexpected asynchronous IPC'), sendSync }, () => active);
+
+  assert.equal(api.authorizeTileWindow('chat'), null);
+  assert.equal(sendSync.mock.callCount(), 0);
+
+  active = true;
+  assert.throws(() => Reflect.apply(api.authorizeTileWindow, undefined, ['file:///tmp/index.html']), /Invalid desktop tile/);
+  assert.equal(sendSync.mock.callCount(), 0);
+  assert.equal(api.authorizeTileWindow('chat'), popupName);
+});
+
+test('renderer-supplied profile paths are rejected before reaching privileged IPC', async () => {
+  const invoke = mock.fn(async () => []);
+  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
+  await assert.rejects(Reflect.apply(api.listSessions, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+});

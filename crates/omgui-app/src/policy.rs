@@ -10,8 +10,13 @@ pub const ACCESS_DEFAULT: &str = "always-ask";
 /// Calculate effective approval policy from the live process, saved native selection,
 /// configured preference, and finally the harness default, in that order.
 pub fn effective_access(adapter: &dyn Adapter, modes: &[&str], live: Option<&dyn HarnessSession>, dom: Option<&Dom>, preference: Option<&ApprovalPreference>) -> String {
-    let effective = live.and_then(HarnessSession::effective_approval_mode);
-    if adapter.harness() == "antigravity" && live.is_some() { return effective.unwrap_or_default(); }
+    project_access(adapter, modes, live.and_then(HarnessSession::effective_approval_mode), live.is_some(), dom, preference)
+}
+
+pub(crate) fn project_access(adapter: &dyn Adapter, modes: &[&str], effective: Option<String>, bound: bool,
+    dom: Option<&Dom>, preference: Option<&ApprovalPreference>) -> String
+{
+    if adapter.harness() == "antigravity" && bound { return effective.unwrap_or_default(); }
     let preference = preference.filter(|p| modes.contains(&p.mode.as_str()));
     effective.filter(|mode| modes.contains(&mode.as_str())).or_else(|| {
         adapter.saved_approval_mode(dom?, preference.map(|p| p.mode.as_str()), preference.map(|p| p.selection.as_str())).map(str::to_owned)

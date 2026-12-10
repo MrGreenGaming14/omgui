@@ -49,6 +49,43 @@ impl std::fmt::Debug for SubscriptionAccount {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SubscriptionAccount(..)") }
 }
 
+/// Read signed-in subscriptions using the configured OMP RPC and native account mechanisms.
+pub async fn subscription_accounts(rpc: &dyn OmpRpc, harnesses: &[Arc<dyn HarnessAccount>]) -> Vec<SubscriptionAccount> {
+    let native = join_all(harnesses.iter().map(|harness| async move {
+        let Ok(SignInState::SignedIn { method: SignInMethod::Subscription, account }) =
+            timeout(ACCOUNT_LOOKUP_TIMEOUT, harness.sign_in_state()).await else { return None };
+        Some(SubscriptionAccount {
+            provider: format!("native:{}", harness.id()),
+            service: format!("{} (native)", harness.name()),
+            account,
+            credential_id: None,
+        })
+    }));
+    let (mut subscriptions, native) = tokio::join!(omp_subscription_accounts(rpc), native);
+    subscriptions.extend(native.into_iter().flatten());
+    subscriptions
+}
+
+async fn omp_subscription_accounts(rpc: &dyn OmpRpc) -> Vec<SubscriptionAccount> {
+    let deadline = Instant::now() + ACCOUNT_LOOKUP_TIMEOUT;
+    let Ok(Ok(providers)) = timeout_at(deadline, rpc.get_login_providers()).await else { return Vec::new() };
+    let accounts = join_all(providers.into_iter().filter(|provider| provider.authenticated).map(|provider| async move {
+        let Ok(Ok(accounts)) = timeout_at(deadline, rpc.get_logout_accounts(&provider.id)).await else { return None };
+        Some((provider, accounts))
+    })).await;
+    accounts.into_iter().flatten().flat_map(|(provider, accounts)| {
+        // The active flag marks the preferred credential, not the only usable one.
+        accounts.into_iter().filter_map(move |account| {
+            (account.provider == provider.id && account.kind == "oauth").then(|| SubscriptionAccount {
+                provider: account.provider,
+                service: provider.name.clone(),
+                account: (!account.label.trim().is_empty()).then_some(account.label),
+                credential_id: Some(account.credential_id),
+            })
+        })
+    }).collect()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsLoad {
     pub settings: ModelSettings,
@@ -191,40 +228,7 @@ impl Backend {
     }
 
     pub async fn subscription_accounts(&self) -> Vec<SubscriptionAccount> {
-        let native = join_all(self.0.parts.harnesses.iter().map(|harness| async move {
-            let Ok(SignInState::SignedIn { method: SignInMethod::Subscription, account }) =
-                timeout(ACCOUNT_LOOKUP_TIMEOUT, harness.sign_in_state()).await else { return None };
-            Some(SubscriptionAccount {
-                provider: format!("native:{}", harness.id()),
-                service: format!("{} (native)", harness.name()),
-                account,
-                credential_id: None,
-            })
-        }));
-        let (mut subscriptions, native) = tokio::join!(self.omp_subscription_accounts(), native);
-        subscriptions.extend(native.into_iter().flatten());
-        subscriptions
-    }
-
-    async fn omp_subscription_accounts(&self) -> Vec<SubscriptionAccount> {
-        let deadline = Instant::now() + ACCOUNT_LOOKUP_TIMEOUT;
-        let rpc = &self.0.parts.rpc;
-        let Ok(Ok(providers)) = timeout_at(deadline, rpc.get_login_providers()).await else { return Vec::new() };
-        let accounts = join_all(providers.into_iter().filter(|provider| provider.authenticated).map(|provider| async move {
-            let Ok(Ok(accounts)) = timeout_at(deadline, rpc.get_logout_accounts(&provider.id)).await else { return None };
-            Some((provider, accounts))
-        })).await;
-        accounts.into_iter().flatten().flat_map(|(provider, accounts)| {
-            // The active flag marks the preferred credential, not the only usable one.
-            accounts.into_iter().filter_map(move |account| {
-                (account.provider == provider.id && account.kind == "oauth").then(|| SubscriptionAccount {
-                    provider: account.provider,
-                    service: provider.name.clone(),
-                    account: (!account.label.trim().is_empty()).then_some(account.label),
-                    credential_id: Some(account.credential_id),
-                })
-            })
-        }).collect()
+        subscription_accounts(self.0.parts.rpc.as_ref(), &self.0.parts.harnesses).await
     }
 
     async fn api_key_rows(&self) -> Vec<ProviderEntry> {

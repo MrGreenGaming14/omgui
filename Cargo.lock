@@ -4812,10 +4812,13 @@ dependencies = [
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
+ "omgui-models",
  "omgui-session",
  "omgui-settings",
  "omgui-tile-api",
+ "omgui-updater",
  "omgui-util",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -4984,6 +4987,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]

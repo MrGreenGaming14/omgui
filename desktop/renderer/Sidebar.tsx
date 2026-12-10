@@ -5,6 +5,10 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../shared/api';
 import type {HistoryState} from './history';
+import {UsageSummary} from './Usage';
+import {UpdatesButton} from './Updates';
+
+export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
 
 export function sessionTitle(row: SessionRow) {
   return row.title.trim() || 'Untitled session';
@@ -17,10 +21,11 @@ interface SidebarProps {
   newSessionIcon: ReactNode;
   onSelect: (id: string | null) => void;
   onRetry: () => void;
+  onOpenPage: (page: SidebarPage) => void;
   onClose?: () => void;
 }
 
-export const Sidebar = memo(function Sidebar({history, rows, selection, newSessionIcon, onSelect, onRetry, onClose}: SidebarProps) {
+export const Sidebar = memo(function Sidebar({history, rows, selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose}: SidebarProps) {
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState(new Map<string, boolean>());
   const terms = useMemo(() => search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [search]);
@@ -137,6 +142,12 @@ export const Sidebar = memo(function Sidebar({history, rows, selection, newSessi
           <Text type="supporting" color="secondary" className="rail-caption">{terms.length ? 'No matching sessions' : 'No sessions yet'}</Text>
         )}
       </section>
+      <VStack gap={1} className="sidebar-tools" aria-label="Workspace tools">
+        <UsageSummary onOpen={() => onOpenPage('Usage')} />
+        <UpdatesButton onOpen={() => onOpenPage('Updates')} />
+        <Button label="Configs" size="sm" variant="ghost" onClick={() => onOpenPage('Configs')} />
+        <Button label="Settings" size="sm" variant="ghost" onClick={() => onOpenPage('Settings')} />
+      </VStack>
     </VStack>
   );
 });

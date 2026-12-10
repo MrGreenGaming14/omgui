@@ -396,7 +396,7 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 }
 
 type WorkbenchProps = {
-  renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>) => ReactNode;
+  renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
   author: AuthorControls;
@@ -689,7 +689,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
       return <DetachedTile key={tile} tile={tile} window={title === record.title ? record : {...record, title}} mount={mountFor(tile)}
         onReturn={() => redock(tile)} locked={locked} />;
     })}
-    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible), mountFor(tile), tile) : null)}
+    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible, windows.has(tile)), mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}
   </section>;
 }

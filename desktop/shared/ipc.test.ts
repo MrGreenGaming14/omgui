@@ -40,7 +40,6 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.harnesses, [undefined]],
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
-    [requests.startSession, ['omp', '/tmp/project']],
     [requests.send, [row.id]],
     [requests.send, [row.id, 'Hello', '/tmp/session-store']],
     [requests.interrupt, []],
@@ -56,6 +55,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
   }
+  assert.throws(() => requests.startSession.parse(['omp', '/tmp/project']), /launch choices/);
 });
 
 const layout = {

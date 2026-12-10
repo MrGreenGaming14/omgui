@@ -12,12 +12,17 @@ import {
   tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
+import {registerSessionControls, type SessionControlsNative} from './sessionControls';
+import {registerVoice, type VoiceNative} from './voice';
+import {registerUpdates, type UpdatesNative} from './updates';
+import {registerUsage, type UsageNative} from './usage';
+import {registerPreferences, type PreferencesNative} from './preferences';
 
-interface NativeBinding {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
   listSessions(dataDir: string): Promise<string>;
   transcript(dataDir: string, id: string): Promise<string>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string): Promise<string>;
+  startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
   send(dataDir: string, id: string, text: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
@@ -95,6 +100,10 @@ function failStartup(error: unknown): void {
 }
 
 async function start(): Promise<void> {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
   Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
@@ -165,6 +174,11 @@ async function start(): Promise<void> {
       return run(window, ...request.parse(args));
     });
   }
+  registerSessionControls(handle, native, dataDir);
+  registerVoice(handle, native, dataDir);
+  registerUpdates(handle, native, dataDir);
+  registerUsage(handle, native, dataDir);
+  registerPreferences(handle, native, dataDir);
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
@@ -223,7 +237,7 @@ async function start(): Promise<void> {
   });
 
   let startingSession = false;
-  handle(requests.startSession, async (window, harness) => {
+  handle(requests.startSession, async (window, harness, choices = undefined) => {
     if (startingSession) throw new Error("A new session is already being started");
     startingSession = true;
     try {
@@ -232,7 +246,7 @@ async function start(): Promise<void> {
         properties: ["openDirectory"],
       });
       if (canceled || !cwd || quitState !== "running" || window.isDestroyed()) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd));
+      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices)));
     } finally {
       startingSession = false;
     }
@@ -309,6 +323,12 @@ async function start(): Promise<void> {
     await window.loadURL(expectedURL);
   }
 
+  app.on("second-instance", () => {
+    if (quitState !== "running") return;
+    if (!mainWindow) { void openWindow().catch(failStartup); return; }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
   app.on("activate", () => {
     if (!mainWindow && quitState === "running") void openWindow().catch(failStartup);
   });

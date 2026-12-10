@@ -10,6 +10,8 @@ import type {Transcript} from '../shared/api';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
+import {SessionControls} from './SessionControls';
+import {LiveVoice} from './LiveVoice';
 
 interface TranscriptRead {
   id: string | null;
@@ -161,6 +163,9 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
             : <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />}
         </HStack>
       )}
+      <HStack gap={1} vAlign="center" wrap="wrap">
+        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null} />
+      </HStack>
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       <ChatComposer
         onSubmit={sendDraft}
@@ -337,7 +342,6 @@ export function useConversationTiles(options: ConversationOptions) {
 
   const composer = usePaneSlot(requestEditorFocus);
   const decision = usePaneSlot();
-  const composerSlot = <div ref={composer.attach} />;
   const decisionSlot = decisions?.length ? <div className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
@@ -349,7 +353,11 @@ export function useConversationTiles(options: ConversationOptions) {
     </>
   );
 
-  function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>) {
+  function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
+    const composerSlot = <>
+      <section ref={composer.attach} />
+      {!detached && <LiveVoice session={id} />}
+    </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
     const shown = visible.has(tile);

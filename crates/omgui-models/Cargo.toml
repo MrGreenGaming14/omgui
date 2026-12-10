@@ -10,9 +10,10 @@ futures.workspace = true
 omgui-util.workspace = true
 omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
+unicode-segmentation = "1"
 
 [dev-dependencies]
 async-trait.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true

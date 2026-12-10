@@ -1,8 +1,8 @@
-use omgui_models::service::SubscriptionAccount;
+use crate::service::SubscriptionAccount;
 
 use super::{Account, AccountSource, Provider, Usage, account_identity, display_text, email_in, mask_email};
 
-pub(super) fn merge(usage: &mut Usage, mut accounts: Vec<SubscriptionAccount>) {
+pub fn merge(usage: &mut Usage, mut accounts: Vec<SubscriptionAccount>) {
     for provider in &mut usage.providers {
         if provider.id.starts_with("native:") || !accounts.iter().any(|a| a.provider == provider.id) { continue; }
         for report in &mut provider.accounts {
