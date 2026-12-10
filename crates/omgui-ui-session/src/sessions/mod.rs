@@ -89,6 +89,34 @@ pub fn start(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { let f = l
 pub fn start_from_center(app: &mut App, prompt: Option<Prompt>) -> Task<Message> { let f = lifecycle(app).start_from_center; f(app, prompt) }
 pub fn spawn(app: &mut App, spawn: Spawn) -> Task<Message> { let f = lifecycle(app).spawn; f(app, spawn) }
 pub fn open(app: &mut App, id: SessionId) -> Task<Message> { let f = lifecycle(app).open; f(app, id) }
+pub fn open_in_tile(app: &mut App, id: SessionId) -> Result<Task<Message>, String> { (lifecycle(app).open_in_tile)(app, id) }
+
+/// The pinned Chat whose pane or detached window the user is working in.
+pub fn focused_chat(app: &App) -> Option<&str> { chat_at_window(app, app.shell.windows.focused) }
+
+pub fn chat_at_window(app: &App, window: Option<iced::window::Id>) -> Option<&str> {
+    use omgui_ui_core::shell::{tiles::chat_session, windows::Detached};
+    if let Some(window) = window
+        && let Some((_, detached)) = app.shell.windows.detached.iter().find(|(id, _)| *id == window)
+    {
+        return match detached {
+            Detached::Tab(tab) => chat_session(tab),
+            Detached::Transcript(_) => None,
+        };
+    }
+    let tiles = &app.shell.tiles;
+    let stack = tiles.grid.get(tiles.grid.maximized().or(tiles.focus)?)?;
+    let tab = stack.tabs.get(stack.active)?;
+    (!app.shell.windows.is_detached(tab)).then(|| chat_session(tab)).flatten()
+}
+
+pub fn shows_pinned_chat(app: &App) -> bool {
+    use omgui_ui_core::shell::{tiles::chat_session, windows::Detached};
+    let tiles = &app.shell.tiles;
+    tiles.grid.iter().any(|(pane, stack)| tiles.grid.maximized().is_none_or(|max| max == *pane)
+        && chat_session(&stack.tabs[stack.active]).is_some())
+        || app.shell.windows.detached.iter().any(|(_, window)| matches!(window, Detached::Tab(tab) if chat_session(tab).is_some()))
+}
 pub fn open_copy(app: &mut App, id: &str, title: Option<String>) -> Result<(SessionId, Task<Message>), String> { let f = lifecycle(app).open_copy; f(app, id, title) }
 pub fn load_child(app: &mut App, key: &SessionId, parent: &SessionId, dom: Dom) -> Task<Message> { let f = lifecycle(app).load_child; f(app, key, parent, dom) }
 #[doc(hidden)]

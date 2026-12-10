@@ -19,6 +19,11 @@ pub const EDITOR_PREFIX: &str = "editor:";
 
 pub fn is_editor_tab(id: &str) -> bool { id.starts_with(EDITOR_PREFIX) }
 
+/// A pinned Chat tab stores the journal id rather than the current session.
+pub const SESSION_CHAT_PREFIX: &str = "chat.session:";
+
+pub fn chat_session(tab: &str) -> Option<&str> { tab.strip_prefix(SESSION_CHAT_PREFIX).filter(|id| !id.is_empty()) }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
     Add,
@@ -49,6 +54,7 @@ pub enum Msg {
     ToggleDock,
     Resize(pane_grid::Split, f32),
     StripWheel(Pane, mouse::ScrollDelta),
+    RevealActive(Pane),
     ToggleLock,
 }
 

@@ -438,7 +438,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let reveal = if s.tabs.iter().any(|t| t.state.uri() == &info.uri) || !visible_to(opened.owner.as_deref(), owner.as_deref()) {
                 Task::none()
             } else {
-                omgui_ui_core::shell::open_tab(app, TAB)
+                omgui_ui_core::shell::open_tab_in_background(app, TAB)
             };
             return Task::batch([reveal, show(app, &opened), list(app)]);
         }

@@ -123,6 +123,43 @@ fn peer_dropdown_overlays_the_sidebar_and_dismisses_without_moving_sessions() {
 }
 
 #[test]
+fn help_routes_from_the_machine_menu_and_palette() {
+    use omgui_ui_core::shell::palette::Message as Palette;
+    use omgui_settings::models::login::UrlOpener;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Browser(Mutex<Vec<String>>);
+    impl UrlOpener for Browser {
+        fn open_url(&self, url: &str) -> omgui_util::error::Result<()> {
+            self.0.lock().unwrap().push(url.to_owned());
+            Ok(())
+        }
+    }
+    let browser = Arc::new(Browser::default());
+    let mut test = TestApp::test_with_opener("omp", browser.clone());
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(320., 640.), sidebar::view(&test.app));
+    ui.click("This computer").unwrap();
+    for msg in ui.into_messages() { test.send(msg); }
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(320., 640.), sidebar::view(&test.app));
+    ui.click("Getting started").unwrap();
+    for msg in ui.into_messages() { test.send(msg); }
+    assert!(!test.app.shell.sidebar.machines_open);
+
+    test.send(shell(Msg::Palette(Palette::Open)));
+    test.send(shell(Msg::Palette(Palette::QueryChanged("documentation".into()))));
+    test.send(shell(Msg::Palette(Palette::Submit)));
+    assert_eq!(*browser.0.lock().unwrap(), [
+        "https://github.com/MrGreenGaming14/omp-gui/blob/main/docs/first-run.md",
+        "https://github.com/MrGreenGaming14/omp-gui/blob/main/docs/README.md",
+    ]);
+    test.send(shell(Msg::Palette(Palette::Open)));
+    test.send(shell(Msg::Palette(Palette::QueryChanged("help keyboard".into()))));
+    test.send(shell(Msg::Palette(Palette::Submit)));
+    assert!(test.app.shell.palette.shortcuts_only());
+}
+
+#[test]
 fn escape_from_peer_choices_keeps_the_narrow_session_picker_open() {
     let mut test = TestApp::test("omp");
     test.app.profiles_mut().profile.chat_first = true;

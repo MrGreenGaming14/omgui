@@ -74,7 +74,7 @@ pub fn step(app: &mut App, forward: bool) -> Task<Message> {
 pub fn open_session(app: &mut App, id: String) -> Task<Message> { update(app, Msg::OpenSession(id)) }
 
 fn select_chat(app: &mut App) -> Task<Message> {
-    if app.profiles().profile.chat_first { super::open_tab(app, "chat") } else { Task::none() }
+    if app.profiles().profile.chat_first { super::open_tab(app, "chat", true) } else { Task::none() }
 }
 
 pub fn new_session(app: &mut App) -> Task<Message> {
@@ -369,7 +369,14 @@ fn machine_list<'a>(app: &'a App, nodes: &[NodeStatus]) -> Element<'a, Message> 
         row_button(line(row![status_dot(online), names, tally]), selected, own(Msg::PickMachine(filter)))
     });
     let peers = button(button_label("Manage peers", T::Label, Tone::Normal, ButtonKind::Ghost)).on_press(own(Msg::OpenPeers)).style(style::button(ButtonKind::Ghost)).padding(style::button_padding(ButtonKind::Ghost, row_pad()));
-    let list = Column::with_children(rows).push(peers).spacing(sp(Sp::Xs) / 2.0);
+    let help = column![
+        rule::horizontal(1).style(style::rule),
+        header_row("Help"),
+        footer_item(Icon::ExternalLink, "Getting started", None, Message::Run("help.start".into())),
+        footer_item(Icon::ExternalLink, "User documentation", None, Message::Run("help.docs".into())),
+        footer_item(Icon::Search, "Keyboard shortcuts", None, Message::Run("keymap.show".into())),
+    ].spacing(sp(Sp::Xs) / 2.0);
+    let list = Column::with_children(rows).push(peers).push(help).spacing(sp(Sp::Xs) / 2.0);
     container(scrollable(list).height(Shrink)).width(Fill).padding(style::surface_padding(Surface::Popup, sp(Sp::Xs)))
         .style(style::container(Surface::Popup)).into()
 }

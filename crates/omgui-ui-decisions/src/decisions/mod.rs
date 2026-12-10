@@ -375,8 +375,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    if focused(app) && !omgui_ui_core::shell::confirming_script(app) {
-        keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k))))
+    if focused(app) && !app.shell.palette.is_open() && app.shell.windows.overlay.is_none() {
+        iced::event::listen_with(|event, status, _| match (event, status) {
+            (iced::Event::Keyboard(event), iced::event::Status::Ignored) => key_shortcut(&event).map(|k| own(Msg::Key(k))),
+            _ => None,
+        })
     } else {
         Subscription::none()
     }

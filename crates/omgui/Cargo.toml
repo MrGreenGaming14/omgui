@@ -52,6 +52,7 @@ omgui-bus = { path = "../omgui-bus" }
 omgui-session = { path = "../omgui-session" }
 omgui-models = { path = "../omgui-models" }
 omgui-projects = { path = "../omgui-projects" }
+omgui-remote = { path = "../omgui-remote" }
 omgui-trust = { path = "../omgui-trust" }
 omgui-p2p = { path = "../omgui-p2p" }
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

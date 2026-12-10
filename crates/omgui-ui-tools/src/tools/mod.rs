@@ -613,7 +613,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(prompt) = prompts.last().filter(|_| new) {
                 app.notify(format!("{WAITING}{}", omgui_app::host_prompts::title(&prompt.prompt)));
                 app.tools_mut().section = Section::Hosts;
-                shown = shell::open_tab(app, TAB);
+                shown = shell::open_tab_in_background(app, TAB);
             } else if prompts.is_empty() && app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with(WAITING)) {
                 app.shell.notice = None;
             }

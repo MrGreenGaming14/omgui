@@ -24,8 +24,8 @@ pub struct Hooks {
     pub set_folder: fn(&mut App, PathBuf) -> Task<Message>,
     /// The workspace folder chip: [`crate::shell::workspace::chip`].
     pub folder_chip: fn(&App) -> Element<'_, Message>,
-    /// Opens a tab: [`crate::shell::open_tab`].
-    pub open_tab: fn(&mut App, &str) -> Task<Message>,
+    /// Opens a tab, with keyboard focus only when requested: [`crate::shell::open_tab`].
+    pub open_tab: fn(&mut App, &str, bool) -> Task<Message>,
     /// Shows a tab without stealing focus: [`crate::shell::reveal_tab`].
     pub reveal_tab: fn(&mut App, &str) -> Task<Message>,
     /// Closes a tab like its Remove action: [`crate::shell::close_tab`].

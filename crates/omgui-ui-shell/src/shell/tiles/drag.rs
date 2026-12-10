@@ -61,8 +61,7 @@ fn release(app: &mut App) -> Task<Message> {
     let hover = tiles.drag.hover.take();
     let Some((from, index)) = tiles.find(&tab.id).filter(|(pane, _)| *pane == tab.from) else { return Task::none() };
     if !tab.moved {
-        tiles.select(from, index);
-        return Task::none();
+        return super::select_tab(app, from, index);
     }
     let Some((target, zone)) = hover else {
         return windows::detach(app, Detached::Tab(tab.id));

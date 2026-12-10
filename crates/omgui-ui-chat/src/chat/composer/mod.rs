@@ -61,6 +61,7 @@ pub enum Message {
     Submit,
     Send,
     Interrupt,
+    Focus,
     Undo,
     Redo,
     PopupStep(isize),
@@ -706,6 +707,15 @@ fn dictation_stopped(app: &mut App, key: &Key, capture: &str, result: Result<Str
     }
 }
 
+fn workspace_matches(app: &App, key: &Key) -> bool {
+    key == &app.sessions().active || key.as_ref().and_then(|id| app.sessions().get(id.as_str()))
+        .and_then(sessions::Session::cwd_attr).is_some_and(|cwd| std::path::Path::new(cwd) == app.shell.workspace.cwd)
+}
+
+pub(super) fn workspace_files(app: &App, key: &Key) -> Vec<String> {
+    if workspace_matches(app, key) { (session_hooks::workbench(app).files_paths)(app) } else { Vec::new() }
+}
+
 fn refresh_popup(app: &mut App, key: &Key) {
     let local = local(app, key);
     let Some(state) = composer(app, key) else { return };
@@ -732,10 +742,10 @@ fn refresh_popup(app: &mut App, key: &Key) {
             rows
         }
         PopupKind::File => {
-            if previous.is_none() {
+            if previous.is_none() && workspace_matches(app, key) {
                 let _ = (session_hooks::workbench(app).files_refresh)(app);
             }
-            (session_hooks::workbench(app).files_paths)(app).into_iter().map(|path| (path, String::new())).collect()
+            workspace_files(app, key).into_iter().map(|path| (path, String::new())).collect()
         }
         PopupKind::Model => (session_hooks::configuration(app).model_completions)(app).into_iter().map(|model| (model, String::new())).collect(),
     };
@@ -806,7 +816,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
-    let files = (session_hooks::workbench(app).files_paths)(app);
+    let files = workspace_files(app, key);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, attached, recovered)) else { return Task::none() };
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
@@ -818,6 +828,15 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
+    if key != &app.sessions().active && local(app, key)
+        && let Some((command, _)) = omgui_ui_core::commands::find_slash(app, &message)
+        && !(command.native && native_slash(app, key, &message))
+        && steer_args(&message).is_none()
+    {
+        let name = command.slash.map_or(command.id, |(name, _)| name);
+        app.notify(format!("Select this session in the main Chat to run /{name}"));
+        return Task::none();
+    }
     if let Some(text) = steer_args(&message) {
         let attached = composer(app, key).is_some_and(|state| !state.files.is_empty());
         if let Err(reason) = check_steer(app, key, text, attached) {
@@ -892,7 +911,8 @@ pub fn file_dropped(app: &mut App, key: &Key, path: PathBuf) -> Task<AppMessage>
 pub(super) use more::{close_more, toggle_more};
 
 fn focus_attachment(app: &mut App, key: &Key, editor: Option<w::Id>) -> Task<AppMessage> {
-    let Some(editor) = editor.filter(|_| key == &app.sessions().active) else { return Task::none() };
+    let focused = sessions::focused_chat(app).map(SessionId::from).or_else(|| app.sessions().active.clone());
+    let Some(editor) = editor.filter(|_| key == &focused) else { return Task::none() };
     omgui_ui_core::shell::picker::close(app);
     w::operation::focus(editor)
 }
@@ -972,6 +992,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     match msg {
         Message::MoreOpen(page) => return more::open(app, &key, page),
         Message::MoreSelect(index) => return more::select(app, &key, index),
+        Message::Focus => return composer(app, &key).map_or_else(Task::none, |state| state.focus()),
         _ => {}
     }
     let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
@@ -1063,7 +1084,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             state.dismissed = state.popup.take().map(|p| p.trigger);
             Task::none()
         }
-        Message::MoreOpen(_) | Message::MoreSelect(_) => unreachable!(),
+        Message::Focus | Message::MoreOpen(_) | Message::MoreSelect(_) => unreachable!(),
         Message::Queue(id, text) => {
             state.queue.edit(id, text);
             state.prune_images();
@@ -1079,7 +1100,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
             static NEXT_PICKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let ticket = NEXT_PICKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.file_picker = Some(ticket);
-            let cwd = app.shell.workspace.cwd.clone();
+            let cwd = sessions::folder(app, key.as_ref().map(SessionId::as_str));
             let key = key.clone();
             Task::perform(async move { omgui_ui_kit::dialogs::open_file(cwd, "*").await }, move |result| own(&key, Message::FileChosen(ticket, result)))
         }
@@ -1295,17 +1316,23 @@ pub(super) fn compact_view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a
     view_layout(app, key, state, ComposerLayout::Compact)
 }
 
+pub(super) fn pinned_view<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State) -> Element<'a, AppMessage> {
+    view_layout(app, key, state, ComposerLayout::Pinned)
+}
+
 enum ComposerLayout {
     Standard,
     Compact,
+    Pinned,
 }
 
 fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layout: ComposerLayout) -> Element<'a, AppMessage> {
     let (editor_lines, inset) = match layout {
         ComposerLayout::Standard => (2.6, sp(Sp::M)),
-        ComposerLayout::Compact => (2.1, sp(Sp::S)),
+        ComposerLayout::Compact | ComposerLayout::Pinned => (2.1, sp(Sp::S)),
     };
     let owned: Key = key.cloned();
+    let pinned = matches!(layout, ComposerLayout::Pinned);
     let local = local(app, &owned);
     let own = move |msg: Message| own(&owned, msg);
     let is_busy = sessions::busy(app, key);
@@ -1313,8 +1340,12 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let next = state.next_choice().filter(|_| !is_busy);
     let can_steer = state.visible_popup().is_some_and(|p| p.trigger.kind == PopupKind::Command && p.matches.iter().any(|(name, _)| name == STEER)) && steer_available(app, key);
     let popup = state.visible_popup().filter(|p| p.matches.iter().any(|(name, _)| p.trigger.kind != PopupKind::Command || name != STEER || can_steer));
-    let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local, selection: state.content.cursor().selection.is_some(), ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
-    let placeholder = match (state.predicted(), harness::current(app)) {
+    let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local,
+        scoped: pinned || sessions::shows_pinned_chat(app), selection: state.content.cursor().selection.is_some(),
+        ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
+    let harness = if pinned { key.and_then(|id| app.sessions().get(id.as_str())).and_then(sessions::Session::harness_id) }
+        else { harness::current(app) };
+    let placeholder = match (state.predicted(), harness) {
         _ if is_busy => "Queue a message…".to_owned(),
         _ if !local => "Message this session".to_owned(),
         (Some(prediction), _) => prediction.to_owned(),
@@ -1344,19 +1375,23 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     });
     let alternatives = next.map(|_| state.choices().len() - 1);
     let controls: Element<'a, AppMessage> = match layout {
-        ComposerLayout::Standard => {
+        ComposerLayout::Standard | ComposerLayout::Pinned => {
             let controls = if local {
-                let configuration = session_hooks::configuration(app);
-                let chips = [(configuration.model_chip)(app), (configuration.workflow_chip)(app), harness::access_chip(app), (configuration.workflow_rules)(app)];
-                row![attachment_picker(app, &own)].spacing(sp(Sp::Xs)).align_y(Center).extend(chips.into_iter().flatten())
+                let mut row = row![attachment_picker(app, &own)].spacing(sp(Sp::Xs)).align_y(Center);
+                if !pinned {
+                    let configuration = session_hooks::configuration(app);
+                    let chips = [(configuration.model_chip)(app), (configuration.workflow_chip)(app), harness::access_chip(app), (configuration.workflow_rules)(app)];
+                    row = row.extend(chips.into_iter().flatten());
+                }
+                row
             } else {
                 row![].align_y(Center)
             };
-            let controls = controls.extend(button_bars::controls(app, Place::Composer));
+            let controls = if pinned { controls } else { controls.extend(button_bars::controls(app, Place::Composer)) };
             let mic = mic.map(|(glyph, hint, tone, press)| {
                 tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
             });
-            let effort = local.then(|| (session_hooks::configuration(app).effort_chip)(app)).flatten();
+            let effort = (local && !pinned).then(|| (session_hooks::configuration(app).effort_chip)(app)).flatten();
             row![tab_scroll(controls), effort, alternatives.map(alternative_hint), mic, submit_button(state, is_busy && local, &own)]
                 .align_y(Center).spacing(sp(Sp::Xs)).width(Length::Fill).into()
         }
@@ -1380,6 +1415,9 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = popup.filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own, can_steer));
+    if pinned {
+        return popover(column![slot(queue), frame].spacing(sp(Sp::Xs)), popup).into();
+    }
     if compact {
         return popover(column![slot(queue), local.then(|| selectors().wrap()), frame].spacing(sp(Sp::Xs)), popup).into();
     }

@@ -245,10 +245,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.shell.layout_locked { return Task::none() }
             detach(app, Detached::Tab(tab))
         }
-        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, |id| {
+        Msg::Show(tab) => {
+            let Some(id) = app.shell.windows.find(&Detached::Tab(tab.clone())) else { return Task::none() };
             // Restore a locked detached tile that was minimized by a native close request.
-            window::minimize(id, false).chain(window::gain_focus(id))
-        }),
+            super::session_tiles::load_tab(app, &tab).chain(window::minimize(id, false)).chain(window::gain_focus(id))
+        }
         Msg::Dismiss(tab) => {
             if app.shell.layout_locked { return Task::none() }
             match app.shell.windows.find(&Detached::Tab(tab)) {
@@ -290,7 +291,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.tiles.reattach(&tab);
                     Task::none()
                 }
-                Detached::Transcript(_) => crate::shell::open_tab(app, "agents"),
+                Detached::Transcript(_) => super::open_tab(app, "agents", true),
             };
             Task::batch([task, closed, window::close(id)])
         }
@@ -335,6 +336,8 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         window::Event::FileDropped(path) => {
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
                 screens::profiles::import_path(app, path)
+            } else if let Some(session) = omgui_ui_session::sessions::chat_at_window(app, Some(id)).map(SessionId::from) {
+                omgui_ui_chat::chat::composer::file_dropped(app, &Some(session), path)
             } else {
                 omgui_ui_chat::chat::file_dropped(app, path)
             }
@@ -451,6 +454,7 @@ pub fn apply_layout(app: &mut App, layout: &Layout) -> Task<Message> {
             tasks.push(spawn_at(app, Detached::Tab(win.tab.clone()), size));
         }
     }
+    tasks.push(super::session_tiles::restore(app));
     Task::batch(tasks)
 }
 
