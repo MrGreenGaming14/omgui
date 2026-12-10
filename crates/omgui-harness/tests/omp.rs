@@ -356,6 +356,42 @@ fn native_import_times_calls_from_omp_start_and_result_stamps() {
 }
 
 #[test]
+fn omp_exported_live_history_keeps_the_response_and_resume_models() {
+    let (_, dom) = feed(Mapper::new, &[
+        json!({"$":"send", "id":"p", "text":"What is two plus two?"}),
+        json!({"type":"agent_start"}),
+        json!({"type":"message_start", "messageId":"m", "message":{"role":"assistant"}}),
+        json!({"type":"message_update", "messageId":"m", "message":{"role":"assistant"},
+            "assistantMessageEvent":{"type":"text_start","contentIndex":0}}),
+        json!({"type":"message_update", "messageId":"m", "message":{"role":"assistant"},
+            "assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Four."}}),
+        json!({"type":"message_end", "messageId":"m", "message":{"role":"assistant",
+            "api":"openai-completions", "provider":"original", "model":"route/model", "usage":{"input":12,"output":2}}}),
+        json!({"type":"prompt_result", "id":"p", "agentInvoked":true, "status":"completed"}),
+        json!({"type":"config_update", "model":{"provider":"selected","id":"next-model"}}),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.jsonl");
+    <OmpNative as NativeCodec>::export(&dom, &path).unwrap();
+    let exported = std::fs::read_to_string(&path).unwrap();
+    let entries: Vec<Value> = exported.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let assistant = entries.iter().find(|entry| entry["message"]["role"] == "assistant").unwrap();
+    assert_eq!(assistant["message"]["api"], "openai-completions");
+    assert_eq!(assistant["message"]["provider"], "original");
+    assert_eq!(assistant["message"]["model"], "route/model");
+    assert_eq!(assistant["message"]["usage"]["input"], 12);
+
+    let imported = MemorySink::new();
+    <OmpNative as NativeCodec>::import(&path, &imported).unwrap();
+    imported.with_dom(|dom| {
+        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some("selected/next-model"));
+        let answer = dom.iter().find(|node| node.text == "Four.").unwrap();
+        assert_eq!(answer.str_attr(attr::MODEL), Some("original/route/model"));
+    });
+}
+
+#[test]
 fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let (agent, project, other) = (dir.path().join("agent"), dir.path().join("p"), dir.path().join("o"));

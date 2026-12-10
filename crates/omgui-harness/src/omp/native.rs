@@ -1,5 +1,5 @@
 use super::HARNESS;
-use super::mapper::{message_model, usage};
+use super::mapper::{X_API, message_model, usage};
 use super::todo::{self, CurrentTodos};
 use crate::kit::{NativeCodec, NativeSession, native};
 use omgui_contracts_harness::OmpRewindTodo;
@@ -448,10 +448,24 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     } else if let Some(leaf) = last.filter(|leaf| leaf["type"].as_str().is_some_and(|kind| kind != "title" && kind != "session") && leaf["id"].is_string()) {
         writer.parent = leaf["id"].clone();
     }
-    for child in dom.children(session.id) {
+    let mut generated = dom.children(session.id).filter(|child| match child.kind {
+        K::Turn => !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)),
+        K::Compaction => !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty(),
+        _ => false,
+    }).peekable();
+    // Generated history needs the saved selector, independently of which model
+    // answered each turn. Leave native entries untouched on a pure re-export.
+    if (raws.is_empty() || generated.peek().is_some())
+        && let Some(model) = session.str_attr(attr::MODEL).filter(|model| model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()))
+    {
+        let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
+            .unwrap_or_else(|| session.int_attr(attr::CREATED).unwrap_or(0));
+        writer.emit(session.id, ts, json!({"type": "model_change", "model": model, "resolvedModelIsFallback": false}));
+    }
+    for child in generated {
         match child.kind {
-            K::Turn if !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)) => writer.turn(dom, child),
-            K::Compaction if !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty() => {
+            K::Turn => writer.turn(dom, child),
+            K::Compaction => {
                 if child.text == super::session::CONTEXT_CLEARED {
                     writer.emit(child.id, child.int_attr(attr::CREATED).unwrap_or(0), json!({"type": "reset_boundary"}));
                 } else {
@@ -539,9 +553,12 @@ impl Writer {
                 }
             })
             .collect();
-        let (provider, model) = model.and_then(|model| model.split_once('/')).unwrap_or(("unknown", model.unwrap_or("unknown")));
+        // Live OMP text blocks omit the assistant metadata; message_end projects it into Usage.
         let usage = group.iter().filter(|item| item.kind == K::Message).find_map(|item| dom.children_of_kind(item.id, K::Usage).next());
         let usage = usage.or_else(|| dom.children_of_kind(turn, K::Usage).next());
+        let model = model.or_else(|| usage.and_then(|usage| usage.str_attr(attr::MODEL)));
+        let (provider, model) = model.and_then(|model| model.split_once('/')).unwrap_or(("unknown", model.unwrap_or("unknown")));
+        let api = usage.and_then(|usage| usage.str_attr(X_API)).unwrap_or("unknown");
         let count = |name| usage.and_then(|usage| usage.int_attr(name)).unwrap_or(0);
         let cost = usage.and_then(|usage| usage.attr(attr::COST)).and_then(Value::as_float).unwrap_or(0.0);
         let stop_reason = match dom.get(turn).and_then(|turn| turn.str_attr(attr::STATUS)) {
@@ -553,7 +570,7 @@ impl Writer {
         let (input, output) = (count(attr::INPUT_TOKENS), count(attr::OUTPUT_TOKENS));
         let usage = json!({"input": input, "output": output, "cacheRead": count(attr::CACHE_READ_TOKENS), "cacheWrite": count(attr::CACHE_WRITE_TOKENS), "totalTokens": input + output,
             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": cost}});
-        let message = json!({"role": "assistant", "content": content, "api": "unknown", "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
+        let message = json!({"role": "assistant", "content": content, "api": api, "provider": provider, "model": model, "usage": usage, "stopReason": stop_reason, "timestamp": ts});
         self.emit(first, ts, json!({"type": "message", "message": message}));
         for call in group.drain(..).filter(|item| item.kind == K::Call) {
             let id = call.str_attr(attr::CALL_ID).unwrap_or_default();
