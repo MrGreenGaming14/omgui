@@ -669,13 +669,15 @@ fn save_without_sizing_keeps_theme_sizing_and_profile_overrides() {
     // profile's sizing overrides stay in the profile; resolution is unchanged.
     assert_eq!(override_value(&saved, "text.body"), Some(&toml::Value::Integer(17)));
     assert_eq!(override_value(&saved, "scale.text"), Some(&toml::Value::Float(1.2)));
-    assert_eq!(override_value(&saved, "font.title"), Some(&toml::Value::String("Georgia".into())));
-    assert_eq!(override_value(&saved, "font.ui"), None);
     assert!(after.overrides.contains_key("text"), "{:?}", after.overrides);
     assert!(after.overrides.contains_key("font"), "{:?}", after.overrides);
     let (set_after, errors) = resolve(&after, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(set_after, set_before);
+    let (on_its_own, errors) = resolve(&appearance(&slug, ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(font_name(on_its_own.font(TextRole::Title)), Some("Georgia"));
+    assert_eq!(on_its_own.font(TextRole::Body), crate::fonts::DEFAULT);
 }
 
 #[test]
