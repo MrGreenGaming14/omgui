@@ -10,8 +10,10 @@ ALL = {'rust', 'go', 'electron', 'theme'}
 def classify(paths):
     jobs = set()
     for path in paths:
-        if path == '.gitattributes':
+        if path in {'.github/workflows/ci.yml', 'scripts/ci-scope.py', '.gitattributes'}:
             return ALL
+        if path == '.github/workflows/ci-platform.yml':
+            jobs.update(('go', 'rust'))
         if path.startswith('netd/') or path in {'go.work', 'go.work.sum'}:
             jobs.add('go')
         if path.startswith('desktop/'):
