@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createSessionHistoryLoader, type HistoryState } from './history';
+import { createSessionHistoryLoader, groupSessions, type HistoryState } from './history';
 import type { SessionRow } from '../shared/api';
 
 const row: SessionRow = {
@@ -14,6 +14,18 @@ const row: SessionRow = {
   bound: false,
   updated: 0,
 };
+
+test('saved pins appear exactly once and keep history order within each section', () => {
+  const station = {...row, id: 'newer', title: 'Map the station routes'};
+  const orchard = {...row, id: 'older', title: 'Plan the orchard pilot'};
+  const project = {...row, id: 'project', project: 'Garden'};
+  const rows = [station, orchard, project];
+  const pins = new Set(['project', 'missing', 'older']);
+  assert.deepEqual(groupSessions(rows, [], pins), {pinned: [orchard, project], projects: new Map(), recent: [station]});
+  assert.deepEqual(groupSessions(rows, ['orchard'], pins), {pinned: [orchard], projects: new Map(), recent: []});
+  pins.clear();
+  assert.deepEqual(groupSessions(rows, [], pins), {pinned: [], projects: new Map([['Garden', [project]]]), recent: [station, orchard]});
+});
 
 test('an older response cannot replace the newest session history', async () => {
   let nextResponse = setImmediate<SessionRow[]>([]);

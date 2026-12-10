@@ -79,6 +79,8 @@ export interface TileEvent {
 
 export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
+  listSessionPins(): Promise<string[]>;
+  setSessionPinned(id: string, pinned: boolean): Promise<void>;
   transcript(id: string): Promise<Transcript>;
   harnesses(): Promise<string[]>;
   startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;

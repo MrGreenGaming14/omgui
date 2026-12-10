@@ -16,9 +16,9 @@ use omgui_settings::{
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
-use crate::{operation_error, runtime::{Lease, blocking}};
+use crate::{operation_error, runtime::{Lease, blocking}, validate_session_id};
 
 const MAX_DOCUMENT: usize = 256 * 1024;
 const MAX_DOCUMENTS: usize = 1024;
@@ -484,6 +484,28 @@ pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) ->
         let _edit = EDITS.lock().expect("preferences edit lock poisoned");
         let config = edit_setting(&store(lease.data_dir())?, change)?;
         settings(&lease, &config)
+    }).await
+}
+
+#[napi]
+pub(crate) async fn list_session_pins(data_dir: String) -> Result<Vec<String>> {
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || Ok(load(&store(lease.data_dir())?)?.pinned.into_iter().collect())).await
+}
+
+#[napi]
+pub(crate) async fn set_session_pinned(data_dir: String, id: String, pinned: bool) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || {
+        let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+        let store = store(lease.data_dir())?;
+        let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+        let mut pins = load(&store)?.pinned;
+        let changed = if pinned { pins.insert(id) } else { pins.remove(&id) };
+        if !changed { return Ok(()); }
+        let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
+        write_setting(snapshot, &["pinned"], item)
     }).await
 }
 
