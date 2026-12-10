@@ -23,7 +23,7 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   transcript(dataDir: string, id: string): Promise<string>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
-  send(dataDir: string, id: string, text: string): Promise<void>;
+  send(dataDir: string, id: string, text: string, images?: Buffer[]): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
   userTiles(dataDir: string): Promise<string>;
@@ -183,7 +183,9 @@ async function start(): Promise<void> {
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
-  handle(requests.send, (_window, id, text) => native.send(dataDir, id, text));
+  handle(requests.send, (_window, id, text, images = undefined) => images === undefined
+    ? native.send(dataDir, id, text)
+    : native.send(dataDir, id, text, images.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength))));
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
   handle(requests.loadLayout, async () => {

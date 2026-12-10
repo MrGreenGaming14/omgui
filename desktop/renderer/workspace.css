@@ -244,6 +244,11 @@ body,
   padding-block-end: var(--spacing-1);
 }
 
+.composer-images {
+  max-block-size: 24dvh;
+  overflow-y: auto;
+}
+
 .chat-empty {
   text-align: center;
   padding: var(--spacing-4);

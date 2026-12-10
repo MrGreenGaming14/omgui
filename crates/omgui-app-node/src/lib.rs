@@ -10,11 +10,13 @@ mod usage;
 mod updates;
 
 use std::fmt::Display;
+use std::io::Write;
 use std::path::PathBuf;
 
-use napi::{Error, Result, Status};
+use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, BufferSlice};
+use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
-use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_contracts_harness::{Attachment, Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, find};
 use omgui_settings::app::ConfigStore;
 use serde_json::Value;
@@ -110,18 +112,77 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
 }
 
 #[napi]
-async fn send(data_dir: String, id: String, text: String) -> Result<()> {
-    validate_session_id(&id)?;
-    if text.trim().is_empty() {
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>) -> Result<AsyncBlock<()>> {
+    let images = validate_session_id(&id).and_then(|()| prompt_images(&text, images));
+    AsyncBlockBuilder::new(async move { send_prompt(data_dir, id, text, images?).await }).build(&env)
+}
+
+fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
+    const MAX_IMAGES: u32 = 8;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    let mut owned = Vec::new();
+    if let Some(images) = images {
+        if images.len() > MAX_IMAGES {
+            return Err(Error::new(Status::InvalidArg, "Send at most 8 images at a time"));
+        }
+        let mut remaining = MAX_BYTES;
+        owned.reserve_exact(images.len() as usize);
+        for index in 0..images.len() {
+            let bytes = images.get::<BufferSlice<'_>>(index)?
+                .expect("index within array length");
+            remaining = remaining.checked_sub(bytes.len())
+                .ok_or_else(|| Error::new(Status::InvalidArg, "Images must total at most 16 MiB"))?;
+            // Copy on the JS thread; a Buffer can be changed once its caller gets control back.
+            let bytes = bytes.to_vec();
+            if !bytes.starts_with(PNG_SIGNATURE) {
+                return Err(Error::new(Status::InvalidArg, "Images must be PNG"));
+            }
+            owned.push(bytes);
+        }
+    }
+    if owned.is_empty() && text.trim().is_empty() {
         return Err(Error::new(Status::InvalidArg, "Enter a message to send"));
     }
+    Ok(owned)
+}
+
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.load().await?;
     if app.binding(&id).is_none() {
         updates::resume(&lease, &id, SessionConfig::default()).await?;
     }
-    app.send(&id, Prompt { text, ..Prompt::default() }).await
+    let attachments = if images.is_empty() {
+        Vec::new()
+    } else {
+        let dir = lease.data_dir().to_owned();
+        blocking(move || persist_images(dir, images).map_err(|error| operation_error("Store pasted images", error))).await?
+    };
+    app.send(&id, Prompt { text, attachments, ..Prompt::default() }).await
         .map_err(|error| operation_error("Send message", error))
+}
+
+fn persist_images(data_dir: PathBuf, images: Vec<Vec<u8>>) -> std::io::Result<Vec<Attachment>> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("pasted-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(data_dir)?;
+    let mut attachments = Vec::with_capacity(images.len());
+    for (index, bytes) in images.into_iter().enumerate() {
+        let path = dir.path().join(format!("{}.png", index + 1));
+        std::fs::File::create_new(&path)?.write_all(&bytes)?;
+        attachments.push(Attachment { path, mime: Some("image/png".into()) });
+    }
+    // Adapters can queue prompts or retain local image paths in their native histories.
+    // Once handed off, the files must outlive the send promise and the desktop process.
+    let _ = dir.keep();
+    Ok(attachments)
 }
 
 #[napi]

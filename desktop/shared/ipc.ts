@@ -4,6 +4,7 @@ import {
   type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 
 const MAX_MESSAGE_LENGTH = 65_536;
@@ -58,12 +59,36 @@ function parseHarnessId(value: unknown): string {
   return value;
 }
 
-function parseMessage(value: unknown): string {
-  if (typeof value !== 'string' || value.length > MAX_MESSAGE_LENGTH ||
-      !/\S/.test(value) || value.includes('\0')) {
-    throw new TypeError(`Invalid message: expected nonblank text of at most ${MAX_MESSAGE_LENGTH} characters without NUL`);
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function parsePromptImages(value: unknown): Uint8Array[] {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGES) {
+    throw new TypeError(`Invalid prompt images: expected an array of at most ${MAX_PROMPT_IMAGES} PNG images`);
+  }
+  let totalBytes = 0;
+  for (const image of value) {
+    if (!(image instanceof Uint8Array) || !ArrayBuffer.isView(image) ||
+        !PNG_SIGNATURE.every((byte, i) => image[i] === byte)) {
+      throw new TypeError('Invalid prompt image: expected PNG bytes');
+    }
+    totalBytes += image.byteLength;
+    if (totalBytes > MAX_PROMPT_IMAGE_BYTES) {
+      throw new TypeError(`Invalid prompt images: total size exceeds ${MAX_PROMPT_IMAGE_BYTES} bytes`);
+    }
   }
   return value;
+}
+
+function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?] {
+  if (args.length !== 2 && args.length !== 3) throw new TypeError('send expects 2 or 3 arguments');
+  const [id, text, images] = args;
+  const session = parseSessionId(id);
+  const attachments = images === undefined ? undefined : parsePromptImages(images);
+  if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH || text.includes('\0') ||
+      (!attachments?.length && !/\S/.test(text))) {
+    throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one image`);
+  }
+  return attachments === undefined ? [session, text] : [session, text, attachments];
 }
 
 function isDecisionId(value: unknown): value is string {
@@ -191,7 +216,7 @@ export const requests = {
     const harness = parseHarnessId(args[0]);
     return args[1] === undefined ? [harness] : [harness, parseSessionLaunchChoices(args[1])];
   }},
-  send: request<[string, string]>('send', 2, ([id, text]) => [parseSessionId(id), parseMessage(text)]),
+  send: { channel: 'omgui:send', parse: parseSend },
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
   loadLayout: request<[]>('loadLayout', 0, () => []),

@@ -12,6 +12,7 @@ export const station = {
   prompt: 'Map the station routes',
   reply: 'Use the north entrance as the reference point, then compare the two paths to the platforms.',
 };
+const imageOnly = {prompt: '', reply: 'The image arrived.'};
 export const interruptTurn = {
   prompt: 'Pause this route survey',
   reply: 'I have started the route survey.',
@@ -93,6 +94,12 @@ async function serve() {
         const [input] = params.input;
         assert.equal(input.type, 'text');
         const text = input.text;
+        const images = params.input.slice(1).map(item => {
+          assert.equal(item.type, 'localImage');
+          return readFileSync(item.path).toString('base64');
+        });
+        if (images.length) appendFileSync(log, `${JSON.stringify({event: 'local-images', images})}\n`);
+        if (text === imageOnly.prompt) assert.ok(images.length, 'An image-only turn must carry an image');
         active = {id: `turn-${process.pid}-${++turnNumber}`, itemId: `message-${turnNumber}`, prompt: text};
         result(id, {turn: {id: active.id, status: 'inProgress'}});
         notify('turn/started', {turn: {id: active.id, status: 'inProgress'}});
@@ -102,10 +109,10 @@ async function serve() {
             threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
           }});
         } else {
-          const entry = [orchard, station, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
+          const entry = [orchard, station, imageOnly, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
           assert.ok(entry, `Unexpected prompt: ${text}`);
           delta(entry.reply);
-          if (entry === orchard || entry === station) finish('completed', entry.reply);
+          if (entry === orchard || entry === station || entry === imageOnly) finish('completed', entry.reply);
         }
         break;
       }
