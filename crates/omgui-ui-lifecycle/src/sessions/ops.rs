@@ -723,6 +723,7 @@ pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSes
     session.dictation = None;
     session.btw_draft.clear();
     session.btw_target = None;
+    session.btw_follow_up_draft.clear();
     session.interrupt_btw();
     session.harness.take()
 }
@@ -1008,6 +1009,7 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     session.btw.clear();
     session.btw_draft.clear();
     session.btw_target = None;
+    session.btw_follow_up_draft.clear();
     let history = session.harness.clone().filter(|_| session.events.is_some()).map(|harness| {
         let (session, token) = (id.clone(), session.events_id().unwrap_or_default());
         Task::perform(async move { harness.btw_history().await.map_err(|error| error.msg) }, move |result| own(Msg::BtwHistory { token, session: session.clone(), result }))

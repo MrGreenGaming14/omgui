@@ -10,6 +10,8 @@ To hide the cross-provider summary, turn off **Show highest usage in the sidebar
 
 The footer also offers **Updates**, **Configs**, and **Settings**. The Compact sidebar adds **Commands**. When the sidebar collapses, open **Sessions** to reach the Compact controls. Side Questions is available from **Panels**, without a dedicated Chat button. There is no separate activity rail by default. To add one, open **Settings → Workspace**, choose a position, and pin tiles, actions, or custom button bars. **Automatic** places it on the left in wide chat-first windows and above narrow ones. Hiding it never removes tiles or keyboard shortcuts.
 
+In Side Questions, the field at the top always asks a new question. **Follow up** on an answer opens a field inside that answer's card; it keeps its own draft and closes after the follow-up is sent.
+
 Chat, Composer and Sidebar each have their own presentation override. For example, keep the quiet transcript, show the full composer, and use the project directory sidebar. Turn off single-tile tab headers for a quieter editing surface; stacked tabs and the layout editor remain available.
 
 To experiment without replacing a saved layout, choose **Make chat-first preview of current profile** in the command palette and switch to the copy.
