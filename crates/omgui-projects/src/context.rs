@@ -116,6 +116,9 @@ pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, proje
         notes.inspect_err(|error| tracing::warn!(project, %error, "leaving unreadable notes out of the project context"))
             .ok().map(|notes| notes.text).filter(|text| !text.trim().is_empty())
     });
+    // A save can turn sharing off before replacing the file with private text.
+    // Do not combine an earlier opt-in with the contents of that later file.
+    let notes = if notes.is_some() && !store.load(project)?.notes_in_context { None } else { notes };
     let mut candidates = Vec::new();
     for (info, dom) in sessions.project(project)? {
         if session != Some(info.id.as_str()) {

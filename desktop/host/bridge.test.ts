@@ -54,3 +54,15 @@ test('renderer-supplied profile paths are rejected before reaching privileged IP
   await assert.rejects(Reflect.apply(api.listSessions, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
   assert.equal(invoke.mock.callCount(), 0);
 });
+
+test('Notes validates workspace requests before passing them to privileged IPC', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => active);
+  await assert.rejects(api.chooseNoteProject(), /requires a user gesture/);
+  active = true;
+  await assert.rejects(Reflect.apply(api.chooseNoteProject, undefined, ['/tmp/other-project']), /expects 0 arguments/);
+  await assert.rejects(api.saveProjectNote('repo', 'a'.repeat(63) + '\n', 'note', true), /Invalid project note edit/);
+  await assert.rejects(api.saveProjectNote('repo', 'a'.repeat(64), 'invalid: \uD800', false), /Invalid project note edit/);
+  assert.equal(invoke.mock.callCount(), 0);
+});

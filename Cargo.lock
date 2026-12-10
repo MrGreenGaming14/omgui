@@ -4813,6 +4813,7 @@ dependencies = [
  "omgui-core",
  "omgui-harness",
  "omgui-models",
+ "omgui-projects",
  "omgui-session",
  "omgui-settings",
  "omgui-tile-api",

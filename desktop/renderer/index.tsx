@@ -13,6 +13,7 @@ import type {SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {createSessionHistoryLoader, type HistoryState} from './history';
 import {Sidebar, sessionTitle, type SidebarPage} from './Sidebar';
+import {NotesPanel} from './NotesPanel';
 import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
@@ -327,7 +328,9 @@ function Workspace() {
     <div className="workspace" onKeyDown={newSessionShortcut}>
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
-        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} /> : conversation.renderTile(tile, visible, detached)}
+        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
+          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && <Dialog aria-label={page} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"

@@ -1,4 +1,5 @@
 import type {FeatureApi} from './features';
+import type {ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
 
@@ -92,6 +93,10 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
+  listNoteProjects(): Promise<string[]>;
+  chooseNoteProject(): Promise<string | null>;
+  loadProjectNote(project: string): Promise<ProjectNote>;
+  saveProjectNote(project: string, revision: string, text: string, shared: boolean): Promise<ProjectNote>;
 }
 
 declare global {

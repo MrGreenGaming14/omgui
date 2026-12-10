@@ -15,6 +15,7 @@ use crate::updates;
 struct State {
     app: OnceCell<Application>,
     user_tiles: Arc<AsyncMutex<()>>,
+    notes: Arc<AsyncMutex<()>>,
     updates: Arc<updates::Slot>,
     closed: bool,
 }
@@ -81,6 +82,17 @@ impl Lease {
         operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let transaction = self.state.user_tiles.clone().lock_owned().await;
+        blocking(move || {
+            let _transaction = transaction;
+            operation(&self)
+        }).await
+    }
+
+    pub(crate) async fn notes<T: Send + 'static>(
+        self,
+        operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let transaction = self.state.notes.clone().lock_owned().await;
         blocking(move || {
             let _transaction = transaction;
             operation(&self)

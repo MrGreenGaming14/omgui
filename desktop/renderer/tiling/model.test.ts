@@ -59,6 +59,15 @@ test('each edge splits only its target and places the new tile on the requested 
   }
 });
 
+test('a saved Notes split reopens beside Chat without replacing it', () => {
+  const state = reducer(defaultLayout(), {type: 'move', tile: 'notes', pane: 'chat', zone: 'right'});
+  const restored = decodeLayout(JSON.parse(JSON.stringify(state)));
+  const pair = split(split(restored.root).second);
+  assert.equal(pane(pair.first).active, 'chat');
+  assert.equal(pane(pair.second).active, 'notes');
+  assert.equal(pair.axis, 'row');
+});
+
 test('edge drops never leave an empty source pane or duplicate an existing tile', () => {
   const initial = defaultLayout();
   assert.strictEqual(reducer(initial, {type: 'move', tile: 'chat', pane: 'chat', zone: 'bottom'}), initial);
