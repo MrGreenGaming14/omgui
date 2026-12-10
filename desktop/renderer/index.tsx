@@ -9,6 +9,10 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
+import {Text} from '@astryxdesign/core/Text';
+import {FilesPanel} from './FilesPanel';
+import {TerminalPanel} from './TerminalPanel';
+import {DiffPanel} from './DiffPanel';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
@@ -56,6 +60,14 @@ function useCompact() {
     return () => media.removeEventListener('change', change);
   }, [media]);
   return compact;
+}
+
+const projectPanels = {files: FilesPanel, terminal: TerminalPanel, diff: DiffPanel};
+
+function ProjectTool({tile, active, detached}: {tile: keyof typeof projectPanels; active?: SessionRow; detached: boolean}) {
+  if (!active?.project) return <Text role="status">Select a conversation with a registered local project folder.</Text>;
+  const Panel = projectPanels[tile];
+  return <Panel key={`${active.id}:${active.project}:${detached}`} session={active.id} project={active.project} />;
 }
 
 function explain(message: string, error: unknown) {
@@ -383,6 +395,8 @@ function Workspace() {
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'files' || tile === 'terminal' || tile === 'diff'
+            ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />

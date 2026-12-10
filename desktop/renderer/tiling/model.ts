@@ -1,6 +1,6 @@
 import {parseUserTileInstance, type UserTileInstance} from '../../shared/api';
 
-export const BUILTIN_TILES = ['sidebar', 'chat', 'composer', 'decisions', 'notes'] as const;
+export const BUILTIN_TILES = ['sidebar', 'chat', 'composer', 'decisions', 'notes', 'files', 'terminal', 'diff'] as const;
 export type BuiltinTile = typeof BUILTIN_TILES[number];
 export type Tile = BuiltinTile | UserTileInstance;
 export type Pane = {type: 'pane'; id: string; tabs: Tile[]; active: Tile};

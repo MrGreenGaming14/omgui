@@ -18,9 +18,10 @@ import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -194,6 +195,7 @@ async function start(): Promise<void> {
   registerUpdates(handle, native, dataDir);
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
@@ -333,6 +335,7 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });
     const contents = window.webContents;
     restrictNavigation(contents);

@@ -83,6 +83,10 @@ Open a tile through the command palette (for example, **Open Files tab**, **Open
 
 In the desktop workbench, choose **Arrange layout → Split horizontally → Notes** on Chat to keep a project note beside the conversation. **Add tile → Notes** opens it as a tab instead. Choose a project in Notes, edit, and click **Save**; no session is required. Leave **Use notes as agent context** unchecked to keep the note private, or check it and save to share it with new chats in that project.
 
+From a project conversation, open **Files**, **Diff** or **Terminal** in the same menus. Files previews text without sending it to Chat. Diff shows the selected project’s working-tree changes. Terminal starts only after you request a shell and confirm its folder. Commands you submit run locally with your user permissions. Close the project tile to return to your draft.
+
+The project shell and diff viewer currently require Linux. The shell accepts one submitted line at a time (no full-screen terminal programs); the diff viewer needs local Git metadata inside the project, not a linked worktree. Files supports local Windows folders and Linux. Unsupported targets report an error rather than falling back to another folder.
+
 Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcuts** with Ctrl/Cmd+/ for the list in your build.
 
 | Shortcut | Action |

@@ -23,6 +23,9 @@ export function createOmguiBridge(
       if (name === 'voiceStart' && !hasUserActivation()) {
         return Promise.reject(new Error('Starting live voice requires a user gesture.'));
       }
+      if ((name === 'terminalStart' || name === 'terminalSubmit') && !hasUserActivation()) {
+        return Promise.reject(new Error('Using the local shell requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
