@@ -13,6 +13,7 @@ import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
+import {ImageInspector} from './ImageInspector';
 import {pasteLimit, type Draft} from './promptDraft';
 
 interface TranscriptRead {
@@ -27,7 +28,10 @@ function sameTranscript(previous: Transcript, next: Transcript) {
     && previous.messages.length === next.messages.length
     && previous.messages.every((message, index) => {
       const other = next.messages[index];
-      return message.id === other.id && message.role === other.role && message.text === other.text;
+      return message.id === other.id && message.role === other.role && message.text === other.text
+        && message.images?.length === other.images?.length
+        && (!message.images || message.images.every((image, i) =>
+          image.key === other.images![i].key && image.label === other.images![i].label));
     })
     && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
 }
@@ -75,16 +79,25 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
   return current;
 }
 
-const Message = memo(function Message({role, text}: {role: string; text: string}) {
+const Message = memo(function Message({sessionId, role, text, images}:
+  Transcript['messages'][number] & {sessionId: string}) {
   if (role === 'user') {
     return (
       <ChatMessage sender="user">
-        <ChatMessageBubble className="user-bubble"><MessageContent role={role} text={text} /></ChatMessageBubble>
+        <ChatMessageBubble className="user-bubble">
+          {text && <MessageContent role={role} text={text} />}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
+            {images.map(({key, label}, index) => key
+              ? <ImageInspector key={key} label={`Open ${label.toLowerCase()}`} alt={label}
+                  load={() => window.omgui.sentImage(sessionId, key)} />
+              : <Text key={index}>{label} unavailable</Text>)}
+          </HStack>}
+        </ChatMessageBubble>
       </ChatMessage>
     );
   }
   if (role === 'assistant') {
-    return <ChatMessage sender="assistant"><MessageContent role={role} text={text} /></ChatMessage>;
+    return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
   }
   return <MessageContent role={role} text={text} />;
 });
@@ -265,9 +278,9 @@ function Conversation({options, read, needsInput, status, composer, decisions}: 
     </VStack>
   );
   const messages = data?.messages;
-  const messageRows = useMemo(() => messages?.map(({id: messageId, role, text}) => (
-    <Message key={messageId} role={role} text={text} />
-  )), [messages]);
+  const messageRows = useMemo(() => id && messages?.map(message => (
+    <Message key={`${id}:${message.id}`} sessionId={id} {...message} />
+  )), [id, messages]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={

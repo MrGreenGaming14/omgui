@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
+import {cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {isAbsolute, join, relative, sep} from 'node:path';
+import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {orchard, protocolLog} from '../smoke-codex.mjs';
+import {interruptTurn, orchard, protocolLog} from '../smoke-codex.mjs';
 
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
   answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
-  saveUserTile, send, shutdown, startSession, transcript, userTiles,
+  saveUserTile, send, sentImage, shutdown, startSession, transcript, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
 
@@ -77,7 +77,7 @@ test('invalid send and start arguments are rejected before opening the workspace
   const dataDir = await temporaryDataDir(t);
   for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {
     for (const [operation, args] of [
-      [transcript, []], [send, ['hello']], [interrupt, []], [answer, ['1', ['deny']]],
+      [transcript, []], [send, ['hello']], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
     ]) {
       await assert.rejects(operation(dataDir, id, ...args), /Invalid local session id/);
     }
@@ -86,6 +86,8 @@ test('invalid send and start arguments are rejected before opening the workspace
   await assert.rejects(send(dataDir, 's', ' \n ', []), /Enter a message/);
   await assert.rejects(send(dataDir, 's', 'hello', [Buffer.from('fake PNG')]), /must be PNG/);
   await assert.rejects(send(dataDir, 's', 'hello', [join(dataDir, 'image.png')]), /Buffer/);
+  await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
+  await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
   const large = Buffer.alloc(8 * 1024 * 1024 + 1);
@@ -96,7 +98,7 @@ test('invalid send and start arguments are rejected before opening the workspace
   assert.deepEqual(await readdir(dataDir), []);
 });
 
-test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
+test('sent PNGs are inspectable in order without a reply, including after restart', {
   skip: process.platform === 'win32', // The offline Codex executable uses the same shell shim as desktop smoke.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -110,23 +112,45 @@ test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
 
   const red = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const blue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==';
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
-    const [addon, data, orchardDir, stationDir, text, red, blue] = process.argv.slice(1);
+    import {readdir} from 'node:fs/promises';
+    import {join} from 'node:path';
+    const [addon, data, orchardDir, stationDir, text, busyText, red, blue] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     try {
       const orchard = await native.startSession(data, 'codex', orchardDir);
       const station = await native.startSession(data, 'codex', stationDir);
       const redBuffer = Buffer.from(red, 'base64');
-      const blueBuffer = Buffer.from(blue, 'base64');
-      const sending = native.send(data, orchard, text, [redBuffer, blueBuffer]);
+      const sending = native.send(data, orchard, text, [redBuffer]);
       redBuffer.fill(0);
       await sending;
-      await native.send(data, station, '', [blueBuffer]);
+      await native.send(data, station, '', [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')]);
+      const orchardMessages = JSON.parse(await native.transcript(data, orchard)).messages;
+      const stationMessages = JSON.parse(await native.transcript(data, station)).messages;
+      for (const [session, messages, expectedText, expectedImages] of [
+        [orchard, orchardMessages, text, [red]], [station, stationMessages, '', [blue, red]],
+      ]) {
+        assert.equal(messages.length, 1, 'No assistant reply or duplicate prompt should be needed');
+        const [message] = messages;
+        assert.deepEqual([message.role, message.text], ['user', expectedText]);
+        assert.deepEqual(message.images.map(({label}) => label), expectedImages.map((_, i) => 'Image ' + (i + 1)));
+        assert.deepEqual(await Promise.all(message.images.map(async ({key}) =>
+          (await native.sentImage(data, session, key)).toString('base64')
+        )), expectedImages);
+      }
+      const busy = await native.startSession(data, 'codex', stationDir);
+      await native.send(data, busy, busyText);
+      await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')]), /turn is already running/);
+      assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
+        'A definitively rejected prompt must not retain an unreferenced image');
+      await native.interrupt(data, busy);
+      process.stdout.write(JSON.stringify({orchard, station, orchardMessages, stationMessages}));
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, join(root, 'orchard'), join(root, 'station'), orchard.prompt, red, blue], {
+  `, fileURLToPath(addon), data, join(root, 'orchard'), join(root, 'station'), orchard.prompt, interruptTurn.prompt, red, blue], {
     env: {
       OMGUI_SMOKE_ROOT: root,
       PATH: bin,
@@ -141,16 +165,51 @@ test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
   });
 
   const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  const turns = frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input);
+  const turns = frames.filter(frame => frame.method === 'turn/start' && frame.params.input.length > 1).map(frame => frame.params.input);
   assert.deepEqual(turns.map(([input]) => [input.type, input.text]), [['text', orchard.prompt], ['text', '']]);
-  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[red, blue], [blue]]);
+  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[red], [blue, red]]);
+  const {orchard: orchardId, station: stationId, orchardMessages, stationMessages} = JSON.parse(stdout);
+  const expected = [
+    [orchardId, orchardMessages, [red]], [stationId, stationMessages, [blue, red]],
+  ];
+  for (const [session, messages, originals] of expected) {
+    assert.deepEqual(JSON.parse(await transcript(data, session)).messages, messages);
+    const journal = await readFile(join(data, 'sessions', session, 'journal.loaj'));
+    for (const [index, {key}] of messages[0].images.entries()) {
+      const bytes = await sentImage(data, session, key);
+      assert.equal(bytes.toString('base64'), originals[index]);
+      assert.equal(journal.includes(bytes) || journal.includes(originals[index]), false, 'No image bytes in the journal');
+    }
+  }
+  const orchardKey = orchardMessages[0].images[0].key;
+  assert.equal((await sentImage(data, stationId, orchardKey)) ?? null, null);
   const paths = turns.flatMap(inputs => inputs.slice(1).map(input => input.path));
   assert.equal(new Set(paths).size, 3);
   for (const [index, path] of paths.entries()) {
-    const subpath = relative(data, await realpath(path));
+    const subpath = relative(join(data, 'sessions', index === 0 ? orchardId : stationId), await realpath(path));
     assert.ok(subpath && subpath.split(sep)[0] !== '..' && !isAbsolute(subpath));
-    assert.equal(await readFile(path, 'base64'), index === 0 ? red : blue);
+    assert.equal(await readFile(path, 'base64'), [red, blue, red][index]);
   }
+
+  const unknownKey = (orchardKey[0] === 'x' ? 'y' : 'x') + orchardKey.slice(1);
+  const unknownBatch = join(data, 'sessions', orchardId, `sent-${unknownKey.slice(0, -1)}`);
+  await mkdir(unknownBatch);
+  await writeFile(join(unknownBatch, '1.png'), Buffer.from(red, 'base64'));
+  assert.equal((await sentImage(data, orchardId, unknownKey)) ?? null, null, 'A file must also be in the journal');
+
+  await rm(paths[0]);
+  await symlink(paths[1], paths[0]);
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow symlinks');
+  await rm(paths[0]);
+  await link(paths[1], paths[0]);
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not read hard links to another session');
+  await rm(paths[0]);
+  await rm(dirname(paths[0]), {recursive: true});
+  await symlink(dirname(paths[1]), dirname(paths[0]), 'dir');
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow a substituted parent directory');
+  await rm(dirname(paths[0]));
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Missing original is unavailable');
+  assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
 });
 
 test('shutdown fences subsequent access to the same workspace, including path aliases', async t => {

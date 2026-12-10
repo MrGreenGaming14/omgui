@@ -244,6 +244,25 @@ test('projects transcript data and rejects malformed messages or status', () => 
   }
 });
 
+test('transcript images retain journal order, not local paths or bytes', () => {
+  const first = {key: 'a'.repeat(24) + '1', label: 'Image 1'};
+  const second = {key: null, label: 'Image 2'};
+  const message = {id: '1', role: 'user', text: ''};
+  const transcript = {status: '', working: false, decisions: []};
+  const parse = (images: unknown) => parseTranscript(JSON.stringify({
+    ...transcript, messages: [{...message, images}],
+  }));
+  assert.deepEqual(parse([{...first, path: '/private/file.png', bytes: [1, 2, 3]}, second]), {
+    ...transcript, messages: [{...message, images: [first, second]}],
+  });
+  for (const key of ['../1.png', 'file:///tmp/1.png', 'a'.repeat(24) + '9', 'a'.repeat(24) + '\n']) {
+    assert.throws(() => requests.sentImage.parse([row.id, key]), /Invalid sent image key/);
+    assert.throws(() => parse([{...first, key}]), /Invalid sent image key/);
+  }
+  assert.throws(() => requests.sentImage.parse(['../sessions', first.key]), /Invalid session ID/);
+  assert.throws(() => requests.sentImage.parse([row.id, first.key, '/tmp/profile']), /expects 2 arguments/);
+});
+
 test('projects pending decisions and rejects malformed decision options', () => {
   const decision = {
     id: '18446744073709551615', kind: 'approval', title: 'Approve command?', body: 'Command details',

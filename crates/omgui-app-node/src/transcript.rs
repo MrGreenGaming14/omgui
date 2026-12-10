@@ -1,5 +1,9 @@
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TurnStatus, attr};
+use omgui_contracts_harness::DraftAttachments;
+use serde::Deserialize;
 use serde_json::{Map, Value};
+
+use crate::sent_images;
 
 pub(crate) fn project(dom: &Dom) -> Value {
     let root = dom.root();
@@ -52,13 +56,63 @@ fn project_message(node: &Node) -> Option<Value> {
     };
     let text = node.text.as_str();
     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
+    let images = if role == Role::User.as_str() { project_images(node) } else { Vec::new() };
     let marker = match status {
-        Some(MessageStatus::Error) if role == Role::Assistant.as_str() || text.trim().is_empty() => "Failed",
-        Some(MessageStatus::Cancelled) if role == Role::Assistant.as_str() => "[interrupted]",
-        _ if text.trim().is_empty() => return None,
-        _ => return Some(row(node, role, text)),
+        Some(MessageStatus::Error) if role == Role::Assistant.as_str() || text.trim().is_empty() => Some("Failed"),
+        Some(MessageStatus::Cancelled) if role == Role::Assistant.as_str() => Some("[interrupted]"),
+        _ => None,
     };
-    Some(row(node, role, if text.trim().is_empty() { marker.to_owned() } else { format!("{text}\n\n{marker}") }))
+    let mut projected = match marker {
+        Some(marker) if text.trim().is_empty() => row(node, role, marker),
+        Some(marker) => row(node, role, format!("{text}\n\n{marker}")),
+        None if text.trim().is_empty() && images.is_empty() => return None,
+        None => row(node, role, text),
+    };
+    if !images.is_empty() {
+        projected["images"] = Value::Array(images);
+    }
+    Some(projected)
+}
+
+fn project_images(node: &Node) -> Vec<Value> {
+    if let Some(keys) = sent_images::keys(node) {
+        return keys.iter().enumerate().map(|(index, key)| {
+            let key = key.as_str().filter(|key| sent_images::split_key(key).is_some());
+            serde_json::json!({ "key": key, "label": format!("Image {}", index + 1) })
+        }).collect();
+    }
+    // Legacy journals can establish that an image was sent, but a raw editor
+    // path isn't authority to read a file for the renderer.
+    if node.str_attr(attr::EDITOR_FILES).is_some()
+        && let Ok(files) = DraftAttachments::from_message(node)
+        && !files.images.is_empty()
+    {
+        return files.images.into_keys().map(unavailable_image).collect();
+    }
+    (1..=imported_omp_image_count(node)).map(unavailable_image).collect()
+}
+
+fn unavailable_image(ordinal: u32) -> Value {
+    serde_json::json!({ "key": null, "label": format!("Image {ordinal}") })
+}
+
+fn imported_omp_image_count(node: &Node) -> u32 {
+    // Some imported OMP journals retain a native user entry for round-trip
+    // export. Detect images from its types; never load or re-export their data here.
+    #[derive(Deserialize)]
+    struct Entry { message: Message }
+    #[derive(Deserialize)]
+    struct Message { content: Vec<Part> }
+    #[derive(Deserialize)]
+    struct Part { #[serde(rename = "type")] kind: String }
+
+    let raw = node.str_attr(omgui_core::schema::native_attr::OMP_ENTRY).unwrap_or_default();
+    if !raw.trim_start().starts_with('{') {
+        return 0; // On live journals this attribute may be just an entry ID.
+    }
+    serde_json::from_str::<Entry>(raw).map_or(0, |entry| {
+        entry.message.content.iter().filter(|part| part.kind == "image").count() as u32
+    })
 }
 
 fn row(node: &Node, role: &str, text: impl Into<String>) -> Value {
@@ -196,6 +250,32 @@ mod tests {
         assert_eq!(finished["working"], false);
         assert_eq!(finished["messages"][4], json!({"id":assistant.to_string(), "role":"assistant", "text":"Partial answer\n\n\nFailed"}));
         assert_eq!(&finished["messages"].as_array().unwrap()[5..], &[json!({"id":error.to_string(), "role":"system", "text":"Provider rejected the request"})]);
+    }
+
+    #[test]
+    fn historical_images_keep_their_labels_without_exposing_paths() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let legacy = omgui_contracts_harness::Prompt {
+            editor_files: DraftAttachments { images: [(7, "/private/image.png".into())].into(), ..Default::default() },
+            ..Default::default()
+        };
+        let user = w.commit(legacy.journal_message(turn, [(attr::ROLE, Role::User)]).unwrap()).unwrap();
+        let literal = w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::User)], "Type [Image #8] literally").unwrap();
+        let imported = w.insert(turn, ElementKind::Message, [
+            (attr::ROLE, Attr::from(Role::User.as_str())),
+            (omgui_core::schema::native_attr::OMP_ENTRY,
+                r#"{"message":{"content":[{"type":"image","data":"private"},{"type":"image","url":"https://example.invalid/"}]}}"#.into()),
+        ], "").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id":user.to_string(), "role":"user", "text":"", "images":[{"key":null,"label":"Image 7"}]},
+            {"id":literal.to_string(), "role":"user", "text":"Type [Image #8] literally"},
+            {"id":imported.to_string(), "role":"user", "text":"", "images":[{"key":null,"label":"Image 1"},{"key":null,"label":"Image 2"}]},
+        ]));
     }
 
     #[test]

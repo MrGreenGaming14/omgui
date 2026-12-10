@@ -33,6 +33,9 @@ impl Prompt {
         if !self.editor_files.is_empty() {
             attrs.insert(attr::EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
         }
+        if !self.sent_images.is_empty() {
+            attrs.insert(omgui_core::schema::native_attr::SENT_IMAGES.into(), self.sent_images.clone().into());
+        }
         Ok(Draft::insert(turn, omgui_core::ElementKind::Message, attrs, &self.text))
     }
 }
