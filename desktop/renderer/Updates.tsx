@@ -29,7 +29,7 @@ function ProductCard({product, busy}: {product: UpdateProduct; busy: boolean}) {
     if (action === 'download') {
       void store.run(`Downloading ${label} ${offered}…`, api => api.updatesDownload(id, offered));
     } else {
-      void store.run(`Checking and installing ${label} ${offered}…`, api => api.updatesInstall(id, offered));
+      void store.run(id === 'app' ? `Verifying ${label} ${offered} before restart…` : `Checking and installing ${label} ${offered}…`, api => api.updatesInstall(id, offered));
     }
   } : undefined;
   return (
@@ -38,14 +38,14 @@ function ProductCard({product, busy}: {product: UpdateProduct; busy: boolean}) {
         <HStack gap={2} align="center" justify="between" wrap="wrap">
           <Heading level={3}>{label}</Heading>
           {update && <Button size="sm" variant="secondary" isDisabled={busy} onClick={update}
-            label={action === 'download' ? `Download ${offered}` : held ? `Retry checks and install ${offered}` : `Check and install ${offered}`} />}
+            label={action === 'download' ? `Download ${offered}` : id === 'app' ? `Install ${offered} and restart` : held ? `Retry checks and install ${offered}` : `Check and install ${offered}`} />}
         </HStack>
         <Text as="p" type="supporting" color="secondary">
           Current: {current ?? 'Not detected'}{newest !== null && <> · Latest: {newest}</>}
         </Text>
         {available && <Text as="p" className="updates-offer">
           {held === offered ? `Update ${offered} held by compatibility checks` :
-            action === 'install' ? `${offered} downloaded; ready for compatibility checks` : `Update available: ${offered}`}
+            action === 'install' ? `${offered} downloaded; ${id === 'app' ? 'ready to install and restart' : 'ready for compatibility checks'}` : `Update available: ${offered}`}
         </Text>}
         {error && <Text as="p" type="supporting" className="updates-error">{error}</Text>}
         {!error && !available && current && <Text as="p" type="supporting" color="secondary">
@@ -87,7 +87,7 @@ export function UpdatesPanel() {
         <Heading level={2}>Updates</Heading>
         <Button label="Check all" size="sm" variant="secondary" isDisabled={pending !== null} onClick={() => void store.check()} />
       </HStack>
-      <Text as="p" color="secondary">Harness updates download side by side. Install a downloaded update to run compatibility checks and use it in new sessions.</Text>
+      <Text as="p" color="secondary">Download a desktop update, then install and restart when ready. Harness updates install side by side for new sessions.</Text>
       {pending && <Text as="p" role="status" type="supporting">{pending}</Text>}
       {error && <Text as="p" role="alert" type="supporting" className="updates-error">{error}</Text>}
       {overview && <>

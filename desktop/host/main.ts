@@ -53,6 +53,9 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
   probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
   readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
+  updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
+  initWorkload(): string | null;
+  shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
 }
 
@@ -141,12 +144,31 @@ async function start(): Promise<void> {
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng",
+    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
+  // A shortcut may still point at the initial install. Electron's relaunch
+  // helper waits until this process exits and releases the instance lock.
+  function relaunch(executable: string) {
+    app.relaunch({execPath: executable, args: process.argv.slice(1)});
+    app.quit();
+  }
+  if (app.isPackaged) {
+    const installed = await native.updatesAppHandoff(dataDir).catch(error => {
+      console.error("Unable to start the installed desktop update; using this build:", error);
+      return null;
+    });
+    if (installed) {
+      relaunch(installed);
+      return;
+    }
+  }
+  const workloadWarning = native.initWorkload();
+  if (workloadWarning) console.warn(workloadWarning);
 
   let quitState: "running" | "stopping" | "stopped" = "running";
+  let restartExecutable: string | undefined;
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
     if (quitState === "stopped") return;
@@ -161,9 +183,12 @@ async function start(): Promise<void> {
         console.error("Unable to shut down Oh My GUI Desktop:", error);
         app.exit(1);
         return;
+      } finally {
+        native.shutdownWorkload();
       }
       quitState = "stopped";
-      app.quit();
+      if (restartExecutable) relaunch(restartExecutable);
+      else app.quit();
     })();
   });
 
@@ -204,7 +229,10 @@ async function start(): Promise<void> {
   }
   registerSessionControls(handle, native, dataDir);
   registerVoice(handle, native, dataDir);
-  registerUpdates(handle, native, dataDir);
+  registerUpdates(handle, native, dataDir, executable => {
+    restartExecutable = executable;
+    app.quit();
+  });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
   registerJam(handle, native, dataDir);

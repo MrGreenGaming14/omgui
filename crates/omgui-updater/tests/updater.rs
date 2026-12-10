@@ -53,7 +53,10 @@ impl Site {
     }
 
     fn release(&self, repo: &str, version: &str, notes: &str, bytes: Vec<u8>, key: &SigningKey) {
-        let name = format!("{repo}-{version}{EXT}");
+        self.release_named(repo, version, notes, bytes, key, &format!("{repo}-{version}{EXT}"));
+    }
+
+    fn release_named(&self, repo: &str, version: &str, notes: &str, bytes: Vec<u8>, key: &SigningKey, name: &str) {
         let digest = Sha256::digest(&bytes);
         let url = |file: &str| format!("{}/files/{file}", self.base);
         let asset = json!({"name": name, "browser_download_url": url(&name), "size": bytes.len(), "digest": format!("sha256:{}", hex::encode(&digest))});
@@ -95,6 +98,89 @@ fn adapters(reply: Arc<Mutex<String>>) -> Adapters {
         Arc::new(move |_: String, _: String| futures::future::ready(Ok::<_, Error>(reply.lock().unwrap().clone())).boxed())
     };
     Adapters { tools: no_probe(), session_version: no_probe(), config_keys: no_probe(), protocol_versions: no_probe(), contract: no_probe(), reviewer: Arc::new(reviewer) }
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+fn electron_archive(version: &str) -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut add = |name: &str, data: &[u8], mode| {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(mode);
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        tar.append_data(&mut header, name, data).unwrap();
+    };
+    for name in ["omgui", "omgui-bridge", "omgui-netd", "omgui-sandbox-stub"] {
+        add(&format!("{name}{}", std::env::consts::EXE_SUFFIX), b"fixture", 0o755);
+    }
+    #[cfg(target_os = "linux")]
+    for name in ["chrome-sandbox", "chrome_crashpad_handler"] {
+        add(name, b"fixture", 0o755);
+    }
+    #[cfg(windows)]
+    add("chrome_elf.dll", b"fixture", 0o644);
+    for name in [
+        "icudtl.dat", "resources.pak", "locales/en-US.pak",
+        "resources/app/dist/main.cjs", "resources/app/dist/preload.cjs", "resources/app/dist/renderer/index.html",
+        "resources/app/dist/renderer/index.js", "resources/app/native/omgui_app.node",
+    ] {
+        add(name, b"fixture", 0o644);
+    }
+    let manifest = json!({"version": version, "main": "dist/main.cjs"}).to_string();
+    add("resources/app/package.json", manifest.as_bytes(), 0o644);
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
+#[tokio::test]
+async fn electron_update_authenticates_stages_and_hands_off_without_replacing_the_launcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Site::serve().await;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let stranger = SigningKey::from_bytes(&[9; 32]);
+    let old = v("1.0.0");
+    let mut p = product("app", ProductKind::App, Installed::Running(old.clone()), Gates::None);
+    p.asset = Some("app-{version}.tar.gz".into());
+    p.executable = Some(format!("omgui{}", std::env::consts::EXE_SUFFIX));
+    let mut config = UpdaterConfig::new(dir.path().join("electron-updates"), vec![p]);
+    config.github_api = site.base.clone();
+    config.trusted_keys = vec![key.verifying_key()];
+    let updater = Updater::open(config.clone()).unwrap();
+    let publish = |version: &str, package: &str, key: &SigningKey| {
+        site.release_named("app", version, "", electron_archive(package), key, &format!("app-{version}.tar.gz"));
+    };
+
+    publish("2.0.0", "2.0.0", &stranger);
+    updater.check("app").await.unwrap();
+    assert_eq!(updater.stage_electron_app(&v("2.0.0")).await.unwrap_err().code, Errc::PermissionDenied);
+    publish("3.0.0", "2.0.0", &key);
+    updater.check("app").await.unwrap();
+    assert_eq!(updater.stage_electron_app(&v("3.0.0")).await.unwrap_err().code, Errc::Corrupt);
+    assert!(updater.overview().products[0].staged.is_empty());
+
+    publish("4.0.0", "4.0.0", &key);
+    updater.check("app").await.unwrap();
+    let version = v("4.0.0");
+    assert_eq!(updater.stage_electron_app(&version).await.unwrap(), version);
+    assert!(updater.electron_handoff().unwrap().is_none(), "download is not activation");
+    let exe = updater.install_electron_app(&version).await.unwrap();
+    assert!(exe.starts_with(omgui_util::fs::canonicalize(&config.root).unwrap()));
+    assert_eq!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap(), Some(exe));
+    config.products[0].installed = Installed::Running(version);
+    assert!(Updater::open(config.clone()).unwrap().electron_handoff().unwrap().is_none(), "the active build must not relaunch itself");
+
+    // An Iced launcher recognizes the same archive as a legacy app update.
+    // The executable's adjacent Electron resources must remain available.
+    config.root = dir.path().join("updates");
+    config.products[0].installed = Installed::Running(old.clone());
+    let legacy = Updater::open(config.clone()).unwrap();
+    legacy.check("app").await.unwrap();
+    legacy.stage("app").await.unwrap();
+    let turns = TurnGate::default();
+    legacy.gate("app").await.unwrap();
+    legacy.swap("app", &turns).await.unwrap();
+    let target = omgui_updater::app_handoff(&config.root, &old).unwrap();
+    assert!(target.parent().unwrap().join("resources/app/package.json").is_file());
 }
 
 #[tokio::test]
