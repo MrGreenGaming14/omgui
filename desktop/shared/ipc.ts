@@ -5,6 +5,7 @@ import {
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+import {isNoteRevision, parseNoteProject} from './notes';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -182,6 +183,13 @@ function parseRunUserTile([instance, session, event]: readonly unknown[]): [stri
   return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event)];
 }
 
+function parseSaveProjectNote([project, revision, text, shared]: readonly unknown[]): [string, string, string, boolean] {
+  if (!isNoteRevision(revision) || typeof text !== 'string' || /[\uD800-\uDFFF]/u.test(text) || typeof shared !== 'boolean') {
+    throw new TypeError('Invalid project note edit');
+  }
+  return [parseNoteProject(project), revision, text, shared];
+}
+
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
@@ -206,6 +214,10 @@ export const requests = {
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
   runUserTile: request('runUserTile', 3, parseRunUserTile),
+  listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
+  chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
+  loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
+  saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
 };
 
 export function assertRendererSender(

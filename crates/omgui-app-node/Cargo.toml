@@ -17,6 +17,7 @@ omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-harness.workspace = true
 omgui-models = { path = "../omgui-models" }
+omgui-projects = { path = "../omgui-projects" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-tile-api = { path = "../omgui-tile-api" }

@@ -40,6 +40,12 @@ export function createOmguiBridge(
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
+    listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
+    chooseNoteProject: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.chooseNoteProject, args)
+      : Promise.reject(new Error('Choosing a project folder requires a user gesture.')),
+    loadProjectNote: (...args: unknown[]) => invoke(requests.loadProjectNote, args),
+    saveProjectNote: (...args: unknown[]) => invoke(requests.saveProjectNote, args),
     authorizeTileWindow: (...args: unknown[]) => {
       if (!hasUserActivation()) return null;
       const request = requests.authorizeTileWindow;

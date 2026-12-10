@@ -8,6 +8,7 @@ mod voice;
 mod preferences;
 mod usage;
 mod updates;
+mod notes;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_contracts_harness::{Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, find};
+use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
 use serde_json::Value;
 
@@ -88,7 +90,8 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     }
     let lease = Lease::acquire(data_dir).await?;
     let cwd = PathBuf::from(cwd);
-    let cwd = blocking(move || {
+    let projects = FileSettingsStore::in_data_dir(lease.data_dir());
+    let (cwd, project) = blocking(move || {
         if !cwd.is_absolute() {
             return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
         }
@@ -96,13 +99,20 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         if !metadata.is_dir() {
             return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
         }
-        Ok(cwd)
+        // An unreadable registration cannot authorize sharing, but it must
+        // not prevent starting an ordinary session in the chosen folder.
+        let project = projects.project_for_folder(&cwd).unwrap_or_else(|error| {
+            eprintln!("Starting without project context: {error}");
+            None
+        });
+        Ok((cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
     let config = session_controls::launch_config(app, &harness, choices, SessionConfig {
         session_id: id.clone(),
         cwd,
+        project,
         ..SessionConfig::default()
     })?;
     updates::start(&lease, &harness, config).await?;
