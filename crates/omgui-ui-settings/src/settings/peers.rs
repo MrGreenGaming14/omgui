@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use iced::widget::{button, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Subscription, Task};
-use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, Prompt};
-use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent, RemoteView};
+use omgui_app::{Application, remote::RemoteBinding};
+use omgui_p2p::{Endpoint, FolderEntry, Node, NodeConfig, NodeEvent};
 use omgui_settings::app::{Relay, TailscaleMode, TailscaleSettings};
 use omgui_trust::{GrantId, Resource};
 use omgui_util::error::{Errc, Error, Result};
@@ -80,7 +79,7 @@ impl omgui_ui_core::app::FeatureMsg for Msg {
 pub enum Outcome {
     Done,
     Notice(String),
-    Opened(Arc<RemoteView>),
+    Opened(RemoteBinding),
     Forked(String),
     Folder { peer: String, folder: String, entries: Vec<FolderEntry>, can_write: bool },
 }
@@ -162,19 +161,10 @@ fn open_node(app: &mut App) -> Task<Message> {
     app.peers_mut().generation += 1;
     let config = node_config(app);
     let s = &app.services;
-    match Node::open(config, &s.node.identity, s.node.key_source.clone(), Arc::clone(&s.library), Arc::clone(&s.node.grants)) {
-        Ok(node) => {
-            s.peer.set(Some(node.clone()));
-            sync(app);
-            Task::batch([Task::perform(async move { node.start().await.map_err(|e| e.to_string()) }, |r| own(Msg::Started(r))), resources(app)])
-        }
-        Err(error) => {
-            s.peer.set(None);
-            app.notify(format!("The peer node can't open its stores: {error}"));
-            sync(app);
-            Task::none()
-        }
-    }
+    let (application, identity, key_source, grants) = (s.application.clone(), s.node.identity.clone(), s.node.key_source.clone(), Arc::clone(&s.node.grants));
+    Task::perform(async move {
+        application.start_peer_node(config, &identity, key_source, grants).await.map_err(|e| e.to_string())
+    }, |r| own(Msg::Started(r)))
 }
 
 pub fn nodes(app: &App) -> Vec<NodeStatus> {
@@ -204,12 +194,13 @@ pub fn node(app: &App, key: &str) -> NodeStatus {
 }
 
 fn sync(app: &mut App) {
-    if let Some(node) = app.services.peer.get() {
-        app.peers_mut().panel.refresh(&node, omgui_util::time::now_ms());
-    }
-    let shared = std::mem::take(&mut app.peers_mut().panel.data.remote);
+    let shared = app.services.application.cached_remote_sessions();
     sessions::remote::list(app, &shared);
-    app.peers_mut().panel.data.remote = shared;
+    if let Some(node) = app.services.peer.get() {
+        app.peers_mut().panel.refresh(&node, shared, omgui_util::time::now_ms());
+    } else {
+        app.peers_mut().panel.data.remote.clear();
+    }
 }
 
 fn resources(app: &mut App) -> Task<Message> {
@@ -239,15 +230,21 @@ fn call<F: Future<Output = Result<Outcome>> + Send + 'static>(app: &mut App, wor
     Task::perform(async move { work.await.map_err(|e| e.to_string()) }, |r| own(Msg::Done(r)))
 }
 
+fn remote_call<F: Future<Output = Result<Outcome>> + Send + 'static>(app: &App, work: impl FnOnce(Application) -> F) -> Task<Message> {
+    let work = work(app.services.application.clone());
+    Task::perform(async move { work.await.map_err(|e| e.to_string()) }, |r| own(Msg::Done(r)))
+}
+
 fn done(app: &mut App, outcome: Outcome) -> Task<Message> {
     let mut task = Task::none();
     match outcome {
         Outcome::Done => {}
         Outcome::Notice(notice) => app.notify(notice),
-        Outcome::Opened(view) => {
-            let name = app.peers().panel.data.peer_name(view.peer());
+        Outcome::Opened(binding) => {
+            if !binding.is_bound() { return Task::none() }
+            let name = app.peers().panel.data.peer_name(binding.peer());
             app.peers_mut().folder = None;
-            task = sessions::remote::opened(app, view, name);
+            task = sessions::remote::opened(app, binding, name);
         }
         Outcome::Forked(id) => {
             task = omgui_ui_core::shell::open_session(app, id);
@@ -269,15 +266,17 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
             sync(app);
             Task::none()
         }
-        NodeEvent::PromptRequested { peer, session, text } => {
-            let opened = omgui_ui_core::shell::open_session(app, session.clone());
+        NodeEvent::PromptRequested { peer, session, origin, .. } => {
+            if !app.services.library.live(&session).is_some_and(|live| origin.ptr_eq(&Arc::downgrade(&live.writer))) {
+                return Task::none();
+            }
             let notice = format!("{} sent a prompt to this session", app.peers().panel.data.peer_name(peer));
-            let sent = sessions::send(app, SessionId::from(session), Prompt { text, by: peer.to_string(), ..Default::default() });
             app.notify(notice);
-            Task::batch([opened, sent])
+            omgui_ui_core::shell::open_session(app, session)
         }
-        NodeEvent::AnswerRequested { peer, session, decision, values, reason } => {
-            (omgui_ui_session::hooks::decisions(app).answer)(app, SessionId::from(session), decision, Answer { values, reason, by: peer.to_string() })
+        NodeEvent::AnswerRequested { .. } => {
+            // The application consumes the request and the journal projects the answer.
+            Task::none()
         }
     }
 }
@@ -285,16 +284,15 @@ fn node_event(app: &mut App, event: NodeEvent) -> Task<Message> {
 fn restart(app: &mut App) -> Task<Message> {
     app.peers_mut().folder = None;
     let closed = sessions::remote::close(app);
-    let stopped = match app.services.peer.get() {
+    let stopped = match app.services.application.detach_peer_node() {
         Some(node) => Task::perform(async move { node.stop().await }, |()| own(Msg::Stopped)),
         None => Task::done(own(Msg::Stopped)),
     };
-    app.services.peer.set(None);
     Task::batch([closed, shell::close_screen(app, SCREEN), stopped])
 }
 
 fn open_remote(app: &mut App, peer: String, session: String) -> Task<Message> {
-    call(app, |node| async move { Ok(Outcome::Opened(Arc::new(node.open_remote(&peer, &session).await?))) })
+    remote_call(app, |application| async move { application.open_remote_session(&peer, &session).await.map(Outcome::Opened) })
 }
 
 pub fn open_recent(app: &mut App, id: String) -> Task<Message> {
@@ -362,6 +360,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         M::Started(result) => {
             let _ = app.report("The peer endpoint didn't start", result);
             sync(app);
+            return resources(app);
         }
         M::Node(event) => return node_event(app, event),
         M::Done(Ok(outcome)) => return done(app, outcome),
@@ -449,7 +448,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         M::TailscaleApplied(..) => {}
         M::OpenRemote { peer, session } => return open_remote(app, peer, session),
-        M::ForkRemote { peer, session } => return call(app, |node| async move { node.fork_remote(&peer, &session).await.map(Outcome::Forked) }),
+        M::ForkRemote { peer, session } => return remote_call(app, |application| async move { application.fork_remote_session(&peer, &session).await.map(Outcome::Forked) }),
         M::Browse { peer, folder } => return call(app, |node| async move {
             let entries = node.list_folder(&peer, &folder, "").await?;
             let can_write = node.shared_folders().iter().any(|f| f.peer.to_string() == peer && f.path == folder && f.can_write);

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use iced::widget::{Column, button, column, container, responsive, row, rule, scrollable::{Direction, Scrollbar}, space, text};
 use iced::{Alignment, Element, Fill, Font, Padding, Shrink, font};
+use omgui_app::host_prompts;
 use omgui_contracts_account::McpTransport;
 use omgui_harness::plugins::{self as harness, ActionKind, Capability, ComponentKind, COMPONENT_KINDS, Plugin};
 use omgui_mcp::import::Outcome;
@@ -740,14 +741,14 @@ fn audit_log(rows: &[AuditRecord]) -> Element<'_, Message> {
 }
 
 fn prompt_card(p: &PromptView) -> Element<'_, Message> {
-    let answers = remote::decision_options(&p.prompt).1.iter().map(|value| {
-        let danger = matches!(*value, remote::REJECT | omgui_core::answer::DENY);
-        let shown = omgui_ui_session::decision::answer_label(value).unwrap_or(*value);
+    let answers = host_prompts::options(&p.prompt).iter().map(|value| {
+        let danger = matches!(*value, host_prompts::REJECT | omgui_core::answer::DENY);
+        let shown = omgui_session::decision::answer_label(value).unwrap_or(*value);
         let answer = ghost(shown, None).on_press(m(Msg::AnswerPrompt(p.id, *value)));
         (if danger { answer.style(style::button(ButtonKind::Danger)) } else { answer }).into()
     });
-    let title = row![tinted(Icon::TriangleAlert, T::Caption, Tone::Warn), plain(remote::title(&p.prompt), T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
-    let body = label(remote::body(&p.prompt), T::Caption, Tone::Muted).font(tokens().font(T::Mono));
+    let title = row![tinted(Icon::TriangleAlert, T::Caption, Tone::Warn), plain(host_prompts::title(&p.prompt), T::Label)].spacing(sp(Sp::S)).align_y(Alignment::Center);
+    let body = label(host_prompts::body(&p.prompt), T::Caption, Tone::Muted).font(tokens().font(T::Mono));
     container(column![title, body, row(answers).spacing(sp(Sp::Xs) / 2.0)].spacing(sp(Sp::Xs))).padding(sp(Sp::M)).width(Fill).style(style::container(Surface::Attention)).into()
 }
 

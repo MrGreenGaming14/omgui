@@ -2,7 +2,6 @@
 pub mod branch;
 mod feed;
 mod goal;
-mod hooks;
 mod mcp_auth;
 mod ops;
 pub mod plan;
@@ -17,8 +16,8 @@ use std::sync::Arc;
 
 use iced::{Subscription, Task};
 use omgui_bus::{Event, SessionId};
-use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig, UsageParent};
-use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, SessionMode, TurnStatus, attr};
+use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig};
+use omgui_core::{DecisionStatus, Dom, ElementKind, JobKind, JobStatus, NodeId, Op, Patch, TurnStatus, attr};
 use omgui_session::hooks::SMALL_MODEL;
 
 use omgui_ui_core::app::{App, Message};
@@ -128,20 +127,17 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
             }
             Task::none()
         }
-        Change::DecisionWaiting { session, decision } => plan::gate(app, session, *decision),
         Change::TurnStarted { session, .. } => {
             if app.shell.ask.as_ref().is_some_and(|ask| &ask.session == session) {
                 app.shell.ask = None;
             }
             Task::none()
         }
-        Change::TurnEnded { session, turn, status } => {
+        Change::TurnEnded { session, status, .. } => {
             let stopped = app.sessions_mut().get_mut(session.as_str()).is_some_and(|s| std::mem::take(&mut s.stop));
-            let plan = if *status == TurnStatus::Done { plan::review(app, session, *turn) } else { Task::none() };
             let role = roles::turn_ended(app, session);
-            let advise = if *status == TurnStatus::Done { hooks::advise(app, session, *turn) } else { Task::none() };
             if *status == TurnStatus::Cancelled && stopped { ask_stop_subagents(app, session) }
-            Task::batch([plan, role, advise, branch::refresh_stats(app, session)])
+            Task::batch([role, branch::refresh_stats(app, session)])
         }
         _ => Task::none(),
     }
@@ -193,9 +189,8 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     let workspace = &app.shell.workspace;
     let attr = |name| dom.and_then(Dom::root).and_then(|root| root.str_attr(name));
     let access = omgui_ui_session::harness::configured_access(app, target.harness);
-    let base = SessionConfig {
+    let mut config = SessionConfig {
         session_id: target.session.to_string(),
-        node: app.services.node.key.clone(),
         cwd: attr(attr::CWD).map_or_else(|| workspace.cwd.clone(), PathBuf::from),
         project: attr(attr::PROJECT).map(str::to_owned).or_else(|| workspace.project.clone()),
         executable: app.services.harnesses.get(target.harness).and_then(|h| h.executable.clone()),
@@ -203,39 +198,21 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
         approval_selection: access.map(|pref| pref.selection.clone()).filter(|id| !id.is_empty()),
         ..SessionConfig::default()
     };
-    if let Some(access) = attr(attr::DELEGATED_ACCESS) {
-        // A reopened child still belongs to the parent recorded in its journal; usage goes to that session,
-        // which may no longer be open in this app.
-        let read = |dom: &Dom| {
-            dom.root().and_then(|root| Some(UsageParent {
-                session_id: root.str_attr(attr::NATIVE_ID)?.to_owned(),
-                session_file: root.str_attr(omgui_core::schema::native_attr::OMP_SESSION_FILE).filter(|file| !file.is_empty()).map(PathBuf::from),
-            }))
-        };
-        let usage_parent = attr(attr::PARENT_SESSION).map(str::to_owned).and_then(|parent| match app.sessions().get(&parent) {
-            Some(session) => session.with_journal(|dom| read(dom)),
-            None => match app.services.library.live(&parent) {
-                Some(live) => live.writer.with_dom(|dom| read(dom)),
-                None => app.services.library.load(&parent).ok().and_then(|dom| read(dom.as_ref())),
-            },
-        });
-        let mut config = SessionConfig {
-            delegated_access: Some(omgui_contracts_base::delegation::AccessLevel::parse(access).unwrap_or(omgui_contracts_base::delegation::AccessLevel::ReadOnly)),
-            approval_mode: None, model: attr(attr::MODEL).map(str::to_owned), effort: attr(attr::EFFORT).map(str::to_owned),
-            private_dir: Some(app.services.dirs.delegated_harness(target.session.as_str())),
-            named: true, usage_parent, ..base
-        };
-        (omgui_ui_session::hooks::delegation(app).contribute)(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
-        return config;
-    }
-    let projected = attr(attr::MODE).and_then(SessionMode::parse);
-    let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
-    let mut c = SessionConfig { mode, ..base.clone() };
     let contributions = omgui_ui_session::hooks::contributions(app);
-    for contribute in contributions.config { contribute(app, &mut c, target) }
-    c.host_tools.extend(contributions.host_tools.iter().flat_map(|tools| tools(app, &base, target)));
-    c.host_tools.retain(|tool| !c.disabled_tools.contains(&tool.name));
-    c
+    let delegated = attr(attr::DELEGATED_ACCESS).is_some();
+    if !delegated {
+        for select in contributions.selection { select(app, &mut config, target); }
+    }
+    let mut config = app.services.application.session_config(target.harness, config, dom);
+    if delegated {
+        (omgui_ui_session::hooks::delegation(app).contribute)(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
+    } else {
+        let tools = contributions.host_tools.iter().flat_map(|tools| tools(app, &config, target)).collect::<Vec<_>>();
+        for contribute in contributions.config { contribute(app, &mut config, target); }
+        config.host_tools.extend(tools);
+        config.host_tools.retain(|tool| !config.disabled_tools.contains(&tool.name));
+    }
+    config
 }
 
 pub fn boot(app: &mut App) -> Task<Message> { Task::batch([roles::locate(app), ops::read_stored(app)]) }
@@ -245,7 +222,6 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ConfigLocated(result) => roles::located(app, result),
         Msg::McpAuth(msg) => mcp_auth::update(app, msg),
         Msg::RoleSet { session, result } => roles::set(app, session, result),
-        Msg::Advised { session, generation, turn, result } => hooks::advised(app, &session, generation, turn, result),
         Msg::Plan(msg) => plan::update(app, msg),
         Msg::Transfer(msg) => transfer::update(app, msg),
         Msg::Remote(msg) => remote::update(app, msg),
@@ -270,8 +246,6 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
 fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
     for before in omgui_ui_session::hooks::contributions(app).before_send { before(app, session, prompt) }
     roles::before_send(app, session, prompt);
-    hooks::before_send(app, session, prompt);
-    plan::before_send(app, session, prompt);
 }
 
 enum StopTarget<'a> {
@@ -319,7 +293,6 @@ fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
     if let Some(session) = app.sessions_mut().get_mut(id.as_str()) {
         session.sent = false;
-        if let Some(hooks) = &mut session.hooks { hooks.clear_rules(); }
     }
     app.notify(notice);
     let restored = (omgui_ui_session::hooks::chat(app).unsent_prompt)(app, Some(id), prompt);
@@ -329,7 +302,7 @@ fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) ->
 fn small_model_available() -> bool { !cfg!(any(test, feature = "testing")) && omgui_util::exec::which("omp").is_some() }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    Subscription::batch([feed::subscription(app), feed::events(app), mcp_auth::subscription(app)])
+    Subscription::batch([feed::subscription(app), feed::events(app), feed::application(app), mcp_auth::subscription(app)])
 }
 
 pub const COMMANDS: &[Command] = &[

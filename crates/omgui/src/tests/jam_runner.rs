@@ -10,7 +10,6 @@ use omgui_jam::run::{Control, NodeState, Run, RunStatus};
 use omgui_settings::app::JamOverrides;
 use omgui_ui_core::app::App;
 use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
-use omgui_ui_tools::tools::StateAccess as _;
 use serde_json::{Value, json};
 
 use crate::app::tests::TestApp;
@@ -65,7 +64,7 @@ fn wait_node(test: &mut TestApp, root: &str, label: &str) -> String {
 }
 
 fn tool(test: &mut TestApp, child: &str, name: &str, args: Value) -> ToolOutput {
-    let spec = test.app.tools().interop.tools().into_iter().find(|tool| tool.name == name).unwrap();
+    let spec = test.app.services.application.interop_tools().into_iter().find(|tool| tool.name == name).unwrap();
     let caller = CallCtx { session_id: child.into(), ..Default::default() };
     let called = test.runtime.spawn((spec.run)(caller, args));
     test.until(&format!("{name} replies"), |_| called.is_finished());

@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 const RELEVANCE: f64 = 0.7;
 const HALF_LIFE_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
+const CONTEXT_BUDGET: usize = 4_000;
 
 pub(crate) struct Candidate {
     pub session: String,
@@ -108,7 +109,8 @@ fn estimate_tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project: &str, session: Option<&str>, query: &str, budget: usize) -> Result<Option<String>> {
+/// Render persisted project instructions, shared notes, pins and recent digests without a rebuild worker.
+pub fn project_context(sessions: &LiveSessions, store: &FileSettingsStore, project: &str, session: Option<&str>, query: &str) -> Result<Option<String>> {
     let settings = store.load(project)?;
     let notes = settings.notes_in_context.then(|| store.load_notes(project)).and_then(|notes| {
         notes.inspect_err(|error| tracing::warn!(project, %error, "leaving unreadable notes out of the project context"))
@@ -121,7 +123,7 @@ pub(crate) fn render(sessions: &LiveSessions, store: &FileSettingsStore, project
         }
     }
     let header = estimate_tokens(&render_header(project, &settings, notes.as_deref(), true));
-    let digests = rank_and_pack(candidates, query, omgui_util::time::now_ms(), budget.saturating_sub(header));
+    let digests = rank_and_pack(candidates, query, omgui_util::time::now_ms(), CONTEXT_BUDGET.saturating_sub(header));
     if digests.is_empty() && settings.instructions.trim().is_empty() && settings.pinned.is_empty() && notes.is_none() {
         return Ok(None);
     }

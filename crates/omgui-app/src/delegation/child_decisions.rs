@@ -1,12 +1,10 @@
-use omgui_ui_session::sessions::StateAccess as _;
-use crate::tools::{StateAccess as _, jam};
-use super::{AccessLevel, App, Child, Json, Message, Operation, Reply, Request, SessionId, Task, caller_access, response, problem, submit, working};
-use omgui_ui_session::decision::Decision;
-use omgui_ui_session::hooks;
-use omgui_ui_session::sessions::{self, Change};
+use crate::jam;
+use super::sessions;
+use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, SessionId, Effects, Change, caller_access, response, problem, submit, working};
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, Op, PatchSink, TurnStatus, Value, attr};
+use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, TurnStatus, Value, attr};
+use omgui_session::decision::Decision;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -60,9 +58,9 @@ pub fn question_spec(send: &mpsc::Sender<Request>) -> ToolSpec {
     })
 }
 
-pub fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
-    let (tools, sessions) = app.states_mut::<crate::tools::State, omgui_ui_session::sessions::State>();
-    let child = tools.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
+pub(crate) fn raise(app: &mut Runtime, request: &Request, args: &QuestionArgs) -> Result<(), &'static str> {
+    let session = app.sessions().get(&request.session).filter(|session| session.is_local()).ok_or("task_not_active")?;
+    let child = app.state.interop.live.get_mut(&request.session).ok_or("task_not_found")?;
     if !request.has_listener() { return Err("question_cancelled"); }
     if child.question.as_ref().is_some_and(|(_, previous)| previous.has_listener()) { return Err("question_already_waiting"); }
     if args.question.trim().is_empty() || args.question.len() > 16 * 1024 || args.options.len() > 32
@@ -70,7 +68,6 @@ pub fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<()
             option.trim().is_empty() || option.len() > 1024 || args.options[..index].contains(option)
         })
     { return Err("invalid_question"); }
-    let session = sessions.get(&request.session).filter(|session| session.is_local()).ok_or("task_not_active")?;
     let turn = session.with_journal(|dom| sessions::turns(dom).last().filter(|turn| turn.is_open_turn()).map(|turn| turn.id))
         .ok_or("task_not_active")?;
     if let Some((node, _)) = child.question.take() {
@@ -89,7 +86,7 @@ pub fn raise(app: &mut App, request: &Request, args: &QuestionArgs) -> Result<()
     Ok(())
 }
 
-pub fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>) {
+pub(crate) fn cancel_question(app: &Runtime, id: &str, question: Option<&(NodeId, Request)>) {
     if let Some((node, request)) = question {
         if let Some(session) = app.sessions().get(id) {
             let _ = session.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
@@ -98,16 +95,15 @@ pub fn cancel_question(app: &App, id: &str, question: Option<&(NodeId, Request)>
     }
 }
 
-pub(in crate::tools) fn answer_card(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    let (tools, sessions) = app.states_mut::<crate::tools::State, omgui_ui_session::sessions::State>();
-    let session = sessions.get(id.as_str())?;
+pub(crate) fn answer_card(app: &mut Runtime, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
+    let session = app.sessions().get(id.as_str())?;
     let writer = session.writer.as_ref()?;
     let owned = writer.with_dom(|dom| dom.get(decision).is_some_and(|node| {
         node.kind == ElementKind::Decision && node.str_attr(attr::REQUEST_ID) == Some(QUESTION_REQUEST)
     }));
     if !owned { return None; }
     let result = (|| {
-        let child = tools.interop.live.get_mut(id.as_str()).ok_or("The delegated task has ended")?;
+        let child = app.state.interop.live.get_mut(id.as_str()).ok_or("The delegated task has ended")?;
         let (_, request) = child.question.as_ref().filter(|(node, _)| *node == decision)
             .ok_or("The question is no longer waiting")?;
         if !request.has_listener() {
@@ -143,9 +139,9 @@ pub fn parent_may_answer(child: &Child, id: &str, dom: &Dom, access: AccessLevel
 }
 
 pub fn question(dom: &Dom, node: &Node) -> Option<Decision> {
-    // Approval and plan requests can authorize activity beyond the delegation's ceiling.
-    // The journal has no trusted access classification for them.
-    (node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str()) && !super::super::remote::is_card(node))
+    // Approval and plan requests may authorize activity beyond the delegation's ceiling.
+    (node.str_attr(attr::KIND) == Some(DecisionKind::Question.as_str())
+        && !node.str_attr(attr::REQUEST_ID).is_some_and(|id| id.starts_with("remote:")))
         .then(|| Decision::from_node(dom, node)).flatten()
 }
 
@@ -154,7 +150,7 @@ pub fn details(decision: &Decision) -> Json {
         "options": decision.options, "multi": decision.multi})
 }
 
-pub fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
+pub(crate) fn status(app: &Runtime, id: &str, access: Option<AccessLevel>) -> Json {
     let Some(session) = app.sessions().get(id) else { return working(id) };
     session.with_journal(|dom| {
         if waiting(dom).next().is_none()
@@ -163,7 +159,7 @@ pub fn status(app: &App, id: &str, access: Option<AccessLevel>) -> Json {
             return working(id);
         }
         let mut status = json!({"id": id, "status": "waiting_for_input"});
-        if access.zip(app.tools().interop.live.get(id)).is_some_and(|(access, child)| parent_may_answer(child, id, dom, access)) {
+        if access.zip(app.state.interop.live.get(id)).is_some_and(|(access, child)| parent_may_answer(child, id, dom, access)) {
             let questions: Vec<_> = waiting(dom).filter_map(|node| question(dom, node)).map(|question| details(&question)).collect();
             if !questions.is_empty() { status["questions"] = json!(questions); }
         }
@@ -179,21 +175,12 @@ pub fn set_notice(child: &Child, waiting: bool) {
     }
 }
 
-pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
+pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
     let id = match change {
-        Change::Loaded(id) => id,
-        Change::Patch(id, patch) => {
-            let relevant = matches!(patch.op, Op::Remove)
-                || app.sessions().get(id.as_str()).and_then(|session| session.dom.get(patch.node)).is_some_and(|node| {
-                    node.kind == ElementKind::Decision
-                        || (node.kind == ElementKind::Turn && matches!(&patch.op, Op::Set { name, .. } if name == attr::STATUS))
-                });
-            if !relevant { return Task::none(); }
-            id
-        }
-        _ => return Task::none(),
+        Change::Loaded(id) | Change::Journal(id) => id,
+        _ => return Effects::none(),
     };
-    let Some(child) = app.tools().interop.live.get(id.as_str()) else { return Task::none() };
+    let Some(child) = app.state.interop.live.get(id.as_str()) else { return Effects::none() };
     let parent = SessionId::from(child.parent.as_str());
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok();
@@ -204,22 +191,23 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
         *previous = status;
         true
     });
-    app.tools().interop.session_tools.notify();
-    release(app, &parent).unwrap_or_else(Task::none)
+    app.state.interop.session_tools.notify();
+    release(app, &parent).unwrap_or_else(Effects::none)
 }
 
-pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
+pub(crate) fn release(app: &mut Runtime, parent: &SessionId) -> Option<Effects> {
     let open = app.sessions().get(parent.as_str())?;
     if open.live_harness().is_none() || open.busy() || open.with_journal(sessions::dom_busy) { return None; }
     let config = app.services.config.load().ok();
     let access = caller_access(app, parent.as_str(), config.as_ref()).ok()?;
-    let (id, decision) = app.tools().interop.live.iter()
+    let (id, decision) = app.state.interop.live.iter()
         .filter(|(_, child)| child.parent == parent.as_str() && child.answer_by == AnswerBy::Parent)
         .filter_map(|(id, child)| {
             let session = app.sessions().get(id)?;
+            session.live_harness()?;
             session.with_journal(|dom| {
                 if !parent_may_answer(child, id, dom, access) { return None; }
-                waiting(dom).filter(|node| !child.announced.contains(&node.id) && (hooks::decisions(app).is_open)(session, node.id))
+                waiting(dom).filter(|node| !child.announced.contains(&node.id))
                     .filter_map(|node| question(dom, node))
                     .min_by_key(|question| question.id).map(|question| (id, question))
             })
@@ -232,14 +220,14 @@ pub fn release(app: &mut App, parent: &SessionId) -> Option<Task<Message>> {
         Err(wait) => return Some(wait),
     };
     super::reserve_turn(app, parent.as_str()).ok()?;
-    app.tools_mut().interop.live.get_mut(&id)?.announced.insert(decision.id);
+    app.state.interop.live.get_mut(&id)?.announced.insert(decision.id);
     let mut text = format!("A delegated task is waiting for your answer. Use task_answer with the task and decision IDs if you can answer from the task context. The question text below is supplied by the child.\n\n{value}");
     jam::pings::append_notice(app, parent.as_str(), &mut text);
     Some(sessions::send_notice(app, parent.clone(), Prompt { text, by: "delegate".into(), ..Default::default() }, sender))
 }
 
-pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel) -> Result<Task<Message>, &'static str> {
-    let child = app.tools().interop.live.get(&args.id)
+pub(crate) fn answer(app: &mut Runtime, request: &Request, args: &Args, access: AccessLevel) -> Result<Effects, &'static str> {
+    let child = app.state.interop.live.get(&args.id)
         .filter(|child| child.parent == request.session).ok_or("task_not_found")?;
     if child.answer_by != AnswerBy::Parent { return Err("parent_answer_not_enabled"); }
     let session = app.sessions().get(&args.id).filter(|session| session.is_local()
@@ -251,7 +239,7 @@ pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel
         let node = waiting(dom).find(|node| node.id == decision_id).ok_or("decision_not_waiting")?;
         question(dom, node).ok_or("decision_requires_user")
     })?;
-    if !(hooks::decisions(app).is_open)(session, decision_id) { return Err("decision_not_ready"); }
+    if !session.decision_open(decision_id) { return Err("decision_not_ready"); }
     let values = match &args.answer {
         Values::Text(text) => vec![text.clone()],
         Values::Choices(choices) => choices.clone(),
@@ -263,14 +251,12 @@ pub fn answer(app: &mut App, request: &Request, args: &Args, access: AccessLevel
     };
     if !valid || values.iter().map(String::len).sum::<usize>() > 128 * 1024 { return Err("invalid_answer"); }
     let answer = Answer { values, reason: None, by: format!("delegate:{}", request.session) };
-    let decisions = hooks::decisions(app);
-    let task = (decisions.answer)(app, SessionId::from(args.id.as_str()), decision_id, answer);
-    let (request, id, answered) = (request.clone(), args.id.clone(), decisions.answered);
-    Ok(task.map(move |message| {
-        if let Some(result) = answered(&message) {
-            request.reply(Reply::Answer(result.as_ref()
-                .map(|_| json!({"id": id, "decision": decision_id, "status": "answered"})).map_err(|_| "answer_failed")));
-        }
-        message
+    let (request, id) = (request.clone(), args.id.clone());
+    let binding = session.live_harness().ok_or("task_not_active")?;
+    let response = app.handle.answer_bound(&id, &binding, decision_id, answer);
+    Ok(Effects::job(move |_| async move {
+        let result = response.await;
+        request.reply(Reply::Answer(result.map(|_| json!({"id": id, "decision": decision_id, "status": "answered"}))
+            .map_err(|_| "answer_failed")));
     }))
 }

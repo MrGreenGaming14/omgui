@@ -1,7 +1,7 @@
 pub mod notes;
 
 use omgui_ui_session::sessions::StateAccess as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -58,7 +58,6 @@ pub enum Msg {
     SetIncluded { session: String, included: bool },
     Excluded(String, Answer<bool>),
     OpenSession(String),
-    Context(String, Answer<Option<String>>),
     Rebuild(RebuildOutcome),
     Activate(String),
     Picked(Option<String>),
@@ -126,7 +125,6 @@ pub struct State {
     catalogue_refresh: Refresh,
     overview_refresh: Refresh,
     creating: Option<NewProject>,
-    contexts: HashMap<String, Option<String>>,
     new_chat: Option<(String, Option<PathBuf>)>,
     history_scan: u64,
     history_folder: Option<PathBuf>,
@@ -177,8 +175,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let s = app.projects_mut();
     (s.tools, s.service, s.sessions) = (service.tools(), Some(service), Some(sessions));
     *s.outcomes.locked() = Some(outcomes);
-    let context = app.shell.workspace.project.clone().map_or_else(Task::none, |project| refresh_context(app, project));
-    Task::batch([Task::done(own(Msg::RefreshCatalogue)), context])
+    Task::done(own(Msg::RefreshCatalogue))
 }
 
 fn call<T: Send + 'static, M: Into<Message>>(app: &App, work: impl FnOnce(&ProjectService) -> Result<T> + Send + 'static, done: impl FnOnce(Answer<T>) -> M + Send + 'static) -> Task<Message> {
@@ -195,11 +192,6 @@ fn list(app: &mut App) -> Task<Message> {
     if s.service.is_none() { return Task::none() }
     let Some(request) = s.catalogue_refresh.start() else { return Task::none() };
     call(app, |s| s.projects(), move |result| Msg::Listed(request, result))
-}
-
-fn refresh_context(app: &App, project: String) -> Task<Message> {
-    let name = project.clone();
-    call(app, move |s| s.context(&name, None, ""), move |result| Msg::Context(project, result))
 }
 
 fn reload_page(app: &mut App) -> Task<Message> {
@@ -247,18 +239,17 @@ fn open_in(app: &mut App, project: String, cwd: Option<PathBuf>) -> Task<Message
 
 fn show(app: &mut App, project: String) -> Task<Message> {
     app.projects_mut().creating = None;
-    let mut flushed = Task::none();
     if app.projects().page.as_ref().is_none_or(|page| page.project != project) {
-        flushed = save_edits(app).map_or_else(Task::none, |project| refresh_context(app, project));
+        let _ = save_edits(app);
         if let Some(page) = app.projects().page.as_ref().filter(|page| page.edited.is_some()) {
             let notice = format!("Edits to project {} weren't saved: {}", page.project, page.error.as_deref().unwrap_or("it's busy"));
             app.notify(notice);
         }
-        app.projects_mut().page = Some(Page::new(project.clone()));
+        app.projects_mut().page = Some(Page::new(project));
     }
     let screen = shell::show_screen(app, "projects");
     set_history(app, None, None);
-    Task::batch([flushed, screen, reload_page(app), refresh_context(app, project)])
+    Task::batch([screen, reload_page(app)])
 }
 
 pub fn new(app: &mut App) -> Task<Message> {
@@ -338,7 +329,6 @@ fn renamed(app: &mut App, from: String, to: String, result: Answer<()>) -> Task<
     }
     sidebar::reorder(app);
     let s = app.projects_mut();
-    s.contexts.remove(&from);
     if let Some(page) = s.page.as_mut().filter(|p| p.project == from) { page.project.clone_from(&to); }
     let notes = notes::renamed(app, &from, &to);
     Task::batch([list(app), reload_page(app), notes])
@@ -357,18 +347,17 @@ fn autosave(app: &mut App) -> Task<Message> {
 /// Writes the project page's pending edits now. The write is synchronous, so nothing is left in
 /// flight when the page is replaced or the app quits; a failed or blocked write stays pending.
 pub fn flush(app: &mut App) -> Task<Message> {
-    let Some(project) = save_edits(app) else { return Task::none() };
-    Task::batch([reload_page(app), refresh_context(app, project)])
+    if save_edits(app).is_some() { reload_page(app) } else { Task::none() }
 }
 
-fn save_edits(app: &mut App) -> Option<String> {
+fn save_edits(app: &mut App) -> Option<()> {
     let s = app.projects_mut();
     let (service, page) = (s.service.as_ref()?, s.page.as_mut()?);
     if page.edited.is_none() || s.busy.contains(&page.project) { return None }
     let settings = page.save()?;
-    let project = page.project.clone();
-    page.saved(service.save_settings(&project, settings).map_err(|e| e.to_string()));
-    Some(project)
+    let result = service.save_settings(&page.project, settings).map_err(|e| e.to_string());
+    page.saved(result);
+    Some(())
 }
 
 fn history_row<'a>(s: &'a State, id: &str) -> Option<&'a ProjectSession> { s.history.as_ref()?.as_ref().ok()?.as_ref()?.iter().find(|row| row.id == id) }
@@ -464,8 +453,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if queued { return list(app) }
             if let Some(projects) = app.report("Can't list projects", result) {
                 app.projects_mut().projects = projects;
-                let uncached: Vec<String> = app.projects().projects.iter().filter(|p| !app.projects().contexts.contains_key(&p.name)).map(|p| p.name.clone()).collect();
-                return Task::batch(uncached.into_iter().map(|p| refresh_context(app, p)));
             }
         }
         Overview(request, project, result) => {
@@ -501,23 +488,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
         }
         Excluded(project, result) => {
-            if let (Err(error), Some(page)) = (result, app.projects_mut().page.as_mut()) {
+            if let (Err(error), Some(page)) = (result, app.projects_mut().page.as_mut().filter(|p| p.project == project)) {
                 page.error = Some(format!("Can't change the session's context toggle: {error}"));
             }
-            return Task::batch([reload_page(app), refresh_context(app, project)]);
+            return reload_page(app);
         }
         OpenSession(id) if app.projects().page.as_ref().and_then(|p| p.overview.as_ref()).is_some_and(|o| o.sessions.iter().any(|s| s.id == id)) => {
             let closed = shell::close_screen(app, "projects");
             return Task::batch([closed, omgui_ui_core::shell::open_session(app, id)]);
         }
-        Context(project, result) => if let Some(context) = app.report(&format!("Can't build the context of project {project}"), result) {
-            app.projects_mut().contexts.insert(project, context);
-        },
-        Rebuild(RebuildOutcome::Rebuilt { .. }) => {
-            let projects: Vec<String> = app.projects().contexts.keys().cloned().collect();
-            let contexts: Vec<_> = projects.into_iter().map(|p| refresh_context(app, p)).collect();
-            return Task::batch(contexts.into_iter().chain([reload_page(app)]));
-        }
+        Rebuild(RebuildOutcome::Rebuilt { .. }) => return reload_page(app),
         Rebuild(RebuildOutcome::Failed { session, error }) => {
             app.notify(format!("Digest of session {session} failed: {error}"));
             return reload_page(app);
@@ -558,7 +538,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.report(&format!("Can't delete project {project}"), result).is_none() {
                 return Task::none();
             }
-            app.projects_mut().contexts.remove(&project);
             notes::forget(app, &project);
             let mut tasks = Vec::new();
             if app.projects().page.as_ref().is_some_and(|p| p.project == project) {
@@ -673,6 +652,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
+/// Override the workspace selection for a chat started directly from a project.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
     if target.resume {
         return;
@@ -683,11 +663,6 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
             config.cwd.clone_from(cwd);
         }
     }
-    let Some(context) = config.project.as_deref().and_then(|project| app.projects().contexts.get(project)).and_then(Option::as_deref) else { return };
-    config.context = Some(match config.context.take() {
-        Some(other) => format!("{other}\n\n{context}"),
-        None => context.to_owned(),
-    });
 }
 
 pub fn host_tools(app: &App, _base: &SessionConfig, target: &Target<'_>) -> Vec<ToolSpec> {

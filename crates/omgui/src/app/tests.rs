@@ -345,6 +345,9 @@ fn stopping_a_workflow_cancels_only_its_coordinator() {
 fn a_closed_harness_resumes_in_the_same_tab_and_ignores_old_replies() {
     let mut test = TestApp::test("fake");
     let id = omgui_bus::SessionId::from(test.session("before timeout"));
+    let application = test.app.services.application.clone();
+    let crashed = application.binding(id.as_str()).unwrap();
+    test.runtime.block_on(application.retire(id.as_str(), &crashed).unwrap()).unwrap();
     let old: Arc<dyn HarnessSession> = Arc::new(TestBinding::new(SessionState::Closed));
     let session = test.app.sessions_mut().get_mut(id.as_str()).unwrap();
     session.harness = Some(old.clone());

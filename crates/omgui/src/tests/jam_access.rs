@@ -6,7 +6,7 @@ use omgui_core::{Draft, PatchSink, attr};
 use omgui_jam::run::{NodeState, Run};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::{harness, hooks, sessions::StateAccess as _};
-use omgui_ui_tools::tools::interop::{delegations, git};
+use omgui_app::delegation::{delegations, git};
 
 use crate::app::tests::TestApp;
 

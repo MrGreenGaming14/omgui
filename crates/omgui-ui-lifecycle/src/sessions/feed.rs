@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::Subscription;
+use omgui_app::{AppEvent, Application};
 use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts_harness::SessionEvent;
 use omgui_ui_session::sessions::{Feed, Msg};
@@ -106,4 +107,35 @@ pub fn events(app: &App) -> Subscription<Message> {
             QueueEvent::Ended => Msg::QueueEnded(token, id),
         })))
     }))
+}
+
+struct ApplicationFeed {
+    app: Application,
+    events: tokio::sync::broadcast::Receiver<AppEvent>,
+    bound: std::vec::IntoIter<String>,
+}
+
+impl Source for ApplicationFeed {
+    type Item = AppEvent;
+
+    async fn next(&mut self) -> Option<AppEvent> {
+        loop {
+            if let Some(session) = self.bound.next() { return Some(AppEvent::Bound { session }); }
+            match self.events.recv().await {
+                Ok(AppEvent::Journal { .. }) => continue,
+                Ok(event) => return Some(event),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.bound = self.app.bindings().into_iter(),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+}
+
+pub fn application(app: &App) -> Subscription<Message> {
+    let app = app.services.application.clone();
+    watch("application sessions", move || {
+        let events = app.subscribe();
+        let bound = app.bindings().into_iter();
+        ApplicationFeed { app, events, bound }
+    }, |event| Some(Message::from(Msg::Application(event))))
 }

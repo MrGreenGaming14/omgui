@@ -1,8 +1,6 @@
-//! Full-app tests of the tools feature's interop (`omgui_ui_tools::tools::interop`).
+//! Desktop integration tests for headless session interop.
 
 use omgui_ui_session::sessions::StateAccess as _;
-use omgui_ui_tools::tools::StateAccess as _;
-use omgui_ui_session::sessions::delegation::{DelegatedSend, Delivery};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -19,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, Change};
-use omgui_ui_tools::tools::interop::*;
+use omgui_app::delegation::*;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Feature, HarnessSession, LaunchReviewFile};
 use omgui_contracts_account::McpTransport;
 use omgui_harness::testing::ScriptedAdapter;
@@ -38,6 +36,57 @@ fn request(session: &str, operation: Operation) -> (Message, oneshot::Receiver<R
     let (reply, recv) = oneshot::channel();
     let request = Request { session: session.to_owned(), operation, reply: Arc::new(Mutex::new(Some(reply))), retries: 0 };
     (Message::from(omgui_ui_tools::tools::Msg::Interop(request)), recv)
+}
+
+/// Drives individual tool requests to the app test loop for precise acknowledgement ordering.
+struct Interop {
+    send: mpsc::Sender<Request>,
+    recv: tokio::sync::Mutex<mpsc::Receiver<Request>>,
+    host: Option<Arc<omgui_mcp::HttpHost>>,
+}
+
+impl Default for Interop {
+    fn default() -> Self {
+        let (send, recv) = mpsc::channel(32);
+        Self { send, recv: tokio::sync::Mutex::new(recv), host: None }
+    }
+}
+
+impl Interop {
+    fn tools(&self) -> Vec<omgui_contracts_base::tools::ToolSpec> { tool_specs(&self.send) }
+    fn server(&self) -> omgui_mcp::ToolServer { omgui_mcp::ToolServer::new(self.tools(), "loa") }
+}
+
+fn idle(app: &App, child: &str) -> bool {
+    app.sessions().get(child).is_some() && !app.services.application.starting_delegation(child)
+}
+
+fn result_owed(app: &App, parent: &str, child: &str) -> bool {
+    app.services.application.snapshot(parent).is_ok_and(|dom| task_job(&dom, child).is_some_and(|job| {
+        job.str_attr(attr::STATUS).and_then(JobStatus::parse).is_some_and(|status| status != JobStatus::Running)
+            && !job.bool_attr(attr::RESULT_ACKNOWLEDGED).unwrap_or_default()
+    }))
+}
+
+fn tool_question(app: &App, child: &str) -> Option<NodeId> {
+    app.services.application.snapshot(child).ok()?.iter()
+        .find(|node| node.is_waiting_decision() && node.str_attr(attr::REQUEST_ID) == Some(child_decisions::QUESTION_REQUEST))
+        .map(|node| node.id)
+}
+
+fn finish(app: &mut App, child: &str, status: JobStatus, text: String) -> iced::Task<Message> {
+    omgui_ui_tools::tools::finish_delegation(app, child, status, text)
+}
+
+fn release_ready(app: &mut App, parent: &SessionId) -> iced::Task<Message> {
+    omgui_ui_tools::tools::release_delegation_results(app, parent)
+}
+
+fn reserve_turn(app: &mut App, child: &str) -> Result<(), &'static str> { app.services.application.reserve_delegated_turn(child) }
+fn is_active_child(app: &App, parent: &str, child: &str) -> bool { app.services.application.is_active_child(parent, child) }
+
+fn detach(app: &mut App, parent: &str, child: &str) -> iced::Task<Message> {
+    omgui_ui_tools::tools::detach_delegation(app, parent, child)
 }
 
 /// Registers a scripted omp adapter pinned to a missing executable, so tool discovery never launches
@@ -87,6 +136,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let (message, mut recv) = request(parent.as_str(), Operation::Delegate(args.clone()));
     test.send(message);
     let Reply::Delegate(Ok((child, status, _))) = recv.try_recv().unwrap() else { panic!("expected a delegation") };
+    test.until("the new delegated session is projected", |app| app.sessions().get(&child).is_some());
     assert_eq!(test.app.sessions().active.as_ref(), Some(&parent));
     let child_session = test.app.sessions().get(&child).unwrap();
     child_session.with_journal(|dom| {
@@ -120,8 +170,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert!(!in_recents(&test.app));
     test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::ShowDelegated(true))));
     assert!(in_recents(&test.app));
-    let completion = changed(&mut test.app, &Change::Loaded(SessionId::from(child.as_str())));
-    test.run(completion);
+    test.until("the opening turn settles", |_| terminal(&status.borrow()));
     assert_eq!(status.borrow()["text"], "ok");
     writer.with_dom(|dom| {
         let job = dom.children_of_kind(call, ElementKind::Job).next().unwrap();
@@ -134,7 +183,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let delegate = tools.iter().find(|tool| tool.name == "delegate").unwrap();
     let args = serde_json::to_value(args).unwrap();
     reserve_turn(&mut test.app, &child).unwrap();
-    assert!(test.app.tools().interop.live[&child].follow_up);
+    assert!(test.app.services.application.starting_delegation(&child));
     let retry_opening = |test: &mut crate::app::tests::TestApp| {
         let mut retry = (delegate.run)(CallCtx { session_id: parent.as_str().to_owned(), ..Default::default() }, args.clone());
         assert!(retry.as_mut().now_or_never().is_none());
@@ -143,14 +192,14 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
         let output = retry.now_or_never().unwrap().unwrap();
         assert!(!output.is_error);
         assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
-        assert!(test.app.tools().interop.pending.get(parent.as_str()).is_none_or(VecDeque::is_empty));
+        assert!(!result_owed(&test.app, parent.as_str(), &child));
         assert!(transport.recv.try_lock().unwrap().try_recv().is_err());
     };
     retry_opening(&mut test);
-    assert_eq!(test.app.tools().interop.live[&child].status.borrow()["status"], "working");
+    assert_eq!(test.app.services.application.delegation_status(parent.as_str(), &child).unwrap()["status"], "working");
     let completion = finish(&mut test.app, &child, JobStatus::Done, "Follow-up answer".into());
     test.run(completion);
-    assert_eq!(test.app.tools().interop.idle[&child].status.borrow()["text"], "Follow-up answer");
+    assert_eq!(test.app.services.application.delegation_status(parent.as_str(), &child).unwrap()["text"], "Follow-up answer");
     retry_opening(&mut test);
     assert_eq!(target.seen().configs.len(), 1);
 }
@@ -173,6 +222,7 @@ fn overlapping_retries_share_the_job_on_the_oldest_equivalent_call() {
     let Reply::Delegate(Ok((child, _, _))) = original_reply.try_recv().unwrap() else { panic!("expected a child") };
     let Reply::Delegate(Ok((same, _, _))) = retry_reply.try_recv().unwrap() else { panic!("expected the existing child") };
     assert_eq!(child, same);
+    test.until("the shared child is started", |_| !target.seen().configs.is_empty());
     assert_eq!(target.seen().configs.len(), 1);
     writer.with_dom(|dom| {
         assert_eq!(delegations(dom).count(), 1);
@@ -219,6 +269,11 @@ fn service_tool(test: &mut crate::app::tests::TestApp, transport: &Interop) -> b
 
 /// Delegates without running the start task, so the child stays live and running for the test.
 fn delegate_without_starting(test: &mut crate::app::tests::TestApp, parent: &str, args: &Json) -> (String, Arc<Mutex<Delivery>>) {
+    let files = vec![LaunchReviewFile { level: 0, path: "startup.md".into(), content: "Startup".into() }];
+    let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_launch_review(files);
+    add_omp(&mut test.app, adapter);
+    omgui_ui_tools::tools::sync_delegation_targets(&test.app);
     let (reply, mut recv) = oneshot::channel();
     let request = Request {
         session: parent.to_owned(),
@@ -227,7 +282,7 @@ fn delegate_without_starting(test: &mut crate::app::tests::TestApp, parent: &str
         retries: 0,
     };
     let _entered = test.runtime.enter();
-    let _ = handle(&mut test.app, request);
+    test.app.services.application.handle_interop(request);
     drop(_entered);
     let Reply::Delegate(Ok((child, _, delivery))) = recv.try_recv().unwrap() else { panic!("expected a child") };
     (child, delivery)
@@ -273,7 +328,7 @@ fn task_wait_returns_a_result_that_finishes_during_the_wait_and_suppresses_its_n
     let output = poll_tool(&test, &mut waiting).expect("task_wait returns the acknowledged snapshot");
     assert!(!output.is_error);
     assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "final answer", false));
-    assert!(test.app.tools().interop.pending.get(&parent).is_none_or(VecDeque::is_empty));
+    assert!(!result_owed(&test.app, &parent, &child));
 
     finish_parent_turn(&mut test, &writer, &parent, call);
     let prompts = test.harness.seen().prompts.len();
@@ -333,12 +388,12 @@ fn task_wait_returns_an_already_finished_result_immediately() {
     assert!(poll_tool(&test, &mut waiting).is_none());
     assert!(service_tool(&mut test, &transport), "the wait observes the finished child");
     assert!(poll_tool(&test, &mut waiting).is_none());
-    assert!(!test.app.tools().interop.pending.get(&parent).is_none_or(VecDeque::is_empty), "observing alone acknowledges nothing");
+    assert!(result_owed(&test.app, &parent, &child), "observing alone acknowledges nothing");
     assert!(service_tool(&mut test, &transport), "the observed snapshot is acknowledged");
     let output = poll_tool(&test, &mut waiting).expect("a finished child returns without waiting");
     assert!(!output.is_error);
     assert_eq!(serde_json::from_str::<Json>(&output.joined_text()).unwrap(), result(&child, JobStatus::Done, "ok", false));
-    assert!(test.app.tools().interop.pending.get(&parent).is_none_or(VecDeque::is_empty));
+    assert!(!result_owed(&test.app, &parent, &child));
     assert_eq!(test.harness.seen().prompts.len(), 1, "the result is not also sent as a notice");
 }
 
@@ -566,8 +621,8 @@ fn async_result_wakes_the_parent_once_unless_status_acknowledges_it() {
         });
         let (message, _) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
-        let repeat = queue_result(&mut test.app, &parent, &child, Arc::new(Mutex::new(Delivery::Wake)));
-        test.run(repeat);
+        let (repeat, _) = request(&parent, Operation::Wake(child.clone(), Arc::new(Mutex::new(Delivery::Wake))));
+        test.send(repeat);
         let prompts = test.harness.seen().prompts;
         assert_eq!(prompts.len(), if poll { 1 } else { 2 });
         if !poll {
@@ -614,9 +669,9 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
 
         let answer_request = |test: &mut crate::app::tests::TestApp, caller: &str, decision: NodeId, value: &str| {
             let args = serde_json::from_value(json!({"id":child,"decision":decision,"answer":value})).unwrap();
-            let (message, mut reply) = request(caller, Operation::Answer(args));
+            let (message, reply) = request(caller, Operation::Answer(args));
             test.send(message);
-            let Reply::Answer(result) = reply.try_recv().unwrap() else { panic!("expected answer result") };
+            let Reply::Answer(result) = test.runtime.block_on(reply).unwrap() else { panic!("expected answer result") };
             result
         };
         assert_eq!(answer_request(&mut test, &child, decision, "Blue"), Err("task_not_found"));
@@ -672,13 +727,14 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let adapter = target(&mut test.app).with_question();
     add_omp(&mut test.app, adapter.clone());
     let parent = test.session("Parent prompt");
-    assert!(!test.app.tools().interop.tools().iter().any(|tool| tool.name == "task_question"));
+    assert!(!test.app.services.application.interop_tools().iter().any(|tool| tool.name == "task_question"));
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","task":"Pick a color","answer_by":"parent"});
     call(&writer, &args);
     let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((child, _, _))) = reply.try_recv().unwrap() else { panic!("expected a child") };
+    test.until("the child waits in its first turn", |app| app.services.application.snapshot(&child).is_ok_and(|dom| dom.iter().any(|node| node.is_waiting_decision())));
     assert!(adapter.seen().configs[0].host_tools.iter().any(|tool| tool.name == "task_question"));
 
     let ask = || Operation::Question(serde_json::from_value(json!({"question":"Which format?","options":["Text","JSON"]})).unwrap());
@@ -689,7 +745,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     let (message, mut answer) = request(&child, ask());
     test.send(message);
     assert!(matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
-    let decision = test.app.tools().interop.live.get(&child).unwrap().question.as_ref().unwrap().0;
+    let decision = tool_question(&test.app, &child).unwrap();
     let (message, mut reply) = request(&child, ask());
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
@@ -699,9 +755,10 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
         json!({"id":child,"decision":decision,"answer":"JSON"})
     ).unwrap()));
     test.send(message);
-    assert!(matches!(reply.try_recv().unwrap(), Reply::Answer(Ok(value)) if value["status"] == "answered"));
+    let reply = test.runtime.block_on(reply).unwrap();
+    assert!(matches!(reply, Reply::Answer(Ok(value)) if value["status"] == "answered"));
     assert!(matches!(answer.try_recv().unwrap(), Reply::Question(Ok(value)) if value["answers"] == json!(["JSON"])));
-    assert!(test.app.tools().interop.live.get(&child).unwrap().question.is_none());
+    assert!(tool_question(&test.app, &child).is_none());
 
     let (message, mut answer) = request(&child, ask());
     test.send(message);
@@ -715,6 +772,8 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
 fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
     let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
+    let target = target.with_question();
+    add_omp(&mut test.app, target.clone());
     let parent = test.session("Parent prompt");
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"harness":"omp","task":"first child"});
@@ -722,6 +781,9 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
     let (message, mut recv) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((child, _, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
+    test.until("the child waits for input", |app| app.sessions().get(&child).is_some_and(|session| {
+        session.with_journal(|dom| dom.iter().any(|node| node.is_waiting_decision()))
+    }));
     let child_writer = test.app.sessions().get(&child).unwrap().writer.clone().unwrap();
     let turn = child_writer.with_dom(|dom| sessions::turns(dom).next().unwrap().id);
     child_writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Waiting)).unwrap();
@@ -749,6 +811,7 @@ fn task_status_and_cancel_are_scoped_and_cancel_checks_descendant_access() {
     let (message, mut reply) = request(&parent, Operation::Cancel(child.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
+    test.until("the cancelled subtree closes", |app| app.sessions().get(&child).is_none() && app.sessions().get(&grandchild).is_none());
     assert!(test.app.sessions().get(&child).is_none());
     assert!(test.app.sessions().get(&grandchild).is_none());
     assert_eq!(target.seen().interrupts, 2);
@@ -767,10 +830,11 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
         let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
         let Reply::Delegate(Ok(reply)) = recv.try_recv().unwrap() else { panic!("expected child") };
+        test.until("the delegated turn settles", |app| idle(app, &reply.0));
         reply
     };
     let (child, status, delivery) = launch(&mut test, &parent, "keep");
-    test.until("completed child retains idle ownership", |app| app.tools().interop.idle.contains_key(&child));
+    test.until("completed child retains idle ownership", |app| idle(app, &child));
     let (sibling, _, _) = launch(&mut test, &parent, "close");
     let (grandchild, _, _) = launch(&mut test, &child, "keep subtree");
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
@@ -799,7 +863,6 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     assert_eq!(*delivery.locked(), Delivery::Acknowledged);
     assert!(test.app.sessions().is_active(&child));
     assert!(!is_active_child(&test.app, &parent, &child));
-    assert!(!test.app.tools().interop.idle.contains_key(&child));
     let args = serde_json::from_value(json!({"id":child,"mode":"queue","text":"old parent send"})).unwrap();
     let (message, mut reply) = request(&parent, Operation::Session(session_tools::Operation::Send(args)));
     test.send(message);
@@ -815,7 +878,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     test.run(close);
     assert!(test.app.services.library.load(&parent).is_err());
     assert!(listed(&test.app, &child));
-    assert_eq!(ancestors(&test.app, &child).unwrap(), vec![child.clone()]);
+    assert_eq!(test.app.services.application.delegation_ancestors(&child).unwrap(), vec![child.clone()]);
     let send = sessions::send(&mut test.app, SessionId::from(child.as_str()), Prompt { text: "independent follow-up".into(), ..Default::default() });
     test.run(send);
     assert!(adapter.seen().prompts.iter().any(|text| text == "independent follow-up"));
@@ -824,7 +887,6 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     assert!(survivor.harness.is_some());
     survivor.with_journal(|dom| assert_eq!(dom.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some("read-only")));
     assert!(is_active_child(&test.app, &child, &grandchild));
-    assert!(!test.app.tools().interop.pending.contains_key(&parent));
     drop(writer);
     let mut reopened = test.reopen();
     assert!(listed(&reopened.app, &child), "the stored journal remains in ordinary Recents");
@@ -837,7 +899,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
 
 #[test]
 fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
-    use omgui_ui_tools::tools::interop::session_tools::{Answer, Operation as Session};
+    use omgui_app::delegation::session_tools::{Answer, Operation as Session};
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let target = target(&mut test.app);
@@ -849,6 +911,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
         let (message, mut recv) = request(owner, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
         let Reply::Delegate(Ok((id, _, _))) = recv.try_recv().unwrap() else { panic!("expected a child") };
+        test.until("the delegated turn settles", |app| idle(app, &id));
         id
     };
     let child = launch(&mut test, &parent, "first child");
@@ -883,7 +946,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     assert!(output.joined_text().contains("queued"));
     assert!(!target.seen().prompts.iter().any(|prompt| prompt == "Follow up"));
     session_request(&mut test, &parent, send(&grandchild, "steer", "Adjust your work")).unwrap();
-    assert!(target.seen().prompts.iter().any(|prompt| prompt == "Adjust your work"));
+    test.until("the steer reaches the child", |_| target.seen().prompts.iter().any(|prompt| prompt == "Adjust your work"));
     writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
     test.until("the queued prompt is delivered after the running turn", |_| target.seen().prompts.iter().any(|prompt| prompt == "Follow up"));
 
@@ -898,7 +961,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
 
 #[test]
 fn follow_up_turns_share_capacity_and_keep_their_parent() {
-    use omgui_ui_tools::tools::interop::session_tools::Operation as Session;
+    use omgui_app::delegation::session_tools::Operation as Session;
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app);
@@ -912,7 +975,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
         let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
         test.send(message);
         let Reply::Delegate(Ok((id, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
-        test.until("opening turn frees its slot", |app| app.tools().interop.idle.contains_key(&id));
+        test.until("opening turn frees its slot", |app| idle(app, &id));
         children.push(id);
     }
     let (first, second) = (&children[0], &children[1]);
@@ -930,22 +993,22 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     assert!(!adapter.seen().prompts.iter().any(|text| text.starts_with("blocked")));
 
     let binding = Arc::downgrade(test.app.sessions().get(first).unwrap().harness.as_ref().unwrap());
-    let failed_steer = DelegatedSend::begin(&mut test.app, first).unwrap();
+    let failed_steer = test.app.services.application.begin_delegated_send(first).unwrap();
     test.send(Message::from(sessions::Msg::DelegatedSendFailed(
         SessionId::from(first.as_str()), binding, failed_steer,
         Prompt { text: "Rejected steer".into(), ..Default::default() }, "Queue is full".into(),
     )));
-    assert!(test.app.tools().interop.live.contains_key(first));
+    assert!(test.app.services.application.starting_delegation(first));
     let ask = serde_json::from_value(json!({"question":"Follow-up format?"})).unwrap();
     let (message, mut question) = request(first, Operation::Question(ask));
     test.send(message);
-    let decision = test.app.tools().interop.live[first].question.as_ref().unwrap().0;
+    let decision = tool_question(&test.app, first).unwrap();
     test.until("follow-up has a question card", |app| omgui_ui_decisions::decisions::is_open(app.sessions().get(first).unwrap(), decision));
     for (caller, allowed) in [(second, false), (&parent, true)] {
         let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
         let (message, mut reply) = request(caller, Operation::Answer(args));
         test.send(message);
-        match reply.try_recv().unwrap() {
+        match test.runtime.block_on(reply).unwrap() {
             Reply::Answer(Ok(_)) if allowed => {}
             Reply::Answer(Err("task_not_found")) if !allowed => {}
             other => panic!("unexpected answer {other:?}"),
@@ -955,13 +1018,13 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = request(&parent, Operation::Cancel(first.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
-    assert!(!test.app.tools().interop.idle.contains_key(first));
+    test.until("cancel closes the first child", |app| app.services.application.binding(first).is_none());
     for text in ["Next turn", "One more turn"] {
         let (message, mut reply) = send(second, text);
         test.send(message);
         assert!(matches!(reply.try_recv().unwrap(), Reply::Session(Ok(_))));
-        test.until("follow-up frees the slot", |app| app.tools().interop.idle.contains_key(second));
-        let status = task_status(&mut test.app, &parent, second, AccessLevel::ReadOnly).unwrap();
+        test.until("follow-up frees the slot", |app| idle(app, second));
+        let status = test.app.services.application.delegation_status(&parent, second).unwrap();
         assert_eq!(status["status"], "done");
         assert!(adapter.seen().prompts.iter().any(|prompt| prompt == text));
     }
@@ -972,8 +1035,15 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = request(&parent, Operation::Delegate(serde_json::from_value(args).unwrap()));
     test.send(message);
     let Reply::Delegate(Ok((third, _, _))) = reply.try_recv().unwrap() else { panic!("expected delegation") };
-    test.until("third child settles", |app| app.tools().interop.idle.contains_key(&third));
-    test.app.tools_mut().interop.idle.clear();
+    test.until("third child settles", |app| idle(app, &third));
+    for child in [second, &third] {
+        let app = &test.app.services.application;
+        let cwd = test.dir.path().to_owned();
+        test.runtime.block_on(async {
+            app.close(child, false).await.unwrap();
+            app.resume(child, SessionConfig { cwd: cwd.clone(), ..Default::default() }).await.unwrap();
+        });
+    }
     test.app.edit_config("interop", |config| {
         config.interop.max_live = 4;
         config.interop.max_children = 1;
@@ -990,9 +1060,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
     let mut test = crate::app::tests::TestApp::test("claude");
     let store = test.app.services.config.clone();
-    let server = test.app.tools().interop.server();
-    let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
-    test.app.tools_mut().interop.host = Some(Arc::new(host));
+    test.runtime.block_on(test.app.services.application.ensure_interop_host()).unwrap();
     let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
     let id = SessionId::from("main");
     let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
@@ -1018,15 +1086,9 @@ fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
 fn loa_transport(test: &mut crate::app::tests::TestApp, parent: &str) -> (Interop, McpTransport) {
     let mut transport = Interop::default();
     let host = Arc::new(test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), transport.server())])).unwrap());
+    let ctx = CallCtx { session_id: parent.to_owned(), harness: Some("omp".into()), mcp: true, ..Default::default() };
+    let spec = host.spec("loa", "loa", &host.token(ctx)).transport;
     transport.host = Some(host);
-    let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
-    let id = SessionId::from(parent);
-    let target = sessions::Target { session: &id, harness: "omp", capabilities, resume: false };
-    let mut config = SessionConfig { session_id: parent.to_owned(), ..Default::default() };
-    transport.register(&mut config, &target, None);
-    let spec = config.mcp_servers.into_iter().find(|server| server.name == "loa").expect("loa MCP server").transport;
-    let mut app_config = SessionConfig { session_id: parent.to_owned(), ..Default::default() };
-    test.app.tools().interop.register(&mut app_config, &target, None);
     (transport, spec)
 }
 
@@ -1115,7 +1177,7 @@ fn detached_omp_worker_mcp_delegate_is_anchored_to_the_workers_actual_call() {
             let notice = finish(&mut test.app, &id, JobStatus::Done, "uncollected".into());
             test.run(notice);
             assert_eq!(*delivery.locked(), Delivery::Wake);
-            assert!(test.app.tools().interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty()));
+            assert!(result_owed(&test.app, &parent, &id));
             let before = test.harness.seen().prompts.len();
             feed(json!({"type":"subagent_lifecycle","payload":{"id":"builder","agent":"code-builder","status":"completed"}}));
             let harness = test.harness.clone();
@@ -1161,7 +1223,7 @@ fn an_mcp_delegate_call_with_only_shell_or_finished_calls_is_refused() {
 
 #[test]
 fn interop_tool_names_match_only_the_apps_loa_servers() {
-    use omgui_ui_tools::tools::interop::interop_tool;
+    use omgui_contracts_base::tools::interop_tool;
     assert_eq!(interop_tool("delegate"), Some("delegate"));
     assert_eq!(interop_tool("mcp__loa__delegate"), Some("delegate"));
     assert_eq!(interop_tool("mcp__loa_jam_done"), Some("jam_done"));
@@ -1186,16 +1248,12 @@ fn an_mcp_call_with_the_sessions_token_resolves_to_its_call_context() {
 #[test]
 fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let mut test = crate::app::tests::TestApp::test("claude");
-    let server = test.app.tools().interop.server();
-    let host = test.runtime.block_on(omgui_mcp::HttpHost::start(vec![("loa".into(), server)])).unwrap();
-    test.app.tools_mut().interop.host = Some(Arc::new(host));
+    test.runtime.block_on(test.app.services.application.ensure_interop_host()).unwrap();
     let capabilities = Capabilities::builder().mcp_servers().build();
     let adapter = ScriptedAdapter::new("claude").capabilities(capabilities.clone());
     test.app.services.harnesses.add_adapter(Arc::new(adapter), "claude", true, None, None);
-    let id = SessionId::from("child");
-    let target = omgui_ui_session::sessions::Target { session: &id, harness: "claude", capabilities, resume: false };
-    let mut config = SessionConfig { session_id: id.to_string(), ..Default::default() };
-    test.app.tools().interop.register(&mut config, &target, None);
+    let mut config = SessionConfig { session_id: "child".into(), ..Default::default() };
+    test.app.services.application.register_interop_caller(&mut config, "claude", &capabilities, None);
     assert_eq!(config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["loa"]);
     let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
     assert!(url.ends_with("/loa"));
@@ -1725,7 +1783,7 @@ fn antigravity_launch_review_gates_the_first_start() {
 
 #[test]
 fn antigravity_launch_review_settles_once_and_honours_the_timeout() {
-    for by in ["user", omgui_ui_decisions::decisions::TIMEOUT_BY] {
+    for by in ["user", omgui_session::decision::TIMEOUT_BY] {
         let mut test = crate::app::tests::TestApp::test("omp");
         let files = Arc::new(Mutex::new(vec![review_file(".agents/hooks.json", r#"{"hooks":[]}"#)]));
         let agy = add_antigravity(&mut test.app, &files);
@@ -1738,8 +1796,8 @@ fn antigravity_launch_review_settles_once_and_honours_the_timeout() {
         // Deny, as a timeout's default answer would.
         answer_launch_review_by(&mut test, &parent, decision, omgui_core::answer::DENY, by);
         let repeat = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.to_owned()], by: "user".into(), ..Default::default() };
-        let refused = (omgui_ui_session::hooks::delegation(&test.app).answer_question)(&mut test.app, &SessionId::from(parent.as_str()), decision, &repeat);
-        assert!(refused.is_some_and(|result| result.is_err()), "a second answer is refused");
+        let refused = test.runtime.block_on(test.app.services.application.answer(&parent, decision, repeat));
+        assert!(refused.is_err(), "a second answer is refused");
         test.until("the refusal lands", |_| status.borrow()["status"] == "failed");
         assert_eq!(status.borrow()["text"], "launch_review_declined", "the first answer wins");
         assert!(agy.seen().configs.is_empty(), "the child never starts");
@@ -1781,8 +1839,6 @@ fn antigravity_start_refuses_startup_files_that_appear_after_the_review() {
 
 #[test]
 fn claude_delivers_child_results_and_questions_after_an_approved_app_call() {
-    use futures::{FutureExt, StreamExt};
-    use iced_runtime::Action;
     use omgui_harness::claude::HARNESS;
 
     for (question, withdraw) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1813,7 +1869,7 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
                 task_job(&app.sessions().get(&parent).unwrap().dom, &child)
                     .and_then(|job| job.bool_attr(attr::WAITING_FOR_INPUT)) == Some(true)
             } else {
-                app.tools().interop.pending.get(&parent).is_some_and(|queue| !queue.is_empty())
+                result_owed(app, &parent, &child)
             }
         });
         let mut apps = harness.mcp_apps().unwrap();
@@ -1833,33 +1889,22 @@ APP_RELEASE_FILE="$(dirname "$0")/release-call""#, 1);
         writer.commit(Draft::set(turn, attr::STATUS, TurnStatus::Done)).unwrap();
         test.app.sessions_mut().get_mut(&parent).unwrap().dom = writer.with_dom(Dom::clone);
         let parent_id = SessionId::from(parent.as_str());
-        test.app.sessions_mut().get_mut(&parent).unwrap().restart_for_access = true;
-        let blocked = release_results(&mut test.app, &parent_id);
-        assert!(iced_runtime::task::into_stream(blocked).is_none());
-        test.app.sessions_mut().get_mut(&parent).unwrap().restart_for_access = false;
-        let notice = release_results(&mut test.app, &parent_id);
-        let mut stream = iced_runtime::task::into_stream(notice).expect("a child notice was scheduled");
-        test.runtime.block_on(async { assert!(stream.next().now_or_never().is_none(), "the notice must wait for Claude's app reply"); });
+        test.app.services.application.release_orchestration(&parent);
+        let log = test.dir.path().join("claude-frames");
+        let prefix = if question { "A delegated task is waiting" } else { "Delegated task result" };
+        assert!(!std::fs::read_to_string(&log).unwrap().contains(prefix), "the notice must wait for Claude's app reply");
         if withdraw {
             if question {
                 let detached = detach(&mut test.app, &parent, &child);
                 test.run(detached);
             } else {
-                task_status(&mut test.app, &parent, &child, AccessLevel::ReadOnly).unwrap();
+                test.app.services.application.delegation_status(&parent, &child).unwrap();
             }
         }
-        let output = test.runtime.block_on(async {
+        test.runtime.block_on(async {
             std::fs::write(test.dir.path().join("release-call"), "").unwrap();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                call_task.await.unwrap().unwrap();
-                stream.collect::<Vec<_>>().await
-            }).await.unwrap()
+            tokio::time::timeout(Duration::from_secs(5), call_task).await.unwrap().unwrap().unwrap();
         });
-        for action in output {
-            if let Action::Output(message) = action { test.send(message); }
-        }
-        let prefix = if question { "A delegated task is waiting" } else { "Delegated task result" };
-        let log = test.dir.path().join("claude-frames");
         if !withdraw { test.until("Claude receives the child notice", |_| {
             std::fs::read_to_string(&log).unwrap().lines().any(|line| line.contains(prefix))
         }); }

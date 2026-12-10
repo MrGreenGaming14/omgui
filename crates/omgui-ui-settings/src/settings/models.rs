@@ -952,9 +952,10 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     if list { list_models(app) } else { Task::none() }
 }
 
+/// Consume the matching composer selection; persisted launch policy is applied by the host.
 pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    let key = target.resume.then(|| config.session_id.clone());
-    let chosen = pending(app, key.as_deref(), |p| p.take_if(|p| p.harness == target.harness)).flatten();
+    let key = target.resume.then_some(target.session.as_str());
+    let chosen = pending(app, key, |p| p.take_if(|p| p.harness == target.harness)).flatten();
     let Some(chosen) = chosen else { return };
     if let Some((model, role)) = chosen.model {
         config.model = Some(model);

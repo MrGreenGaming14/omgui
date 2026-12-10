@@ -3,12 +3,10 @@ use std::fmt::Write as _;
 
 use omgui_core::{Dom, attr};
 use omgui_jam::{MAIN, board::Board, graph, run::{NodeState, Run}};
-use omgui_ui_core::app::App;
-use omgui_ui_session::sessions::StateAccess as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Op, interop, runner};
+use super::{Op, interop, runner, Runtime};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +44,7 @@ pub struct GraphArgs { run: Option<String> }
 #[serde(deny_unknown_fields)]
 pub struct GraphWriteArgs { pub(super) toml: String, pub(super) run: Option<String>, #[serde(default)] pub(super) paused: bool }
 
-pub(super) fn handle(app: &App, root: &str, caller: &str, op: Op) -> Result<String, String> {
+pub(super) fn handle(app: &Runtime, root: &str, caller: &str, op: Op) -> Result<String, String> {
     let boards = &app.services.boards;
     let err = |error: omgui_util::error::Error| error.to_string();
     Ok(match op {
@@ -138,7 +136,7 @@ fn graph_text(board: &Board, id: Option<&str>) -> Result<String, String> {
     Ok(text)
 }
 
-fn mapped_main(app: &App, caller: &str, channel: &str) -> Option<String> {
+fn mapped_main(app: &Runtime, caller: &str, channel: &str) -> Option<String> {
     (channel == MAIN).then(|| runner::main_of(app, caller)).flatten()
 }
 
@@ -163,7 +161,7 @@ fn titles(board: &Board, caller: &str, channel: Option<&str>, since: Option<i64>
     text
 }
 
-pub(super) fn join(app: &mut App, root: &str, caller: &str) -> Result<(), String> {
+pub(super) fn join(app: &mut Runtime, root: &str, caller: &str) -> Result<(), String> {
     let board = app.services.boards.load(root).map_err(|error| error.to_string())?;
     if board.member(caller).is_some() {
         super::remember(app, root, caller);
@@ -173,7 +171,7 @@ pub(super) fn join(app: &mut App, root: &str, caller: &str) -> Result<(), String
     super::join_as(app, root, caller, &name)
 }
 
-fn member_slug(app: &App, caller: &str) -> String {
+fn member_slug(app: &Runtime, caller: &str) -> String {
     let Some(session) = app.sessions().get(caller) else { return "agent".into() };
     let Some((parent, title)) = session.with_journal(|dom| dom.root().map(|node| {
         (node.str_attr(attr::PARENT_SESSION).map(str::to_owned), node.str_attr(attr::TITLE).map(label_slug))
@@ -182,7 +180,7 @@ fn member_slug(app: &App, caller: &str) -> String {
         let from_parent = |dom: &Dom| interop::task_job(dom, caller).and_then(|job| job.str_attr(attr::AGENT)).map(label_slug);
         match app.sessions().get(&parent) {
             Some(session) => session.with_journal(from_parent),
-            None => from_parent(app.services.library.load(&parent).ok()?.as_ref()),
+            None => from_parent(app.handle.library().load(&parent).ok()?.as_ref()),
         }
     });
     role.or(title).unwrap_or_else(|| "agent".into())

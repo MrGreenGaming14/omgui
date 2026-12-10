@@ -40,6 +40,7 @@ pub fn sync_config(app: &mut App) {
 
 fn apply_feature_config(app: &mut App, config: omgui_settings::app::Config) {
     app.harness_mut().access = config.harness.approval_modes;
+    app.services.application.set_unattended(config.unattended.clone());
     app.decisions_mut().policy = config.unattended;
     chat::set_line_length(app, config.chat_line_length);
     chat::set_expand_activity(app, config.expand_chat_activity);
@@ -128,7 +129,8 @@ static OBSERVERS: session_hooks::Observers = session_hooks::Observers {
 };
 
 static CONTRIBUTIONS: session_hooks::Contributions = session_hooks::Contributions {
-    config: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
+    selection: &[settings::models::contribute, settings::projects::contribute],
+    config: &[tools::contribute, surfaces::contribute],
     host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
     before_send: &[tools::jam::before_send, settings::updates::before_send],
 };
@@ -144,10 +146,6 @@ static DELEGATION: session_hooks::Delegation = session_hooks::Delegation {
     reserve_turn: tools::reserve_delegated_turn,
     starting: tools::starting_delegation,
     is_active_child: tools::is_active_child,
-    answer_card: tools::answer_card,
-    answer_question: tools::answer_delegated_question,
-    begin_send: tools::begin_delegated_send,
-    opens_current_turn: tools::opens_current_turn,
     models: settings::models::delegation_models,
     model_roles: tools::jam::runner::configured_model_roles,
 };
@@ -313,7 +311,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(settings::projects::State::default());
     app.insert_state(settings::peers::State::default());
     app.insert_state(settings::updates::State::default());
-    app.insert_state(tools::State::default());
+    tools::init(&mut app);
     app.insert_state(sandbox::State::default());
     app.insert_state(surfaces::State::default());
     app.insert_state(terminal::State::default());

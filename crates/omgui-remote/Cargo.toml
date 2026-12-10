@@ -21,7 +21,6 @@ serde_json.workspace = true
 tokio.workspace = true
 base64 = "0.22"
 schemars = "1"
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

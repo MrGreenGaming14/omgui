@@ -12,4 +12,3 @@ tokio.workspace = true
 prost.workspace = true
 crc32fast = "1.5"
 tempfile.workspace = true
-omgui-workspace-hack.workspace = true

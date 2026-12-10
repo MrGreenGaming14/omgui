@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-app = { path = "../omgui-app" }
 omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-core = { path = "../omgui-ui-core" }
 omgui-ui-session = { path = "../omgui-ui-session" }
@@ -20,7 +21,6 @@ omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex",
 omgui-session = { path = "../omgui-session" }
 omgui-projects = { path = "../omgui-projects" }
 omgui-trust = { path = "../omgui-trust" }
-omgui-p2p = { path = "../omgui-p2p" }
 omgui-updater = { path = "../omgui-updater" }
 omgui-sandbox = { path = "../omgui-sandbox" }
 omgui-remote = { path = "../omgui-remote" }

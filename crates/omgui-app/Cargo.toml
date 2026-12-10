@@ -1,0 +1,35 @@
+[package]
+name = "omgui-app"
+description = "Headless application runtime for harness sessions, delegated work and jams"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omgui-bus = { path = "../omgui-bus" }
+omgui-contracts-account.workspace = true
+omgui-contracts-base.workspace = true
+omgui-contracts-harness.workspace = true
+omgui-core.workspace = true
+omgui-harness = { workspace = true, features = ["omp", "acp", "claude", "codex", "opencode", "omp2"] }
+omgui-jam = { path = "../omgui-jam" }
+omgui-mcp = { path = "../omgui-mcp" }
+omgui-p2p = { path = "../omgui-p2p" }
+omgui-projects = { path = "../omgui-projects" }
+omgui-remote = { path = "../omgui-remote" }
+omgui-session = { path = "../omgui-session" }
+omgui-settings = { path = "../omgui-settings" }
+omgui-updater = { path = "../omgui-updater" }
+omgui-trust = { path = "../omgui-trust" }
+omgui-util.workspace = true
+futures.workspace = true
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags", "process-group"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+omgui-harness = { workspace = true, features = ["testing"] }

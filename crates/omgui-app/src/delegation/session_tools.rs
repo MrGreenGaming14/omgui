@@ -1,5 +1,3 @@
-use omgui_ui_session::sessions::StateAccess as _;
-use crate::tools::StateAccess as _;
 use super::*;
 
 use omgui_contracts_harness::SessionState;
@@ -146,15 +144,15 @@ pub struct Descendant {
     status: &'static str,
 }
 
-pub fn with_local_dom<T>(app: &App, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
+pub(crate) fn with_local_dom<T>(app: &Runtime, id: &str, read: impl FnOnce(&Dom) -> T) -> Option<T> {
     match app.sessions().get(id) {
         Some(session) => session.is_local().then(|| session.with_journal(read)),
-        None => app.services.library.load(id).ok().map(|dom| read(&dom)),
+        None => app.handle.library().load(id).ok().map(|dom| read(&dom)),
     }
 }
 
 impl Descendant {
-    fn with_transcript<T>(&self, app: &App, read: impl FnOnce(&Dom) -> T) -> Option<T> {
+    fn with_transcript<T>(&self, app: &Runtime, read: impl FnOnce(&Dom) -> T) -> Option<T> {
         // A parent job can outlive a failed launch, deleted journal or copied transcript.
         // Require the child record to point back to the same app-created delegation.
         with_local_dom(app, &self.id, |dom| {
@@ -165,7 +163,7 @@ impl Descendant {
         }).flatten()
     }
 
-    fn check_access(&self, app: &App, caller_access: AccessLevel) -> Result<(), &'static str> {
+    fn check_access(&self, app: &Runtime, caller_access: AccessLevel) -> Result<(), &'static str> {
         let recorded = self.access.ok_or("access_escalation_denied")?;
         let journal = self.with_transcript(app, |dom| {
             dom.root().and_then(|root| root.str_attr(attr::DELEGATED_ACCESS)).and_then(|value| AccessLevel::parse(value).ok())
@@ -176,13 +174,13 @@ impl Descendant {
         Ok(())
     }
 
-    fn active(&self, app: &App) -> bool {
+    fn active(&self, app: &Runtime) -> bool {
         app.sessions().get(&self.id).is_some_and(|session| session.is_local()
             && session.harness.as_ref().is_some_and(|harness| harness.state() != SessionState::Closed))
             && self.with_transcript(app, |_| ()).is_some()
     }
 
-    fn status(&self, app: &App) -> &'static str {
+    fn status(&self, app: &Runtime) -> &'static str {
         if self.active(app) {
             let status = self.with_transcript(app, |dom| {
                 let turn = sessions::turns(dom).last();
@@ -210,11 +208,11 @@ impl Descendant {
         if self.live(app) { "working" } else { self.status }
     }
 
-    fn live(&self, app: &App) -> bool {
-        app.tools().interop.live.get(&self.id).is_some_and(|child| child.parent == self.parent)
+    fn live(&self, app: &Runtime) -> bool {
+        app.state.interop.live.get(&self.id).is_some_and(|child| child.parent == self.parent)
     }
 
-    fn info(&self, app: &App) -> Json {
+    fn info(&self, app: &Runtime) -> Json {
         json!({"id":self.id,"parent":self.parent,"title":self.title,"status":self.status(app),"access":self.access.map(AccessLevel::as_str)})
     }
 }
@@ -234,7 +232,7 @@ pub fn direct_children(dom: &Dom, parent: &str) -> Vec<Descendant> {
     }).collect()
 }
 
-pub fn descendants(app: &App, caller: &str) -> Vec<Descendant> {
+pub(crate) fn descendants(app: &Runtime, caller: &str) -> Vec<Descendant> {
     let mut seen = HashSet::from([caller.to_owned()]);
     let mut pending = with_local_dom(app, caller, |dom| direct_children(dom, caller)).unwrap_or_default();
     let mut children = Vec::new();
@@ -249,10 +247,10 @@ pub fn descendants(app: &App, caller: &str) -> Vec<Descendant> {
     children
 }
 
-pub fn handle(app: &mut App, caller: &str, operation: &Operation, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
+pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, access: AccessLevel) -> Result<(Answer, Effects), &'static str> {
     let children = descendants(app, caller);
     let find = |id: &str| children.iter().find(|child| child.id == id).ok_or("session_not_found");
-    let no_task = |output| Ok((Answer::Output(output), Task::none()));
+    let no_task = |output| Ok((Answer::Output(output), Effects::none()));
     match operation {
         Operation::List => no_task(response(json!({"sessions":children.iter().map(|child| child.info(app)).collect::<Vec<_>>()}))),
         Operation::Read(args) => {
@@ -265,7 +263,7 @@ pub fn handle(app: &mut App, caller: &str, operation: &Operation, access: Access
         Operation::Send(args) => send_prompt(app, caller, find(&args.id)?, args, access),
         Operation::Wait(ids) => {
             let states = ids.iter().map(|id| find(id).map(|child| child.info(app))).collect::<Result<Vec<_>, _>>()?;
-            Ok((Answer::Wait(states, app.tools().interop.session_tools.events.subscribe()), Task::none()))
+            Ok((Answer::Wait(states, app.state.interop.session_tools.events.subscribe()), Effects::none()))
         }
         Operation::Interrupt(id) => {
             let child = find(id)?;
@@ -273,28 +271,28 @@ pub fn handle(app: &mut App, caller: &str, operation: &Operation, access: Access
             for target in std::iter::once(child).chain(descendants(app, id).iter()) {
                 target.check_access(app, access)?;
             }
-            app.tools_mut().interop.session_tools.queues.remove(id);
+            app.state.interop.session_tools.queues.remove(id);
             let task = sessions::interrupt(app, &SessionId::from(id.as_str()));
             Ok((Answer::Output(response(json!({"id":id,"status":"interrupt_requested"}))), task))
         }
     }
 }
 
-pub fn busy(app: &App, id: &str) -> bool {
+pub(crate) fn busy(app: &Runtime, id: &str) -> bool {
     app.sessions().get(id).is_some_and(|session| session.sent || session.with_journal(sessions::dom_busy))
 }
 
-pub fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Task<Message>), &'static str> {
+pub(crate) fn send_prompt(app: &mut Runtime, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Effects), &'static str> {
     child.check_access(app, access)?;
     if !child.active(app) { return Err("session_not_active"); }
     if args.text.trim().is_empty() || args.text.len() > 128 * 1024 { return Err("invalid_text"); }
     let id = SessionId::from(child.id.as_str());
     let (status, task) = match args.mode {
         SendMode::Queue if busy(app, id.as_str()) => {
-            let queue = app.tools_mut().interop.session_tools.queues.entry(child.id.clone()).or_default();
+            let queue = app.state.interop.session_tools.queues.entry(child.id.clone()).or_default();
             if queue.len() >= MAX_QUEUE { return Err("session_queue_full"); }
             queue.push_back(QueuedPrompt { caller: caller.to_owned(), text: args.text.clone() });
-            ("queued", Task::none())
+            ("queued", Effects::none())
         }
         SendMode::Steer if busy(app, id.as_str()) && !sessions::steerable(app, Some(&id)) => {
             return Err("session_steering_unsupported");
@@ -309,9 +307,9 @@ pub fn send_prompt(app: &mut App, caller: &str, child: &Descendant, args: &SendA
 
 pub fn prompt(text: String) -> Prompt { Prompt { text, by: "delegate".into(), ..Default::default() } }
 
-pub fn release(app: &mut App, id: &SessionId) -> Task<Message> {
-    if busy(app, id.as_str()) { return Task::none(); }
-    let Some(mut queue) = app.tools_mut().interop.session_tools.queues.remove(id.as_str()) else { return Task::none() };
+pub(crate) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
+    if busy(app, id.as_str()) { return Effects::none(); }
+    let Some(mut queue) = app.state.interop.session_tools.queues.remove(id.as_str()) else { return Effects::none() };
     while let Some(QueuedPrompt { caller, text }) = queue.pop_front() {
         let config = app.services.config.load().ok();
         let Ok(access) = super::caller_access(app, &caller, config.as_ref()) else { continue };
@@ -320,13 +318,13 @@ pub fn release(app: &mut App, id: &SessionId) -> Task<Message> {
         if !allowed { continue; }
         if super::reserve_turn(app, id.as_str()).is_err() {
             queue.push_front(QueuedPrompt { caller, text });
-            app.tools_mut().interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
-            return Task::none();
+            app.state.interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
+            return Effects::none();
         }
-        if !queue.is_empty() { app.tools_mut().interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
+        if !queue.is_empty() { app.state.interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
         return sessions::send(app, id.clone(), prompt(text));
     }
-    Task::none()
+    Effects::none()
 }
 
 #[cfg(test)]

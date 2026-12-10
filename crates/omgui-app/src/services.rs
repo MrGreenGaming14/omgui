@@ -1,0 +1,61 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use omgui_bus::{JournalOptions, NodeKey, Store};
+use omgui_contracts_base::Summarize;
+use omgui_harness::omp::{OmpProgram, OneShot};
+use omgui_harness::registry::{HARNESSES, HarnessEnv};
+use omgui_projects::Summarizers;
+use omgui_session::{hooks::SMALL_MODEL, library::Library};
+use omgui_util::error::Result;
+
+use crate::Application;
+
+impl Application {
+    /// Open a real data directory using the app's regular node identity, native
+    /// adapter registry, configured executables, and session journal store.
+    pub fn load(data: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&data)?;
+        let (identity, _) = omgui_trust::load_app_identity(&data)?;
+        let key = identity.public_key();
+        let application = Self::open_local(data, key.into(), key.to_string())?;
+        let settings = application.config().load()?;
+        let env = HarnessEnv {
+            node: application.node().to_owned(),
+            omp_dir: application.data_dir().join("omp"),
+            agy_rate_dir: omgui_harness::antigravity::default_dir(),
+        };
+        for harness in HARNESSES {
+            let executable = settings.harness.executables.get(harness.id).cloned();
+            application.register_adapter((harness.build)(&env, executable), harness.traits.approval_modes);
+        }
+        Ok(application)
+    }
+
+    /// Desktop clients may load node identity themselves to present recovery warnings.
+    pub fn open_local(data: PathBuf, key: NodeKey, node: String) -> Result<Self> {
+        let peer = omgui_p2p::NodeSlot::default();
+        let store = Store::new(data.join("sessions"), JournalOptions::default())?;
+        let library = Arc::new(Library::new(store, key, Arc::new(peer.authorizer())));
+        Ok(Self::with_peer_slot(library, data, node, peer))
+    }
+
+    pub(super) fn small_model(&self) -> Summarize {
+        let config = self.config().load().ok();
+        let executable = config.and_then(|cfg| cfg.harness.executables.get(omgui_harness::omp::HARNESS).cloned());
+        let path = executable.unwrap_or_else(|| PathBuf::from("omp"));
+        small_model_summarizers(OneShot::with_program(OmpProgram::from(path), self.data_dir().to_owned()))(Some(SMALL_MODEL)).0
+    }
+}
+
+/// Background calls through a role alias request low thinking; a concrete
+/// model keeps the effort named in its selector.
+pub fn small_model_summarizers(oneshot: OneShot) -> Summarizers {
+    Arc::new(move |model| {
+        let model = oneshot.pick(model).to_owned();
+        let name = model.trim_start_matches('@').to_owned();
+        let oneshot = oneshot.clone().with_model(model.clone());
+        let oneshot = if model.starts_with('@') { oneshot.with_thinking("low") } else { oneshot };
+        (oneshot.summarize(), Some(name))
+    })
+}

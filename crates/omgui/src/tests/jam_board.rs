@@ -6,10 +6,9 @@ use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Pro
 use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
-use omgui_mcp::{HttpHost, Manager, ServerSpec, allow_all, to_output};
+use omgui_mcp::{Manager, ServerSpec, allow_all, to_output};
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{self, StateAccess as _};
-use omgui_ui_tools::tools::StateAccess as _;
 use omgui_util::error::{Errc, Result, fail};
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -26,8 +25,8 @@ fn omp_app() -> TestApp {
 }
 
 fn host_call(test: &mut TestApp, session: &str, name: &str, args: Json) -> ToolOutput {
-    let interop = &test.app.tools().interop;
-    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { interop.delegated_tools() } else { interop.tools() };
+    let application = &test.app.services.application;
+    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { application.delegated_interop_tools() } else { application.interop_tools() };
     // ScriptedAdapter records tool metadata but strips the runnable closures.
     let tool = tools.into_iter().find(|tool| tool.name == name).unwrap();
     let ctx = CallCtx { session_id: session.to_owned(), harness: Some("omp".into()), ..Default::default() };
@@ -377,9 +376,7 @@ fn mcp_call(test: &mut TestApp, manager: &Manager, name: &'static str, args: Jso
 #[test]
 fn claude_uses_its_authenticated_loa_board_tools() {
     let mut test = TestApp::test("claude");
-    let server = test.app.tools().interop.server();
-    let host = test.runtime.block_on(HttpHost::start(vec![("loa".into(), server)])).unwrap();
-    test.app.tools_mut().interop.host = Some(Arc::new(host));
+    test.runtime.block_on(test.app.services.application.ensure_interop_host()).unwrap();
     let root = test.session("jammin");
     let configs = test.harness.seen().configs;
     let loa = configs.last().unwrap().mcp_servers.iter().find(|server| server.name == "loa").unwrap();

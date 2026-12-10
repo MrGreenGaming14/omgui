@@ -27,7 +27,7 @@ pub const ACCESS: [(&str, &str, &str); 11] = [
     ("bypassPermissions", "Bypass permissions", "Run tools without interactive approval"),
     ("auto", "Automatic", "Let Claude's classifier review tool calls"),
 ];
-pub const ACCESS_DEFAULT: &str = "always-ask";
+pub use omgui_app::ACCESS_DEFAULT;
 
 #[derive(Clone, Debug)]
 pub enum Msg {
@@ -94,20 +94,14 @@ pub fn configured_access<'a>(app: &'a App, adapter: &str) -> Option<&'a Approval
 
 pub fn effective_access(app: &App, session: Option<&Session>, adapter: &str) -> String {
     let modes = app.services.harnesses.traits(adapter).approval_modes;
-    let live = session.and_then(Session::live_harness);
-    let effective = live.and_then(|h| h.effective_approval_mode());
-    if adapter == "antigravity" && live.is_some() {
-        return effective.unwrap_or_default();
-    }
-    let effective = effective.filter(|mode| modes.contains(&mode.as_str()));
+    let Some(owner) = app.services.harnesses.adapter(adapter) else { return ACCESS_DEFAULT.to_owned() };
+    let live = session.and_then(Session::live_harness).map(AsRef::as_ref);
     let preference = configured_access(app, adapter);
-    let effective = effective.or_else(|| {
-        let session = session.filter(|s| s.is_local())?;
-        let owner = app.services.harnesses.adapter(adapter)?;
-        session.with_journal(|dom| owner.saved_approval_mode(dom, preference.map(|p| p.mode.as_str()), preference.map(|p| p.selection.as_str())).map(str::to_owned))
-    });
-    effective.unwrap_or_else(|| preference.map(|pref| pref.mode.as_str())
-        .or_else(|| modes.first().copied()).unwrap_or(ACCESS_DEFAULT).to_owned())
+    let effective = |dom| omgui_app::effective_access(owner.as_ref(), modes, live, dom, preference);
+    match session.filter(|s| s.is_local()) {
+        Some(session) => session.with_journal(|dom| omgui_app::effective_access(owner.as_ref(), modes, live, Some(dom), preference)),
+        None => effective(None),
+    }
 }
 
 pub fn access_options(app: &App) -> (Vec<&'static (&'static str, &'static str, &'static str)>, String) {

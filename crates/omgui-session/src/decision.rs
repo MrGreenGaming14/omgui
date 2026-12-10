@@ -6,6 +6,9 @@ use omgui_core::{DecisionKind as K, DecisionStatus, Dom, ElementKind, Node, Node
 
 use form::Form;
 
+/// Who answered a decision nobody answered in time: its own default or the unattended policy.
+pub const TIMEOUT_BY: &str = "timeout";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
     pub id: NodeId, pub kind: K, pub status: DecisionStatus, pub title: Option<String>, pub body: String, pub options: Vec<String>, pub multi: bool,

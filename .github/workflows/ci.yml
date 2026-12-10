@@ -171,6 +171,13 @@ jobs:
           cargo hakari generate --diff
           cargo hakari manage-deps --dry-run
           cargo hakari verify
+      - name: Keep the application runtime independent of the desktop renderer
+        run: |
+          tree=$(cargo tree --locked -p omgui-app --target all --all-features -e normal,build,dev --prefix none -f '{p}')
+          if grep -E '^(iced(_[^ ]*)?|omgui-ui-[^ ]*|omgui-workspace-hack|wgpu|winit) v' <<<"$tree"; then
+            echo "::error::omgui-app pulls in a desktop dependency"
+            exit 1
+          fi
       # warm-seed.yml / ci-warm.yml restore tool; no cargo.
       - name: Test scripts/warm-ci.py
         run: python3 scripts/warm-ci-test.py

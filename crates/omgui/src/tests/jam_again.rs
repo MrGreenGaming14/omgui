@@ -12,7 +12,7 @@ use omgui_core::{ElementKind, NodeId, TurnStatus, attr};
 use omgui_jam::run::{Run, RunStatus};
 use omgui_ui_core::app::App;
 use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
-use omgui_ui_tools::tools::jam::runner::{self, DoneArgs};
+use omgui_app::jam::DoneArgs;
 
 use crate::app::tests::TestApp;
 
@@ -80,7 +80,7 @@ outcomes = ['done']
     test.until("the original worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
     let original = latest(&test.app, &root);
     let (worker, decision) = waiting_worker(&test.app, &original).unwrap();
-    runner::done(&mut test.app, &worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
+    test.app.services.application.report_jam_outcome(&worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
     let harness = test.app.sessions().get(&worker).unwrap().harness.clone().unwrap();
     test.runtime.block_on(harness.answer(decision, Answer { values: vec!["Red".into()], by: "user".into(), reason: None })).unwrap();
     test.until("the original run finishes", |app| matches!(latest(app, &root).status, RunStatus::Finished { .. }));

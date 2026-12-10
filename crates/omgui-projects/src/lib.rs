@@ -8,6 +8,7 @@ mod tools;
 #[cfg(test)]
 mod tests;
 
+pub use context::project_context;
 pub use digest::RebuildOutcome;
 pub use service::{LINKS_DIR, ProjectService, ProjectSummary};
 pub use sessions::LiveSessions;

@@ -1,5 +1,3 @@
-#[doc(hidden)]
-pub mod interop;
 pub mod jam;
 #[doc(hidden)]
 pub mod page;
@@ -13,11 +11,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
+use omgui_app::delegation::{OrchestrationEvent, Request, TargetInfo};
 use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, Feature, SessionConfig};
+use omgui_contracts_harness::{Feature, SessionConfig};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::tools::ToolSpec;
-use omgui_core::{NodeId, attr};
 use omgui_mcp::bridge::{self, OmpBridgeConfig};
 use omgui_mcp::import::{self, Found, ImportReport, Outcome};
 use omgui_mcp::{Registry, Status};
@@ -32,7 +30,7 @@ use self::remote::Remote;
 use omgui_ui_core::app::{App, Message, task};
 use omgui_ui_core::commands::Command;
 use omgui_ui_session::sessions::{Change, Target};
-use omgui_ui_core::watch::{PtrKey, watch};
+use omgui_ui_core::watch::watch;
 use omgui_ui_core::shell;
 
 const TAB: &str = "tools";
@@ -41,7 +39,6 @@ const SURFACE_TOOL: &str = "surface_";
 const ROW_CHARS: usize = 160;
 use omgui_ui_core::app::Shared;
 use omgui_ui_session::tool_info::ToolInfo;
-use omgui_ui_session::sessions::delegation::DelegatedSend;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section { #[default] Builtin, Plugins, Servers, Hosts, Peers }
@@ -92,10 +89,9 @@ pub enum Msg {
     Block(String, bool),
     Expand(ToolId),
     ServersOpened(Shared<Registry>),
-    InteropServing(Result<Arc<omgui_mcp::HttpHost>, String>),
-    Interop(interop::Request),
-    JamBoard(omgui_jam::board::Event),
-    JamRun(jam::Invocation),
+    InteropServing(Result<(), String>),
+    Interop(Request),
+    Orchestration(OrchestrationEvent),
     RemoteServing(Result<Arc<RemoteHttp>, String>),
     HarnessTools(Result<Vec<ToolInfo>, String>),
     PluginsRefresh,
@@ -144,8 +140,6 @@ pub struct State {
     projects: Vec<String>,
     registry: Option<Arc<Registry>>,
     servers: Vec<Server>,
-    pub interop: interop::Interop,
-    pub jam: jam::State,
     remote: Remote,
     ssh: Arc<OpenSshCli>,
     omp_tools: Option<Result<Vec<ToolInfo>, String>>,
@@ -177,15 +171,13 @@ impl StateAccess for omgui_ui_core::app::App {
 }
 
 
-impl Default for State { fn default() -> Self { Self::new(&omgui_util::fs::home().unwrap_or_else(|| PathBuf::from("/")), None, None).0 } }
-
 impl State {
-    fn new(home: &std::path::Path, data: Option<&std::path::Path>, netd: Option<(omgui_p2p::NetdSlot, omgui_trust::NodeIdentity)>) -> (Self, Option<String>) {
-        let (remote, warning) = Remote::new(data, home, netd);
-        let ssh = Arc::new(OpenSshCli::new(home.join(".ssh").join("config")));
+    fn new(app: &App) -> (Self, Option<String>) {
+        let (remote, warning) = Remote::new(app);
+        let ssh = Arc::new(OpenSshCli::new(app.services.home.join(".ssh").join("config")));
         let state = Self {
             section: Section::Builtin, filter: String::new(), query: String::new(), project: None, settings: ProjectTools::default(), projects: Vec::new(),
-            interop: Default::default(), jam: Default::default(), registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
+            registry: None, servers: Vec::new(), remote, ssh, omp_tools: None, omp_loading: false, imports: None, scanning: false, hosts: BTreeMap::new(),
             server_form: None, host_form: None, limits: None, audit: None, prompts: Vec::new(), peers: Vec::new(), peer_filter: None, open_blocks: HashMap::new(), expanded: None, plugins: Default::default(),
         };
         (state, warning)
@@ -424,11 +416,14 @@ pub const COMMANDS: &[Command] = &[
         .each(|app| hosts(app).map(|host| (host.clone(), format!("Open a shell on {host}"))).collect()),
 ];
 
-pub fn boot(app: &mut App) -> Task<Message> {
-    let (state, warning) = State::new(&app.services.home, Some(&app.services.dirs.data), Some((app.services.netd.clone(), app.services.node.identity.clone())));
-    *app.tools_mut() = state;
-    app.tools_mut().project = app.shell.workspace.project.clone();
+pub fn init(app: &mut App) {
+    let (state, warning) = State::new(app);
+    app.insert_state(state);
     if let Some(warning) = warning { app.notify(warning) }
+}
+
+pub fn boot(app: &mut App) -> Task<Message> {
+    app.tools_mut().project = app.shell.workspace.project.clone();
     reload_hosts(app);
     refresh_projects(app);
     let harness = load_omp_tools(app);
@@ -436,10 +431,15 @@ pub fn boot(app: &mut App) -> Task<Message> {
     let (store, manager) = (app.services.config.clone(), app.services.node.mcp.clone());
     let open = task(async move { Registry::open(store, manager).await.map(|registry| Shared(Arc::new(registry))).context("Can't load the MCP servers") }, |registry| Message::from(Msg::ServersOpened(registry)));
     let tools = app.tools().remote.tools.clone();
-    let serve = Task::perform(async move { RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string()) }, |result| Message::from(Msg::RemoteServing(result)));
-    let interop = app.tools().interop.server();
+    let host_prompts = app.services.application.clone();
+    let serve = Task::perform(async move {
+        host_prompts.start_host_prompts();
+        RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string())
+    }, |result| Message::from(Msg::RemoteServing(result)));
+    sync_delegation_targets(app);
+    let application = app.services.application.clone();
     let bind = Task::perform(async move {
-        omgui_mcp::HttpHost::start(vec![("loa".into(), interop)]).await.map(Arc::new).map_err(|error| error.to_string())
+        application.ensure_interop_host().await.map_err(|error| error.to_string())
     }, |result| Message::from(Msg::InteropServing(result)));
     Task::batch([open, serve, bind, harness])
 }
@@ -447,9 +447,15 @@ pub fn boot(app: &mut App) -> Task<Message> {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = app.tools_mut();
     match msg {
-        Msg::Interop(request) => return interop::handle(app, request),
-        Msg::JamBoard(event) => return jam::pings::event(app, event),
-        Msg::JamRun(run) => return jam::start(app, run),
+        Msg::Interop(request) => {
+            sync_delegation_targets(app);
+            app.services.application.handle_interop(request);
+        }
+        Msg::Orchestration(OrchestrationEvent::Notice(text)) => app.notify(text),
+        Msg::Orchestration(OrchestrationEvent::Detached(id)) => {
+            return omgui_ui_session::sessions::open(app, SessionId::from(id));
+        }
+        Msg::Orchestration(OrchestrationEvent::ProgramStatus { .. }) => {}
         Msg::Section(section) => {
             tools.section = section;
             return if section == Section::Plugins { plugins::refresh(app) } else { load_omp_tools(app) };
@@ -580,8 +586,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Audit(host, rows) => tools.audit = Some((host, rows)),
         Msg::CloseAudit => tools.audit = None,
         Msg::AnswerPrompt(id, value) => {
-            tools.prompts.retain(|prompt| prompt.id != id);
-            if !remote::answer(app, id, value) { app.notify("That remote host question is no longer waiting") }
+            let application = app.services.application.clone();
+            return omgui_ui_core::app::fallible(async move { application.answer_host_prompt(id, value).await });
         }
         Msg::PeerFilter(key) => tools.peer_filter = key,
         Msg::Block(key, open) => { tools.open_blocks.insert(key, open); }
@@ -590,10 +596,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tools.registry = Some(registry);
             refresh_servers(app);
         }
-        Msg::InteropServing(result) => match result {
-            Ok(host) => tools.interop.host = Some(host),
-            Err(error) => app.notify(format!("Session tools could not start: {error}")),
-        },
+        Msg::InteropServing(Err(error)) => app.notify(format!("Session tools could not start: {error}")),
+        Msg::InteropServing(Ok(())) => {}
         Msg::RemoteServing(result) => {
             if let Err(error) = &result { app.notify(format!("The remote server can't serve MCP clients: {error}")) }
             app.tools_mut().remote.http = Some(result);
@@ -606,10 +610,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::ServersChanged => refresh_servers(app),
         Msg::PromptsChanged => {
             const WAITING: &str = "Remote host question waiting: ";
-            let (prompts, new) = remote::sync(app);
+            let prompts = app.services.application.pending_host_prompts();
+            let new = prompts.last().is_some_and(|latest| app.tools().prompts.last().is_none_or(|previous| previous.id < latest.id));
             let mut shown = Task::none();
             if let Some(prompt) = prompts.last().filter(|_| new) {
-                app.notify(format!("{WAITING}{}", remote::title(&prompt.prompt)));
+                app.notify(format!("{WAITING}{}", omgui_app::host_prompts::title(&prompt.prompt)));
                 app.tools_mut().section = Section::Hosts;
                 shown = shell::open_tab(app, TAB);
             } else if prompts.is_empty() && app.shell.notice.as_deref().is_some_and(|notice| notice.starts_with(WAITING)) {
@@ -643,30 +648,29 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     Task::none()
 }
 
-pub fn answer_card(app: &mut App, session: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    app.sessions().get(session.as_str())?.dom.get(decision).filter(|node| remote::is_card(node))?;
-    let result = remote::answer_card(app, session, decision, answer);
-    if let Err(error) = &result { app.notify(error.clone()) }
-    Some(result)
-}
-
 pub fn forget_session(app: &App, id: &str) {
-    app.tools().interop.forget(id);
+    app.services.application.forget_interop_caller(id);
     app.tools().remote.forget(id);
 }
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
-    let delegation = interop::changed(app, change);
-    let jam = jam::changed(app, change);
     match change {
-        Change::Loaded(id) => remote::cancel_stale(app, id),
+        Change::Loaded(_) => sync_delegation_targets(app),
         Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
-    Task::batch([delegation, jam, match change {
+    match change {
         Change::Activated(_) | Change::Loaded(_) | Change::Closed(_) => load_omp_tools(app),
         _ => Task::none(),
-    }])
+    }
+}
+
+pub fn sync_delegation_targets(app: &App) {
+    app.services.application.set_delegation_targets(app.services.harnesses.list.iter().map(|target| TargetInfo {
+        id: target.id.clone(), label: target.label.clone(), available: target.available,
+        executable: target.executable.clone(), adapter: target.adapter.clone(),
+        models: (omgui_ui_session::hooks::delegation(app).models)(app, &target.id),
+    }).collect());
 }
 
 fn session_settings(app: &App, config: &SessionConfig) -> ProjectTools {
@@ -694,7 +698,7 @@ pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
         let parent = app.sessions().get(target.session.as_str()).and_then(|session| {
             session.dom.root().and_then(|root| root.str_attr(omgui_core::attr::PARENT_SESSION)).map(str::to_owned)
         });
-        app.tools().interop.register(config, target, parent);
+        app.services.application.register_interop_caller(config, target.harness, capabilities, parent);
     }
     if !capabilities.mcp_servers { return }
     config.mcp_servers.extend(app.services.node.mcp.specs().iter().filter(|spec| spec.enabled && spec.name != "loa").map(|spec| McpServerSpec { name: spec.name.clone(), transport: spec.transport.clone() }));
@@ -708,99 +712,59 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let filter: Arc<omgui_mcp::Filter> = Arc::new(move |server, tool| settings.mcp_tool_enabled(server, tool));
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
     // A main omp session reaches interop through the `loa` MCP server, which its native `task` subagents inherit.
-    let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.tools().interop.host.is_some();
-    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.tools().interop.tools()); }
+    let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.services.application.has_interop_host();
+    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.services.application.interop_tools()); }
     tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }
 
-fn delegation_source_cwd(app: &App, parent: &str) -> Option<PathBuf> {
-    use std::ops::ControlFlow::{Break, Continue};
-
-    let mut current = parent.to_owned();
-    let mut visited = BTreeSet::new();
-    loop {
-        let step = interop::session_tools::with_local_dom(app, &current, |dom| {
-            let root = dom.root()?;
-            // The app cannot reconstruct non-OMP filesystem restrictions from a journal.
-            if root.str_attr(attr::HARNESS) != Some(OMP) { return None; }
-            // Detached workers keep their policy lineage. Ordinary forks are not delegations.
-            if root.attr(attr::DELEGATED_ACCESS).is_some() || root.attr(attr::PARENT_CALL).is_some() {
-                root.int_attr(attr::PARENT_CALL)?;
-                return Some(Continue(root.str_attr(attr::PARENT_SESSION)?.to_owned()));
-            }
-            let cwd = PathBuf::from(root.str_attr(attr::CWD)?);
-            cwd.is_absolute().then_some(Break(cwd))
-        })??;
-        match step {
-            Break(cwd) => return Some(cwd),
-            Continue(parent) => {
-                visited.insert(current);
-                if visited.contains(&parent) { return None; }
-                current = parent;
-            }
-        }
-    }
-}
-
 pub fn contribute_delegated(app: &App, config: &mut SessionConfig, target: &Target<'_>, parent: Option<String>) {
-    config.delegation_source_cwd = parent.as_deref().and_then(|parent| delegation_source_cwd(app, parent));
-    config.delegated_commands = app.services.config.load().ok().and_then(|settings| settings.interop.commands(target.harness));
-    for name in session_settings(app, config).disabled_tools {
-        if !config.disabled_tools.contains(&name) { config.disabled_tools.push(name); }
-    }
-    // Only app-owned interop is available under the delegated access ceiling.
-    if target.capabilities.host_tools && !target.capabilities.mcp_servers && interop_inject(app, target.harness) {
-        app.tools().interop.register(config, target, parent);
-        let tools = if interop::starting_child(app, target.session.as_str()) {
-            app.tools().interop.delegated_tools()
-        } else {
-            app.tools().interop.tools()
-        };
-        config.host_tools.extend(tools);
-    }
-}
-
-pub fn answer_delegated_question(app: &mut App, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
-    interop::launch_review::answer_card(app, id, decision, answer)
-        .or_else(|| interop::child_decisions::answer_card(app, id, decision, answer))
+    app.services.application.prepare_interop_config(target.harness, &target.capabilities, config, parent);
 }
 
 pub fn finish_delegation(app: &mut App, id: &str, status: omgui_core::JobStatus, text: String) -> Task<Message> {
-    let delegation = interop::finish(app, id, status, text);
-    let jam = if status == omgui_core::JobStatus::Error { jam::runner::send_failed(app, id) } else { Task::none() };
-    Task::batch([delegation, jam])
+    app.services.application.finish_delegation(id, status, text);
+    Task::none()
 }
 
-pub fn release_delegation_results(app: &mut App, id: &omgui_bus::SessionId) -> Task<Message> {
-    let delegation = interop::release_ready(app, id);
-    let notice = jam::runner::release(app, id).unwrap_or_else(|| jam::release(app, id));
-    Task::batch([delegation, notice, jam::pings::release_blocked(app, id)])
+pub fn release_delegation_results(app: &mut App, id: &SessionId) -> Task<Message> {
+    app.services.application.release_orchestration(id.as_str());
+    Task::none()
 }
 
-pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { interop::reserve_turn(app, id) }
+pub fn reserve_delegated_turn(app: &mut App, id: &str) -> Result<(), &'static str> { app.services.application.reserve_delegated_turn(id) }
 
-pub fn starting_delegation(app: &App, id: &str) -> bool { interop::starting_child(app, id) }
+pub fn starting_delegation(app: &App, id: &str) -> bool { app.services.application.starting_delegation(id) }
 
-pub fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::detach(app, parent, id) }
+pub fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+    app.services.application.detach_delegation(parent, id);
+    Task::none()
+}
 
-pub fn close_delegations(app: &mut App, id: &str) -> Task<Message> { interop::closing(app, id) }
+pub fn close_delegations(app: &mut App, id: &str) -> Task<Message> {
+    app.services.application.close_delegations(id);
+    Task::none()
+}
 
-pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool { interop::is_active_child(app, parent, id) }
+pub fn is_active_child(app: &App, parent: &str, id: &str) -> bool { app.services.application.is_active_child(parent, id) }
 
-pub fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> { interop::cancel(app, parent, id) }
-
-pub fn begin_delegated_send(app: &mut App, id: &str) -> Option<DelegatedSend> { interop::begin_send(app, id) }
-
-pub fn opens_current_turn(send: &DelegatedSend, app: &App, id: &str) -> bool { interop::opens_current_turn(send, app, id) }
+pub fn cancel_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> {
+    app.services.application.cancel_delegation(parent, id);
+    Task::none()
+}
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let (mcp, queue) = (app.services.node.mcp.clone(), Arc::clone(&app.tools().remote.queue));
+    let mcp = app.services.node.mcp.clone();
+    let host_prompts = app.services.application.clone();
+    let application = app.services.application.clone();
     Subscription::batch([
-        app.tools().interop.subscription(),
-        jam::subscription(app),
+        watch("tools.orchestration", move || application.subscribe_orchestration(), |event| event.ok().map(|event| Message::from(Msg::Orchestration(event)))),
         watch("tools.mcp", move || mcp.events(), |_| Some(Message::from(Msg::ServersChanged))),
-        watch(PtrKey(&app.tools().remote.queue), move || queue.subscribe(), |()| Some(Message::from(Msg::PromptsChanged))),
+        watch("tools.host-prompts", move || {
+            let mut changes = host_prompts.subscribe_host_prompts();
+            changes.mark_changed();
+            changes
+        }, |()| Some(Message::from(Msg::PromptsChanged))),
     ])
 }
 

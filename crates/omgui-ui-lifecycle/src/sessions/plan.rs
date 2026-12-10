@@ -1,17 +1,17 @@
 use omgui_ui_session::sessions::StateAccess as _;
 use iced::{Element, Task};
 use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, Feature, Prompt};
-use omgui_core::{Dom, Draft, NodeId, PatchSink, SessionMode, answer, attr};
-use omgui_session::plan::{self as plan_mode, Outcome, Verdict};
+use omgui_contracts_harness::{Answer, Feature};
+use omgui_core::{NodeId, SessionMode, attr};
+use omgui_session::plan as plan_mode;
 
 use omgui_ui_core::app::{App, Message, fallible};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::Icon;
-use omgui_ui_session::harness::{ACCESS_DEFAULT, StateAccess as _, configured_access, effective_access, launch_mode, set_launch_mode};
+use omgui_ui_session::harness::{StateAccess as _, configured_access, effective_access, launch_mode, set_launch_mode};
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_session::sessions::{self as session, Session};
-use omgui_ui_session::sessions::plan::{Msg, Plan};
+use omgui_ui_session::sessions::plan::Msg;
 
 fn own(msg: Msg) -> Message { Message::from(session::Msg::Plan(msg)) }
 
@@ -52,7 +52,6 @@ fn title(mode: SessionMode) -> &'static str {
 
 fn current(app: &App) -> SessionMode {
     match app.sessions().active() {
-        Some(session) if session.plan.is_some() => SessionMode::Plan,
         Some(session) => session.mode(),
         None => app.harness().default.as_deref().and_then(|harness| {
             launch_mode(app, harness).or_else(|| {
@@ -69,7 +68,7 @@ fn mode_block(app: &App, mode: SessionMode) -> Option<&'static str> {
         if native(app, harness) {
             return session.live_harness().is_none().then_some("Resume this session to change its mode");
         }
-        return (mode == SessionMode::Plan && session.plan.is_none()).then(|| {
+        return (mode == SessionMode::Plan && !planned(session)).then(|| {
             if session.busy() { Some("Wait until the current turn ends") }
             else { access_block(app, Some(session), harness) }
         }).flatten();
@@ -84,57 +83,32 @@ pub(super) fn launch_plan_block(app: &App, harness: &str) -> Option<&'static str
 }
 
 fn access_block(app: &App, session: Option<&Session>, harness: &str) -> Option<&'static str> {
-    if native(app, harness) { return None; }
     let modes = app.services.harnesses.traits(harness).approval_modes;
-    if !modes.contains(&ACCESS_DEFAULT) { return Some("This harness cannot enforce Plan mode"); }
-    (effective_access(app, session, harness) != ACCESS_DEFAULT).then_some("Choose Ask first access to use Plan mode")
+    omgui_app::plan_access_block(native(app, harness), modes, &effective_access(app, session, harness))
 }
 
-/// Restore the app plan before admitting work, using the journal rather than the
-/// rendered DOM: plan approval can arrive before its mode patch reaches the view.
-pub(super) fn prepare_send(app: &mut App, id: &SessionId) -> Option<&'static str> {
+fn planned(session: &Session) -> bool {
+    session.with_journal(|dom| dom.root().is_some_and(|root| root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())))
+}
+
+pub(super) fn prepare_send(app: &App, id: &SessionId) -> Option<&'static str> {
     let session = app.sessions().get(id.as_str())?;
     let harness = session.harness_id().unwrap_or_default();
-    if native(app, harness) { return None; }
-    let restore = if session.plan.is_none() {
-        Some(session.with_journal(|dom| {
-            let root = dom.root()?;
-            (root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())).then(|| Plan { step: plan_mode::open_step(dom) })
-        })?)
-    } else {
-        None
-    };
-    if let Some(reason) = access_block(app, Some(session), harness) { return Some(reason); }
-    if let Some(plan) = restore
-        && let Some(session) = app.sessions_mut().get_mut(id.as_str())
-    {
-        session.plan = Some(plan);
-    }
-    None
+    if native(app, harness) || !planned(session) { return None; }
+    access_block(app, Some(session), harness).or_else(|| session.with_journal(|dom| {
+        dom.iter().any(|node| node.is_waiting_decision() && plan_mode::is_app_plan(dom, node.id))
+            .then_some("Answer the plan review before sending another prompt")
+    }))
 }
 
 pub(super) fn native(app: &App, harness: &str) -> bool { app.services.harnesses.has(harness, Feature::PlanMode) }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::Answered { session, decision, result } => {
-            let prompt = match result {
-                Ok((prompt, revise)) => {
-                    if let Some(open) = app.sessions_mut().get_mut(session.as_str()) {
-                        open.plan = revise.map(|step| Plan { step: Some(step) });
-                    }
-                    prompt
-                }
-                Err(error) => {
-                    (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some(format!("Can't answer the plan: {error}")));
-                    restore(app, &session);
-                    return Task::none();
-                }
-            };
-            if app.sessions().is_active(session.as_str()) {
-                return super::send(app, session, Prompt { text: prompt, by: app.services.node.key.clone(), ..Prompt::default() });
-            }
+        Msg::Answered { session, decision, result: Err(error) } => {
+            (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some(format!("Can't answer the plan: {error}")));
         }
+        Msg::Answered { .. } => {}
     }
     Task::none()
 }
@@ -143,103 +117,28 @@ pub(super) fn restore(app: &mut App, id: &SessionId) {
     if let Some(reason) = prepare_send(app, id) { app.notify(reason); }
 }
 
-pub(super) fn gate(app: &App, session: &SessionId, decision: NodeId) -> Task<Message> {
-    let Some(open) = app.sessions().get(session.as_str()) else { return Task::none() };
-    if open.plan.is_none() { return Task::none() }
-    let (Some(node), Some(harness)) = (open.dom.get(decision), open.harness.clone()) else { return Task::none() };
-    let Some(answer) = plan_mode::verdict(node) else { return Task::none() };
-    fallible(async move { harness.answer(decision, answer).await })
-}
-
-pub(super) fn review(app: &mut App, session: &SessionId, turn: NodeId) -> Task<Message> {
-    let Some(open) = app.sessions().get(session.as_str()) else { return Task::none() };
-    let Some(step) = open.plan.as_ref().and_then(|p| p.step) else { return Task::none() };
-    let (Some(root), Some(text), Some(writer)) = (open.dom.root().map(|r| r.id), plan_mode::plan_text(&open.dom, turn), open.writer.as_ref()) else { return Task::none() };
-    let submitted = plan_mode::submit(writer.as_ref(), root, step, text);
-    if app.report("Can't raise the plan review", submitted).is_some()
-        && let Some(plan) = app.sessions_mut().get_mut(session.as_str()).and_then(|s| s.plan.as_mut())
-    {
-        plan.step = None;
-    }
-    Task::none()
-}
-
 pub fn pick_mode(app: &mut App, mode: SessionMode) -> Task<Message> {
     if let Some(reason) = mode_block(app, mode) {
         app.notify(reason);
         return Task::none();
     }
-    let Some(session) = app.sessions().active() else {
+    let Some(id) = app.sessions().active.clone() else {
         let harness = app.harness().default.clone().expect("a selectable launch mode requires a harness");
         set_launch_mode(app, harness, mode);
         return Task::none();
     };
-    let harness_id = session.harness_id().unwrap_or_default();
-    if native(app, harness_id) {
-        let harness = session.live_harness().cloned().expect("a selectable native mode requires a live harness");
-        return fallible(async move { harness.set_mode(mode).await });
-    }
-    let writer = session.writer.clone().expect("changing the app's mode requires the journal");
-    let planning = session.plan.is_some();
-    match mode {
-        SessionMode::Plan if !planning => {
-            match plan_mode::begin(&writer.with_dom(Dom::clone), writer.as_ref()) {
-                Ok(step) => {
-                    if let Some(session) = app.sessions_mut().active_mut() { session.plan = Some(Plan { step: Some(step) }) }
-                    app.notify("Plan mode: tools that change files or run commands are blocked until you approve a plan");
-                }
-                Err(error) => app.notify(format!("Can't enter plan mode on {}: {error}", app.services.harnesses.label(harness_id))),
-            }
-        }
-        SessionMode::Normal => {
-            let root = writer.with_dom(|dom| dom.root().filter(|root| planning || root.str_attr(attr::MODE) == Some(SessionMode::Plan.as_str())).map(|root| root.id));
-            if let Some(root) = root {
-                match writer.commit(Draft::set(root, attr::MODE, SessionMode::Normal)) {
-                    Ok(_) => {
-                        if let Some(session) = app.sessions_mut().active_mut() { session.plan = None; }
-                    }
-                    Err(error) => app.notify(error.to_string()),
-                }
-            }
-        }
-        _ => {}
-    }
-    Task::none()
-}
-
-pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
-    if app.sessions().get(session.as_str()).is_some_and(|s| s.plan.is_some()) && !prompt.text.contains(plan_mode::PLAN_STEP) { prompt.text = plan_mode::wrap_prompt(&prompt.text) }
+    let application = app.services.application.clone();
+    fallible(async move { application.set_mode(id.as_str(), mode).await })
 }
 
 pub fn answer_plan(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
-    let Some(open) = app.sessions().get(session.as_str()) else { return Task::none() };
-    let failed = |app: &mut App, error: &str| (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some(error.to_owned()));
-    let Some(harness) = open.harness.clone() else {
-        failed(app, "The session isn't running: send a message to resume it, then answer the plan");
+    let Some(running) = app.sessions().get(session.as_str()).and_then(Session::live_harness) else {
+        (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some("The session isn't running: send a message to resume it, then answer the plan".to_owned()));
         return Task::none();
     };
-    let Some(writer) = open.writer.clone() else { return Task::none() };
-    let dom = open.dom.clone();
-    if app.sessions_mut().get_mut(session.as_str()).and_then(|s| s.plan.take()).is_none() {
-        failed(app, "This session isn't in plan mode anymore");
-        return Task::none();
-    };
-    let reason = answer.reason.clone().unwrap_or_default();
-    let verdict = match answer.values.first().map(String::as_str) {
-        Some(answer::APPROVE) => Verdict::Approve,
-        Some(answer::EDIT) => Verdict::Edit(reason),
-        _ => Verdict::Reject(reason),
-    };
-    let by = if answer.by.is_empty() { app.services.node.key.clone() } else { answer.by };
-    let id = session.clone();
+    let answer = app.services.application.answer_bound(session.as_str(), running, decision, answer);
     Task::perform(
-        async move {
-            let outcome = plan_mode::answer_plan(harness.as_ref(), &dom, writer.as_ref() as &dyn PatchSink, decision, &by, verdict).await.map_err(|e| e.to_string())?;
-            Ok(match outcome {
-                Outcome::Execute { prompt } => (prompt, None),
-                Outcome::Revise { prompt, step } => (prompt, Some(step)),
-            })
-        },
-        move |result| own(Msg::Answered { session: id.clone(), decision, result }),
+        async move { answer.await.map_err(|error| error.msg) },
+        move |result| own(Msg::Answered { session: session.clone(), decision, result }),
     )
 }

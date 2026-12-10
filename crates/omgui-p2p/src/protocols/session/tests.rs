@@ -57,7 +57,10 @@ async fn legacy_subscription_keeps_decisions_and_updates_after_call_link_changes
     assert!(matches!(next(&mut stream.recv).await, Body::Ack(Ack { error }) if error.is_empty()));
     let answered = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let NodeEvent::AnswerRequested { decision, .. } = events.recv().await.unwrap() { break decision; }
+            if let NodeEvent::AnswerRequested { decision, origin, .. } = events.recv().await.unwrap() {
+                assert!(origin.ptr_eq(&Arc::downgrade(&writer)));
+                break decision;
+            }
         }
     }).await.unwrap();
     assert_eq!(answered, decision);

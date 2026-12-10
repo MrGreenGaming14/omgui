@@ -1,7 +1,6 @@
 pub mod branch;
 pub mod btw;
 pub mod goal;
-pub mod delegation;
 pub mod jobs;
 pub mod mcp_auth;
 pub mod title;
@@ -22,7 +21,6 @@ use omgui_bus::{Event, SessionId, SessionWriter};
 use omgui_contracts_harness::{BtwRecord, Capabilities, Feature, HarnessSession, NoticeSender, Prompt, SessionConfig, SessionEvent, SessionState};
 use omgui_contracts_base::session::SessionSummary;
 use omgui_core::{Dom, Draft, ElementKind, JobKind, JobStatus, Node, NodeId, Patch, PatchSink, SessionMode, TurnStatus, attr};
-use omgui_session::hooks::TurnHooks;
 use omgui_session::library::Library;
 use omgui_settings::models::selector::Selector;
 use omgui_util::error::{Errc, Error, fail};
@@ -63,8 +61,6 @@ pub fn journal(app: &App) -> impl Fn(&str) -> omgui_util::error::Result<Arc<Sess
 
 pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<String>) {
     let (mut rows, mut problems, mut empty) = (Vec::new(), Vec::new(), Vec::new());
-    let keeps_history = |dom: &Dom| turns(dom).next().is_some() || omgui_session::rewind::has_recovery_state(dom)
-        || dom.root().is_some_and(|root| root.attr(omgui_core::attr::PARENT_SESSION).is_some());
     let listings = match library.store().list() {
         Ok(listings) => listings,
         Err(error) => return (rows, vec![format!("Can't list sessions: {error}")], empty),
@@ -75,7 +71,7 @@ pub fn scan(library: &Library) -> (Vec<(SessionId, Stored)>, Vec<String>, Vec<St
             omgui_bus::Listing::Unreadable { id, error } => { problems.push(format!("Session {id} can't be read: {error}")); continue }
         };
         match library.load(&info.id) {
-            Ok(dom) => match SessionSummary::from_dom(&dom).filter(|_| keeps_history(&dom)) {
+            Ok(dom) => match SessionSummary::from_dom(&dom).filter(|_| omgui_app::keeps_history(&dom)) {
                 Some(summary) => rows.push((SessionId::from(info.id), Stored::of(&dom, summary))),
                 None => empty.push(info.id),
             },
@@ -137,6 +133,7 @@ pub type TurnRows = Vec<(SessionId, Vec<(NodeId, u64)>, Option<Turns>)>;
 #[derive(Clone)]
 pub enum Msg {
     Feed(SessionId, u64, Feed),
+    Application(omgui_app::AppEvent),
     Event(usize, SessionId, SessionEvent),
     QueueEnded(usize, SessionId),
     BtwHistory { token: usize, session: SessionId, result: Result<Vec<BtwRecord>, String> },
@@ -145,22 +142,21 @@ pub enum Msg {
     RenamedStored(SessionId, Result<String, String>),
     Sent(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     NoticeReady(SessionId, Weak<dyn HarnessSession>),
-    NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<crate::sessions::delegation::DelegatedSend>, String),
-    DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, crate::sessions::delegation::DelegatedSend, Prompt, String),
+    NoticeFailed(SessionId, Weak<dyn HarnessSession>, Option<omgui_app::delegation::DelegatedSend>, String),
+    DelegatedSendFailed(SessionId, Weak<dyn HarnessSession>, omgui_app::delegation::DelegatedSend, Prompt, String),
     ShellDone(SessionId, Weak<dyn HarnessSession>, Prompt, Result<(), String>),
     DraftSent { session: SessionId, delivery: rewind::Delivery, shell: bool, rename: Option<title::Operation>, result: Result<(), String> },
     Interrupted(SessionId, Weak<dyn HarnessSession>, Result<(), String>),
-    CloseReady { close: Arc<omgui_session::library::Closing>, delete: bool, released: Option<(usize, Option<String>)> },
+    CloseReady { id: SessionId, writer: Option<Arc<SessionWriter>>, delete: bool, audio: Option<usize>, result: Result<(), String> },
     Stored { rows: Vec<(SessionId, Stored)>, problems: Vec<String>, empty: Vec<String> },
     Turns(TurnRows),
     ConfigLocated(Result<PathBuf, String>),
     McpAuth(mcp_auth::Msg),
     RoleSet { session: SessionId, result: Result<(String, omgui_session::RoleSelected), String> },
-    Advised { session: SessionId, generation: (u64, u64), turn: NodeId, result: Result<Option<String>, String> },
     Plan(plan::Msg),
     Transfer(transfer::Msg),
     Remote(remote::Msg),
-    Rewound { session: SessionId, writer: Arc<SessionWriter>, result: rewind::Finished },
+    Rewound { session: SessionId, writer: Arc<SessionWriter>, result: Result<omgui_app::session_rewind::RewindFinished, Error> },
     RecoverRewind { session: SessionId, fork: bool },
     ResolveDraftDelivery { session: SessionId, restore: bool },
     StatsLoaded { session: SessionId, result: Result<omgui_contracts_harness::SessionStats, String> },
@@ -254,7 +250,6 @@ impl Queue {
     pub fn is_empty(&self) -> bool { self.steering.is_empty() && self.follow_up.is_empty() }
 }
 
-pub type Retirement = iced::futures::future::Shared<iced::futures::future::BoxFuture<'static, Result<(), Error>>>;
 
 pub struct Session {
     pub source: Source,
@@ -262,7 +257,7 @@ pub struct Session {
     pub feed_generation: u64,
     pub dom: Dom,
     pub harness: Option<Arc<dyn HarnessSession>>,
-    pub retiring: Option<Retirement>,
+    pub retiring: Option<omgui_app::Retirement>,
     pub mcp_auth: mcp_auth::State,
     pub events: Option<Events>,
     pub queue: Queue,
@@ -284,11 +279,7 @@ pub struct Session {
     pub attached_delegation: bool,
     pub scroll: Option<f32>,
     pub cards: Cards,
-    pub plan: Option<plan::Plan>,
     pub role: roles::Role,
-    pub hooks: Option<TurnHooks>,
-    pub advisor_failure_notified: bool,
-    pub advisor_revision: u64,
     pub subagents: subagents::Tabs,
     pub turns: Option<Vec<(NodeId, u64)>>,
     pub tabbed: bool,
@@ -326,9 +317,8 @@ impl Session {
         Self {
             attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, retiring: None, events: None, queue: Queue::default(), dictation: None,
             btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
-            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(), plan: None,
-            role: roles::Role::default(), hooks: None, subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
-            advisor_failure_notified: false, advisor_revision: 0,
+            pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(),
+            role: roles::Role::default(), subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
         }
     }
@@ -414,7 +404,6 @@ pub struct State {
     pub active: Option<SessionId>,
     pub starting: Option<SessionId>,
     pub stored: HashMap<SessionId, Stored>,
-    pub starting_hooks: Option<TurnHooks>,
     pub branching: Option<(SessionId, branch::Branching)>,
     pub transfer: transfer::State,
     pub roles: roles::Cache,
@@ -434,7 +423,7 @@ impl StateAccess for omgui_ui_core::app::App {
 impl Default for State {
     fn default() -> Self {
         let (open, stored) = (HashMap::new(), HashMap::new());
-        Self { open, active: None, starting: None, stored, starting_hooks: None, branching: None, transfer: Default::default(), roles: Default::default() }
+        Self { open, active: None, starting: None, stored, branching: None, transfer: Default::default(), roles: Default::default() }
     }
 }
 

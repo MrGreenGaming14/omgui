@@ -1,7 +1,5 @@
-use omgui_ui_session::sessions::StateAccess as _;
 use iced::widget::{button, column, container, row, text_editor, tooltip};
 use iced::{Alignment, Element, Fill, Task};
-use omgui_contracts_harness::SessionConfig;
 use omgui_settings::models::selector::Selector;
 use omgui_settings::models::workflows::{self, ManagedFields, RoutingNote, RuleBlock, Rules, Workflow, WorkflowSnapshot};
 use omgui_util::error::{Errc, Error, Result};
@@ -13,7 +11,6 @@ use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::Icon;
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, text_size, width};
-use omgui_ui_session::sessions::Target;
 use omgui_ui_core::shell::picker::{Choice, picker};
 use omgui_ui_session::harness::{OMP_ONLY, is_omp};
 
@@ -157,16 +154,6 @@ pub fn rules(app: &App) -> Option<Element<'_, Message>> {
     let enabled = is_omp(app);
     let rules = action("Rules", ButtonKind::Ghost, enabled.then(|| own(Msg::Open)));
     Some(if enabled { rules.into() } else { tip(rules, OMP_ONLY, tooltip::Position::Top) })
-}
-
-pub fn contribute(app: &App, config: &mut SessionConfig, target: &Target<'_>) {
-    if target.harness != omgui_harness::omp::HARNESS {
-        return;
-    }
-    let recorded = || models::recorded(&app.sessions().get(&config.session_id)?.dom).and_then(|(_, current)| current.role);
-    if let Some(role) = config.model_role.clone().or_else(|| if target.resume { recorded() } else { None }) {
-        config.instructions = Some(format!("The active model role is `{role}`. Follow the RULES.md section for that role."));
-    }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {

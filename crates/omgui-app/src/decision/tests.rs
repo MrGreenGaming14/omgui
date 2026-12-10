@@ -1,0 +1,203 @@
+use super::*;
+use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_contracts_base::delegation::AccessLevel;
+use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_core::{Draft, PatchSink, Value};
+use omgui_harness::testing::ScriptedAdapter;
+use omgui_session::library::Library;
+use tempfile::TempDir;
+
+const SESSION: &str = "decisions";
+
+struct LocalOnly;
+
+impl Authorize for LocalOnly {
+    fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> {
+        Err(Error::new(Errc::PermissionDenied, "local only"))
+    }
+}
+
+struct TestSession {
+    app: Application,
+    directory: TempDir,
+}
+
+impl TestSession {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().join("sessions"), JournalOptions::default()).unwrap();
+        let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
+        let app = Application::new(library, directory.path().to_owned(), "test-node".into());
+        let adapter = ScriptedAdapter::new("omp").with_delegation_access(&[AccessLevel::Ask]);
+        app.register_adapter(Arc::new(adapter), &["always-ask"]);
+        Self { app, directory }
+    }
+
+    async fn start(&self) -> (Arc<dyn HarnessSession>, Arc<SessionWriter>, NodeId) {
+        self.start_with_access(None).await
+    }
+
+    async fn start_with_access(&self, access: Option<AccessLevel>) -> (Arc<dyn HarnessSession>, Arc<SessionWriter>, NodeId) {
+        let running = self.app.start("omp", SessionConfig {
+            session_id: SESSION.into(), cwd: self.directory.path().into(), approval_mode: Some("always-ask".into()),
+            delegated_access: access, ..Default::default()
+        }).await.unwrap();
+        self.app.send(SESSION, Prompt { text: "ask".into(), ..Default::default() }).await.unwrap();
+        let writer = self.app.library().live(SESSION).unwrap().writer;
+        let id = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval()).unwrap().id);
+        (running, writer, id)
+    }
+}
+
+fn policy(value: &str) -> UnattendedSettings {
+    UnattendedSettings { approval: Some(DecisionDefault { timeout_secs: 0, answer: value.into(), reason: None }), ..Default::default() }
+}
+
+fn reply(value: &str) -> Answer { Answer { values: vec![value.into()], ..Default::default() } }
+
+fn recorded_answer(writer: &SessionWriter, id: NodeId) -> Vec<String> {
+    writer.with_dom(|dom| dom.get(id).unwrap().attr(attr::ANSWER).into_iter().flat_map(Value::str_items).map(str::to_owned).collect())
+}
+
+fn armed_token(app: &Application, id: NodeId) -> Option<u64> {
+    let state = app.0.decisions.state.locked();
+    match &state.sessions[SESSION].entries.get(&id)?.phase {
+        Phase::Armed { token, .. } => Some(*token),
+        _ => None,
+    }
+}
+
+// Take the real armed token before yielding to the spawned timer; the dispatch below still
+// runs through the binding lane, answer mutex, live journal, and adapter.
+fn take_timeout(app: &Application, id: NodeId) -> DispatchClaim {
+    app.claim_timeout(SESSION, id, armed_token(app, id).expect("the decision has no armed timeout")).unwrap()
+}
+
+#[tokio::test]
+async fn a_queued_allow_cannot_survive_a_policy_change_or_disable() {
+    for replacement in [policy(answer::DENY), UnattendedSettings::default()] {
+        let enabled = replacement.approval.is_some();
+        let test = TestSession::new();
+        let (_, writer, id) = test.start().await;
+        test.app.set_unattended(policy(answer::ALLOW_ONCE));
+        let mut stale = take_timeout(&test.app, id);
+        test.app.set_unattended(replacement);
+        assert_eq!(test.app.dispatch_answer(SESSION, &mut stale).await.unwrap_err().code, Errc::Conflict);
+        drop(stale);
+        assert!(recorded_answer(&writer, id).is_empty());
+        if enabled {
+            let mut current = take_timeout(&test.app, id);
+            test.app.dispatch_answer(SESSION, &mut current).await.unwrap();
+            assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+        } else {
+            test.app.answer(SESSION, id, reply(answer::DENY)).await.unwrap();
+            assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+        }
+        test.app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_queued_timeout_obeys_the_live_default_and_deadline() {
+    for extend_deadline in [false, true] {
+        let test = TestSession::new();
+        let (running, writer, id) = test.start().await;
+        let now = omgui_util::time::now_ms();
+        writer.commit(Draft::set(id, attr::CREATED, now - 1_000)).unwrap();
+        writer.commit(Draft::set(id, attr::TIMEOUT_MS, 100_i64)).unwrap();
+        writer.commit(Draft::set(id, attr::DEFAULT, Value::List(vec![answer::ALLOW_ONCE.into()]))).unwrap();
+        let origin = test.app.decision_origin(SESSION, Some(&running), Some(&writer)).unwrap();
+        test.app.rescan_decisions(SESSION, &origin);
+        let mut queued = take_timeout(&test.app, id);
+        if extend_deadline {
+            writer.commit(Draft::set(id, attr::TIMEOUT_MS, 600_000_i64)).unwrap();
+            assert_eq!(test.app.dispatch_answer(SESSION, &mut queued).await.unwrap_err().code, Errc::Conflict);
+            assert!(recorded_answer(&writer, id).is_empty());
+        } else {
+            writer.commit(Draft::set(id, attr::DEFAULT, Value::List(vec![answer::DENY.into()]))).unwrap();
+            test.app.dispatch_answer(SESSION, &mut queued).await.unwrap();
+            assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+        }
+        drop(queued);
+        test.app.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_queued_allow_cannot_cross_a_new_delegated_ceiling_but_deny_can() {
+    let test = TestSession::new();
+    let (_, writer, id) = test.start().await;
+    test.app.set_unattended(policy(answer::ALLOW_SESSION));
+    let mut queued = take_timeout(&test.app, id);
+    let root = writer.with_dom(|dom| dom.root().unwrap().id);
+    writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, "ask")).unwrap();
+    assert_eq!(test.app.dispatch_answer(SESSION, &mut queued).await.unwrap_err().code, Errc::Conflict);
+    drop(queued);
+    assert!(recorded_answer(&writer, id).is_empty());
+    test.app.set_unattended(policy(answer::DENY));
+    let mut denial = take_timeout(&test.app, id);
+    test.app.dispatch_answer(SESSION, &mut denial).await.unwrap();
+    assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_rescan_and_cleanup_cannot_displace_a_replacement_watch() {
+    let test = TestSession::new();
+    let (old, old_writer, old_id) = test.start().await;
+    let origin = test.app.decision_origin(SESSION, Some(&old), Some(&old_writer)).unwrap();
+    test.app.close(SESSION, true).await.unwrap();
+    let (new, writer, id) = test.start().await;
+    assert_eq!(id, old_id);
+    test.app.rescan_decisions(SESSION, &origin);
+    test.app.forget_decisions(SESSION, &origin);
+    test.app.answer_bound(SESSION, &new, id, reply(answer::DENY)).await.unwrap();
+    assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_a_claim_blocked_before_dispatch_allows_a_new_answer() {
+    let test = TestSession::new();
+    let (running, writer, id) = test.start().await;
+    let slot = test.app.slot(SESSION).unwrap();
+    let lane = slot.lane.write().await;
+    let mut queued = Box::pin(test.app.answer_bound(SESSION, &running, id, reply(answer::ALLOW_ONCE)));
+    assert!(futures::poll!(&mut queued).is_pending());
+    assert_eq!(test.app.answer(SESSION, id, reply(answer::DENY)).await.unwrap_err().code, Errc::Busy);
+    drop(queued);
+    drop(lane);
+    test.app.answer(SESSION, id, reply(answer::DENY)).await.unwrap();
+    assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_direct_ask_launch_keeps_its_deny_only_ceiling_and_persists_it() {
+    let test = TestSession::new();
+    let (_, writer, id) = test.start_with_access(Some(AccessLevel::Ask)).await;
+    test.app.set_unattended(policy(answer::ALLOW_ONCE));
+    assert!(armed_token(&test.app, id).is_none(), "a directly launched Ask session must not time out to allow");
+    test.app.set_unattended(policy(answer::DENY));
+    let mut denial = take_timeout(&test.app, id);
+    test.app.dispatch_answer(SESSION, &mut denial).await.unwrap();
+    assert_eq!(recorded_answer(&writer, id), [answer::DENY]);
+    test.app.close(SESSION, false).await.unwrap();
+    let reopened = test.app.open_session(SESSION).unwrap();
+    assert_eq!(reopened.dom.root().unwrap().str_attr(attr::DELEGATED_ACCESS), Some("ask"));
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn abandonment_after_the_dispatch_boundary_does_not_retry() {
+    let test = TestSession::new();
+    let (running, writer, id) = test.start().await;
+    let mut claim = test.app.claim_answer(SESSION, Some(&running), Some(&writer), id, reply(answer::ALLOW_ONCE)).unwrap();
+    // The owner might have received this answer even though a cancelled caller never received its result.
+    writer.with_dom(|dom| claim.begin_dispatch(dom)).unwrap();
+    drop(claim);
+    test.app.set_unattended(policy(answer::DENY));
+    assert!(armed_token(&test.app, id).is_none(), "an uncertain delivery must not arm another answer");
+    assert_eq!(test.app.answer(SESSION, id, reply(answer::DENY)).await.unwrap_err().code, Errc::Busy);
+    test.app.shutdown().await.unwrap();
+}

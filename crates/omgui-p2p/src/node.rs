@@ -10,6 +10,7 @@ use crate::transport::{Connection, Discovery, Net, OnDiscovery, Router, Stream, 
 use crate::wire::{self, Control, GrantDelivery, GrantRevocation, Hello, ProtocolVersion};
 use crate::{DEFAULT_PORT, NetdSlot, NodeId, projection};
 use futures::FutureExt;
+use omgui_bus::SessionWriter;
 use omgui_session::library::Library;
 use omgui_settings::app::{TailscaleMode, TailscaleSettings};
 use omgui_trust::{Action, GrantId, GrantSpec, GrantStore, KeySource, NodeIdentity, PublicKey, Resource, Scope};
@@ -112,8 +113,10 @@ pub struct NodeStatus {
 pub enum NodeEvent {
     Changed,
     TailscaleChanged,
-    PromptRequested { peer: NodeId, session: String, text: String },
-    AnswerRequested { peer: NodeId, session: String, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
+    // `origin` is the local journal authorized by the request, not a wire field.
+    // Consumers must not replay a queued request against a replacement journal.
+    PromptRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, text: String },
+    AnswerRequested { peer: NodeId, session: String, origin: Weak<SessionWriter>, decision: omgui_core::NodeId, values: Vec<String>, reason: Option<String> },
 }
 
 #[derive(Clone)]

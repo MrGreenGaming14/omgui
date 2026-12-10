@@ -11,7 +11,6 @@ omgui-util.workspace = true
 omgui-contracts-account.workspace = true
 omgui-settings = { path = "../omgui-settings" }
 tokio = { workspace = true, features = ["sync", "macros", "rt", "time"] }
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true

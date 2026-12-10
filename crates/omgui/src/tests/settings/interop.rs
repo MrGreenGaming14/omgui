@@ -5,6 +5,7 @@ use std::sync::Arc;
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::shell::{self, windows::{self, SettingsTab}};
+use omgui_ui_session::sessions::StateAccess as _;
 
 use crate::app::tests::TestApp;
 
@@ -128,7 +129,7 @@ fn antigravity_hooks_gate_outgoing_rules_and_advisor_notes_independently() {
         reviewed.fetch_add(1, Relaxed);
         Box::pin(async { Ok("Review the assertions.".into()) })
     });
-    test.app.services.summarizer = Arc::new(move |_| (Arc::clone(&model), None));
+    test.app.services.application.configure_session_services(test.app.services.home.clone(), Arc::new(move |_| (Arc::clone(&model), None)));
 
     test.session("Defaults");
     assert_eq!(test.harness.seen().prompts.last().unwrap(), "Defaults");
@@ -140,6 +141,7 @@ fn antigravity_hooks_gate_outgoing_rules_and_advisor_notes_independently() {
     set(Rules, false);
     set(Advisor, true);
     test.session("First review");
+    test.until("the advisor note is in the session", |app| app.sessions().active().is_some_and(|session| session.dom.iter().any(|node| node.text == "Review the assertions.")));
     test.prompt("Follow up");
     assert_eq!(test.harness.seen().prompts.last().unwrap(), "[Advisor note on your last turn]\nReview the assertions.\n\nFollow up");
     test.until("the second review", |_| calls.load(Relaxed) == 2);
@@ -162,14 +164,16 @@ fn failing_advisor_shows_one_notice_per_session_without_disabling_reviews() {
         count.fetch_add(1, Relaxed);
         Box::pin(async { omgui_util::error::fail(omgui_util::error::Errc::Io, "usage_limit_reached") })
     });
-    test.app.services.summarizer = Arc::new(move |_| (Arc::clone(&model), None));
+    test.app.services.application.configure_session_services(test.app.services.home.clone(), Arc::new(move |_| (Arc::clone(&model), None)));
     test.session("First");
     let expected = Some("The advisor failed: usage_limit_reached");
+    test.until("the advisor reports its error", |app| app.shell.notice.as_deref() == expected);
     assert_eq!(test.app.shell.notice.as_deref(), expected);
     test.app.shell.notice = None;
     test.prompt("Again");
     test.until("the second failed review completed", |_| calls.load(Relaxed) == 2);
     assert!(test.app.shell.notice.is_none());
     test.session("Separate session");
+    test.until("the new session reports its own advisor error", |app| app.shell.notice.as_deref() == expected);
     assert_eq!(test.app.shell.notice.as_deref(), expected);
 }

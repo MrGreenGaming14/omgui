@@ -2,14 +2,11 @@
 
 use iced::Task;
 use omgui_bus::SessionId;
-use omgui_contracts_harness::{Answer, SessionConfig};
-use omgui_core::{JobStatus, NodeId};
+use omgui_contracts_harness::SessionConfig;
+use omgui_core::JobStatus;
 
 use omgui_ui_core::app::{App, Message};
 use crate::sessions::Target;
-use crate::sessions::delegation::DelegatedSend;
-
-type AnswerCard = fn(&mut App, &SessionId, NodeId, &Answer) -> Option<Result<(), String>>;
 
 pub struct Delegation {
     /// Adds the delegation settings to a starting child's config, with its parent.
@@ -23,11 +20,6 @@ pub struct Delegation {
     pub reserve_turn: fn(&mut App, &str) -> Result<(), &'static str>,
     pub starting: fn(&App, &str) -> bool,
     pub is_active_child: fn(&App, &str, &str) -> bool,
-    pub answer_card: AnswerCard,
-    pub answer_question: AnswerCard,
-    /// The send to a live delegated child; `None` when the id isn't one.
-    pub begin_send: fn(&mut App, &str) -> Option<DelegatedSend>,
-    pub opens_current_turn: fn(&DelegatedSend, &App, &str) -> bool,
     /// The models a delegated session on a harness may pick.
     pub models: fn(&App, &str) -> Vec<String>,
     /// The model roles a jam root's configs name.

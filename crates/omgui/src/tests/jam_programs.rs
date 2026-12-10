@@ -9,7 +9,6 @@ use omgui_jam::run::{Control, NodeState, ResolvedInvocation, Run, RunStatus};
 use omgui_jam::graph;
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::{hooks, sessions::StateAccess as _};
-use omgui_ui_tools::tools::StateAccess as _;
 use serde_json::json;
 
 use crate::app::tests::TestApp;
@@ -24,6 +23,10 @@ fn jam() -> (TestApp, String) {
 fn record(app: &App, root: &str) -> Run {
     let board = app.services.boards.load(root).unwrap();
     Run::from_record(&board.runs.last().unwrap().record).unwrap()
+}
+
+fn settle_programs(test: &mut TestApp, root: &str) {
+    test.until("running programs settle", |app| record(app, root).nodes.iter().all(|node| node.state != NodeState::Running));
 }
 
 fn apply(test: &mut TestApp, root: &str, source: &str) -> Task<Message> {
@@ -44,12 +47,13 @@ fn approve_reviewed(test: &mut TestApp, root: &str, run: &str, path: &str, yes: 
         (hooks::jam(&test.app).approve)(&mut test.app, root, run, path, yes, reviewed)
     };
     test.run(task);
+    settle_programs(test, root);
 }
 
 fn single(command: &str) -> String { format!("[[node]]\nid = 'gate'\nrun = {command}\noutcomes = ['pass', 'fail']\n") }
 
 fn lead_write(test: &mut TestApp, root: &str, source: &str, run: Option<&str>) -> ToolOutput {
-    let spec = test.app.tools().interop.tools().into_iter()
+    let spec = test.app.services.application.interop_tools().into_iter()
         .find(|tool| tool.name == "jam_graph_write").unwrap();
     let caller = CallCtx { session_id: root.into(), ..Default::default() };
     let args = if let Some(run) = run { json!({ "toml": source, "run": run }) } else { json!({ "toml": source }) };
@@ -92,6 +96,7 @@ to = 'failure'
 "#);
         let task = apply(&mut test, &root, &source);
         test.run(task);
+        settle_programs(&mut test, &root);
         let run = record(&test.app, &root);
         let (chosen, other, terminal) = if expected == "pass" { ("success", "failure", "good") } else { ("failure", "success", "bad") };
         assert_eq!(run.status, RunStatus::Finished { outcome: Some(terminal.into()) });
@@ -158,6 +163,7 @@ fn tools_mode_holds_programs_and_full_access_releases_them_without_trusting_the_
     write_graph(&mut test, &root, &single("'echo held'"));
     assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held);
     set_mode(&mut test, "full");
+    settle_programs(&mut test, &root);
     let resumed = record(&test.app, &root);
     assert_eq!(resumed.nodes[0].summary.as_deref(), Some("held"));
     assert_eq!(resumed.nodes[0].approval.as_deref(), Some("Approved by jam mode"));
@@ -211,6 +217,7 @@ fn applying_unrelated_graph_edits_does_not_approve_a_held_program() {
         (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&held.id), &draft, false, None).unwrap()
     };
     test.run(task);
+    settle_programs(&mut test, &root);
     let applied = record(&test.app, &root);
     assert_eq!(applied.nodes[0].state, NodeState::Held);
     assert_eq!(applied.nodes.iter().find(|node| node.path == "other").unwrap().outcome.as_deref(), Some("checked"));
@@ -230,7 +237,7 @@ fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
     assert!(refused.joined_text().contains("Original check"));
     let next = graph::parse(Path::new("next.toml"), &next).unwrap();
     (hooks::jam(&test.app).save_config)(&test.app, &root, "next", &next, false).unwrap();
-    let refused = omgui_ui_tools::tools::jam::runner::start_run(&mut test.app, &root, "next", Default::default()).err().unwrap();
+    let refused = test.app.services.application.start_jam_config(&root, "next", Default::default(), false).unwrap_err();
     assert!(refused.contains("Original check"), "{refused}");
     assert!((hooks::jam(&test.app).start_config)(&mut test.app, &root, "missing", Default::default(), true).is_err());
     let board = test.app.services.boards.load(&root).unwrap();
@@ -262,6 +269,7 @@ fn approval_cannot_be_reused_with_different_argument_boundaries() {
     let (mut test, root) = jam();
     let task = apply(&mut test, &root, &single("['sh', '-c', 'true', '; touch escaped']"));
     test.run(task);
+    settle_programs(&mut test, &root);
     assert_eq!(record(&test.app, &root).nodes[0].outcome.as_deref(), Some("pass"));
     write_graph(&mut test, &root, &single("['sh', '-c', 'true ; touch escaped']"));
     assert_eq!(record(&test.app, &root).nodes[0].state, NodeState::Held);
@@ -277,6 +285,7 @@ fn timeout_fails_even_when_the_program_printed_success_json() {
         let source = single(r#"'''echo '{"outcome":"pass"}'; exec sleep 30'''"#) + override_key;
         let task = apply(&mut test, &root, &source);
         test.run(task);
+        settle_programs(&mut test, &root);
         let run = record(&test.app, &root);
         assert_eq!(run.nodes[0].state, NodeState::Failed);
         assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
@@ -286,7 +295,6 @@ fn timeout_fails_even_when_the_program_printed_success_json() {
 
 #[test]
 fn cancel_kills_a_running_program() {
-    use iced::futures::StreamExt as _;
     use std::process::Command;
 
     let (mut test, root) = jam();
@@ -294,8 +302,7 @@ fn cancel_kills_a_running_program() {
     let pid_file = cwd.join("pids");
     let task = apply(&mut test, &root, &single(r#"'''sleep 30 & printf '%s %s\n' "$$" "$!" > pids; wait'''"#));
     let run = record(&test.app, &root);
-    let mut stream = iced_runtime::task::into_stream(task).unwrap();
-    let worker = test.runtime.spawn(async move { while stream.next().await.is_some() {} });
+    test.run(task);
     test.until("the program publishes both pids", |_| std::fs::read_to_string(&pid_file).is_ok_and(|text| text.ends_with('\n')));
     let pids = std::fs::read_to_string(pid_file).unwrap();
     let (parent, child) = pids.trim().split_once(' ').unwrap();
@@ -310,7 +317,7 @@ fn cancel_kills_a_running_program() {
         (hooks::jam(&test.app).control)(&mut test.app, &root, &run.id, Control::Cancel)
     };
     test.run(task);
-    test.until("the program tree is no longer alive", |_| worker.is_finished() && !alive(parent) && !alive(child));
+    test.until("the program tree is no longer alive", |_| !alive(parent) && !alive(child));
     let run = record(&test.app, &root);
     assert_eq!(run.status, RunStatus::Cancelled);
     assert_eq!(run.nodes[0].state, NodeState::Cancelled);
@@ -461,6 +468,7 @@ fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
         (hooks::jam(&test.app).start_config)(&mut test.app, &root, "ci", Default::default(), false).unwrap()
     };
     test.run(task);
+    settle_programs(&mut test, &root);
     let run = record(&test.app, &root);
     let summary = |path: &str| run.nodes.iter().find(|node| node.path == path).and_then(|node| node.summary.clone());
     let folder = omgui_util::fs::canonicalize(folder).unwrap();
@@ -495,37 +503,26 @@ fn imported_zip_jams_are_listed_and_start() {
         (hooks::jam(&test.app).start_config)(&mut test.app, &root, "shared", Default::default(), false).unwrap()
     };
     test.run(task);
+    settle_programs(&mut test, &root);
     assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("hello from the folder"));
 }
 
 #[test]
 fn status_lines_reach_the_running_node_and_clear_when_it_exits() {
-    use iced::futures::StreamExt as _;
     use omgui_jam::run::Status;
-    use crate::app::Lifecycle as _;
 
     let (mut test, root) = jam();
     let cwd = test.app.sessions().get(&root).unwrap().cwd().unwrap();
     let script = r#"'''printf '%s\n' '{"status":"build","step":1,"steps":3}' '{"status":"tests","step":2,"steps":3}'; while [ ! -f go ]; do sleep 0.02; done; echo '{"outcome":"pass"}' '''"#;
     let task = apply(&mut test, &root, &single(script));
     let run = record(&test.app, &root).id;
-    let mut stream = iced_runtime::task::into_stream(task).unwrap();
-    let mut step = |test: &mut TestApp| -> bool {
-        let action = test.runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await })
-            .expect("the program task stalled");
-        let Some(action) = action else { return false };
-        if let iced_runtime::Action::Output(message) = action {
-            let task = { let _entered = test.runtime.enter(); test.app.update(message) };
-            test.run(task);
-        }
-        true
-    };
-    let status = |app: &App| (hooks::jam(app).program_status)(app, &root, &run, "gate").cloned();
-    while status(&test.app).is_none() { assert!(step(&mut test), "the program ended before reporting status"); }
+    test.run(task);
+    let status = |app: &App| (hooks::jam(app).program_status)(app, &root, &run, "gate");
+    test.until("the program reports progress", |app| status(app).is_some());
     // Lines printed together coalesce into the latest one.
     assert_eq!(status(&test.app), Some(Status { text: "tests".into(), progress: Some((2, 3)) }));
     std::fs::write(cwd.join("go"), "").unwrap();
-    while step(&mut test) {}
+    settle_programs(&mut test, &root);
     assert_eq!(status(&test.app), None);
     assert_eq!(record(&test.app, &root).nodes[0].outcome.as_deref(), Some("pass"));
 }
