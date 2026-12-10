@@ -12,7 +12,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
-import {createSessionHistoryLoader, sessionTitle, type HistoryState} from './history';
+import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
@@ -189,18 +189,6 @@ function Workspace() {
     return () => { cancelled = true; };
   }, [id, harnessRequest]);
 
-  const newSessionShortcut = useCallback((event: Pick<KeyboardEvent, 'defaultPrevented' | 'preventDefault'
-    | 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'repeat'>) => {
-    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey
-      || event.repeat || event.key.toLowerCase() !== 'n') return;
-    event.preventDefault();
-    select(null);
-  }, [select]);
-  useEffect(() => {
-    window.addEventListener('keydown', newSessionShortcut);
-    return () => window.removeEventListener('keydown', newSessionShortcut);
-  }, [newSessionShortcut]);
-
   useEffect(() => {
     if (!compact) setPicker(false);
   }, [compact]);
@@ -208,6 +196,38 @@ function Workspace() {
   const historyRows = history.status === 'loading' ? noRows : history.rows ?? noRows;
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
+  const [search, setSearch] = useState('');
+  const [expanded, setExpanded] = useState(new Map<string, boolean>());
+  const setProjectExpanded = useCallback((project: string, open: boolean) => {
+    setExpanded(current => new Map(current).set(project, open));
+  }, []);
+  const terms = useMemo(() => search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [search]);
+  const searching = terms.length > 0;
+  const groups = useMemo(() => groupSessions(rows, terms, pins), [rows, terms, pins]);
+  const sections = useMemo(() => sessionSections(groups, searching, expanded, id), [groups, searching, expanded, id]);
+
+  const workspaceShortcut = useCallback((event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
+    if (event.key === 'Tab' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
+      const target = event.target as Element | null;
+      if (event.isComposing || picker || page || tileAuthor ||
+        (target?.nodeType === Node.ELEMENT_NODE && target.closest('dialog, [role="dialog"], [role="alertdialog"]'))) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      const previous = previousVisibleSession(sections, id);
+      if (previous !== undefined) select(previous);
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey
+      || event.repeat || event.key.toLowerCase() !== 'n') return;
+    event.preventDefault();
+    select(null);
+  }, [id, page, picker, sections, select, tileAuthor]);
+  useEffect(() => {
+    window.addEventListener('keydown', workspaceShortcut);
+    return () => window.removeEventListener('keydown', workspaceShortcut);
+  }, [workspaceShortcut]);
+
   const active = rows.find(row => row.id === id);
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
@@ -300,7 +320,8 @@ function Workspace() {
   }
 
   const sidebarProps = {
-    history, rows, selection: id, newSessionIcon,
+    history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
+    selection: id, newSessionIcon,
     pins, pinError, onPin: changePin, onRetryPins: loadPins,
     onSelect: selectFromRail,
     onRetry: refreshHistory,
@@ -352,7 +373,7 @@ function Workspace() {
   });
 
   return (
-    <div className="workspace" onKeyDown={newSessionShortcut}>
+    <div className="workspace" onKeyDown={event => workspaceShortcut(event.nativeEvent)}>
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />

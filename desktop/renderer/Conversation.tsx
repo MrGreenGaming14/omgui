@@ -238,16 +238,70 @@ function ReadError({retry}: {retry: () => void}) {
   );
 }
 
+// Match ChatLayout's default threshold for resuming follow at the bottom.
+const followThreshold = 10;
+
+function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<string, number>) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const scroller = ref.current;
+    if (!id || !ready || !scroller) return;
+    const saved = positions.get(id);
+    let lastTop = scroller.scrollTop;
+    let restore: ResizeObserver | undefined;
+    const remember = () => {
+      if (restore || !scroller.clientHeight) return;
+      const {clientHeight, scrollHeight, scrollTop} = scroller;
+      if (scrollHeight - clientHeight - scrollTop <= followThreshold) positions.delete(id);
+      // Don't save intermediate positions while Astryx is following new content.
+      else if (scrollTop < lastTop || positions.has(id)) positions.set(id, scrollTop);
+      lastTop = scrollTop;
+    };
+    const jumpToLatest = (event: MouseEvent) => {
+      if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
+      // A switch during Astryx's jump animation should still return to latest.
+      restore?.disconnect();
+      restore = undefined;
+      positions.delete(id);
+      lastTop = scroller.scrollTop;
+    };
+    if (saved !== undefined) {
+      // ChatLayout positions at latest on mount (rAF) and on the list's first
+      // resize. Observe after the list so the restore follows both writes,
+      // and Astryx sees the upward scroll and stops following on its own.
+      restore = new ResizeObserver(() => {
+        if (!scroller.clientHeight) return;
+        restore?.disconnect();
+        restore = undefined;
+        lastTop = scroller.scrollTop;
+        scroller.scrollTo({top: saved, behavior: 'instant'});
+        remember();
+      });
+      restore.observe(scroller);
+    }
+    scroller.addEventListener('scroll', remember, {passive: true});
+    scroller.addEventListener('click', jumpToLatest, true);
+    return () => {
+      restore?.disconnect();
+      scroller.removeEventListener('scroll', remember);
+      scroller.removeEventListener('click', jumpToLatest, true);
+    };
+  }, [id, ready, positions]);
+  return ref;
+}
+
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'>;
   read: TranscriptRead;
+  shown: boolean;
+  positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
   composer?: ReactNode;
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, needsInput, status, composer, decisions}: ChatProps) {
+function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
   const {title, project, compactNav, compactNew, retry} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -265,6 +319,7 @@ function Conversation({options, read, needsInput, status, composer, decisions}: 
     </VStack>
   );
   const messages = data?.messages;
+  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
   const messageRows = useMemo(() => messages?.map(({id: messageId, role, text}) => (
     <Message key={messageId} role={role} text={text} />
   )), [messages]);
@@ -290,6 +345,7 @@ function Conversation({options, read, needsInput, status, composer, decisions}: 
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
         <ChatLayout
+          ref={scroll}
           className="chat-layout"
           density="balanced"
           emptyState={emptyState}
@@ -326,6 +382,8 @@ function usePaneSlot(onAttach?: () => void) {
 export function useConversationTiles(options: ConversationOptions) {
   const {id, revision, sending, waiting, newSession, draft, focusRequest, answer, onSettled} = options;
   const read = useTranscript(id, revision, sending);
+  // Per-workspace and in memory only; no transcript data is retained here.
+  const [positions] = useState(() => new Map<string, number>());
   const {data, error: readFailed, revision: readRevision} = read;
   const working = data?.working ?? false;
   const lastTurn = useRef<{id: string | null; working: boolean}>(null);
@@ -385,7 +443,8 @@ export function useConversationTiles(options: ConversationOptions) {
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} needsInput={needsInput} status={status}
+        return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
+          needsInput={needsInput} status={status}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
