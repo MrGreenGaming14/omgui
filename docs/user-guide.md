@@ -31,7 +31,11 @@ Choose **Open Process Manager tab** in the command palette or **Process Manager*
 
 On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The kernel can kill workload processes at the hard memory limit.
 
-**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. For sustained memory pressure with a clear culprit, the app can request a graceful interrupt of an active session without consulting a model.
+Background delegation and Jam launches observe Linux memory pressure. **Normal** and **Watch** admit work. A sustained shortage or a new workload OOM kill enters **Hold**. The default is shadow mode: the Process Manager shows the state, but launches continue. Start OMGUI with `OMGUI_PRESSURE_MODE=enforce` to queue launches during Hold. Use the `workload_status` agent tool for measurements and thresholds. This does not schedule native workers launched inside a harness.
+
+Task counts are separate emergency limits, not a measure of memory pressure. `OMGUI_INSTANCE_PIDS_MAX` (default 8192) sets the app ceiling, subject to the ancestor budget; `OMGUI_WORKLOAD_PIDS_MAX` (default 1024, at most half the aggregate) limits one workload and its descendants. Set positive integer values before starting the app. Lower ancestor limits still apply.
+
+**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.
 
 **Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
 

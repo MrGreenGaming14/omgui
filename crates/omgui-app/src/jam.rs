@@ -1,6 +1,6 @@
 mod api;
 pub mod board;
-mod exec;
+pub(crate) mod exec;
 pub(crate) mod pings;
 pub(crate) mod runner;
 

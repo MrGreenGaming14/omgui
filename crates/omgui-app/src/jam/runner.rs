@@ -25,6 +25,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions::{self, Change}};
+use crate::delegation::admission::{self, Attempt, Entry};
 
 use super::{join_as, opening_prompt, pings};
 
@@ -55,7 +56,6 @@ struct Launch { session: String, task: Effects, model: Option<String>, effort: O
 pub struct Runs {
     active: BTreeMap<Key, Active>,
     sessions: HashMap<String, Binding>,
-    pending: VecDeque<(Key, Start)>,
     notices: HashMap<String, VecDeque<Notice>>,
 }
 
@@ -460,7 +460,9 @@ pub(super) fn release_held(app: &mut Runtime, root: &str) -> Effects {
     let keys: Vec<_> = app.state.jam.runs.active.iter()
         .filter(|(key, active)| key.0 == root && active.run.nodes.iter().any(|node| node.state == NodeState::Held))
         .map(|(key, _)| key.clone()).collect();
-    Effects::batch(keys.iter().map(|key| advance(app, key, release_held_programs)))
+    let mut effects: Vec<_> = keys.iter().map(|key| advance(app, key, release_held_programs)).collect();
+    effects.push(drive(app));
+    Effects::batch(effects)
 }
 
 fn release_held_programs(run: &mut Run) -> Vec<Action> {
@@ -620,7 +622,7 @@ fn apply(app: &mut Runtime, key: &Key, actions: Vec<Action>) -> Effects {
     let mut tasks = Vec::new();
     for action in actions {
         match action {
-            Action::Start(start) => app.state.jam.runs.pending.push_back((key.clone(), start)),
+            Action::Start(start) => app.state.admission.push(Entry::Agent { key: key.clone(), start }),
             Action::Ask { path, session } => {
                 let run = &app.state.jam.runs.active[key].run;
                 if let Some(outcomes) = run.outcomes(&path) {
@@ -634,11 +636,14 @@ fn apply(app: &mut Runtime, key: &Key, actions: Vec<Action>) -> Effects {
                 tasks.push(sessions::interrupt_and_close(app, &session));
             }
             Action::Exec(exec) => tasks.push(super::exec::start(app, key, exec)),
-            Action::Kill { path } => super::exec::kill(app, key, path),
+            Action::Kill { path } => {
+                app.state.admission.remove_jam(key, Some(&path));
+                super::exec::kill(app, key, path);
+            }
             Action::Finished(status) => {
                 let runs = &mut app.state.jam.runs;
                 let run = runs.active.remove(key).unwrap().run;
-                runs.pending.retain(|(owner, _)| owner != key);
+                app.state.admission.remove_jam(key, None);
                 let (text, summary) = summary(&run, status);
                 let result = app.services.boards.post(&key.0, &key.0, Some(MAIN), "Jam run result", &summary);
                 app.report("Can't post jam run result", result);
@@ -682,50 +687,63 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
     let waiting: Vec<_> = app.state.jam.runs.notices.iter().filter(|(_, queue)| queue.front().is_some_and(|notice| notice.ask))
         .map(|(session, _)| SessionId::from(session.as_str())).collect();
     tasks.extend(waiting.iter().filter_map(|id| release(app, id)));
-    while app.state.interop.starting.is_none() {
-        let runs = &mut app.state.jam.runs;
-        runs.pending.retain(|(key, start)| runs.active.get(key).is_some_and(|active| active.run.outcomes(&start.path).is_some()));
-        let Some(index) = runs.pending.iter().position(|(key, _)| runs.active[key].run.status == RunStatus::Running) else { break };
-        let (key, start) = runs.pending.remove(index).unwrap();
-        if app.needs_target_probe(&start.harness) {
+    let runs = &app.state.jam.runs;
+    app.state.admission.retain(|entry| match entry {
+        Entry::Agent { key, start } => runs.active.get(key).is_some_and(|active| active.run.outcomes(&start.path).is_some()),
+        _ => true,
+    });
+    tasks.push(admission::drive(app));
+    Effects::batch(tasks)
+}
+
+pub(crate) fn launch_queued(app: &mut Runtime, key: Key, start: Start) -> Attempt {
+    let Some(run) = run(app, &key).filter(|run| run.outcomes(&start.path).is_some()) else {
+        return Attempt::done(Effects::none());
+    };
+    if run.status == RunStatus::Paused || app.state.interop.starting.is_some() {
+        return Attempt::Retry(Entry::Agent { key, start }, Effects::none());
+    }
+    if app.needs_target_probe(&start.harness) {
+        let effects = if std::mem::replace(&mut app.state.probe_for_jam, true) {
+            Effects::none()
+        } else {
             let harness = start.harness.clone();
-            app.state.jam.runs.pending.insert(index, (key, start));
-            if !std::mem::replace(&mut app.state.probe_for_jam, true) {
-                tasks.push(Effects::job(move |app| async move {
-                    app.probe_delegation_targets(Some(&harness)).await;
-                    app.with_orchestration(|runtime| {
-                        runtime.state.probe_for_jam = false;
-                        let effects = drive(runtime);
-                        runtime.launch(effects);
-                    });
-                }));
-            }
-            break;
-        }
-        let policy = app.services.config.load().map(|config| config.interop).map_err(|_| "interop_disabled");
-        match policy.and_then(|policy| launch(app, &key, &start, &policy)) {
-            Ok(Launch { session, task, model, effort }) => {
-                let runs = &mut app.state.jam.runs;
-                let run = &mut runs.active.get_mut(&key).unwrap().run;
-                run.set_clock(now_ms());
-                run.started(&start.path, &session, model, effort);
-                runs.sessions.insert(session, Binding {
-                    key: key.clone(), path: start.path, main: start.main, channel: start.channel, terminal: false,
+            Effects::job(move |app| async move {
+                app.probe_delegation_targets(Some(&harness)).await;
+                app.with_orchestration(|runtime| {
+                    runtime.state.probe_for_jam = false;
+                    let effects = drive(runtime);
+                    runtime.launch(effects);
                 });
-                report_step(app, &key);
-                tasks.push(task);
-            }
-            Err("session_starting" | "too_many_children") => {
-                app.state.jam.runs.pending.insert(index, (key, start));
-                break;
-            }
-            Err(error) => {
-                app.notify(format!("Can't start jam node {}: {error}", start.path));
-                tasks.push(advance(app, &key, |run| run.failed(&start.path)));
-            }
+            })
+        };
+        return Attempt::Retry(Entry::Agent { key, start }, effects);
+    }
+    let policy = app.services.config.load().map(|config| config.interop).map_err(|_| "interop_disabled");
+    match policy.and_then(|policy| launch(app, &key, &start, &policy)) {
+        Ok(Launch { session, task, model, effort }) => {
+            let launched = app.state.interop.starting.as_deref() == Some(session.as_str());
+            let runs = &mut app.state.jam.runs;
+            let run = &mut runs.active.get_mut(&key).unwrap().run;
+            run.set_clock(now_ms());
+            run.started(&start.path, &session, model, effort);
+            runs.sessions.insert(session, Binding {
+                key: key.clone(), path: start.path, main: start.main, channel: start.channel, terminal: false,
+            });
+            report_step(app, &key);
+            if launched { Attempt::launched(task) } else { Attempt::done(task) }
+        }
+        Err("session_starting" | "too_many_children") => Attempt::Retry(Entry::Agent { key, start }, Effects::none()),
+        Err(error) => {
+            app.notify(format!("Can't start jam node {}: {error}", start.path));
+            Attempt::done(advance(app, &key, |run| run.failed(&start.path)))
         }
     }
-    Effects::batch(tasks)
+}
+
+pub(crate) fn launch_paused(app: &Runtime, session: &str) -> bool {
+    app.state.jam.runs.sessions.get(session).and_then(|binding| run(app, &binding.key))
+        .is_some_and(|run| run.status == RunStatus::Paused)
 }
 
 fn launch(app: &mut Runtime, key: &Key, start: &Start, policy: &InteropSettings) -> Result<Launch, &'static str> {

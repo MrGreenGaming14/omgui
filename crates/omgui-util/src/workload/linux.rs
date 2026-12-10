@@ -13,6 +13,9 @@ use std::time::Duration;
 const CGROUP: &str = "/sys/fs/cgroup";
 const SCOPE_PREFIX: &str = "omgui-work-";
 const MAX_GROUPS: usize = 128;
+// Emergency backstops for process storms, not estimates of healthy parallelism.
+const INSTANCE_PIDS: u64 = 8192;
+const WORKLOAD_PIDS: u64 = 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
 
 const KEEPER: &str = r#"
@@ -36,6 +39,20 @@ read -r shutdown || :
 "#;
 
 static MANAGER: OnceLock<Result<Manager, String>> = OnceLock::new();
+
+pub(super) fn pressure_root() -> Option<&'static Path> {
+    MANAGER.get()?.as_ref().ok().map(|manager| manager.root.as_path())
+}
+
+fn configured_pids(name: &str, fallback: u64) -> u64 {
+    match std::env::var(name) {
+        Ok(value) => value.parse::<u32>().ok().filter(|n| *n > 0).map(u64::from).unwrap_or_else(|| {
+            eprintln!("Ignoring invalid {name}; using {fallback}");
+            fallback
+        }),
+        Err(_) => fallback,
+    }
+}
 
 pub(super) fn init() -> Protection {
     match MANAGER.get_or_init(|| host_limits().and_then(Manager::start).map_err(|e| format!("Linux cgroup protection unavailable: {e}"))) {
@@ -73,6 +90,7 @@ pub(super) fn enroll(owner: Owner) -> io::Result<Option<Enrollment>> {
 struct Manager {
     root: PathBuf,
     limits: Limits,
+    workload_pids: u64,
     keeper: Mutex<Option<ChildStdin>>,
     stopped: Arc<AtomicBool>,
     groups: Mutex<Groups>,
@@ -132,7 +150,8 @@ impl Manager {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (root, stdin) = start_keeper(child, scope, STARTUP_TIMEOUT)?;
         let manager = Self {
-            root, limits, keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
+            root, limits, workload_pids: configured_pids("OMGUI_WORKLOAD_PIDS_MAX", WORKLOAD_PIDS).min((limits.tasks / 2).max(1)),
+            keeper: Mutex::new(Some(stdin)), stopped: Arc::default(), groups: Mutex::default(),
         };
 
         let group = manager.enroll(Owner::Job("Process protection probe".into()))?;
@@ -154,14 +173,22 @@ impl Manager {
         }
         let max_groups = MAX_GROUPS.min(self.limits.tasks as usize);
         if groups.rows.len() >= max_groups { groups.reap(); }
+        if groups.rows.len() >= max_groups {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("workload_group_limit: {} of {max_groups} workload groups occupied", groups.rows.len())));
+        }
         let pending = groups.rows.values().filter(|leaf| !leaf.entered.load(Ordering::Relaxed) && Arc::strong_count(leaf) > 1).count() as u64;
-        if groups.rows.len() >= max_groups || number(&self.root, "pids.current")?.saturating_add(pending) >= self.limits.tasks {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "OMGUI workload task budget is full; stop or wait for a workload"));
+        let current = number(&self.root, "pids.current")?;
+        if current.saturating_add(pending) >= self.limits.tasks {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("aggregate_pid_limit: {current} tasks plus {pending} pending of {}", self.limits.tasks)));
         }
         let id = groups.last_id + 1;
         let path = self.root.join(id.to_string());
         let procs = path.join("cgroup.procs");
         fs::create_dir(&path)?;
+        if let Err(error) = fs::write(path.join("pids.max"), self.workload_pids.to_string()) {
+            let _ = fs::remove_dir(&path);
+            return Err(error);
+        }
         let leaf = Arc::new(Leaf {
             owner, path, procs, stopped: Arc::clone(&self.stopped), entered: AtomicBool::new(false), closing: Mutex::new(false),
         });
@@ -237,8 +264,8 @@ fn host_limits() -> io::Result<Limits> {
     }
     if available != 0 { memory = memory.min(available.max(memory / 2)); }
     let cores = std::thread::available_parallelism()?.get() as u64;
-    let tasks = (tasks / 4 * 3).min((cores * 48).clamp(128, 2048));
-    if tasks < 8 || memory < 64 * 1024 * 1024 {
+    let tasks = (tasks / 4 * 3).min(configured_pids("OMGUI_INSTANCE_PIDS_MAX", INSTANCE_PIDS));
+    if tasks == 0 || memory < 64 * 1024 * 1024 {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "not enough resources for a separate workload budget"));
     }
     let memory_max = memory / 4 * 3;

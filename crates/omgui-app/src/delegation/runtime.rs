@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::{AppEvent, Application, jam};
-use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, child_decisions, launch_review, sessions};
+use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
 use sessions::{Change, Sessions};
 
 #[derive(Clone, Debug)]
@@ -67,6 +67,7 @@ pub(crate) struct Services {
 pub(crate) struct State {
     pub interop: Interop,
     pub jam: jam::State,
+    pub admission: admission::Queue,
     targets: BTreeMap<String, TargetInfo>,
     pub sent: HashMap<String, Option<NodeId>>,
     pub waiting_notice: HashSet<String>,
@@ -83,7 +84,7 @@ struct Cursor {
 
 impl State {
     fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { interop: Interop::new(send), jam: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
+        Self { interop: Interop::new(send), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
     }
 }
 
@@ -230,6 +231,8 @@ impl Application {
         };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
+        // Start gathering history before the first non-interactive launch asks for admission.
+        let _ = omgui_util::workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
         let mut board = boards.subscribe();
@@ -510,7 +513,12 @@ impl Application {
     }
 
     pub fn shutdown_orchestration(&self) {
-        self.with_orchestration(|runtime| jam::shutdown(runtime));
+        self.with_orchestration(|runtime| {
+            runtime.state.admission.stopped = true;
+            jam::shutdown(runtime);
+            // Parent closure settles delegated jobs and their waiters. Jam's saved runs resume next boot.
+            runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
+        });
     }
 
     pub fn delegation_ancestors(&self, session: &str) -> Result<Vec<String>, &'static str> {

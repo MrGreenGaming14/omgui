@@ -153,7 +153,7 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     assert_eq!(seen.configs[0].model.as_deref(), Some("@slow"));
     assert!(seen.configs[0].mcp_servers.is_empty());
     let tools: Vec<_> = seen.configs[0].host_tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tools, ["session_info", "interop_capabilities", "delegate", "task_status", "task_wait", "task_cancel", "task_answer",
+    assert_eq!(tools, ["session_info", "interop_capabilities", "workload_status", "delegate", "task_status", "task_wait", "task_cancel", "task_answer",
         "sessions_list", "session_read", "session_send", "session_wait", "session_interrupt", "board_titles", "board_read",
         "board_post", "board_edit", "board_reply", "board_status", "board_channel", "jam_done", "jam_graph", "jam_graph_write", "task_question"]);
     assert_eq!(seen.prompts, ["Act as the reviewer sub-agent.\n\nCheck the supplied text"]);
@@ -1274,7 +1274,7 @@ fn loa_is_registered_and_only_its_read_only_tools_are_preapproved() {
     let McpTransport::Http { url, headers } = &config.mcp_servers[0].transport else { panic!("loa is HTTP") };
     assert!(url.ends_with("/loa"));
     assert!(headers["Authorization"].starts_with("Bearer "));
-    assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__task_status", "mcp__loa__task_wait",
+    assert_eq!(config.allowed_tools, ["mcp__loa__session_info", "mcp__loa__interop_capabilities", "mcp__loa__workload_status", "mcp__loa__task_status", "mcp__loa__task_wait",
         "mcp__loa__sessions_list", "mcp__loa__session_read", "mcp__loa__session_wait", "mcp__loa__board_titles",
         "mcp__loa__board_read", "mcp__loa__board_post", "mcp__loa__board_edit", "mcp__loa__board_reply",
         "mcp__loa__board_status", "mcp__loa__board_channel", "mcp__loa__jam_done", "mcp__loa__jam_graph", "mcp__loa__jam_graph_write"]);
