@@ -426,16 +426,26 @@ fn omp_reexport_extends_native_history_without_inventing_a_model_selector() {
 
 #[test]
 fn omp_reexport_persists_a_new_selector_without_a_turn() {
+    check_omp_selector_switch("fallback", "fixture/a", "fixture/b");
+}
+
+#[test]
+fn omp_reexport_persists_a_switch_back_to_default_without_a_turn() {
+    check_omp_selector_switch("smol", "fixture/b", "fixture/a");
+}
+
+fn check_omp_selector_switch(role: &str, initial: &str, selection: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("switched.jsonl");
-    let native = concat!(
-        "{\"type\":\"session\",\"version\":3,\"id\":\"source\",\"cwd\":\"/fixture\"}\n",
-        "{\"type\":\"model_change\",\"id\":\"a\",\"parentId\":null,\"model\":\"fixture/a\"}\n",
-        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":\"a\",\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
-        "{\"type\":\"message\",\"id\":\"answer\",\"parentId\":\"u\",\"message\":{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"a\",\"content\":[{\"type\":\"text\",\"text\":\"Earlier response\"}]}}\n",
-        "{\"type\":\"model_change\",\"id\":\"abandoned\",\"parentId\":\"u\",\"model\":\"fixture/b\"}\n",
-        "{\"type\":\"model_change\",\"id\":\"leaf\",\"parentId\":\"answer\",\"role\":\"smol\",\"model\":\"fixture/b\"}\n",
-    );
+    let native = [
+        r#"{"type":"session","version":3,"id":"source","cwd":"/fixture"}"#,
+        r#"{"type":"model_change","id":"a","parentId":null,"model":"fixture/a"}"#,
+        r#"{"type":"message","id":"u","parentId":"a","message":{"role":"user","content":"Earlier prompt"}}"#,
+        r#"{"type":"message","id":"answer","parentId":"u","message":{"role":"assistant","api":"openai-completions","provider":"fixture","model":"a","content":[{"type":"text","text":"Earlier response"}]}}"#,
+        r#"{"type":"model_change","id":"abandoned","parentId":"u","model":"fixture/c"}"#,
+        &format!(r#"{{"type":"model_change","id":"leaf","parentId":"answer","role":"{role}","model":"fixture/b"}}"#),
+        "",
+    ].join("\n");
     let import = || {
         let sink = MemorySink::new();
         <OmpNative as NativeCodec>::import(&path, &sink).unwrap();
@@ -446,28 +456,29 @@ fn omp_reexport_persists_a_new_selector_without_a_turn() {
         std::fs::read_to_string(&path).unwrap()
     };
 
-    std::fs::write(&path, native).unwrap();
+    std::fs::write(&path, &native).unwrap();
     let imported = import();
-    let root = imported.with_dom(|dom| {
+    let (root, initial_model) = imported.with_dom(|dom| {
         let root = dom.root().unwrap();
-        assert_eq!(root.str_attr(attr::MODEL), Some("fixture/a"));
-        root.id
+        (root.id, root.str_attr(attr::MODEL).unwrap().to_owned())
     });
-    assert_eq!(export(&imported), native, "a selector on another branch or role must not modify an unchanged export");
+    assert_eq!(export(&imported), native, "an untouched export must preserve the active branch and native selection");
 
     // This is the saved selection updated by set_model; no turn is added.
-    DomWriter::new(&imported).set(root, attr::MODEL, "fixture/b").unwrap();
+    DomWriter::new(&imported).set(root, attr::MODEL, selection).unwrap();
     let switched = export(&imported);
-    let appended = switched.strip_prefix(native).expect("historical response and other native entries must remain byte-identical");
+    let appended = switched.strip_prefix(&native).expect("historical response and other native entries must remain byte-identical");
+    let change: Value = serde_json::from_str(appended).expect("the pending selection must be appended as a single entry");
+    assert_eq!(change["type"], "model_change");
+    assert_eq!(change["parentId"], "leaf");
+    assert_eq!(change["model"], selection);
+    assert_eq!(initial_model, initial);
     let restored = import();
     restored.with_dom(|dom| {
-        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some("fixture/b"));
+        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some(selection));
         let answer = dom.iter().find(|node| node.text == "Earlier response").unwrap();
         assert_eq!(answer.str_attr(attr::MODEL), Some("fixture/a"));
     });
-    let change: Value = serde_json::from_str(appended).unwrap();
-    assert_eq!(change["type"], "model_change");
-    assert_eq!(change["parentId"], "leaf");
     assert_eq!(export(&restored), switched, "the appended selection must round-trip without further changes");
 }
 

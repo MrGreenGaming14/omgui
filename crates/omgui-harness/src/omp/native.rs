@@ -119,12 +119,18 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
         previous = entry.ts;
     }
 
+    let path = active_path(&entries);
     let title = title_slot.as_ref().and_then(|slot| slot.str("title")).or_else(|| header.str("title"));
     let id = header.str("id").unwrap_or_default();
     let mut attrs: Vec<(&str, Value)> = vec![(attr::ID, id.into()), (attr::HARNESS, HARNESS.into()), (attr::NODE, node.into()), (attr::CREATED, header.ts.into())];
     attrs.extend([(attr::SCHEMA, Value::Int(i64::from(SCHEMA_VERSION))), (attr::NATIVE_ID, id.into())]);
     attrs.extend(header.str("cwd").map(|cwd| (attr::CWD, cwd.into())));
     attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+    let changes = path.iter().rev().filter_map(|&index| {
+        let entry = &entries[index];
+        model_change(entry.str("type"), entry.str("role"), entry.str("model"))
+    });
+    attrs.extend(resume_selector(changes).map(|model| (attr::MODEL, model.into())));
     attrs.extend([(X_ENTRY, header.raw.as_str().into()), (X_LINE, header.line.into())]);
     let session = sink.commit_at(Draft::insert(NodeId::DOCUMENT, K::Session, attrs, ""), header.ts)?.node;
 
@@ -132,7 +138,6 @@ pub(crate) fn import_str(text: &str, sink: &dyn PatchSink, node: &str) -> Result
     if let Some(slot) = &title_slot {
         importer.insert(session, K::Ext, ext_attrs("title", slot), slot.raw.as_str(), header.ts)?;
     }
-    let path = active_path(&entries);
     for &index in &path {
         importer.entry(&entries[index])?;
     }
@@ -199,8 +204,23 @@ fn leaf_to_root<T>(entries: &[T], links: impl Fn(&T) -> (Option<&str>, Option<&s
     })
 }
 
-fn default_selector<'a>(role: Option<&str>, model: Option<&'a str>) -> Option<&'a str> {
-    if matches!(role, None | Some("default")) { model } else { None }
+fn qualified_selector(model: &str) -> bool {
+    model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+}
+
+fn model_change<'a>(kind: Option<&str>, role: Option<&'a str>, model: Option<&'a str>) -> Option<(Option<&'a str>, &'a str)> {
+    if kind != Some("model_change") { return None }
+    Some((role, model.filter(|model| qualified_selector(model))?))
+}
+
+// omp tries the last selected role's model first, except for ephemeral retry
+// fallbacks, which restore the default. Import has no model registry to resolve
+// availability, so project the recorded first choice.
+fn resume_selector<'a>(mut changes: impl Iterator<Item = (Option<&'a str>, &'a str)>) -> Option<&'a str> {
+    match changes.next()? {
+        (Some("fallback"), _) => changes.find_map(|(role, model)| matches!(role, None | Some("default")).then_some(model)),
+        (_, model) => Some(model),
+    }
 }
 
 struct OpenTurn {
@@ -243,7 +263,6 @@ impl Importer<'_> {
                 mark(&mut attrs, entry);
                 return self.insert(session, K::Compaction, attrs, entry.str("summary").unwrap_or_default(), ts).map(drop);
             }
-            "model_change" => default_selector(entry.str("role"), entry.str("model")).map(|m| self.set(session, attr::MODEL, m, ts)),
             "thinking_level_change" => entry.str("thinkingLevel").map(|level| self.set(session, attr::EFFORT, level, ts)),
             "mode_change" => Some(self.set(session, attr::MODE, if entry.str("mode") == Some("plan") { SessionMode::Plan } else { SessionMode::Normal }, ts)),
             "title_change" => entry.str("title").map(|title| self.set(session, attr::TITLE, title, ts)),
@@ -434,8 +453,8 @@ struct ArchivedEntry {
 }
 
 impl ArchivedEntry {
-    fn selector(&self) -> Option<&str> {
-        if self.kind == "model_change" { default_selector(self.role.as_str(), self.model.as_str()) } else { None }
+    fn model_change(&self) -> Option<(Option<&str>, &str)> {
+        model_change(self.kind.as_str(), self.role.as_str(), self.model.as_str())
     }
 }
 
@@ -486,8 +505,9 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     }).peekable();
     // Record a selection even if no turn followed the switch, but don't rewrite
     // an unchanged native archive or infer a selector from a response model.
-    if let Some(model) = session.str_attr(attr::MODEL).filter(|model| model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) {
-        let native = leaf_to_root(&archive, |entry| (entry.id.as_str(), entry.parent_id.as_str())).find_map(|i| archive[i].selector());
+    if let Some(model) = session.str_attr(attr::MODEL).filter(|model| qualified_selector(model)) {
+        let changes = leaf_to_root(&archive, |entry| (entry.id.as_str(), entry.parent_id.as_str())).filter_map(|i| archive[i].model_change());
+        let native = resume_selector(changes);
         if native != Some(model) {
             let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
                 .or_else(|| archive.last()?.timestamp.as_str().and_then(time::parse_iso_ms))

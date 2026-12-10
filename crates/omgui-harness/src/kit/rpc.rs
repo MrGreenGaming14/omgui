@@ -198,7 +198,8 @@ impl ExitState {
 #[derive(Default)]
 struct State {
     pending: HashMap<String, Option<oneshot::Sender<Result<Json>>>>,
-    tasks: HashMap<String, AbortHandle>,
+    // Unlike response correlation, inbound ownership must distinguish wire ID types.
+    tasks: HashMap<Json, AbortHandle>,
     exit: ExitState,
 }
 
@@ -296,7 +297,7 @@ impl<F: Framing> Core<F> {
             }
             Some(Incoming::Request { id, method, params }) => self.serve(id, method, params, inbound.clone()),
             Some(Incoming::Cancel { id }) => {
-                if let Some(task) = self.state.locked().tasks.remove(&id_key(&id)) {
+                if let Some(task) = self.state.locked().tasks.remove(&id) {
                     task.abort();
                 }
             }
@@ -306,9 +307,8 @@ impl<F: Framing> Core<F> {
     fn serve(self: &Arc<Self>, id: Json, method: String, params: Json, inbound: Arc<dyn Inbound>) {
         use std::collections::hash_map::Entry;
 
-        let key = id_key(&id);
         let mut state = self.state.locked();
-        let Entry::Vacant(slot) = state.tasks.entry(key.clone()) else {
+        let Entry::Vacant(slot) = state.tasks.entry(id.clone()) else {
             // Both results would have the same ID. Only the original may answer.
             tracing::warn!(method, "ignoring a duplicate in-flight harness request");
             return;
@@ -316,12 +316,12 @@ impl<F: Framing> Core<F> {
         let core = self.clone();
         let task = tokio::spawn(async move {
             let result = inbound.on_request(&method, params).await;
-            let line = core.encode(&core.framing.response(id, &method, result), true);
+            let line = core.encode(&core.framing.response(id.clone(), &method, result), true);
             let sent = {
                 // Cancel may have let this ID be reused during reply construction.
                 // Commit the reply while the slot still belongs to this task.
                 let mut state = core.state.locked();
-                let Entry::Occupied(slot) = state.tasks.entry(key) else { return };
+                let Entry::Occupied(slot) = state.tasks.entry(id) else { return };
                 if slot.get().id() != tokio::task::id() {
                     return;
                 }

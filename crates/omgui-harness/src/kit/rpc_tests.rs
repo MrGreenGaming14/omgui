@@ -209,6 +209,95 @@ async fn duplicate_live_host_calls_keep_the_original_owner() {
     assert_eq!((duplicates, original_stopped), (vec![], true), "shutdown must stop the original without starting the duplicate");
 }
 
+type CallGate = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+struct WireCall {
+    gate: Mutex<Option<CallGate>>,
+    // The task holds this Arc through its reply attempt, including enqueue.
+    _settled: oneshot::Sender<()>,
+}
+
+#[async_trait]
+impl Inbound for WireCall {
+    async fn on_request(&self, method: &str, params: Json) -> Result<Json> {
+        let gate = self.gate.locked().take();
+        if let Some((entered, release)) = gate {
+            entered.send(()).unwrap();
+            release.await.unwrap();
+        }
+        if method == "host_tool_call" {
+            Ok(json!({"type":"host_tool_result","id":params["id"],"result":params["label"]}))
+        } else {
+            Ok(params)
+        }
+    }
+
+    async fn on_notification(&self, _: &str, _: Json) {}
+    async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+}
+
+async fn dispatch_wire_call<F: Framing>(core: &Arc<Core<F>>, line: &[u8], gate: Option<CallGate>) -> oneshot::Receiver<()> {
+    let (_settled, done) = oneshot::channel();
+    let inbound: Arc<dyn Inbound> = Arc::new(WireCall { gate: Mutex::new(gate), _settled });
+    core.dispatch(line, &inbound).await;
+    done
+}
+
+async fn hold_wire_call<F: Framing>(core: &Arc<Core<F>>, line: &[u8]) -> (oneshot::Sender<()>, oneshot::Receiver<()>) {
+    let (entered, ready) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let done = dispatch_wire_call(core, line, Some((entered, held))).await;
+    ready.await.expect("the wire request must reach its handler");
+    (release, done)
+}
+
+#[tokio::test]
+async fn numeric_and_string_host_call_ids_can_reply_independently() {
+    let (out, mut peer) = mpsc::unbounded_channel();
+    let framing = super::super::JsonRpc2 { header: true };
+    let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (release, numeric_done) = hold_wire_call(&core, br#"{"jsonrpc":"2.0","id":1,"method":"echo","params":{"call":"numeric"}}"#).await;
+        let string_done = dispatch_wire_call(&core, br#"{"jsonrpc":"2.0","id":"1","method":"echo","params":{"call":"string"}}"#, None).await;
+        let _ = string_done.await;
+        let string: Json = serde_json::from_slice(&peer.try_recv().expect("the string ID must reply while the numeric call is held")).unwrap();
+        assert_eq!(string, json!({"jsonrpc":"2.0","id":"1","result":{"call":"string"}}));
+
+        release.send(()).unwrap();
+        let _ = numeric_done.await;
+        let numeric: Json = serde_json::from_slice(&peer.try_recv().expect("the released numeric call must also reply")).unwrap();
+        assert_eq!(numeric, json!({"jsonrpc":"2.0","id":1,"result":{"call":"numeric"}}));
+        assert!(matches!(peer.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }).await.expect("both wire calls should settle");
+}
+
+#[cfg(feature = "omp")]
+#[tokio::test]
+async fn host_call_cancellation_matches_the_wire_id_type() {
+    let (out, mut peer) = mpsc::unbounded_channel();
+    let framing = crate::omp::rpc::OmpFrames::default();
+    let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
+    let inbound: Arc<dyn Inbound> = Arc::new(TestInbound);
+    let cancel_string = br#"{"type":"host_tool_cancel","targetId":"1"}"#;
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (release_numeric, numeric_done) = hold_wire_call(&core, br#"{"type":"host_tool_call","id":1,"label":"numeric"}"#).await;
+        core.dispatch(cancel_string, &inbound).await;
+        let (release_string, string_done) = hold_wire_call(&core, br#"{"type":"host_tool_call","id":"1","label":"string"}"#).await;
+        core.dispatch(cancel_string, &inbound).await;
+        let _ = string_done.await;
+        assert!(release_string.send(()).is_err(), "the matching string call must be cancelled");
+        assert!(matches!(peer.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        release_numeric.send(()).expect("cancelling the string ID must leave the numeric call running");
+        let _ = numeric_done.await;
+        let numeric: Json = serde_json::from_slice(&peer.try_recv().expect("the numeric ID must still reply")).unwrap();
+        assert_eq!(numeric, json!({"type":"host_tool_result","id":1,"result":"numeric"}));
+        assert!(matches!(peer.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }).await.expect("the cancelled and surviving wire calls should settle");
+}
+
 #[tokio::test]
 async fn transport_exit_releases_a_pending_stdin_write() {
     use tokio::io::AsyncReadExt;
