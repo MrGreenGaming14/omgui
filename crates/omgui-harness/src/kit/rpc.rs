@@ -272,20 +272,33 @@ impl<F: Framing> Core<F> {
     }
 
     fn serve(self: &Arc<Self>, id: Json, method: String, params: Json, inbound: Arc<dyn Inbound>) {
-        let core = self.clone();
+        use std::collections::hash_map::Entry;
+
         let key = id_key(&id);
         let mut state = self.state.locked();
-        let task = tokio::spawn({
-            let key = key.clone();
-            async move {
-                let result = inbound.on_request(&method, params).await;
-                core.state.locked().tasks.remove(&key);
-                if let Err(err) = core.send(&core.framing.response(id, &method, result)) {
-                    tracing::warn!(%err, method, "couldn't answer the harness");
+        let Entry::Vacant(slot) = state.tasks.entry(key.clone()) else {
+            // Both results would have the same ID. Only the original may answer.
+            tracing::warn!(method, "ignoring a duplicate in-flight harness request");
+            return;
+        };
+        let core = self.clone();
+        let task = tokio::spawn(async move {
+            let result = inbound.on_request(&method, params).await;
+            {
+                // A cancellation can remove this task's slot and let the ID be
+                // reused before a concurrently completing handler takes the lock.
+                let mut state = core.state.locked();
+                let Entry::Occupied(slot) = state.tasks.entry(key) else { return };
+                if slot.get().id() != tokio::task::id() {
+                    return;
                 }
+                slot.remove();
+            }
+            if let Err(err) = core.send(&core.framing.response(id, &method, result)) {
+                tracing::warn!(%err, method, "couldn't answer the harness");
             }
         });
-        state.tasks.insert(key, task.abort_handle());
+        slot.insert(task.abort_handle());
     }
 
     fn exited(&self, exit: &Exit) {
@@ -324,23 +337,32 @@ pub struct StdioRpc<F: Framing> {
     kill: Mutex<Option<oneshot::Sender<()>>>,
 }
 
+async fn wait_with_writer<T>(writer: impl Future<Output = ()>, status: impl Future<Output = T>) -> T {
+    tokio::pin!(status);
+    tokio::select! {
+        biased;
+        exit = &mut status => exit,
+        () = writer => status.await,
+    }
+}
+
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
-        tokio::spawn(async move {
+        let writer = async move {
             while let Some(line) = lines.recv().await {
                 if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
                     break;
                 }
             }
-        });
+        };
         let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
         let (exit_tx, exit) = watch::channel(None);
         let (kill, kill_rx) = oneshot::channel();
         let reader = core.clone();
         tokio::spawn(async move {
-            let status = tokio::select! {
+            let status = wait_with_writer(writer, async { tokio::select! {
                 biased;
                 _ = kill_rx => {
                     child.stop();
@@ -372,7 +394,7 @@ impl<F: Framing> StdioRpc<F> {
                         }
                     }
                 } => status,
-            }.ok();
+            }.ok() }).await;
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
             let stderr = reader.framing.exit_stderr(stderr.joined().trim().to_owned());
             let exit = Exit { status, stderr };

@@ -12,7 +12,9 @@ struct TestFraming;
 impl Framing for TestFraming {
     fn request(&self, id: &Json, method: &str, params: Json) -> Json { json!({ "id": id, "method": method, "params": params }) }
     fn notification(&self, _: &str, _: Json) -> Json { unreachable!() }
-    fn response(&self, _: Json, _: &str, _: Result<Json>) -> Json { unreachable!() }
+    fn response(&self, id: Json, _: &str, result: Result<Json>) -> Json {
+        json!({ "id": id, "result": result.unwrap() })
+    }
     fn classify(&self, msg: Json) -> Option<Incoming> {
         if msg.is_number() {
             return Some(Incoming::Notification { method: "test".to_owned(), params: msg });
@@ -164,4 +166,62 @@ async fn forced_shutdown_reaps_child_while_notification_delivery_is_blocked() {
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert_eq!(received.try_recv().unwrap(), json!(3));
     }).await.expect("forced shutdown should reap the child without draining notifications");
+}
+
+#[tokio::test]
+async fn duplicate_live_host_calls_keep_the_original_owner() {
+    struct Calls(mpsc::UnboundedSender<(&'static str, oneshot::Receiver<()>)>);
+
+    #[async_trait]
+    impl Inbound for Calls {
+        async fn on_request(&self, _: &str, params: Json) -> Result<Json> {
+            if params == "control" {
+                return Ok(params);
+            }
+            let (alive, receiver) = oneshot::channel();
+            let name = if params == "original" { "original" } else { "duplicate" };
+            self.0.send((name, receiver)).unwrap();
+            std::future::pending::<()>().await;
+            drop(alive);
+            Ok(params)
+        }
+
+        async fn on_notification(&self, _: &str, _: Json) {}
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+    }
+
+    let (out, mut frames) = mpsc::unbounded_channel();
+    let core = Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() });
+    let (started, mut active) = mpsc::unbounded_channel();
+    let inbound: Arc<dyn Inbound> = Arc::new(Calls(started));
+    core.serve(json!("same"), "host_tool_call".into(), json!("original"), inbound.clone());
+    let (name, mut original) = active.recv().await.unwrap();
+    assert_eq!(name, "original");
+    core.serve(json!("same"), "host_tool_call".into(), json!("duplicate"), inbound.clone());
+    core.serve(json!("unique"), "host_tool_call".into(), json!("control"), inbound);
+    let response: Json = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
+    assert_eq!(response, json!({"id":"unique","result":"control"}));
+
+    core.exited(&Exit { status: None, stderr: String::new() });
+    tokio::task::yield_now().await;
+    let duplicates: Vec<_> = std::iter::from_fn(|| active.try_recv().ok()).map(|(name, _)| name).collect();
+    let original_stopped = matches!(original.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert_eq!((duplicates, original_stopped), (vec![], true), "shutdown must stop the original without starting the duplicate");
+}
+
+#[tokio::test]
+async fn transport_exit_releases_a_pending_stdin_write() {
+    use tokio::io::AsyncReadExt;
+
+    // A single two-byte write pauses midway on the in-process stream.
+    let (mut input, mut peer) = tokio::io::duplex(1);
+    let writer = async move { let _ = input.write_all(b"ok").await; };
+    wait_with_writer(writer, async {
+        let mut first = [0u8];
+        peer.read_exact(&mut first).await.unwrap();
+        assert_eq!(first, *b"o");
+    }).await;
+
+    let mut next = [0u8];
+    assert_eq!(peer.read(&mut next).await.unwrap(), 0, "transport exit must close stdin before the pending byte is written");
 }
