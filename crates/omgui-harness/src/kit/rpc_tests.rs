@@ -75,7 +75,7 @@ fn failed_writes_release_output_before_reporting_exit() {
             // deadlocking, then let exit run on another thread before resolving it.
             assert!(core.out.try_lock().is_ok(), "output guard retained with sender_present={sender_present}");
             std::thread::scope(|scope| scope.spawn(|| core.exited(&exit)).join().unwrap());
-            core.gone()
+            Err(core.gone())
         });
         assert_exit(failed_write.unwrap_err());
         assert!(wake.0.load(Ordering::Relaxed), "exit did not wake the pending request");
@@ -224,4 +224,147 @@ async fn transport_exit_releases_a_pending_stdin_write() {
 
     let mut next = [0u8];
     assert_eq!(peer.read(&mut next).await.unwrap(), 0, "transport exit must close stdin before the pending byte is written");
+}
+
+struct PausedReply {
+    started: mpsc::UnboundedSender<()>,
+    resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Framing for PausedReply {
+    fn request(&self, _: &Json, _: &str, _: Json) -> Json { unreachable!() }
+    fn notification(&self, _: &str, _: Json) -> Json { unreachable!() }
+
+    fn response(&self, id: Json, method: &str, result: Result<Json>) -> Json {
+        if result.as_ref().is_ok_and(|value| value == "original") {
+            self.started.send(()).unwrap();
+            self.resume.locked().recv_timeout(Duration::from_secs(3)).expect("release reply construction");
+        }
+        TestFraming.response(id, method, result)
+    }
+
+    fn classify(&self, mut msg: Json) -> Option<Incoming> {
+        if let Some(method) = msg["method"].as_str().map(str::to_owned) {
+            return Some(Incoming::Request { id: msg["id"].take(), method, params: msg["params"].take() });
+        }
+        Some(Incoming::Cancel { id: msg["cancel"].take() })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_host_call_cannot_reply_during_reply_construction() {
+    check_paused_reply(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_host_call_cannot_reply_after_id_reuse() {
+    check_paused_reply(Some(br#"{"cancel":"same"}"#)).await;
+}
+
+async fn check_paused_reply(cancel: Option<&[u8]>) {
+    struct EchoCall {
+        // The task's Arc outlives its reply attempt, so dropping the sender
+        // signals completion without inspecting the ownership table.
+        _done: oneshot::Sender<()>,
+    }
+
+    #[async_trait]
+    impl Inbound for EchoCall {
+        async fn on_request(&self, _: &str, params: Json) -> Result<Json> { Ok(params) }
+        async fn on_notification(&self, _: &str, _: Json) {}
+        async fn on_closed(&self, _: Option<ExitStatus>, _: &str) {}
+    }
+
+    async fn deliver(core: &Arc<Core<PausedReply>>, line: &[u8]) -> oneshot::Receiver<()> {
+        let (_done, done) = oneshot::channel();
+        let inbound: Arc<dyn Inbound> = Arc::new(EchoCall { _done });
+        core.dispatch(line, &inbound).await;
+        done
+    }
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (started, mut constructing) = mpsc::unbounded_channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        let framing = PausedReply { started, resume: Mutex::new(release) };
+        let (out, mut peer) = mpsc::unbounded_channel();
+        let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
+
+        let original = deliver(&core, br#"{"id":"same","method":"echo","params":"original"}"#).await;
+        constructing.recv().await.expect("original reached reply construction");
+        if let Some(cancel) = cancel {
+            let _ = deliver(&core, cancel).await.await;
+        }
+        let _ = deliver(&core, br#"{"id":"same","method":"echo","params":"contender"}"#).await.await;
+        let _ = deliver(&core, br#"{"id":"unique","method":"echo","params":"control"}"#).await.await;
+        resume.send(()).unwrap();
+        let _ = original.await;
+
+        let replies: Vec<Json> = std::iter::from_fn(|| peer.try_recv().ok())
+            .map(|line| serde_json::from_slice(&line).unwrap()).collect();
+        let unique = json!({"id":"unique","result":"control"});
+        let expected = if cancel.is_some() {
+            [json!({"id":"same","result":"contender"}), unique]
+        } else {
+            [unique, json!({"id":"same","result":"original"})]
+        };
+        assert_eq!(replies, expected);
+    }).await.expect("host calls should settle after the reply barrier opens");
+}
+
+#[tokio::test]
+async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
+    use tokio::io::AsyncReadExt;
+
+    #[cfg(unix)]
+    let status = ExitStatus::from_raw(7 << 8);
+    #[cfg(windows)]
+    let status = ExitStatus::from_raw(7);
+    let assert_diagnostic = |err| match err {
+        RpcError::Exited { status: received, stderr } => {
+            assert_eq!(received, Some(status));
+            assert_eq!(stderr, "final stderr");
+        }
+        other => panic!("expected exit diagnostics, got {other:?}"),
+    };
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
+        let core = Arc::new(Core { framing: TestFraming, out: Mutex::new(Some(out)), state: Mutex::default() });
+        let (mut stdin, mut peer) = tokio::io::duplex(1);
+        let (exiting, exited) = oneshot::channel();
+        let (draining, drain_started) = oneshot::channel();
+        let (release, drain_done) = oneshot::channel();
+        let transport = tokio::spawn({
+            let core = core.clone();
+            async move {
+                let writer = async move {
+                    let line = lines.recv().await.unwrap();
+                    let _ = stdin.write_all(&line).await;
+                };
+                let stderr = async {
+                    draining.send(()).unwrap();
+                    drain_done.await.unwrap();
+                    "final stderr".to_owned()
+                };
+                finish_transport(&core, writer, async { Some(exited.await.unwrap()) }, stderr).await
+            }
+        });
+        core.send(&json!(0)).unwrap();
+        // A full one-byte pipe proves the write has begun without making room
+        // for the second byte before status is ready.
+        let mut first = [0u8];
+        peer.read_exact(&mut first).await.unwrap();
+        assert_eq!(first, *b"0");
+        exiting.send(status).unwrap();
+        drain_started.await.unwrap();
+        assert_eq!(peer.read(&mut first).await.unwrap(), 0, "stdin must already be closed during stderr drain");
+
+        let mut overlap = std::pin::pin!(core.begin_request_as(json!(1), "test", Json::Null)
+            .expect("a request during stderr drain should wait for the diagnostic"));
+        assert!(overlap.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        release.send(()).unwrap();
+        assert_diagnostic(overlap.await.unwrap_err());
+        transport.await.unwrap();
+        assert_diagnostic(core.begin_request_as(json!(2), "test", Json::Null).err().expect("request after exit"));
+    }).await.expect("transport should close stdin and finish diagnostics");
 }

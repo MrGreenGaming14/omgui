@@ -179,20 +179,28 @@ fn migrate(header: &mut Line, entries: &mut [Line]) {
 }
 
 fn active_path(entries: &[Line]) -> Vec<usize> {
-    let by_id: HashMap<&str, usize> = entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.str("id")?, index))).collect();
-    let mut path = Vec::new();
-    let mut seen = HashSet::new();
-    let mut current = entries.len().checked_sub(1);
-    while let Some(index) = current {
-        let entry = &entries[index];
-        if entry.str("id").is_some_and(|id| !seen.insert(id)) {
-            break;
-        }
-        path.push(index);
-        current = entry.str("parentId").and_then(|parent| by_id.get(parent).copied());
-    }
+    let mut path: Vec<_> = leaf_to_root(entries, |entry| (entry.str("id"), entry.str("parentId"))).collect();
     path.reverse();
     path
+}
+
+fn leaf_to_root<T>(entries: &[T], links: impl Fn(&T) -> (Option<&str>, Option<&str>)) -> impl Iterator<Item = usize> {
+    let by_id: HashMap<_, _> = entries.iter().enumerate().filter_map(|(i, entry)| Some((links(entry).0?, i))).collect();
+    let mut seen = HashSet::new();
+    let mut current = entries.len().checked_sub(1);
+    std::iter::from_fn(move || {
+        let index = current.take()?;
+        let (id, parent) = links(&entries[index]);
+        if id.is_some_and(|id| !seen.insert(id)) {
+            return None;
+        }
+        current = parent.and_then(|parent| by_id.get(parent).copied());
+        Some(index)
+    })
+}
+
+fn default_selector<'a>(role: Option<&str>, model: Option<&'a str>) -> Option<&'a str> {
+    if matches!(role, None | Some("default")) { model } else { None }
 }
 
 struct OpenTurn {
@@ -235,7 +243,7 @@ impl Importer<'_> {
                 mark(&mut attrs, entry);
                 return self.insert(session, K::Compaction, attrs, entry.str("summary").unwrap_or_default(), ts).map(drop);
             }
-            "model_change" if matches!(entry.str("role"), None | Some("default")) => entry.str("model").map(|m| self.set(session, attr::MODEL, m, ts)),
+            "model_change" => default_selector(entry.str("role"), entry.str("model")).map(|m| self.set(session, attr::MODEL, m, ts)),
             "thinking_level_change" => entry.str("thinkingLevel").map(|level| self.set(session, attr::EFFORT, level, ts)),
             "mode_change" => Some(self.set(session, attr::MODE, if entry.str("mode") == Some("plan") { SessionMode::Plan } else { SessionMode::Normal }, ts)),
             "title_change" => entry.str("title").map(|title| self.set(session, attr::TITLE, title, ts)),
@@ -412,6 +420,25 @@ pub(crate) fn content_text(content: Option<&Json>) -> String {
     }
 }
 
+// Export needs the native links and selectors, not a second copy of the messages.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ArchivedEntry {
+    #[serde(rename = "type")]
+    kind: Json,
+    id: Json,
+    parent_id: Json,
+    model: Json,
+    role: Json,
+    timestamp: Json,
+}
+
+impl ArchivedEntry {
+    fn selector(&self) -> Option<&str> {
+        if self.kind == "model_change" { default_selector(self.role.as_str(), self.model.as_str()) } else { None }
+    }
+}
+
 pub(crate) fn export_string(dom: &Dom) -> Result<String> {
     let session = dom.root().filter(|node| node.kind == K::Session).ok_or_else(|| Error::new(Errc::Parse, "the DOM has no <session> root"))?;
     let mut raws: Vec<(i64, &str)> = Vec::new();
@@ -427,13 +454,17 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
 
     let mut out = String::new();
     let mut writer = Writer { parent: Json::Null, used: HashSet::new(), first_kept: Vec::new(), entries: Vec::new() };
-    let mut last = None;
-    for (_, raw) in &raws {
+    let header_line = session.int_attr(X_LINE);
+    let mut archive = Vec::new();
+    for (line, raw) in &raws {
         out.push_str(raw);
         out.push('\n');
-        last = serde_json::from_str::<Json>(raw).ok();
-        if let Some(id) = last.as_ref().and_then(|entry| entry["id"].as_str()) {
+        let entry: ArchivedEntry = serde_json::from_str(raw).unwrap_or_default();
+        if let Some(id) = entry.id.as_str() {
             writer.used.insert(id.to_owned());
+        }
+        if header_line.is_some_and(|header| *line > header) {
+            archive.push(entry);
         }
     }
     if raws.is_empty() {
@@ -445,22 +476,24 @@ pub(crate) fn export_string(dom: &Dom) -> Result<String> {
         }
         out.push_str(&header.to_string());
         out.push('\n');
-    } else if let Some(leaf) = last.filter(|leaf| leaf["type"].as_str().is_some_and(|kind| kind != "title" && kind != "session") && leaf["id"].is_string()) {
-        writer.parent = leaf["id"].clone();
+    } else if let Some(id) = archive.last().filter(|leaf| leaf.kind.as_str().is_some_and(|kind| kind != "title" && kind != "session")).and_then(|leaf| leaf.id.as_str()) {
+        writer.parent = id.into();
     }
     let mut generated = dom.children(session.id).filter(|child| match child.kind {
         K::Turn => !dom.descendants(child.id).any(|node| node.attrs.contains_key(X_LINE)),
         K::Compaction => !child.attrs.contains_key(X_LINE) && child.str_attr(attr::STATUS).is_none_or(|s| s == JobStatus::Done.as_str()) && !child.text.is_empty(),
         _ => false,
     }).peekable();
-    // Generated history needs the saved selector, independently of which model
-    // answered each turn. Leave native entries untouched on a pure re-export.
-    if (raws.is_empty() || generated.peek().is_some())
-        && let Some(model) = session.str_attr(attr::MODEL).filter(|model| model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()))
-    {
-        let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
-            .unwrap_or_else(|| session.int_attr(attr::CREATED).unwrap_or(0));
-        writer.emit(session.id, ts, json!({"type": "model_change", "model": model, "resolvedModelIsFallback": false}));
+    // Record a selection even if no turn followed the switch, but don't rewrite
+    // an unchanged native archive or infer a selector from a response model.
+    if let Some(model) = session.str_attr(attr::MODEL).filter(|model| model.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) {
+        let native = leaf_to_root(&archive, |entry| (entry.id.as_str(), entry.parent_id.as_str())).find_map(|i| archive[i].selector());
+        if native != Some(model) {
+            let ts = generated.peek().and_then(|child| child.int_attr(attr::STARTED).or_else(|| child.int_attr(attr::CREATED)))
+                .or_else(|| archive.last()?.timestamp.as_str().and_then(time::parse_iso_ms))
+                .unwrap_or_else(|| session.int_attr(attr::CREATED).unwrap_or(0));
+            writer.emit(session.id, ts, json!({"type": "model_change", "model": model, "resolvedModelIsFallback": false}));
+        }
     }
     for child in generated {
         match child.kind {

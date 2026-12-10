@@ -425,6 +425,53 @@ fn omp_reexport_extends_native_history_without_inventing_a_model_selector() {
 }
 
 #[test]
+fn omp_reexport_persists_a_new_selector_without_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("switched.jsonl");
+    let native = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"source\",\"cwd\":\"/fixture\"}\n",
+        "{\"type\":\"model_change\",\"id\":\"a\",\"parentId\":null,\"model\":\"fixture/a\"}\n",
+        "{\"type\":\"message\",\"id\":\"u\",\"parentId\":\"a\",\"message\":{\"role\":\"user\",\"content\":\"Earlier prompt\"}}\n",
+        "{\"type\":\"message\",\"id\":\"answer\",\"parentId\":\"u\",\"message\":{\"role\":\"assistant\",\"api\":\"openai-completions\",\"provider\":\"fixture\",\"model\":\"a\",\"content\":[{\"type\":\"text\",\"text\":\"Earlier response\"}]}}\n",
+        "{\"type\":\"model_change\",\"id\":\"abandoned\",\"parentId\":\"u\",\"model\":\"fixture/b\"}\n",
+        "{\"type\":\"model_change\",\"id\":\"leaf\",\"parentId\":\"answer\",\"role\":\"smol\",\"model\":\"fixture/b\"}\n",
+    );
+    let import = || {
+        let sink = MemorySink::new();
+        <OmpNative as NativeCodec>::import(&path, &sink).unwrap();
+        sink
+    };
+    let export = |sink: &MemorySink| {
+        <OmpNative as NativeCodec>::export(&sink.dom(), &path).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+
+    std::fs::write(&path, native).unwrap();
+    let imported = import();
+    let root = imported.with_dom(|dom| {
+        let root = dom.root().unwrap();
+        assert_eq!(root.str_attr(attr::MODEL), Some("fixture/a"));
+        root.id
+    });
+    assert_eq!(export(&imported), native, "a selector on another branch or role must not modify an unchanged export");
+
+    // This is the saved selection updated by set_model; no turn is added.
+    DomWriter::new(&imported).set(root, attr::MODEL, "fixture/b").unwrap();
+    let switched = export(&imported);
+    let appended = switched.strip_prefix(native).expect("historical response and other native entries must remain byte-identical");
+    let restored = import();
+    restored.with_dom(|dom| {
+        assert_eq!(dom.root().unwrap().str_attr(attr::MODEL), Some("fixture/b"));
+        let answer = dom.iter().find(|node| node.text == "Earlier response").unwrap();
+        assert_eq!(answer.str_attr(attr::MODEL), Some("fixture/a"));
+    });
+    let change: Value = serde_json::from_str(appended).unwrap();
+    assert_eq!(change["type"], "model_change");
+    assert_eq!(change["parentId"], "leaf");
+    assert_eq!(export(&restored), switched, "the appended selection must round-trip without further changes");
+}
+
+#[test]
 fn project_history_lists_titles_newest_first_once_and_deletes_with_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let (agent, project, other) = (dir.path().join("agent"), dir.path().join("p"), dir.path().join("o"));
