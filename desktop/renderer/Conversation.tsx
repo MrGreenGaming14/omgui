@@ -13,7 +13,9 @@ import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
+import {ImageInspector} from './ImageInspector';
 import {pasteLimit, type Draft} from './promptDraft';
+import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 
 interface TranscriptRead {
   id: string | null;
@@ -27,7 +29,10 @@ function sameTranscript(previous: Transcript, next: Transcript) {
     && previous.messages.length === next.messages.length
     && previous.messages.every((message, index) => {
       const other = next.messages[index];
-      return message.id === other.id && message.role === other.role && message.text === other.text;
+      return message.id === other.id && message.role === other.role && message.text === other.text
+        && message.images?.length === other.images?.length
+        && (!message.images || message.images.every((image, i) =>
+          image.key === other.images![i].key && image.label === other.images![i].label));
     })
     && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
 }
@@ -75,16 +80,25 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
   return current;
 }
 
-const Message = memo(function Message({role, text}: {role: string; text: string}) {
+const Message = memo(function Message({sessionId, role, text, images}:
+  Transcript['messages'][number] & {sessionId: string}) {
   if (role === 'user') {
     return (
       <ChatMessage sender="user">
-        <ChatMessageBubble className="user-bubble"><MessageContent role={role} text={text} /></ChatMessageBubble>
+        <ChatMessageBubble className="user-bubble">
+          {text && <MessageContent role={role} text={text} />}
+          {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
+            {images.map(({key, label}, index) => key
+              ? <ImageInspector key={key} label={`Open ${label.toLowerCase()}`} alt={label}
+                  load={() => window.omgui.sentImage(sessionId, key)} />
+              : <Text key={index}>{label} unavailable</Text>)}
+          </HStack>}
+        </ChatMessageBubble>
       </ChatMessage>
     );
   }
   if (role === 'assistant') {
-    return <ChatMessage sender="assistant"><MessageContent role={role} text={text} /></ChatMessage>;
+    return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
   }
   return <MessageContent role={role} text={text} />;
 });
@@ -133,9 +147,15 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, editor, working, canStart, canSend, readRevision}: ComposerProps) {
+function Composer({options, editor, working, canStart: cliReady, canSend: sendAllowed, readRevision}: ComposerProps) {
   const {id, harness, draft, updateDraft, error, newSession, send, interrupt, interrupting, revision} = options;
   const shortcuts = useId();
+  const recovery = useMemo(() => !id && newSession.harnesses ? harnessRecovery(newSession.harnesses) : null,
+    [id, newSession.harnesses]);
+  const recoveryRows = useMemo(() => recovery?.size ? Array.from(recovery) : null, [recovery]);
+  const [modelReady, setModelReady] = useState(false);
+  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
+  const canSend = sendAllowed && (id !== null || canStart);
 
   function sendDraft() {
     if (!canSend) return;
@@ -161,17 +181,47 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
             {!newSession.harness && <option value="" disabled>{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
             {newSession.harnesses?.map(({id, unavailableReason}) => (
               <option key={id} value={id} disabled={unavailableReason !== null}>
-                {unavailableReason === null ? id : `${id} · ${unavailableReason}`}
+                {unavailableReason === null ? id : `${id} · ${recovery?.get(id)?.reason ?? 'Unavailable'}`}
               </option>
             ))}
           </select>
           <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />
-          {(newSession.loadFailed || (newSession.harnesses && !newSession.harness))
-            && <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />}
+          {(newSession.loadFailed || recoveryRows || (newSession.harnesses && !newSession.harness))
+            && <Button label="Retry harnesses" variant="secondary" size="sm" isDisabled={newSession.starting}
+              onClick={newSession.retryHarnesses} />}
         </HStack>
       )}
+      {recoveryRows && (
+        <details>
+          <summary>Fix unavailable harnesses</summary>
+          <VStack isScrollable gap={2} paddingBlock={2} tabIndex={0} role="region" aria-label="Harness recovery"
+            style={{maxBlockSize: '35dvh', overflowWrap: 'anywhere'}}>
+            <Text as="p" type="supporting">
+              After a change, select <strong>Retry harnesses</strong>. If you changed PATH itself, relaunch OMGUI
+              so it inherits the change. Harness detection does not verify model setup or provider sign-in.
+            </Text>
+            {recoveryRows.some(([, row]) => row.executableKey) && (
+              <Text as="p" type="supporting">
+                {harnessConfigLocation(navigator.platform)} In that TOML file, set the key listed for your harness
+                under <code>[harness.executables]</code> to the quoted absolute executable path, or remove its override
+                to use PATH. If creating the file, put <code>version = 1</code> at the top.
+              </Text>
+            )}
+            <VStack as="ul" gap={2} style={{listStyle: 'none', margin: 0, padding: 0}}>
+              {recoveryRows.map(([harnessId, {label, reason, action, executableKey}]) => (
+                <VStack as="li" key={harnessId} gap={0}>
+                  <Text as="p" type="supporting"><strong>{label}</strong> · {reason}</Text>
+                  <Text as="p" type="supporting" color="secondary">{action}{executableKey &&
+                    <> TOML key: <code>{executableKey}</code> under <code>[harness.executables]</code>.</>}</Text>
+                </VStack>
+              ))}
+            </VStack>
+          </VStack>
+        </details>
+      )}
       <HStack gap={1} vAlign="center" wrap="wrap">
-        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null} />
+        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+          onModelReady={setModelReady} chooseProjectModel={cliReady ? () => newSession.start(false) : undefined} />
       </HStack>
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {draft.images.length > 0 && <VStack gap={1} className="composer-images" aria-label="Pasted images">
@@ -238,16 +288,70 @@ function ReadError({retry}: {retry: () => void}) {
   );
 }
 
+// Match ChatLayout's default threshold for resuming follow at the bottom.
+const followThreshold = 10;
+
+function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<string, number>) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const scroller = ref.current;
+    if (!id || !ready || !scroller) return;
+    const saved = positions.get(id);
+    let lastTop = scroller.scrollTop;
+    let restore: ResizeObserver | undefined;
+    const remember = () => {
+      if (restore || !scroller.clientHeight) return;
+      const {clientHeight, scrollHeight, scrollTop} = scroller;
+      if (scrollHeight - clientHeight - scrollTop <= followThreshold) positions.delete(id);
+      // Don't save intermediate positions while Astryx is following new content.
+      else if (scrollTop < lastTop || positions.has(id)) positions.set(id, scrollTop);
+      lastTop = scrollTop;
+    };
+    const jumpToLatest = (event: MouseEvent) => {
+      if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
+      // A switch during Astryx's jump animation should still return to latest.
+      restore?.disconnect();
+      restore = undefined;
+      positions.delete(id);
+      lastTop = scroller.scrollTop;
+    };
+    if (saved !== undefined) {
+      // ChatLayout positions at latest on mount (rAF) and on the list's first
+      // resize. Observe after the list so the restore follows both writes,
+      // and Astryx sees the upward scroll and stops following on its own.
+      restore = new ResizeObserver(() => {
+        if (!scroller.clientHeight) return;
+        restore?.disconnect();
+        restore = undefined;
+        lastTop = scroller.scrollTop;
+        scroller.scrollTo({top: saved, behavior: 'instant'});
+        remember();
+      });
+      restore.observe(scroller);
+    }
+    scroller.addEventListener('scroll', remember, {passive: true});
+    scroller.addEventListener('click', jumpToLatest, true);
+    return () => {
+      restore?.disconnect();
+      scroller.removeEventListener('scroll', remember);
+      scroller.removeEventListener('click', jumpToLatest, true);
+    };
+  }, [id, ready, positions]);
+  return ref;
+}
+
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'>;
   read: TranscriptRead;
+  shown: boolean;
+  positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
   composer?: ReactNode;
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, needsInput, status, composer, decisions}: ChatProps) {
+function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
   const {title, project, compactNav, compactNew, retry} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -265,9 +369,10 @@ function Conversation({options, read, needsInput, status, composer, decisions}: 
     </VStack>
   );
   const messages = data?.messages;
-  const messageRows = useMemo(() => messages?.map(({id: messageId, role, text}) => (
-    <Message key={messageId} role={role} text={text} />
-  )), [messages]);
+  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
+  const messageRows = useMemo(() => id && messages?.map(message => (
+    <Message key={`${id}:${message.id}`} sessionId={id} {...message} />
+  )), [id, messages]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -290,6 +395,7 @@ function Conversation({options, read, needsInput, status, composer, decisions}: 
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
         <ChatLayout
+          ref={scroll}
           className="chat-layout"
           density="balanced"
           emptyState={emptyState}
@@ -326,6 +432,8 @@ function usePaneSlot(onAttach?: () => void) {
 export function useConversationTiles(options: ConversationOptions) {
   const {id, revision, sending, waiting, newSession, draft, focusRequest, answer, onSettled} = options;
   const read = useTranscript(id, revision, sending);
+  // Per-workspace and in memory only; no transcript data is retained here.
+  const [positions] = useState(() => new Map<string, number>());
   const {data, error: readFailed, revision: readRevision} = read;
   const working = data?.working ?? false;
   const lastTurn = useRef<{id: string | null; working: boolean}>(null);
@@ -385,7 +493,8 @@ export function useConversationTiles(options: ConversationOptions) {
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} needsInput={needsInput} status={status}
+        return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
+          needsInput={needsInput} status={status}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':

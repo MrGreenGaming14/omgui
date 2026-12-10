@@ -5,7 +5,7 @@ pub mod rollout;
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
@@ -372,16 +372,20 @@ impl CodexSession {
 #[async_trait]
 impl HarnessSession for CodexSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        self.send_with_delivery(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         if self.state() == SessionState::Closed {
-            return fail(Errc::Closed, "the session is closed");
+            return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
         }
-        self.shared.mapped(|m, w| m.begin_turn(&prompt, w))?;
+        self.shared.mapped(|m, w| m.begin_turn(&prompt, w)).map_err(DeliveryError::Rejected)?;
         let outcome = self.request("turn/start", self.turn_params(&prompt)).await;
         self.shared.mapped(|m, w| match &outcome {
             Ok(result) => result.pointer("/turn/id").and_then(Json::as_str).map_or(Ok(()), |id| m.turn_accepted(id, w)),
             Err(error) => m.turn_rejected(&error.msg, w),
-        })?;
-        outcome.map(drop)
+        }).map_err(DeliveryError::Uncertain)?;
+        outcome.map(drop).map_err(DeliveryError::Uncertain)
     }
 
     async fn interrupt(&self) -> Result<()> {

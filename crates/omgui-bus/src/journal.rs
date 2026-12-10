@@ -791,6 +791,37 @@ fn truncate_file(path: &Path, len: u64) -> io::Result<()> {
     file.sync_all()
 }
 
+/// A new journal outside the store's namespace until its caller admits it.
+pub struct StagedJournal {
+    staging: tempfile::TempDir,
+    journal: Arc<Journal>,
+    published: bool,
+}
+
+impl StagedJournal {
+    pub fn journal(&self) -> &Arc<Journal> { &self.journal }
+
+    pub fn publish(mut self) -> Result<Arc<Journal>> {
+        let dir = self.staging.path().with_file_name(self.journal.session_id());
+        // Keep the sink usable across publication. Closing the underlying files
+        // also permits the directory rename on Windows.
+        let mut inner = self.journal.inner.locked();
+        inner.sync()?;
+        inner.files = None;
+        let mut owned = publish_directory(&inner.dir, &dir, || Journal::open(&dir, inner.options.clone(), lock(&dir)?))?;
+        *inner = std::mem::take(owned.inner.get_mut().unwrap_or_else(PoisonError::into_inner));
+        drop(inner);
+        self.published = true;
+        Ok(self.journal.clone())
+    }
+}
+
+impl Drop for StagedJournal {
+    fn drop(&mut self) {
+        if !self.published { self.journal.inner.locked().files = None; }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     root: PathBuf,
@@ -857,6 +888,21 @@ impl Store {
     pub fn create(&self, id: &str) -> Result<Journal> {
         let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };
         Journal::create(&self.root.join(id), header, self.options.clone())
+    }
+
+    pub fn stage(&self, id: &str) -> Result<StagedJournal> {
+        validate_session_id(id)?;
+        let dir = self.root.join(id);
+        if dir.try_exists().with_context(|| dir.display())? {
+            return fail(Errc::AlreadyExists, format!("session {id} already exists"));
+        }
+        // Store only lists its immediate children. An interrupted creation is
+        // never mistaken for history, even by a reader in another runtime.
+        let staging = tempfile::Builder::new().prefix(".start-").tempdir_in(&self.root)
+            .with_context(|| self.root.display())?;
+        let header = Header { session_id: id.to_owned(), parent_session: None, forked_at: None };
+        let journal = Journal::create(&staging.path().join(id), header, self.options.clone())?;
+        Ok(StagedJournal { staging, journal: Arc::new(journal), published: false })
     }
 
     pub fn open(&self, id: &str) -> Result<Journal> {

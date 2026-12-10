@@ -1,5 +1,5 @@
 use super::no_session;
-use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, Store, WriterConfig};
+use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
@@ -47,6 +47,15 @@ struct Entry {
     closing: bool,
 }
 
+pub struct Creating {
+    staged: StagedJournal,
+    pub writer: Arc<SessionWriter>,
+}
+
+impl Creating {
+    pub fn sync(&self) -> Result<()> { self.staged.journal().sync() }
+}
+
 /// Reserves a particular writer for shutdown without closing it to final patches.
 pub struct Closing {
     library: Arc<Library>,
@@ -92,6 +101,24 @@ impl Library {
     pub fn create(&self, id: &str) -> Result<Live> {
         let journal = self.store.create(id)?;
         self.attach(id, journal, Dom::new())
+    }
+
+    pub fn stage(&self, id: &str) -> Result<Creating> {
+        let staged = self.store.stage(id)?;
+        let writer = Arc::new(self.writer(id, Arc::clone(staged.journal()), Dom::new()));
+        Ok(Creating { staged, writer })
+    }
+
+    pub fn publish(&self, Creating { staged, writer }: Creating) -> Result<Arc<SessionWriter>> {
+        let id = writer.session();
+        let mut live = self.live.locked();
+        if live.contains_key(id.as_str()) {
+            return fail(Errc::AlreadyExists, format!("session {id} is already open"));
+        }
+        let journal = staged.publish()?;
+        let session = Live { writer: writer.clone(), journal, rewind: Arc::default() };
+        live.insert(id.as_str().to_owned(), Entry { live: session, closing: false });
+        Ok(writer)
     }
 
     pub fn open(&self, id: &str) -> Result<Live> {

@@ -2,8 +2,10 @@
 
 import {Button} from '@astryxdesign/core/Button';
 import {Selector} from '@astryxdesign/core/Selector';
-import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {Text} from '@astryxdesign/core/Text';
+import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
+import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
@@ -53,12 +55,20 @@ function permissionOption(id: string, harness: string) {
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export function SessionControls({session, harness}: {session: string | null; harness: string | null}) {
-  if (!session && !harness) return null;
-  return <Controls key={`${session ?? ''}:${harness ?? ''}`} session={session} harness={harness} />;
+interface ControlsProps {
+  session: string | null;
+  harness: string | null;
+  onModelReady: (ready: boolean) => void;
+  chooseProjectModel?: () => void;
 }
 
-function Controls({session, harness}: {session: string | null; harness: string | null}) {
+export function SessionControls(props: ControlsProps) {
+  const {session, harness} = props;
+  if (!session && !harness) return null;
+  return <Controls key={`${session ?? ''}:${harness ?? ''}`} {...props} />;
+}
+
+function Controls({session, harness, onModelReady, chooseProjectModel}: ControlsProps) {
   const draft = useSyncExternalStore(subscribe, () => harness ? sessionLaunchChoices(harness) : undefined);
   const [state, setState] = useState<SessionControlState>();
   const [readError, setReadError] = useState('');
@@ -70,6 +80,14 @@ function Controls({session, harness}: {session: string | null; harness: string |
   const mutating = useRef(false);
   const epoch = useRef(0);
   const current = useRef<SessionControlState>(undefined);
+  const missingDefault = !session && missingOmpDefault(harness, state?.modelUnavailable);
+  const needsModel = missingDefault && !hasOmpModelChoice(draft);
+  const ready = !loading && !needsModel;
+  useLayoutEffect(() => {
+    if (session || harness !== 'omp') return;
+    onModelReady(ready);
+    return () => onModelReady(false);
+  }, [session, harness, ready, onModelReady]);
 
   useEffect(() => {
     let disposed = false;
@@ -145,6 +163,8 @@ function Controls({session, harness}: {session: string | null; harness: string |
       <span role="status">{readError}</span>
       <Button label="Retry session controls" size="sm" variant="ghost" onClick={() => setRefresh(n => n + 1)} />
     </div>
+  ) : !session && harness === 'omp' ? (
+    <Text role="status" type="supporting" color="secondary">omp CLI found. Checking model setup…</Text>
   ) : null;
 
   const isDraft = session === null;
@@ -162,7 +182,13 @@ function Controls({session, harness}: {session: string | null; harness: string |
   const permissionDefault = state.permission && isDraft ? `Harness default (${permissionLabel(state.permission)})` : 'Harness default';
   if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
   const disabled = changing || loading;
-  const catalogProblem = readError || state.modelUnavailable || state.rolesUnavailable;
+  const modelInput = modelId.trim();
+  const canSetModel = !!modelInput && (state.harness !== 'omp' || isOmpModelId(modelInput));
+  const catalogProblem = readError || (missingDefault
+    ? needsModel
+      ? 'omp CLI found, but no default model is selected. Set a provider/model ID here, or configure a model in omp and reload choices.'
+      : 'Using your session model choice instead of the missing omp default.'
+    : state.modelUnavailable) || state.rolesUnavailable;
   const hasModels = options.length > (isDraft || !model ? 1 : 0);
   const showRole = roles.length > 1 || state.harness === 'omp';
   return (
@@ -170,11 +196,11 @@ function Controls({session, harness}: {session: string | null; harness: string |
       <div className="session-controls-fields">
         {state.modelUnavailable && !state.bound ? <form onSubmit={event => {
           event.preventDefault();
-          if (modelId.trim()) void change('model', modelId.trim());
+          if (!disabled && canSetModel) void change('model', modelInput);
         }}>
-          <input aria-label="Model ID" placeholder={model || 'Model ID'} value={modelId}
+          <input aria-label="Model ID" placeholder={model || (state.harness === 'omp' ? 'provider/model' : 'Model ID')} value={modelId}
             maxLength={256} onChange={event => setModelId(event.currentTarget.value)} />
-          <Button type="submit" label="Set model" variant="ghost" size="sm" isDisabled={disabled || !modelId.trim()} />
+          <Button type="submit" label="Set model" variant="ghost" size="sm" isDisabled={disabled || !canSetModel} />
         </form> : (hasModels || state.modelUnavailable) && <Selector label="Model" size="sm" variant="ghost" hasSearch={options.length > 8}
           value={model ?? emptyChoice} options={options} isDisabled={disabled || !hasModels}
           onChange={value => void change('model', value)} />}
@@ -196,6 +222,8 @@ function Controls({session, harness}: {session: string | null; harness: string |
         {(state.modelPending || state.permissionOnResume) && <span>{state.modelPending && state.permissionOnResume
           ? 'Model and permissions apply' : state.modelPending ? 'Model choice applies' : 'Permissions apply'} when this session resumes.</span>}
         {catalogProblem && <span>{catalogProblem}</span>}
+        {needsModel && <Button label="Use a project’s model settings…" variant="ghost" size="sm"
+          isDisabled={!chooseProjectModel || loading} onClick={chooseProjectModel} />}
       </div>}
     </div>
   );

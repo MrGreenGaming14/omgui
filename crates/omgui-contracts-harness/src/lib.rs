@@ -284,6 +284,8 @@ pub fn mention(path: &str) -> String {
 pub struct Prompt {
     pub text: String,
     pub attachments: Vec<Attachment>,
+    /// Ordered keys for app-managed images. Only written to the local journal.
+    pub sent_images: Vec<String>,
     /// Local editor references used to compose this prompt, preserved on its journal message.
     pub editor_files: DraftAttachments,
     pub by: String,
@@ -473,6 +475,11 @@ pub enum NoticeAdmission {
 #[async_trait]
 pub trait HarnessSession: Send + Sync {
     async fn send(&self, prompt: Prompt) -> Result<()>;
+    /// Send normally, preserving definite rejection for callers that own staged files.
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+        self.send(prompt).await.map_err(DeliveryError::Uncertain)
+    }
+
     fn reserve_notice(self: Arc<Self>) -> NoticeAdmission where Self: 'static {
         NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move { self.send(prompt).await })))
     }
