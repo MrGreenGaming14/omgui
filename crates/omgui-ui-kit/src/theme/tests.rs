@@ -2,7 +2,7 @@ use super::*;
 use crate::style::{self, ButtonKind};
 use iced::{Color, Font};
 use iced::widget::button;
-use omgui_settings::app::ThemeRef;
+use omgui_settings::app::{Appearance, ThemeRef};
 use omgui_util::fs::canonicalize;
 use std::fs;
 use std::path::Path;
@@ -84,7 +84,7 @@ fn fonts_scales_and_line_height_apply() {
     let (t, errors) = resolve(&appearance("dark", "scale.text = 9\nline.height = 9"), Variant::Dark);
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(t.text(TextRole::Body), 14.0);
-    assert_eq!((t.text_scale, t.line_height), (1.0, astryx::LINE_HEIGHT));
+    assert_eq!((t.text_scale, t.line_height), (1.0, DEFAULT_LINE_HEIGHT));
 }
 
 fn write_theme(dir: &Path, id: &str, body: &str) {
@@ -331,7 +331,7 @@ terminal = 1.3
 line.prose = 1.9
 "##), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (astryx::LINE_HEIGHT, 1.1, 1.9));
+    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (DEFAULT_LINE_HEIGHT, 1.1, 1.9));
 }
 
 #[test]
@@ -669,13 +669,15 @@ fn save_without_sizing_keeps_theme_sizing_and_profile_overrides() {
     // profile's sizing overrides stay in the profile; resolution is unchanged.
     assert_eq!(override_value(&saved, "text.body"), Some(&toml::Value::Integer(17)));
     assert_eq!(override_value(&saved, "scale.text"), Some(&toml::Value::Float(1.2)));
-    assert_eq!(override_value(&saved, "font.title"), Some(&toml::Value::String("Georgia".into())));
-    assert_eq!(override_value(&saved, "font.ui"), None);
     assert!(after.overrides.contains_key("text"), "{:?}", after.overrides);
     assert!(after.overrides.contains_key("font"), "{:?}", after.overrides);
     let (set_after, errors) = resolve(&after, Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(set_after, set_before);
+    let (on_its_own, errors) = resolve(&appearance(&slug, ""), Variant::Dark);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(font_name(on_its_own.font(TextRole::Title)), Some("Georgia"));
+    assert_eq!(on_its_own.font(TextRole::Body), crate::fonts::DEFAULT);
 }
 
 #[test]

@@ -50,6 +50,7 @@ export function createOmguiBridge(
     loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
     saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
     userTiles: (...args: unknown[]) => invoke(requests.userTiles, args),
+    userTilePreview: (...args: unknown[]) => invoke(requests.userTilePreview, args),
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),

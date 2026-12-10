@@ -87,6 +87,13 @@ export interface UserTileInput {
 export interface UserTileDef extends UserTileInput {
   multiple: boolean;
   granted: boolean;
+  revision: string;
+}
+
+export interface UserTileCatalog {
+  revision: string;
+  definitions: UserTileDef[];
+  notices: string[];
 }
 
 export interface TileNode {
@@ -123,10 +130,11 @@ export interface OmguiApi extends FeatureApi {
   loadLayout(): Promise<unknown>;
   saveLayout(state: unknown): Promise<void>;
   authorizeTileWindow(tile: Tile): string | null;
-  userTiles(): Promise<UserTileDef[]>;
+  userTiles(revision: string | null): Promise<UserTileCatalog | null>;
+  userTilePreview(source: string, sessionRead: boolean): Promise<TileNode>;
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
-  runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
+  runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
   probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
   readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
   listNoteProjects(): Promise<string[]>;

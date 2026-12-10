@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {ProjectDiff} from '../shared/projectDiff';
@@ -40,8 +41,7 @@ export function DiffPanel({session, project}: {session: string; project: string}
             </Text>
           </li>)}
         </ul>
-        {result.patch && <pre aria-label="Git patch" tabIndex={0}
-          style={{margin: 0, minWidth: 0, overflowX: 'auto', fontSize: '0.85em'}}>{result.patch}</pre>}
+        {result.patch && <CodeBlock code={result.patch} isDiff className="project-patch" />}
       </>}
   </VStack>;
 }

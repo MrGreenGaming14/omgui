@@ -9,6 +9,7 @@ publish.workspace = true
 omgui-util.workspace = true
 iced.workspace = true
 omgui-settings = { path = "../omgui-settings" }
+omgui-theme = { path = "../omgui-theme" }
 tokio.workspace = true
 bytes.workspace = true
 tempfile.workspace = true
@@ -23,10 +24,11 @@ omgui-workspace-hack.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+omgui-theme = { path = "../omgui-theme", features = ["testing"] }
 iced_test = "0.14"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
 
 [features]
 # Per-thread theme, font and motion state, so tests in dependent crates stay isolated.
-testing = []
+testing = ["omgui-theme/testing"]

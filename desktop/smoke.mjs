@@ -9,6 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {activityTurn, approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
+import {exerciseTheme} from './theme-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -75,16 +76,23 @@ async function launch() {
     await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
     const electron = join(electronPackage, 'dist', executable);
-    const electronArgs = ['--disable-background-networking', script];
+    const tilesOnly = process.argv.includes('--user-tiles-only');
+    const themeOnly = process.argv.includes('--themes-only');
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only'].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
-    await childRun('Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
     const frames = await protocolFrames(root);
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed').map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Desktop quit must close both resumed harnesses');
+    if (themeOnly) return;
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
+    if (tilesOnly) {
+      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and restart');
+      return;
+    }
     console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
   } finally {
     await rm(temporary, {recursive: true, force: true});
@@ -391,6 +399,7 @@ async function exerciseTiling(window, BrowserWindow) {
   await expectPage(contents, 'chat and a dock placeholder without a duplicate Composer',
     ({button, composer, hasMessage, paneFor, ready}, reply) => !composer && hasMessage(reply) &&
       ready(button('Show window', paneFor('composer') ?? null)), reply);
+  await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
   detached.focus();
   detached.webContents.focus();
   await clickButton(detached.webContents, 'Return to workspace');
@@ -468,7 +477,7 @@ async function exerciseTiling(window, BrowserWindow) {
 }
 
 const tileUI = {
-  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, selectSession, typeMessage, waitFor,
+  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor,
 };
 
 async function exercise(window, BrowserWindow, consent) {
@@ -665,7 +674,32 @@ function runInElectron() {
         window.setContentSize(1280, 800);
         await exerciseUserTileRestart(window, consent, tileUI, JSON.parse(await readFile(checkpoint, 'utf8')));
       } else {
-        const instances = await exercise(window, BrowserWindow, consent);
+        let instances;
+        if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {
+          const contents = window.webContents;
+          await once(contents, 'did-finish-load');
+          assert.equal(contents.getURL(), renderer.href);
+          window.focus();
+          contents.focus();
+          window.setContentSize(1280, 800);
+          await selectSession(contents, orchard, station);
+          await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+          await clickButton(contents, 'Split vertically', 'menu');
+          await clickButton(contents, 'Composer', 'menu');
+          if (process.argv.includes('--themes-only')) {
+            const draft = 'Keep this unsent draft while editing the theme';
+            const input = await expectPage(contents, 'visible composer', ({composer, point}) => point(composer));
+            mouseClick(contents, input);
+            await typeMessage(contents, draft);
+            await clickButton(contents, 'Open in a window', {pane: 'composer'});
+            const detached = await waitFor(() => BrowserWindow.getAllWindows().find(other => other !== window), () => 'Missing detached composer');
+            await exerciseTheme(window, detached, appData(), draft, {clickButton, expectPage, mouseClick, pressKey, screenshot});
+            return;
+          }
+          instances = await exerciseUserTiles(window, BrowserWindow, consent, tileUI);
+        } else {
+          instances = await exercise(window, BrowserWindow, consent);
+        }
         await writeFile(checkpoint, JSON.stringify(instances));
       }
     }

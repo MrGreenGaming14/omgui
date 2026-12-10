@@ -34,6 +34,7 @@ pub(crate) struct UserTileDef {
     pub session_read: bool,
     pub multiple: bool,
     pub granted: bool,
+    pub revision: String,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +53,7 @@ pub(crate) struct Instance<'a> {
 
 pub(crate) struct LoadedTile {
     profile: ActiveProfile,
-    revision: String,
+    grant_revision: String,
     pub definition: UserTileDef,
 }
 
@@ -65,6 +66,110 @@ struct Manifest {
     imported: bool,
 }
 
+/// Only the editor catalog is cached. Execution and consent re-read the actual
+/// definition, script and grant before allowing any selected-session access.
+#[derive(Default)]
+pub(crate) struct Catalog {
+    watch: Watch,
+    revision: u64,
+    json: Option<String>,
+}
+
+#[derive(Default)]
+struct Watch(HashMap<PathBuf, Option<Stamp>>);
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    kind: fs::FileType,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, u32, i64, i64),
+}
+
+impl Stamp {
+    fn for_path(path: &Path) -> Option<Self> {
+        fs::symlink_metadata(path).ok().as_ref().map(Self::of)
+    }
+
+    fn of(meta: &Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            kind: meta.file_type(),
+            len: if meta.is_dir() { 0 } else { meta.len() },
+            modified: if meta.is_dir() { None } else { meta.modified().ok() },
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: {
+                let (changed, changed_ns) = if meta.is_dir() { (0, 0) } else { (meta.ctime(), meta.ctime_nsec()) };
+                (meta.dev(), meta.ino(), meta.mode(), changed, changed_ns)
+            },
+        }
+    }
+}
+
+impl Watch {
+    fn add(&mut self, path: &Path) {
+        if !self.0.contains_key(path) {
+            self.0.insert(path.to_owned(), Stamp::for_path(path));
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.0.iter().any(|(path, last)| &Stamp::for_path(path) != last)
+    }
+}
+
+impl Catalog {
+    pub(crate) fn read(&mut self, data: &Path, known: Option<&str>) -> io::Result<Option<String>> {
+        if self.json.is_none() || self.watch.changed() {
+            #[derive(Serialize)]
+            struct Snapshot<'a> {
+                revision: &'a str,
+                definitions: Vec<UserTileDef>,
+                notices: Vec<String>,
+            }
+
+            let mut watch = Watch::default();
+            let mut notices = Vec::new();
+            let definitions = match scan_catalog(data, &mut watch, &mut notices) {
+                Ok(definitions) => definitions,
+                Err(error) => {
+                    notice(&mut notices, format_args!("Could not read the active tile profile: {error}"));
+                    Vec::new()
+                }
+            };
+            self.revision += 1;
+            let revision = self.revision.to_string();
+            self.json = Some(serde_json::to_string(&Snapshot { revision: &revision, definitions, notices }).map_err(malformed)?);
+            self.watch = watch;
+        }
+        Ok(if known.and_then(|value| value.parse().ok()) == Some(self.revision) { None } else { self.json.clone() })
+    }
+}
+
+fn notice(notices: &mut Vec<String>, message: std::fmt::Arguments<'_>) {
+    if notices.len() < MAX_DEFS {
+        use std::fmt::Write as _;
+        struct Bounded(String);
+        impl std::fmt::Write for Bounded {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                let remaining = 1_024 - self.0.len();
+                if text.len() > remaining {
+                    self.0.push_str(&text[..text.floor_char_boundary(remaining)]);
+                    return Err(std::fmt::Error);
+                }
+                self.0.push_str(text);
+                Ok(())
+            }
+        }
+        let mut result = Bounded(String::new());
+        let _ = result.write_fmt(message);
+        notices.push(result.0);
+    }
+}
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -132,6 +237,10 @@ fn checked_dir(path: &Path, create: bool) -> io::Result<bool> {
 }
 
 fn read_bytes(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    Ok(read_file(path, limit)?.map(|(bytes, _)| bytes))
+}
+
+fn read_file(path: &Path, limit: usize) -> io::Result<Option<(Vec<u8>, Metadata)>> {
     let Some(meta) = checked_entry(path, false)? else { return Ok(None) };
     if meta.len() > limit as u64 {
         return Err(malformed(format!("{} exceeds {limit} bytes", path.display())));
@@ -141,7 +250,7 @@ fn read_bytes(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     if bytes.len() > limit {
         return Err(malformed(format!("{} exceeds {limit} bytes", path.display())));
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, meta)))
 }
 
 // The settings utility intentionally follows destination symlinks. Tile storage
@@ -156,6 +265,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn active_profile(data_dir: &Path, create_default: bool) -> io::Result<Option<ActiveProfile>> {
+    profile_observed(data_dir, create_default, |_| {})
+}
+
+fn profile_observed(data_dir: &Path, create_default: bool, mut watch: impl FnMut(&Path)) -> io::Result<Option<ActiveProfile>> {
+    watch(data_dir);
     let data_exists = checked_entry(data_dir, true)?.is_some();
     if !data_exists && !create_default {
         return Ok(None);
@@ -165,6 +279,7 @@ fn active_profile(data_dir: &Path, create_default: bool) -> io::Result<Option<Ac
     }
     let data_dir = fs::canonicalize(data_dir)?;
     let config_store = ConfigStore::in_dir(&data_dir);
+    watch(config_store.path());
     if checked_entry(config_store.path(), false)?.is_some_and(|meta| meta.len() > MAX_MANIFEST as u64) {
         return Err(malformed("Tile profile config is too large"));
     }
@@ -174,11 +289,13 @@ fn active_profile(data_dir: &Path, create_default: bool) -> io::Result<Option<Ac
     }
     let create = create_default && config.profile == "default";
     let profiles = data_dir.join("profiles");
+    watch(&profiles);
     let fresh = checked_entry(&profiles, true)?.is_none();
     if !checked_dir(&profiles, create)? {
         return Ok(None);
     }
     let dir = profiles.join(config.profile);
+    watch(&dir);
     if !checked_dir(&dir, create)? {
         return Ok(None);
     }
@@ -221,14 +338,20 @@ impl ActiveProfile {
     }
 
     fn private_dir(&self, section: &str, create: bool) -> io::Result<Option<PathBuf>> {
+        self.private_dir_observed(section, create, |_| {})
+    }
+
+    fn private_dir_observed(&self, section: &str, create: bool, mut watch: impl FnMut(&Path)) -> io::Result<Option<PathBuf>> {
         if !checked_dir(&self.dir, false)? {
             return Ok(None);
         }
         let private = self.dir.join(PRIVATE_DIR);
+        watch(&private);
         if !checked_dir(&private, create)? {
             return Ok(None);
         }
         let section = private.join(section);
+        watch(&section);
         Ok(checked_dir(&section, create)?.then_some(section))
     }
 
@@ -236,9 +359,11 @@ impl ActiveProfile {
         Ok(self.private_dir("grants", create)?.map(|dir| dir.join(id)))
     }
 
-    fn grant_record(&self, id: &str) -> io::Result<Option<Vec<u8>>> {
-        let read = || {
-            let Some(path) = self.grant_path(id, false)? else { return Ok(None) };
+    fn grant_record(&self, id: &str, mut watch: impl FnMut(&Path)) -> io::Result<Option<Vec<u8>>> {
+        let mut read = || {
+            let Some(dir) = self.private_dir_observed("grants", false, &mut watch)? else { return Ok(None) };
+            let path = dir.join(id);
+            watch(&path);
             read_bytes(&path, FINGERPRINT_LEN)
         };
         match read() {
@@ -259,15 +384,23 @@ impl ActiveProfile {
     }
 
     fn script_path(&self, relative: &Path) -> io::Result<PathBuf> {
+        self.script_path_observed(relative, |_| {})
+    }
+
+    fn script_path_observed(&self, relative: &Path, mut watch: impl FnMut(&Path)) -> io::Result<PathBuf> {
         validate_script_path(relative)?;
         let mut parent = self.dir.join("scripts");
+        watch(&parent);
         if checked_dir(&parent, false)? {
             for component in relative.parent().expect("relative script path").components() {
                 parent.push(component.as_os_str());
+                watch(&parent);
                 if !checked_dir(&parent, false)? { break; }
             }
         }
-        Ok(self.dir.join("scripts").join(relative))
+        let path = self.dir.join("scripts").join(relative);
+        watch(&path);
+        Ok(path)
     }
 
     fn new_script(&self, id: &str, source: &str) -> io::Result<(String, NamedTempFile)> {
@@ -387,7 +520,7 @@ fn validate_title(title: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_source(source: &str) -> io::Result<()> {
+pub(crate) fn validate_source(source: &str) -> io::Result<()> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return Err(invalid(format!("Tile source must be nonempty and at most {MAX_SOURCE} bytes")));
     }
@@ -402,54 +535,106 @@ fn fingerprint(profile: &ActiveProfile, imported: bool, def: &TileDef, source: &
     hash.update(serde_json::to_vec(def).map_err(malformed)?);
     hash.update([0]);
     hash.update(source.as_bytes());
+    Ok(hex(hash))
+}
+
+fn hex(hash: Sha256) -> String {
     use std::fmt::Write as _;
-    let mut encoded = String::with_capacity(64);
+    let mut encoded = String::with_capacity(FINGERPRINT_LEN);
     for byte in hash.finalize() {
         write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");
     }
-    Ok(encoded)
+    encoded
 }
 
-fn read_definition(profile: &ActiveProfile, entry: Entry<'_>) -> io::Result<(TileDef, String)> {
+fn grant_revision(revision: &str, meta: &Metadata) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"omgui user tile grant generation v1\0");
+    hash.update(revision.as_bytes());
+    // A replacement or rewrite cannot restore a grant by putting the old
+    // bytes back. Do not also bind to profile.toml's generation: editing an
+    // unrelated tile or the active theme must not revoke this script.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hash.update(meta.dev().to_le_bytes());
+        hash.update(meta.ino().to_le_bytes());
+        hash.update(meta.ctime().to_le_bytes());
+        hash.update(meta.ctime_nsec().to_le_bytes());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        hash.update(meta.creation_time().to_le_bytes());
+        hash.update(meta.last_write_time().to_le_bytes());
+    }
+    hex(hash)
+}
+
+fn read_definition(profile: &ActiveProfile, imported: bool, entry: Entry<'_>, mut watch: impl FnMut(&Path)) -> io::Result<(UserTileDef, String)> {
     let def = entry.decode()?;
     validate_title(&def.title)?;
-    let script = profile.script_path(&def.file)?;
-    let bytes = read_bytes(&script, MAX_SOURCE)?.ok_or_else(|| missing(format!("Missing script for tile `{}`", def.id)))?;
+    let script = profile.script_path_observed(&def.file, &mut watch)?;
+    let (bytes, meta) = read_file(&script, MAX_SOURCE)?.ok_or_else(|| missing(format!("Missing script for tile `{}`", def.id)))?;
     let source = String::from_utf8(bytes).map_err(malformed)?;
     validate_source(&source)?;
-    Ok((def, source))
+    let revision = fingerprint(profile, imported, &def, &source)?;
+    let session_read = !def.capabilities.is_empty();
+    let (grant_revision, granted) = if session_read {
+        let grant_revision = grant_revision(&revision, &meta);
+        let granted = profile.grant_record(&def.id, &mut watch)?.as_deref() == Some(grant_revision.as_bytes());
+        (grant_revision, granted)
+    } else {
+        (String::new(), false)
+    };
+    let definition = UserTileDef {
+        id: def.id, title: def.title, source, session_read,
+        multiple: def.instances == Instances::Multi, granted, revision,
+    };
+    Ok((definition, grant_revision))
 }
 
-fn presentation(def: TileDef, source: String, granted: bool) -> UserTileDef {
-    UserTileDef {
-        id: def.id, title: def.title, source, session_read: !def.capabilities.is_empty(),
-        multiple: def.instances == Instances::Multi, granted,
-    }
-}
-
-pub(crate) fn list(data_dir: &Path) -> io::Result<Vec<UserTileDef>> {
-    let Some(profile) = active_profile(data_dir, false)? else { return Ok(Vec::new()) };
+fn scan_catalog(data_dir: &Path, watch: &mut Watch, notices: &mut Vec<String>) -> io::Result<Vec<UserTileDef>> {
+    let Some(profile) = profile_observed(data_dir, false, |path| watch.add(path))? else { return Ok(Vec::new()) };
+    watch.add(&profile.dir.join(PROFILE_FILE));
     let Some(manifest) = profile.manifest()? else { return Ok(Vec::new()) };
     let entries = Entries::get(&manifest.doc, "tiles")?;
     let mut counts = HashMap::new();
+    let mut tables = 0;
     for (_, entry) in entries.iter() {
+        tables += 1;
         if let Some(id) = entry.string("id") {
             *counts.entry(id).or_insert(0usize) += 1;
         }
     }
-    // A bad entry cannot make unrelated valid definitions disappear.
-    Ok(entries.iter().filter(|(_, entry)| entry.string("id").and_then(|id| counts.get(id)) == Some(&1))
-        .filter_map(|(_, entry)| {
-            let read = || -> io::Result<UserTileDef> {
-                let (def, source) = read_definition(&profile, entry)?;
-                let granted = if !def.capabilities.is_empty() && let Some(grant) = profile.grant_record(&def.id)? {
-                    grant.as_slice() == fingerprint(&profile, manifest.imported, &def, &source)?.as_bytes()
-                } else { false };
-                Ok(presentation(def, source, granted))
-            };
-            read().ok()
-        })
-        .take(MAX_DEFS).collect())
+    if tables != entries.len() {
+        notice(notices, format_args!("Tile definitions must be TOML tables."));
+    }
+    if entries.len() > MAX_DEFS {
+        notice(notices, format_args!("Only the first {MAX_DEFS} tile definitions can be opened from this profile."));
+    }
+    // A malformed entry within the supported range cannot hide the others.
+    let mut definitions = Vec::new();
+    for (index, entry) in entries.iter().take_while(|(index, _)| *index < MAX_DEFS) {
+        let Some(id) = entry.string("id") else {
+            notice(notices, format_args!("Tile {} needs an ID.", index + 1));
+            continue;
+        };
+        if counts[id] != 1 {
+            notice(notices, format_args!("Duplicate tile ID “{id}” in the active profile."));
+            continue;
+        }
+        match read_definition(&profile, manifest.imported, entry, |path| watch.add(path)) {
+            Ok((definition, _)) => definitions.push(definition),
+            Err(error) => notice(notices, format_args!("Could not load “{id}”: {error}")),
+        }
+    }
+    Ok(definitions)
+}
+
+#[cfg(test)]
+fn list(data_dir: &Path) -> io::Result<Vec<UserTileDef>> {
+    scan_catalog(data_dir, &mut Watch::default(), &mut Vec::new())
 }
 
 pub(crate) fn load(data_dir: &Path, id: &str) -> io::Result<LoadedTile> {
@@ -457,11 +642,8 @@ pub(crate) fn load(data_dir: &Path, id: &str) -> io::Result<LoadedTile> {
     let profile = active_profile(data_dir, false)?.ok_or_else(|| missing("No active tile profile"))?;
     let manifest = profile.manifest()?.ok_or_else(|| missing("No active tile profile"))?;
     let (_, entry) = Entries::get(&manifest.doc, "tiles")?.find(id)?.ok_or_else(|| missing(format!("No user tile `{id}` in the active profile")))?;
-    let (def, source) = read_definition(&profile, entry)?;
-    let revision = fingerprint(&profile, manifest.imported, &def, &source)?;
-    let granted = !def.capabilities.is_empty() && profile.grant_record(&def.id)?.as_deref() == Some(revision.as_bytes());
-    let definition = presentation(def, source, granted);
-    Ok(LoadedTile { profile, revision, definition })
+    let (definition, grant_revision) = read_definition(&profile, manifest.imported, entry, |_| {})?;
+    Ok(LoadedTile { profile, grant_revision, definition })
 }
 
 fn same_script(file: &Path, other: &str) -> bool {
@@ -582,9 +764,9 @@ fn review_json(loaded: &LoadedTile) -> io::Result<String> {
     struct Review<'a> {
         #[serde(flatten)]
         definition: &'a UserTileDef,
-        revision: &'a str,
+        grant_revision: &'a str,
     }
-    serde_json::to_string(&Review { definition: &loaded.definition, revision: &loaded.revision }).map_err(malformed)
+    serde_json::to_string(&Review { definition: &loaded.definition, grant_revision: &loaded.grant_revision }).map_err(malformed)
 }
 
 pub(crate) fn set_grant(data_dir: &Path, id: &str, allow: bool, reviewed_json: Option<&str>) -> io::Result<()> {
@@ -599,11 +781,11 @@ pub(crate) fn set_grant(data_dir: &Path, id: &str, allow: bool, reviewed_json: O
         return Err(invalid("The tile or active profile changed after review"));
     }
     let path = loaded.profile.grant_path(id, true)?.ok_or_else(|| missing("No active tile profile"))?;
-    write_atomic(&path, loaded.revision.as_bytes())
+    write_atomic(&path, loaded.grant_revision.as_bytes())
 }
 
 impl LoadedTile {
-    pub(crate) fn revision(&self) -> &str { &self.revision }
+    pub(crate) fn revision(&self) -> &str { &self.definition.revision }
 
     fn state_path(&self, instance: &Instance<'_>, create: bool) -> io::Result<Option<PathBuf>> {
         if instance.id != self.definition.id {
@@ -674,6 +856,33 @@ mod tests {
     fn grant(data: &Path, id: &str) {
         let reviewed = grant_review(data, id).unwrap();
         set_grant(data, id, true, Some(&reviewed)).unwrap();
+    }
+
+    #[test]
+    fn catalog_recovers_when_a_missing_nested_script_is_created() {
+        let scratch = tempdir().unwrap();
+        let data = scratch.path();
+        let profile = create_manifest(data, "default", r#"
+name = "Live tile"
+[[tiles]]
+id = "counter"
+api = 1
+title = "Counter"
+file = "nested/counter.rhai"
+"#);
+        let mut catalog = Catalog::default();
+        let missing: Value = serde_json::from_str(&catalog.read(data, None).unwrap().unwrap()).unwrap();
+        assert_eq!(missing["definitions"], json!([]));
+        assert!(missing["notices"][0].as_str().unwrap().contains("Missing script for tile"));
+        assert!(catalog.read(data, missing["revision"].as_str()).unwrap().is_none());
+
+        let nested = profile.join("scripts/nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("counter.rhai"), SOURCE).unwrap();
+        let ready: Value = serde_json::from_str(&catalog.read(data, missing["revision"].as_str()).unwrap().unwrap()).unwrap();
+        assert_eq!(ready["definitions"][0]["source"], SOURCE);
+        assert_eq!(ready["notices"], json!([]));
+        assert!(catalog.read(data, ready["revision"].as_str()).unwrap().is_none());
     }
 
     #[test]
@@ -844,7 +1053,7 @@ tiles = [
         assert!(!load(data, "counter").unwrap().definition.granted);
         set_grant(data, "counter", false, None).unwrap();
         assert!(!path.symlink_metadata().is_ok());
-        assert_eq!(fs::read_to_string(unrelated).unwrap(), loaded.revision());
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), loaded.grant_revision);
     }
 
     #[test]

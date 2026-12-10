@@ -2,6 +2,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import type {Tile} from './model';
+import {attachTheme} from '../liveTheme';
 
 export interface DetachedWindow {
   readonly popup: Window;
@@ -46,7 +47,8 @@ function prepareDocument(child: Document, title: string) {
   const root = child.createElement('section');
   root.id = 'root';
   child.body.append(root);
-  return {root, observer};
+  const detachTheme = attachTheme(target);
+  return {root, dispose() { observer.disconnect(); detachTheme(); }};
 }
 
 export function useDetachedTiles(onRestore: (tile: Tile) => void) {
@@ -92,7 +94,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     // The opener retains its Window reference; the popup needs no reference back.
     popup.opener = null;
 
-    const {root, observer} = prepareDocument(child, title);
+    const {root, dispose} = prepareDocument(child, title);
     let closing = false;
     const closed = () => {
       closing = true;
@@ -101,7 +103,7 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
     const record: OpenWindow = {
       popup, root, title,
       dispose() {
-        observer.disconnect();
+        dispose();
         if (!closing && !popup.closed) {
           popup.removeEventListener('pagehide', closed);
           popup.close();

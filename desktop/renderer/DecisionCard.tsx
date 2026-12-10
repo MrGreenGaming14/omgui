@@ -310,7 +310,7 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
   const Controls = Object.hasOwn(controlByKind, decision.kind) ? controlByKind[decision.kind] : undefined;
   return (
     <section aria-labelledby={titleId}>
-      <Card>
+      <Card data-omgui-recipe={status === 'ready' ? 'container.attention' : undefined}>
         <VStack gap={3}>
           <Heading id={titleId} level={3}>{decision.title.trim() || 'Input requested'}</Heading>
           {decision.body && decision.kind !== 'editor' && (

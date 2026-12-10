@@ -9,10 +9,9 @@ The machine-readable form of this page is
 
 ## Create a tile in the Electron workspace
 
-Choose **Create tile**, pick **Counter** or **Read-only transcript**, edit the
-title and Rhai source, then **Save tile**. Open the saved definition from **Add
-tile**. Each counter copy has its own count; moving or detaching a copy does
-not create a new instance.
+Choose **Create tile**, pick **Counter** or **Read-only transcript**, then edit the title and Rhai source. The live preview renders the draft without granting session access or changing a saved instance. Choose **Save tile**, then open it from **Add tile**. Each counter copy has its own count; moving or detaching a copy does not create a new instance.
+
+Open tiles update when you save their definition in the editor or edit their active profile's `profile.toml` or Rhai file on disk. You don't need to close the tab, redock a detached tile, or restart Electron.
 
 The counter needs no permissions. The transcript starter requests read access
 to the selected session, but saving it does **not** grant access. Open the

@@ -55,10 +55,11 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.loadLayout, ['/tmp/layout.json']],
     [requests.saveLayout, [{}, '/tmp/layout.json']],
     [requests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
-    [requests.userTiles, ['/tmp/tile-store']],
+    [requests.userTiles, [null, '/tmp/tile-store']],
+    [requests.userTilePreview, ['fn view(s, c) { 0 }', true, '/tmp/tile-store']],
     [requests.saveUserTile, [{}, '/tmp/tile-store']],
     [requests.grantUserTile, ['counter', true, 'renderer-supplied-review']],
-    [requests.runUserTile, ['counter', null, null, '/tmp/tile-store']],
+    [requests.runUserTile, ['counter', null, null, 'a'.repeat(64), '/tmp/tile-store']],
   ] as const;
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
@@ -341,6 +342,7 @@ test('projects only renderer fields while accepting the maximum native sequence'
 
 const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
 const definition = { id: 'counter', title: 'Counter', source: '  fn init(p, s) { 0 }\n', sessionRead: false };
+const tileRevision = 'a'.repeat(64);
 
 test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
   const withTile = {
@@ -362,11 +364,12 @@ test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', (
     instance.replace('counter', 'com1'), instance.replace('counter', 'a'.repeat(65)),
     `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
   ]) {
-    assert.throws(() => requests.runUserTile.parse([id, null, null]), /Invalid user tile instance/);
+    assert.throws(() => requests.runUserTile.parse([id, null, null, tileRevision]), /Invalid user tile instance/);
     if (id !== 'chat') assert.throws(() => requests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
   }
-  assert.throws(() => requests.runUserTile.parse([instance, '../other', null]), /Invalid session ID/);
-  assert.deepEqual(requests.runUserTile.parse([instance, null, null]), [instance, null, null]);
+  assert.throws(() => requests.runUserTile.parse([instance, '../other', null, tileRevision]), /Invalid session ID/);
+  assert.throws(() => requests.runUserTile.parse([instance, null, null, '42']), /Invalid user tile revision/);
+  assert.deepEqual(requests.runUserTile.parse([instance, null, null, tileRevision]), [instance, null, null, tileRevision]);
 });
 
 test('save cannot include grants or paths; grant accepts only a definition ID and explicit boolean', () => {
@@ -392,7 +395,7 @@ test('checks source and title UTF-8 bounds without rewriting source', () => {
 
 test('only accepts bounded v1 control events, never host-generated session or effect events', () => {
   const valid = { kind: 'sort', id: 'items', value: { column: 'status', desc: true } };
-  assert.deepEqual(requests.runUserTile.parse([instance, row.id, valid]), [instance, row.id, valid]);
+  assert.deepEqual(requests.runUserTile.parse([instance, row.id, valid, tileRevision]), [instance, row.id, valid, tileRevision]);
   for (const event of [
     { kind: 'session', id: 'session', value: { session: row.id } },
     { kind: 'effect_result', id: 'read', value: null },
@@ -403,16 +406,30 @@ test('only accepts bounded v1 control events, never host-generated session or ef
     { kind: 'change', id: 'draft', value: '\t'.repeat(9_000) },
     { kind: 'expand', id: 'tree', value: { id: 'row', open: true, extra: true } },
   ]) {
-    assert.throws(() => requests.runUserTile.parse([instance, row.id, event]), /Invalid user tile event/);
+    assert.throws(() => requests.runUserTile.parse([instance, row.id, event, tileRevision]), /Invalid user tile event/);
   }
 });
 
 test('does not expose the host review binding or undeclared native definition fields', () => {
-  const publicDefinition = { ...definition, multiple: true, granted: false };
-  const review = { ...publicDefinition, opaque: 'native-only binding' };
+  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
-  assert.deepEqual(parseUserTiles(JSON.stringify([review])), [publicDefinition]);
-  assert.throws(() => parseUserTiles(JSON.stringify(new Array(65).fill(publicDefinition))), /Invalid native user tile list/);
+  const catalog = {revision: '1', definitions: [publicDefinition], notices: []};
+  assert.deepEqual(parseUserTiles(JSON.stringify({...catalog, definitions: [review]})), catalog);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, definitions: new Array(65).fill(publicDefinition)})),
+    /Invalid native user tile catalog/);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, notices: ['a'.repeat(1025)]})),
+    /Invalid native user tile catalog/);
+});
+
+test('preview accepts only bounded source and a capability declaration, never session access', () => {
+  assert.deepEqual(requests.userTilePreview.parse([definition.source, true]), [definition.source, true]);
+  for (const args of [
+    [' ', true], ['💬'.repeat(16_385), true], [definition.source, {session: row.id, granted: true}],
+  ]) {
+    assert.throws(() => requests.userTilePreview.parse(args), /Invalid user tile preview/);
+  }
+  assert.throws(() => requests.userTiles.parse(['/tmp/tile-store']), /Invalid user tile catalog revision/);
 });
 
 test('rejects malformed or unbounded tile views before forwarding them', () => {

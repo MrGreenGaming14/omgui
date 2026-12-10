@@ -1,0 +1,165 @@
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the workspace version after CI passes (main only).
+        type: choice
+        options: [none, stable-draft, stable]
+        default: none
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+  setup:
+    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+      version: ${{ steps.release.outputs.version }}
+      draft: ${{ steps.release.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: release
+        name: Pick the release
+        shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,""); print; exit}' Cargo.toml)"
+          if ! [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Could not parse [workspace.package] version: '$base'"
+            exit 1
+          fi
+          channel='' version='' draft=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            # Nightlies are for merged pull requests only: the pushed SHA must be
+            # a PR's merge commit (merge, squash or rebase), not a direct push.
+            merged="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .number] | first // empty")"
+            if [ -n "$merged" ]; then
+              channel=nightly
+              # A new workflow's run_number resets; keep versions newer than old CI nightlies.
+              version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))-nightly.${GITHUB_RUN_ID}"
+              echo "Nightly for pull request #$merged"
+            else
+              echo "::notice::$GITHUB_SHA is not a pull request merge; no nightly"
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${PUBLISH:-none}" != none ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::Stable releases publish only from main (got $GITHUB_REF)"
+              exit 1
+            fi
+            if git ls-remote --exit-code --tags origin "refs/tags/v$base" >/dev/null; then
+              echo "::error::Tag v$base already exists; bump [workspace.package] version first"
+              exit 1
+            fi
+            channel=stable version="$base"
+            if [ "$PUBLISH" = stable-draft ]; then draft=true; fi
+          fi
+          {
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "draft=$draft"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release: ${channel:-none} ${version}"
+  package:
+    name: Package release (${{ matrix.os }}-x64)
+    needs: setup
+    if: needs.setup.outputs.channel != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: ubuntu-24.04 }
+          - { os: windows, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE_VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: release
+          save-cache: 'true'
+          trusted: 'true'
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: netd/go.mod
+          cache-dependency-path: netd/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+        working-directory: desktop
+      # After the rust action, so the version is not part of the cache key.
+      - name: Set release workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v v="$RELEASE_VERSION" '
+            /^\[workspace\.package\]/ {s=1; print; next}
+            /^\[/ {s=0}
+            s && !done && /^version *=/ {print "version = \"" v "\""; done=1; next}
+            {print}
+          ' Cargo.toml > Cargo.toml.new
+          mv Cargo.toml.new Cargo.toml
+          grep -q "^version = \"$RELEASE_VERSION\"" Cargo.toml
+          # Record the new workspace version in Cargo.lock so the --locked build accepts it.
+          cargo update --workspace
+      - name: Stage and validate app release archive
+        shell: bash
+        env:
+          OMGUI_RELEASE_PROFILE: release
+        run: bash scripts/stage-release.sh
+      - name: Upload staged app release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: omgui-release-${{ matrix.os }}-x64-${{ github.run_attempt }}
+          path: |
+            target/release/omgui-${{ matrix.os }}-x64.tar.gz
+            target/release/omgui-${{ matrix.os }}-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        shell: bash
+        run: bash scripts/sccache-stats.sh
+      - name: Upload sccache stats
+        if: always() && vars.SCCACHE_DISABLE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-stats-${{ matrix.os }}-package-${{ github.run_attempt }}
+          path: target/sccache-stats.json
+          retention-days: 14
+
+  # nightly.yml must stay the file that attests: installed apps trust only
+  # attestations naming .github/workflows/nightly.yml@refs/heads/main, and a
+  # called workflow's certificate names the called file, not this one.
+  publish:
+    needs: [checks, setup, package]
+    if: needs.setup.outputs.channel != ''
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/nightly.yml
+    with:
+      channel: ${{ needs.setup.outputs.channel }}
+      version: ${{ needs.setup.outputs.version }}
+      draft: ${{ needs.setup.outputs.draft == 'true' }}

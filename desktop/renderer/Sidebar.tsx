@@ -61,26 +61,26 @@ interface SidebarProps {
 import {FolderIcon} from './SidebarIcons';
 
 function RenameIcon(props: SVGProps<SVGSVGElement>) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  return <svg data-omgui-icon="pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
     <path d="M21.17 8.83a2.83 2.83 0 0 0-4-4L5 17l-1 5 5-1Z" /><path d="m15 7 4 4" />
   </svg>;
 }
 
 function NotesIcon(props: SVGProps<SVGSVGElement>) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  return <svg data-omgui-icon="notebook-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
     <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
     <path d="M14 2v6h6M10 9H8m8 4H8m8 4H8" />
   </svg>;
 }
 
 function PinIcon(props: SVGProps<SVGSVGElement>) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  return <svg data-omgui-icon="pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
     <path d="M12 17v5m-6-5v-1.7c0-1 .5-1.9 1.3-2.4L9 12V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v7l1.7.9c.8.5 1.3 1.4 1.3 2.4V17Z" />
   </svg>;
 }
 
 function DoneIcon(props: SVGProps<SVGSVGElement>) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+  return <svg data-omgui-icon="circle-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
     <circle cx="12" cy="12" r="9" /><path d="m8 12 2.5 2.5L16 9" />
   </svg>;
 }

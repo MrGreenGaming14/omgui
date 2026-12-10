@@ -6,6 +6,8 @@ This page lists every key. The [worked example](#worked-example-outer-space) at 
 
 The built-in light and dark themes use [Astryx Neutral](https://github.com/meta/astryx) colors, type, spacing and control shapes. They ship with Figtree for UI text; code and the terminal keep the platform monospace font. Custom themes and profile overrides still layer over the chosen base.
 
+In Electron, open **Settings → Appearance**. Select a theme, inspect a token to see where its value comes from, or override it for the active profile. The workspace and detached tiles repaint in place; changes to a parent theme or its bundled assets do not require a restart. A window's **initial** size applies only when it opens, so changing a theme doesn't resize a window you're working in. Native caption colours and backdrop materials depend on the Windows version; Linux does not support Electron's whole-window opacity control.
+
 ## Where theme files live
 
 Put themes in `<data>/themes/`. `<data>` is:

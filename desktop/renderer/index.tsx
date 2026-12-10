@@ -15,7 +15,7 @@ import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
 import {JamPanel} from './JamPanel';
-import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
+import type {HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
@@ -31,6 +31,8 @@ import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
+import './theme.css';
+import {attachTheme} from './liveTheme';
 
 type SessionKey = string | null;
 type Operation = 'send' | 'interrupt';
@@ -40,7 +42,8 @@ interface OperationState {
   error?: string;
   revision?: number;
 }
-type TileCatalog = {status: 'loading' | 'ready' | 'error'; definitions: UserTileDef[]};
+type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
+const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
 const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
 const manageTilesIcon = (
@@ -142,35 +145,52 @@ function Workspace() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: []});
+  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], notices: []});
   const tileRequest = useRef(0);
+  const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
-    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
     try {
-      const definitions = await window.omgui.userTiles();
-      if (request === tileRequest.current) setTileCatalog({status: 'ready', definitions});
+      const catalog = await window.omgui.userTiles(tileRevision.current);
+      if (catalog && request === tileRequest.current) {
+        tileRevision.current = catalog.revision;
+        setTileCatalog({status: 'ready', definitions: catalog.definitions, notices: catalog.notices});
+      }
     } catch (error) {
-      if (request === tileRequest.current) setTileCatalog({status: 'error', definitions: []});
+      if (request === tileRequest.current) {
+        tileRevision.current = null;
+        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], notices: []});
+      }
       throw error;
     }
   }, []);
   const retryTiles = useCallback(() => { void reloadTiles().catch(() => {}); }, [reloadTiles]);
-  const invalidateTiles = useCallback(() => {
-    tileRequest.current++;
-    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
-  }, []);
   function showTileAuthor(initial?: TileAuthorStart) {
     if (tileCatalog.status === 'error') retryTiles();
     setTileAuthor({initial});
   }
 
   useEffect(() => {
-    retryTiles();
-    return () => { tileRequest.current++; };
-  }, [retryTiles]);
+    let timer: number | undefined;
+    let disposed = false;
+    async function refresh() {
+      try {
+        await reloadTiles();
+      } catch {
+        // Keep watching so an unavailable profile can recover without a restart.
+      } finally {
+        if (!disposed) timer = window.setTimeout(() => void refresh(), tileRefreshMs);
+      }
+    }
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      tileRequest.current++;
+    };
+  }, [reloadTiles]);
 
   const focusEditor = useCallback(() => {
     setFocusRequest(request => request + 1);
@@ -524,11 +544,12 @@ function Workspace() {
         {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} />}
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
       </Dialog>}
-      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}
-        onMutationStart={invalidateTiles} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
+      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
+        initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}
     </div>
   );
 }
 
+attachTheme(document.documentElement);
 createRoot(document.getElementById('root')!).render(<Workspace />);

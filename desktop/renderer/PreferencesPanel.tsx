@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState, type FormEvent, type ReactNode} from '
 import {Button} from '@astryxdesign/core/Button';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {ThemeAppearance} from './ThemeAppearance';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
   type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
   type Selectors, type SettingEdit} from '../shared/preferences';
@@ -13,11 +14,9 @@ let chosenProject: PreferencesProject | null = null;
 
 const busyMessageModeChanged = 'omgui-busy-message-mode-changed';
 
-function applyPreferences({colorScheme, reduceMotion, chatLineLength, busyMessageMode}: PreferencesSettings) {
+function applyPreferences({reduceMotion, chatLineLength, busyMessageMode}: PreferencesSettings) {
   preferencesRevision++;
   const root = document.documentElement;
-  if (colorScheme === null) delete root.dataset.theme;
-  else root.dataset.theme = colorScheme;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
   else root.dataset.omguiReduceMotion = String(reduceMotion);
   if (chatLineLength === null) root.style.removeProperty('--omgui-chat-width');
@@ -356,6 +355,7 @@ function Settings({tab}: {tab: SettingsTab}) {
 
   return <>
     <Heading level={2}>{tab}</Heading>
+    {tab === 'Appearance' && <ThemeAppearance />}
     <div className="preferences-fields" aria-busy={busy}>
       {tab === 'General' && <>
         <label>Default harness<select value={value.defaultHarness} disabled={busy}
@@ -375,13 +375,6 @@ function Settings({tab}: {tab: SettingsTab}) {
         <Text type="supporting">Queue waits for the current response to finish. Steer sends the message to the running session. Ctrl+Enter uses the other mode for one message.</Text>
       </>}
       {tab === 'Appearance' && <>
-        <label>Theme<select value={value.colorScheme ?? 'system'} disabled={busy}
-          onChange={event => {
-            const scheme = event.currentTarget.value;
-            void save({kind: 'colorScheme', value: scheme === 'light' || scheme === 'dark' ? scheme : null});
-          }}>
-          <option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option>
-        </select></label>
         <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}
           onChange={event => void save({kind: 'reduceMotion', value: event.currentTarget.value === 'system' ? null : event.currentTarget.value === 'true'})}>
           <option value="system">Follow system</option><option value="true">Always reduce</option><option value="false">Don’t reduce</option>

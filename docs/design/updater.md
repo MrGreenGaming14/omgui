@@ -42,7 +42,7 @@ Harmful checks and checks that could not run both hold the update. The report di
 | Channel | Offers |
 | --- | --- |
 | `stable` (default) | Newer non-prerelease versions only; the channel setting does not imply stable assets have been published |
-| `nightly` | Also considers GitHub prereleases. `ci.yml` publishes one for every pull request merged into `main` once that run's CI has passed, versioned `X.Y.(Z+1)-nightly.<ci run number>` from workspace version `X.Y.Z`. |
+| `nightly` | Also considers GitHub prereleases. `release.yml` publishes one for each pull request merged into `main` after CI passes for that SHA, versioned `X.Y.(Z+1)-nightly.<run ID>` from workspace version `X.Y.Z`. |
 
 Switching back to stable never downgrades: the nightly build stays until a newer release.
 

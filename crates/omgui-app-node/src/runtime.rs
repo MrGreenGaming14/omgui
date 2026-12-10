@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use napi::{Error, Result, Status};
 use omgui_app::Application;
@@ -10,12 +11,14 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, OwnedRwLockRea
 
 use crate::operation_error;
 use crate::updates;
+use crate::user_tile_store::Catalog;
 
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
-    user_tiles: Arc<AsyncMutex<()>>,
+    user_tiles: Arc<AsyncMutex<Catalog>>,
     projects: Arc<AsyncMutex<()>>,
+    theme_system: AtomicU8,
     updates: Arc<updates::Slot>,
     closed: bool,
 }
@@ -40,6 +43,14 @@ impl Lease {
 
     pub(crate) fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub(crate) fn observe_theme_system(&self, dark: bool) {
+        self.state.theme_system.store(if dark { 1 } else { 2 }, Ordering::Relaxed);
+    }
+
+    pub(crate) fn theme_system_dark(&self) -> bool {
+        self.state.theme_system.load(Ordering::Relaxed) != 2
     }
 
     pub(crate) fn app(&self) -> Option<&Application> {
@@ -83,13 +94,10 @@ impl Lease {
 
     pub(crate) async fn user_tiles<T: Send + 'static>(
         self,
-        operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&Self, &mut Catalog) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let transaction = self.state.user_tiles.clone().lock_owned().await;
-        blocking(move || {
-            let _transaction = transaction;
-            operation(&self)
-        }).await
+        let mut transaction = self.state.user_tiles.clone().lock_owned().await;
+        blocking(move || operation(&self, &mut transaction)).await
     }
 
     // Hold across launch until its initial project membership has been recorded.

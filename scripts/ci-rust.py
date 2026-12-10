@@ -9,7 +9,8 @@ import re
 import subprocess
 
 
-DESKTOP_DEPS = re.compile(r"^(?:iced(?:[-_]\S*)?|omgui(?:-ui-\S*|-workspace-hack)?|wgpu(?:[-_]\S*)?|winit) v")
+# The shared theme model uses iced_core color, font and geometry values, not the UI runtime.
+DESKTOP_DEPS = re.compile(r"^(?:iced(?!_core v)(?:[-_]\S*)?|omgui(?:-ui-\S*|-workspace-hack)?|wgpu(?:[-_]\S*)?|winit) v")
 
 
 def cargo_output(*args):

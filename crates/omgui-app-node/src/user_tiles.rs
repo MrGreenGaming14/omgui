@@ -10,7 +10,7 @@ use omgui_util::{error::Errc, text::clip};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{operation_error, runtime::Lease, user_tile_store as store, validate_session_id};
+use crate::{operation_error, runtime::{Lease, blocking}, user_tile_store as store, validate_session_id};
 
 const API: u32 = 1;
 const MAX_EVENT_BYTES: usize = 16 << 10;
@@ -21,15 +21,14 @@ const MAX_MESSAGE_BYTES: usize = 2048;
 
 static PROCESS: LazyLock<String> = LazyLock::new(|| omgui_util::text::unique("tile"));
 
-pub(crate) async fn list(data_dir: String) -> Result<String> {
-    Lease::acquire(data_dir).await?.user_tiles(|lease| {
-        let definitions = store::list(lease.data_dir()).map_err(|error| operation_error("List user tiles", error))?;
-        serde_json::to_string(&definitions).map_err(|error| operation_error("Serialize user tiles", error))
+pub(crate) async fn list(data_dir: String, known: Option<String>) -> Result<Option<String>> {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease, catalog| {
+        catalog.read(lease.data_dir(), known.as_deref()).map_err(|error| operation_error("List user tiles", error))
     }).await
 }
 
 pub(crate) async fn save(data_dir: String, input: String) -> Result<()> {
-    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease, _| {
         store::save(lease.data_dir(), &input, |source, session_read| {
             compile(source, session_read).map(drop).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
         }).map_err(|error| operation_error("Save user tile", error))
@@ -37,26 +36,39 @@ pub(crate) async fn save(data_dir: String, input: String) -> Result<()> {
 }
 
 pub(crate) async fn review(data_dir: String, id: String) -> Result<String> {
-    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease, _| {
         store::grant_review(lease.data_dir(), &id).map_err(|error| operation_error("Review user tile grant", error))
     }).await
 }
 
 pub(crate) async fn grant(data_dir: String, id: String, allow: bool, reviewed: Option<String>) -> Result<()> {
-    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease, _| {
         store::set_grant(lease.data_dir(), &id, allow, reviewed.as_deref())
             .map_err(|error| operation_error("Change user tile grant", error))
     }).await
 }
 
-pub(crate) async fn run(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
+pub(crate) async fn preview(source: String, session_read: bool) -> Result<String> {
+    store::validate_source(&source).map_err(|error| operation_error("Preview user tile", error))?;
+    blocking(move || {
+        let tile = compile(&source, session_read).map_err(|error| operation_error("Compile user tile preview", error))?;
+        let initial = init(&tile, None)?;
+        // The draft may declare access, but preview has no workspace, grants,
+        // events, subscriptions or persistence.
+        let node = tile.view(&initial, &Ctx::default()).map_err(|error| operation_error("Render user tile preview", error))?;
+        serialize_view(&node)
+    }).await
+}
+
+pub(crate) async fn run(data_dir: String, instance: String, session: Option<String>, event: Option<String>,
+    expected: Option<String>) -> Result<String> {
     if let Some(session) = &session {
         validate_session_id(session)?;
     }
     let event = event.as_deref().map(parse_event).transpose()?;
     let lease = Lease::acquire(data_dir).await?;
     // A workspace transaction orders instance updates and keeps the grant/profile check current through rendering.
-    lease.user_tiles(move |lease| run_locked(lease, &instance, session.as_deref(), event.as_ref())).await
+    lease.user_tiles(move |lease, _| run_locked(lease, &instance, session.as_deref(), event.as_ref(), expected.as_deref())).await
 }
 
 fn compile(source: &str, session_read: bool) -> std::result::Result<Tile, String> {
@@ -81,9 +93,12 @@ struct Resume {
     value: Value,
 }
 
-fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Option<&Event>) -> Result<String> {
+fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Option<&Event>, expected: Option<&str>) -> Result<String> {
     let instance_key = store::parse_instance(instance).map_err(|error| operation_error("Open user tile instance", error))?;
     let loaded = store::load(lease.data_dir(), instance_key.id).map_err(|error| operation_error("Load user tile", error))?;
+    if expected.is_some_and(|expected| expected != loaded.revision()) {
+        return Err(Error::from_reason("The user tile definition changed. Waiting for the updated catalog."));
+    }
     let def = &loaded.definition;
     let readable_session = session.filter(|_| def.session_read && def.granted);
     if event.is_some() && readable_session.is_some() {
@@ -95,8 +110,8 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
     let saved = (!stored.is_null()).then(|| serde_json::from_value::<LocalState>(stored))
         .transpose().map_err(|error| operation_error("Decode user tile state", error))?;
     let mut dirty = false;
-    let mut local = match saved.filter(|saved| saved.revision == loaded.revision()) {
-        Some(mut saved) => {
+    let mut local = match saved {
+        Some(mut saved) if saved.revision == loaded.revision() => {
             if let Some(resume) = &mut saved.resume && resume.process != *PROCESS {
                 saved.current = init(&tile, Some(&resume.value))?;
                 resume.process.clone_from(&PROCESS);
@@ -104,9 +119,16 @@ fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Optio
             }
             saved
         }
-        None => {
+        previous => {
             dirty = true;
-            LocalState { revision: loaded.revision().to_owned(), current: init(&tile, None)?, resume: None }
+            // A new script receives only the instance's explicitly persisted
+            // local state through init, never the old transient view state.
+            let mut resume = previous.and_then(|saved| saved.resume);
+            let current = init(&tile, resume.as_ref().map(|resume| &resume.value))?;
+            if let Some(resume) = &mut resume {
+                resume.process.clone_from(&PROCESS);
+            }
+            LocalState { revision: loaded.revision().to_owned(), current, resume }
         }
     };
 

@@ -132,7 +132,7 @@ For assistant Markdown, a PNG image reference and an ordinary link to the same P
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
-In Electron, **Settings → Appearance → Theme** defaults to **Follow system**. Choose **Light** or **Dark** to change only the app; the choice persists after restart.
+In Electron, open **Settings → Appearance → Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
@@ -146,7 +146,7 @@ name = "Harbor"
 accent = "#8ac7ff"
 ```
 
-After the theme list refreshes, choose **Theme: Harbor** in the palette. If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves a theme with the current resolved values. See [Themes](themes.md) for the full schema and theme assets.
+Choose **Harbor** in Electron's Theme selector (or **Theme: Harbor** in the Rust command palette). If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves the current resolved values. See [Themes](themes.md) for the schema, assets and inheritance rules.
 
 ### Try a harmless shell button and its import prompt
 
