@@ -8,7 +8,7 @@ use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{DeliveryError, Feature, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, PatchSink, SessionMode, TurnStatus, answer, attr};
-use omgui_session::{library::{Closing, Live}, plan, rewind};
+use omgui_session::{library::{Closing, Creating, Live}, plan, rewind};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
@@ -220,37 +220,32 @@ impl Application {
             check_plan(&reg, None, None, config.approval_mode.as_deref(), config.approval_selection.as_deref())?;
             config.mode = reg.adapter.launch_session_mode(None);
         }
-        self.launch_with(&id, async {
-            let fresh = writer.is_none();
-            let writer = match writer {
+        self.launch_inner(&id, None, false, async {
+            let (creation, writer) = match writer {
                 Some(writer) => {
                     if !self.library().live(&id).is_some_and(|live| Arc::ptr_eq(&live.writer, &writer)) {
                         return fail(Errc::Closed, "the starting journal is no longer open");
                     }
-                    writer
+                    (None, writer)
                 }
-                None => self.library().create(&id)?.writer,
+                None => {
+                    let creation = self.library().stage(&id)?;
+                    let writer = creation.writer.clone();
+                    (Some(creation), writer)
+                }
             };
             self.add_project_context(&mut config).await;
             self.stage_turn_hooks(harness, &mut config);
             let ceiling = config.delegated_access;
-            let result = reg.adapter.start(config, writer.clone()).await;
-            let running = match result {
-                Ok(running) => running,
-                Err(error) => {
-                    if fresh { let _ = self.library().delete(&id); }
-                    return Err(error);
-                }
-            };
-            let admission = persist_ceiling(self, &id, &writer, ceiling)
+            let running = reg.adapter.start(config, writer.clone()).await?;
+            let admission = persist_ceiling(self, &id, &writer, ceiling, creation.as_ref())
                 .and_then(|()| session_controls::record_launch_approval(&writer, saved_approval.as_ref()))
-                .and_then(|()| if app_plan { plan::begin(&writer.with_dom(Dom::clone), &*writer).map(drop) } else { Ok(()) });
+                .and_then(|()| if app_plan { plan::begin(&writer.with_dom(Dom::clone), writer.as_ref()).map(drop) } else { Ok(()) });
             if let Err(error) = admission {
                 let _ = running.shutdown().await;
-                if fresh { let _ = self.library().delete(&id); }
                 return Err(error);
             }
-            Ok(Arc::from(running))
+            Ok((Arc::from(running), creation))
         }).await
     }
 
@@ -286,7 +281,7 @@ impl Application {
                 .map(|saved| AccessLevel::parse(saved).unwrap_or(AccessLevel::ReadOnly).for_child(requested_ceiling, reg.adapter.delegation_access()))
                 .or_else(|| requested_ceiling.map(|requested| requested.for_child(None, reg.adapter.delegation_access()))).transpose()?;
             let ceiling = config.delegated_access;
-            persist_ceiling(self, id, &live.writer, ceiling)?;
+            persist_ceiling(self, id, &live.writer, ceiling, None)?;
             if live.writer.seq() != dom.seq() { dom = live.writer.with_dom(Dom::clone); }
             let pending_model = session_controls::apply_pending_model(&mut config, &dom);
             let mut config = self.session_config(&harness, config, Some(&dom));
@@ -303,17 +298,19 @@ impl Application {
                 let _ = running.shutdown().await;
                 return Err(error);
             }
-            Ok(Arc::from(running))
+            Ok((Arc::from(running), None))
         }).await
     }
 
     /// Run a specialized launch (for example a native fork or delegated setup)
     /// under the same binding admission and shutdown protocol as a normal start.
     pub async fn launch_with(&self, id: &str, start: impl Future<Output = Result<Arc<dyn HarnessSession>>>) -> Result<Arc<dyn HarnessSession>> {
-        self.launch_inner(id, None, false, start).await
+        self.launch_inner(id, None, false, async { Ok((start.await?, None)) }).await
     }
 
-    async fn launch_inner(&self, id: &str, expected: Option<&Arc<SessionWriter>>, reuse: bool, start: impl Future<Output = Result<Arc<dyn HarnessSession>>>) -> Result<Arc<dyn HarnessSession>> {
+    async fn launch_inner(&self, id: &str, expected: Option<&Arc<SessionWriter>>, reuse: bool,
+        start: impl Future<Output = Result<(Arc<dyn HarnessSession>, Option<Creating>)>>
+    ) -> Result<Arc<dyn HarnessSession>> {
         let slot = self.slot(id)?;
         let lane = slot.lane.write().await;
         verify_writer(self, id, expected)?;
@@ -336,16 +333,18 @@ impl Application {
             state.retiring = None;
             state.starting_hooks = None;
         }
-        let running = match start.await {
-            Ok(running) => running,
+        let (running, creation) = match start.await {
+            Ok(launch) => launch,
             Err(error) => {
                 drop(lane);
                 if self.library().live(id).is_none() { self.prune_slot(id, &slot); }
                 return Err(error);
             }
         };
-        if let Err(error) = self.bind_slot(id, &slot, Arc::clone(&running)) {
+        if let Err(error) = self.bind_slot(id, &slot, Arc::clone(&running), creation) {
             let _ = running.shutdown().await;
+            drop(lane);
+            if self.library().live(id).is_none() { self.prune_slot(id, &slot); }
             return Err(error);
         }
         Ok(running)
@@ -362,18 +361,22 @@ impl Application {
     pub fn bind(&self, id: &str, running: Arc<dyn HarnessSession>) -> Result<()> {
         let slot = self.slot(id)?;
         let _lane = slot.lane.try_write().map_err(|_| Error::new(Errc::Busy, "the session is changing bindings"))?;
-        self.bind_slot(id, &slot, running)
+        self.bind_slot(id, &slot, running, None)
     }
 
-    fn bind_slot(&self, id: &str, slot: &Slot, running: Arc<dyn HarnessSession>) -> Result<()> {
+    fn bind_slot(&self, id: &str, slot: &Slot, running: Arc<dyn HarnessSession>, creation: Option<Creating>) -> Result<()> {
         self.start_orchestration();
         self.start_host_prompts();
-        let writer = self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open"))?.writer;
         let mut state = slot.state.locked();
         if state.closing { return fail(Errc::Closed, "the session is closing"); }
         if let Some(bound) = &state.bound {
             return if Arc::ptr_eq(&bound.running, &running) { Ok(()) } else { fail(Errc::AlreadyExists, "the session already has a binding") };
         }
+        // No fallible binding steps may follow publication of a new session.
+        let writer = match creation {
+            Some(creation) => self.library().publish(creation)?,
+            None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open"))?.writer,
+        };
         let (dom, subscription) = writer.subscribe(Policy::every_patch(4096));
         let (begin, ready) = tokio::sync::oneshot::channel();
         let delegated = dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
@@ -684,11 +687,12 @@ fn verify_writer(app: &Application, id: &str, expected: Option<&Arc<SessionWrite
     Ok(())
 }
 
-fn persist_ceiling(app: &Application, id: &str, writer: &Arc<SessionWriter>, ceiling: Option<AccessLevel>) -> Result<()> {
+fn persist_ceiling(app: &Application, id: &str, writer: &Arc<SessionWriter>, ceiling: Option<AccessLevel>, creation: Option<&Creating>) -> Result<()> {
     let Some(ceiling) = ceiling else { return Ok(()); };
     let change = writer.with_dom(|dom| dom.root().map(|root| (root.id, root.str_attr(attr::DELEGATED_ACCESS) != Some(ceiling.as_str()))))
         .ok_or_else(|| Error::new(Errc::Corrupt, "delegated session has no journal root"))?;
     if change.1 { writer.commit(Draft::set(change.0, attr::DELEGATED_ACCESS, ceiling.as_str()))?; }
+    if let Some(creation) = creation { return creation.sync(); }
     let live = app.library().live(id).filter(|live| Arc::ptr_eq(&live.writer, writer)).ok_or_else(|| missing_binding(id))?;
     live.journal.sync()
 }

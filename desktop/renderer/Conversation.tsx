@@ -15,6 +15,7 @@ import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
 import {pasteLimit, type Draft} from './promptDraft';
+import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 
 interface TranscriptRead {
   id: string | null;
@@ -146,9 +147,15 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, editor, working, canStart, canSend, readRevision}: ComposerProps) {
+function Composer({options, editor, working, canStart: cliReady, canSend: sendAllowed, readRevision}: ComposerProps) {
   const {id, harness, draft, updateDraft, error, newSession, send, interrupt, interrupting, revision} = options;
   const shortcuts = useId();
+  const recovery = useMemo(() => !id && newSession.harnesses ? harnessRecovery(newSession.harnesses) : null,
+    [id, newSession.harnesses]);
+  const recoveryRows = useMemo(() => recovery?.size ? Array.from(recovery) : null, [recovery]);
+  const [modelReady, setModelReady] = useState(false);
+  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
+  const canSend = sendAllowed && (id !== null || canStart);
 
   function sendDraft() {
     if (!canSend) return;
@@ -174,17 +181,47 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
             {!newSession.harness && <option value="" disabled>{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
             {newSession.harnesses?.map(({id, unavailableReason}) => (
               <option key={id} value={id} disabled={unavailableReason !== null}>
-                {unavailableReason === null ? id : `${id} · ${unavailableReason}`}
+                {unavailableReason === null ? id : `${id} · ${recovery?.get(id)?.reason ?? 'Unavailable'}`}
               </option>
             ))}
           </select>
           <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />
-          {(newSession.loadFailed || (newSession.harnesses && !newSession.harness))
-            && <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />}
+          {(newSession.loadFailed || recoveryRows || (newSession.harnesses && !newSession.harness))
+            && <Button label="Retry harnesses" variant="secondary" size="sm" isDisabled={newSession.starting}
+              onClick={newSession.retryHarnesses} />}
         </HStack>
       )}
+      {recoveryRows && (
+        <details>
+          <summary>Fix unavailable harnesses</summary>
+          <VStack isScrollable gap={2} paddingBlock={2} tabIndex={0} role="region" aria-label="Harness recovery"
+            style={{maxBlockSize: '35dvh', overflowWrap: 'anywhere'}}>
+            <Text as="p" type="supporting">
+              After a change, select <strong>Retry harnesses</strong>. If you changed PATH itself, relaunch OMGUI
+              so it inherits the change. Harness detection does not verify model setup or provider sign-in.
+            </Text>
+            {recoveryRows.some(([, row]) => row.executableKey) && (
+              <Text as="p" type="supporting">
+                {harnessConfigLocation(navigator.platform)} In that TOML file, set the key listed for your harness
+                under <code>[harness.executables]</code> to the quoted absolute executable path, or remove its override
+                to use PATH. If creating the file, put <code>version = 1</code> at the top.
+              </Text>
+            )}
+            <VStack as="ul" gap={2} style={{listStyle: 'none', margin: 0, padding: 0}}>
+              {recoveryRows.map(([harnessId, {label, reason, action, executableKey}]) => (
+                <VStack as="li" key={harnessId} gap={0}>
+                  <Text as="p" type="supporting"><strong>{label}</strong> · {reason}</Text>
+                  <Text as="p" type="supporting" color="secondary">{action}{executableKey &&
+                    <> TOML key: <code>{executableKey}</code> under <code>[harness.executables]</code>.</>}</Text>
+                </VStack>
+              ))}
+            </VStack>
+          </VStack>
+        </details>
+      )}
       <HStack gap={1} vAlign="center" wrap="wrap">
-        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null} />
+        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+          onModelReady={setModelReady} chooseProjectModel={cliReady ? () => newSession.start(false) : undefined} />
       </HStack>
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {draft.images.length > 0 && <VStack gap={1} className="composer-images" aria-label="Pasted images">

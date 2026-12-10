@@ -60,3 +60,26 @@ fn reservation_covers_visible_child_until_its_writer_owns_the_journal() {
     owned.close().unwrap();
     assert!(store.open("child").is_ok());
 }
+
+#[test]
+fn failed_new_publication_preserves_the_journal_that_took_the_name() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path(), JournalOptions::default()).unwrap();
+    let abandoned = store.stage("child").unwrap();
+    let sink = abandoned.journal().clone();
+    let staging_dir = abandoned.staging.path().to_owned();
+
+    let existing = store.create("child").unwrap();
+    let mut dom = Dom::new();
+    let attrs = [(attr::ID, Value::from("child")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "owner".into()), (attr::CREATED, 1i64.into())];
+    let patch = dom.commit(Draft::insert(NodeId::DOCUMENT, omgui_core::ElementKind::Session, attrs, ""), 0).unwrap();
+    existing.append_applied(&patch, &dom).unwrap();
+
+    assert_eq!(abandoned.publish().err().unwrap().code, Errc::AlreadyExists);
+    assert!(!staging_dir.exists());
+    assert_eq!(sink.append_applied(&patch, &dom).unwrap_err().code, Errc::Closed);
+    assert_eq!(store.read("child").unwrap().root().unwrap().str_attr(attr::ID), Some("child"));
+    existing.append_applied(&dom.commit(Draft::set(patch.node, attr::TITLE, "Existing history"), 1).unwrap(), &dom).unwrap();
+    assert_eq!(store.read("child").unwrap().root().unwrap().str_attr(attr::TITLE), Some("Existing history"));
+}
