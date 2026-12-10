@@ -133,20 +133,22 @@ pub fn find(id: &str) -> Option<&'static Harness> {
 const ACP_AGENTS: [(&str, &[&str]); 2] = [("opencode", &["acp"]), ("gemini", &["--experimental-acp"])];
 
 #[cfg(feature = "acp")]
+pub fn detected_acp_executable() -> Option<PathBuf> {
+    ACP_AGENTS.iter().find_map(|(name, _)| omgui_util::exec::which(name))
+}
+
+#[cfg(feature = "acp")]
 fn acp(_: &HarnessEnv, exe: Option<PathBuf>) -> Arc<dyn Adapter> {
-    let names: Vec<_> = ACP_AGENTS.iter().map(|(name, _)| *name).collect();
-    let (program, args, missing) = match exe {
-        Some(program) => {
-            let name = program.file_stem().and_then(|name| name.to_str()).map(str::to_owned);
-            let args = ACP_AGENTS.iter().find(|(agent, _)| Some(*agent) == name.as_deref()).map_or(&[][..], |(_, args)| *args);
-            (program, args, None)
-        }
+    let (program, missing) = match exe.or_else(detected_acp_executable) {
+        Some(program) => (program, None),
         None => {
-            let installed = ACP_AGENTS.iter().find_map(|(name, args)| omgui_util::exec::which(std::path::Path::new(name)).map(|path| (path, *args)));
-            let (program, args) = installed.unwrap_or_else(|| (PathBuf::from(ACP_AGENTS[0].0), ACP_AGENTS[0].1));
-            (program, args, Some(format!("no ACP agent on PATH (looked for {})", names.join(", "))))
+            let names: Vec<_> = ACP_AGENTS.iter().map(|(name, _)| *name).collect();
+            (PathBuf::from(ACP_AGENTS[0].0), Some(format!("no ACP agent on PATH (looked for {})", names.join(", "))))
         }
     };
+    let args = program.file_stem().and_then(|name| name.to_str())
+        .and_then(|name| ACP_AGENTS.iter().find_map(|(agent, args)| (*agent == name).then_some(*args)))
+        .unwrap_or_default();
     let mut adapter = crate::kit::EngineAdapter::new(&crate::acp::DIALECT, program);
     adapter.args = args.iter().map(|arg| (*arg).to_owned()).collect();
     adapter.missing = missing;

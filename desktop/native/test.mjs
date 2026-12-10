@@ -3,7 +3,7 @@ import {execFile} from 'node:child_process';
 import {cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {isAbsolute, join, relative, sep} from 'node:path';
+import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
@@ -73,6 +73,85 @@ test('harnesses reports why a configured executable is missing without dropping 
   assert.deepEqual(await readdir(dataDir), ['config.toml']);
 });
 
+test('harness retry honors executable edits and resets after the runtime is loaded', {
+  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const bin = join(root, 'bin');
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  await Promise.all(['bin', 'data', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  const shim = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`;
+  const override = join(root, 'codex-override');
+  const missing = join(root, 'missing-configured-codex');
+  const config = join(data, 'config.toml');
+  // Keep a different, absent harness as the saved default across every reload.
+  const base = 'version = 1\n[harness]\ndefault = "claude-code"\n';
+  await Promise.all([
+    writeFile(join(bin, 'codex'), shim, {mode: 0o700}),
+    writeFile(override, shim, {mode: 0o700}),
+    writeFile(config, `${base}[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`),
+  ]);
+
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {readFile, rm, writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    const [addon, root, base, override, missing, prompt] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const data = join(root, 'data');
+    const config = join(data, 'config.toml');
+    async function codex() {
+      const rows = JSON.parse(await native.harnesses(data));
+      assert.equal(rows[0].id, 'claude-code');
+      assert.match(rows[0].unavailableReason, /not found/);
+      return rows.find(row => row.id === 'codex').unavailableReason;
+    }
+    try {
+      // Session controls load the app before we repair the executable.
+      await native.sessionControls(data, null, 'codex', false);
+      assert.equal(await codex(), '\\x60' + missing + '\\x60 not found');
+      const edited = base + '[harness.executables]\\ncodex = ' + JSON.stringify(override) + '\\n';
+      await writeFile(config, edited);
+      assert.equal(await codex(), null);
+      assert.equal(await readFile(config, 'utf8'), edited);
+      const first = await native.startSession(data, 'codex', join(root, 'orchard'));
+
+      // The existing session remains bound, but a new launch must now use PATH.
+      await rm(override);
+      await writeFile(config, base);
+      assert.equal(await codex(), null);
+      assert.equal(await readFile(config, 'utf8'), base);
+      const second = await native.startSession(data, 'codex', join(root, 'station'));
+      const sessions = JSON.parse(await native.listSessions(data));
+      assert.ok(sessions.find(row => row.id === first)?.bound);
+      assert.ok(sessions.find(row => row.id === second)?.bound);
+      await native.send(data, first, prompt);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), root, base, override, missing, orchard.prompt], {
+    env: {
+      OMGUI_SMOKE_ROOT: root,
+      PATH: bin,
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(frames.filter(frame => frame.method === 'thread/start').map(frame => frame.params.cwd),
+    [join(root, 'orchard'), join(root, 'station')]);
+  assert.equal(frames.find(frame => frame.method === 'turn/start')?.params.input[0].text, orchard.prompt);
+});
+
 test('invalid send and start arguments are rejected before opening the workspace', async t => {
   const dataDir = await temporaryDataDir(t);
   for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {
@@ -94,6 +173,76 @@ test('invalid send and start arguments are rejected before opening the workspace
   await assert.rejects(startSession(dataDir, 'unknown', dataDir), /Unknown harness/);
   await assert.rejects(startSession(dataDir, 'omp', '.'), /absolute workspace folder/);
   assert.deepEqual(await readdir(dataDir), []);
+});
+
+test('failed native starts never publish a provisional recent session', {
+  skip: process.platform === 'win32', // The OMP fixture uses an executable shebang.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const omp = join(root, 'omp');
+  await Promise.all([mkdir(data), mkdir(home)]);
+  await cp(journals, join(data, 'sessions'), {recursive: true});
+  await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
+  await writeFile(omp, `#!/usr/bin/env node
+const fs = require('node:fs');
+if (!process.argv.includes('rpc-ui')) process.exit(0);
+fs.writeFileSync('startup-entered', '');
+setInterval(() => {
+  if (fs.existsSync('startup-release')) {
+    process.stderr.write('No default model selected\\n', () => process.exit(1));
+  }
+}, 10);
+`, {mode: 0o700});
+
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {access, readdir, writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const rows = async () => JSON.parse(await native.listSessions(data));
+    const waitForStart = async () => {
+      const end = performance.now() + 3000;
+      do {
+        try { await access(join(root, 'startup-entered')); return; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        await delay(10);
+      } while (performance.now() < end);
+      assert.fail('OMP never entered RPC startup');
+    };
+    try {
+      const saved = await rows();
+      assert.deepEqual(saved.map(row => row.id), ['s']);
+      const failed = assert.rejects(native.startSession(data, 'omp', root), /Could not start omp \\(ready\\): it exited/);
+      try {
+        await Promise.race([waitForStart(), failed.then(() => assert.fail('OMP exited before release'))]);
+        assert.deepEqual(await rows(), saved);
+      } finally {
+        await writeFile(join(root, 'startup-release'), '');
+        await failed;
+      }
+      assert.deepEqual(await rows(), saved);
+      assert.deepEqual((await readdir(join(data, 'sessions'), {withFileTypes: true}))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort(), ['f', 's']);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root], {
+    env: {
+      PATH: dirname(process.execPath),
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
 });
 
 test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {

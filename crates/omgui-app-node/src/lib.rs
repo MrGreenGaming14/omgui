@@ -75,14 +75,18 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
 async fn harnesses(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let adapters = blocking(move || {
-        let settings = ConfigStore::in_dir(lease.data_dir()).load()
-            .map_err(|error| operation_error("Load harness settings", error))?;
-        let mut adapters: Vec<_> = HARNESSES.iter().map(|entry| {
-            lease.app().and_then(|app| app.adapter(entry.id)).unwrap_or_else(|| {
-                (entry.build)(&HarnessEnv::default(), settings.harness.executables.get(entry.id).cloned())
-            })
-        }).collect();
-        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == settings.harness.default) {
+        let (default, mut adapters): (_, Vec<_>) = if let Some(app) = lease.app() {
+            let default = app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))?;
+            (default, HARNESSES.iter().filter_map(|entry| app.adapter(entry.id)).collect())
+        } else {
+            let settings = ConfigStore::in_dir(lease.data_dir()).load()
+                .map_err(|error| operation_error("Load harness settings", error))?.harness;
+            let env = HarnessEnv::default();
+            (settings.default, HARNESSES.iter().map(|entry| {
+                (entry.build)(&env, settings.executables.get(entry.id).cloned())
+            }).collect())
+        };
+        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == default) {
             adapters[..=index].rotate_right(1);
         }
         Ok(adapters)
@@ -123,6 +127,10 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
+    blocking({
+        let app = app.clone();
+        move || app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))
+    }).await?;
     let config = session_controls::launch_config(app, &harness, choices, SessionConfig {
         session_id: id.clone(),
         cwd,

@@ -248,7 +248,10 @@ impl Application {
             tokio::join!(async {
                 match &omp { Some(launch) => omp_roles(launch, use_cli).await, None => Ok(Vec::new()) }
             }, async {
-                if running.is_none() && let Some(models) = self.0.sessions.locked().model_catalogs.get(&harness).cloned() {
+                // A new omp draft needs a current probe: the saved model or CLI
+                // may have changed since another session populated this catalog.
+                if (session.is_some() || omp.is_none()) && running.is_none()
+                    && let Some(models) = self.0.sessions.locked().model_catalogs.get(&harness).cloned() {
                     return (models, None);
                 }
                 let (models, error) = catalog(&reg, running.as_deref(), omp.as_ref().filter(|_| session.is_none())).await;
