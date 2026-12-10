@@ -1,3 +1,4 @@
+import {workspaceBranch} from './workspaceBranch';
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -20,15 +21,24 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
+import {registerJam, type JamNative} from './jam';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
+  listProjectPins(dataDir: string): Promise<string[]>;
+  setProjectPinned(dataDir: string, project: string, pinned: boolean): Promise<void>;
+  renameProject(dataDir: string, from: string, to: string): Promise<void>;
+  deleteProject(dataDir: string, project: string): Promise<void>;
+  renameSession(dataDir: string, id: string, title: string): Promise<void>;
+  moveSession(dataDir: string, id: string, project?: string): Promise<void>;
+  deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
+  startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
+  projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
@@ -43,6 +53,10 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
   probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
   readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
+  updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
+  migrateLegacyData(dataDir: string): Promise<void>;
+  initWorkload(): string | null;
+  shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
 }
 
@@ -128,13 +142,35 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
+    "renameProject", "deleteProject",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng",
+    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
+  await native.migrateLegacyData(dataDir);
+  // A shortcut may still point at the initial install. Electron's relaunch
+  // helper waits until this process exits and releases the instance lock.
+  function relaunch(executable: string) {
+    app.relaunch({execPath: executable, args: process.argv.slice(1)});
+    app.quit();
+  }
+  if (app.isPackaged) {
+    const installed = await native.updatesAppHandoff(dataDir).catch(error => {
+      console.error("Unable to start the installed desktop update; using this build:", error);
+      return null;
+    });
+    if (installed) {
+      relaunch(installed);
+      return;
+    }
+  }
+  const workloadWarning = native.initWorkload();
+  if (workloadWarning) console.warn(workloadWarning);
 
   let quitState: "running" | "stopping" | "stopped" = "running";
+  let restartExecutable: string | undefined;
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
     if (quitState === "stopped") return;
@@ -149,9 +185,12 @@ async function start(): Promise<void> {
         console.error("Unable to shut down Oh My GUI Desktop:", error);
         app.exit(1);
         return;
+      } finally {
+        native.shutdownWorkload();
       }
       quitState = "stopped";
-      app.quit();
+      if (restartExecutable) relaunch(restartExecutable);
+      else app.quit();
     })();
   });
 
@@ -192,9 +231,13 @@ async function start(): Promise<void> {
   }
   registerSessionControls(handle, native, dataDir);
   registerVoice(handle, native, dataDir);
-  registerUpdates(handle, native, dataDir);
+  registerUpdates(handle, native, dataDir, executable => {
+    restartExecutable = executable;
+    app.quit();
+  });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  registerJam(handle, native, dataDir);
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
@@ -217,7 +260,18 @@ async function start(): Promise<void> {
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
-  handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
+  handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
+  handle(requests.setProjectPinned, (_window, project, pinned) => native.setProjectPinned(dataDir, project, pinned));
+  handle(requests.renameProject, (_window, from, to) => native.renameProject(dataDir, from, to));
+  handle(requests.deleteProject, (_window, project) => native.deleteProject(dataDir, project));
+  handle(requests.renameSession, (_window, id, title) => native.renameSession(dataDir, id, title));
+  handle(requests.moveSession, (_window, id, project) => native.moveSession(dataDir, id, project ?? undefined));
+  handle(requests.deleteSession, (_window, id) => native.deleteSession(dataDir, id));
+  handle(requests.transcript, async (_window, id) => {
+    const view = parseTranscript(await native.transcript(dataDir, id));
+    if (view.cwd) view.branch = await workspaceBranch(view.cwd);
+    return view;
+  });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.send, (_window, id, text, images = undefined) => images === undefined
@@ -299,13 +353,17 @@ async function start(): Promise<void> {
   });
 
   let startingSession = false;
-  handle(requests.startSession, async (window, harness, choices = undefined) => {
+  handle(requests.startSession, async (window, harness, choices = undefined, project = undefined) => {
     if (startingSession) throw new Error("A new session is already being started");
     startingSession = true;
     try {
-      const cwd = await chooseFolder(window);
+      const frame = window.webContents.mainFrame;
+      const configuredFolder = project ? await native.projectSessionFolder(dataDir, project) : null;
+      if (quitState !== "running" || window.isDestroyed()) return "";
+      requireMainWindow({sender: window.webContents, senderFrame: frame});
+      const cwd = configuredFolder ?? await chooseFolder(window);
       if (cwd === null) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices)));
+      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices), project));
     } finally {
       startingSession = false;
     }

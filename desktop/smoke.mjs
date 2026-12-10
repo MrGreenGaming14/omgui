@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {approvalId, approvalTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 
 const require = createRequire(import.meta.url);
@@ -160,7 +160,9 @@ function inPage(action, args) {
     (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
   const composer = [...document.querySelectorAll('textarea[aria-label="Message"]')].find(visible);
-  const harness = main?.querySelector('select[aria-label="Harness"]');
+  const harness = main?.querySelector('.composer-harness [role="combobox"]');
+  const sessionPicker = title => [...(main?.querySelectorAll('[aria-label="Session controls"] label') ?? [])]
+    .find(label => label.textContent.trim() === title)?.control;
   const transcript = main?.querySelector('[role="log"][aria-label="Transcript"]');
   const hasMessage = text => visible(transcript) && transcript.innerText.includes(text);
   const headingIs = title => [...(main?.querySelectorAll('h1, [role="heading"][aria-level="1"]') ?? [])]
@@ -185,7 +187,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -479,8 +481,22 @@ async function exercise(window, BrowserWindow, consent) {
 
   await selectSession(contents, orchard, station);
   await viewport(window, 1280, 800, false);
+  await clickButton(contents, `Pin session: ${station.prompt}`, 'nav');
+  await expectPage(contents, 'the station chat in Pinned without changing the active chat',
+    ({button, headingIs, nav}, pinned, active) =>
+      headingIs(active) && !!button(pinned, nav.querySelector('section[aria-label="Pinned"]')),
+    station.prompt, orchard.prompt);
+  await clickButton(contents, `Unpin session: ${station.prompt}`, 'nav');
+  await expectPage(contents, 'the station chat back in Recents', ({button, nav}, title) =>
+    !!button(title, nav.querySelector('section[aria-label="Recents"]')), station.prompt);
+  await clickButton(contents, `Delete session: ${station.prompt}`, 'nav');
+  await expectPage(contents, 'delete confirmation before touching history', ({button, point}) =>
+    point(button('Cancel', document.querySelector('dialog[open][aria-label="Delete session"]'))));
+  await clickButton(contents, 'Cancel');
+  await expectPage(contents, 'the cancelled deletion preserves the station chat', ({button, nav}, title) =>
+    !document.querySelector('dialog[open][aria-label="Delete session"]') && !!button(title, nav), station.prompt);
   for (const title of ['Usage', 'Updates', 'Configs', 'Settings']) {
-    await clickButton(contents, title, 'nav');
+    await clickButton(contents, title === 'Usage' ? 'Details' : title, 'nav');
     await expectPage(contents, `the ${title} workspace panel`, ({button, point}, title) => {
       const panel = document.querySelector(`dialog[open][aria-label="${title}"]`);
       return panel && point(button('Close', panel));
@@ -497,7 +513,10 @@ async function exercise(window, BrowserWindow, consent) {
   pressKey(contents, 'Enter');
   await expectPage(contents, 'a live reply and enabled Interrupt', ({button, hasMessage, main, ready}, prompt, reply) =>
     hasMessage(prompt) && hasMessage(reply) && ready(button('Interrupt', main)), interruptTurn.prompt, interruptTurn.reply);
-  await clickButton(contents, 'Interrupt', 'main');
+  await expectPage(contents, 'a focused working composer offering Escape to interrupt', ({composer, main, visible}) =>
+    composer === document.activeElement && composer.getAttribute('aria-keyshortcuts') === 'Escape' &&
+    visible(main.querySelector('.conversation-composer .composer-status[data-phase="working"]')));
+  pressKey(contents, 'Escape');
   await expectPage(contents, 'the interrupted turn to return to idle', ({button, composer, hasMessage, main, ready, visible}, reply) =>
     hasMessage(reply) && ready(composer) && !button('Interrupt', main) &&
     [...main.querySelectorAll('[role="status"]')].some(status => visible(status) && status.textContent.trim() === 'Interrupted'),
@@ -508,15 +527,39 @@ async function exercise(window, BrowserWindow, consent) {
   assert.equal(interrupted.find(frame => frame.method === 'turn/start')?.params.input[0].text, interruptTurn.prompt);
   assert.equal(interrupted.find(frame => frame.method === 'turn/interrupt')?.params.threadId, stationResume.params.threadId);
 
+  await typeMessage(contents, backgroundTurn.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
+    hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
+  await screenshot(contents, 'running');
+  await selectSession(contents, orchard, station);
+  await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
+  await expectPage(contents, 'a completed background session marked done', ({button, nav}, title) =>
+    !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
+  await screenshot(contents, 'done');
+  await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
+  await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
+    !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
+
   await expectPage(contents, 'a live model picker populated by Codex',
-    ({main, ready}) => ready(main.querySelector('.session-controls [role="combobox"]')));
+    ({ready, sessionPicker}) => ready(sessionPicker('Model')));
 
   await clickButton(contents, 'New session', 'nav');
   await expectPage(contents, 'the new workspace with Codex available, an enabled Start session, and no old transcript',
     ({button, composer, harness, hasMessage, headingIs, main, ready}, oldReply) =>
-      headingIs('New session') && ready(harness) && [...harness.options].some(option => option.value === 'codex') &&
+      headingIs('New session') && ready(harness) && harness.innerText.trim() === 'Codex' &&
       ready(button('Start session', main)) && ready(composer) && document.activeElement === composer && !hasMessage(oldReply),
     station.reply);
+  mouseClick(contents, await expectPage(contents, 'a model picker directly in the New composer',
+    ({composer, point, sessionPicker}) => {
+      const picker = sessionPicker('Model');
+      return composer?.closest('.conversation-composer')?.contains(picker) ? point(picker) : null;
+    }));
+  mouseClick(contents, await expectPage(contents, 'the alternate draft model', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.includes('Alternate smoke model')))));
+  mouseClick(contents, await expectPage(contents, 'the message composer after choosing a draft model',
+    ({composer, point}) => point(composer)));
   await typeMessage(contents, 'An unsent draft for a new workspace');
   await selectSession(contents, orchard, station);
   await expectPage(contents, 'a clean saved-session composer after leaving the New draft', ({composer}) => composer.value === '');
@@ -524,11 +567,13 @@ async function exercise(window, BrowserWindow, consent) {
   await expectPage(contents, 'the independent New draft to be restored',
     ({composer}, draft) => document.activeElement === composer && composer.value === draft,
     'An unsent draft for a new workspace');
+  await expectPage(contents, 'the chosen model restored with the New draft',
+    ({sessionPicker}) => sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   await selectSession(contents, orchard, station);
   const beforeModelPick = await protocolFrames();
-  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point}) => {
-    const field = point(main.querySelector('input[aria-label="Model ID"]'));
-    const combo = point(main.querySelector('.session-controls [role="combobox"]'));
+  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point, sessionPicker}) => {
+    const field = point(main.querySelector('.session-controls input[name="model"]'));
+    const combo = point(sessionPicker('Model'));
     return field ? {location: field, manual: true} : combo ? {location: combo, manual: false} : null;
   });
   mouseClick(contents, picker.location);
@@ -555,6 +600,9 @@ async function exercise(window, BrowserWindow, consent) {
       hasMessage(prompt) && hasMessage(partial) && !hasMessage(remainder.trim()) &&
       hasMessage(command) && ready(button('Deny', transcript)),
     approvalTurn.prompt, approvalTurn.partial, approvalTurn.command, approvalTurn.remainder);
+  await expectPage(contents, 'a decision wait has no misleading Escape hint', ({composer, main, visible}) =>
+    visible(main.querySelector('.conversation-composer .composer-status[data-phase="waiting"]')) &&
+    !main.querySelector('.composer-interrupt-hint') && !composer.getAttribute('aria-keyshortcuts'));
   await clickButton(contents, 'Deny', 'transcript');
   await expectPage(contents, 'the completed reply, resolved approval, and cleared composer',
     ({button, composer, hasMessage, main, ready, transcript}, partial, remainder) =>
@@ -565,8 +613,9 @@ async function exercise(window, BrowserWindow, consent) {
   const orchardResume = replied.find(frame => frame.method === 'thread/resume');
   assert.equal(orchardResume?.params.cwd, join(process.env.OMGUI_SMOKE_ROOT, 'orchard'));
   assert.equal(orchardResume?.params.model, 'offline-alternate');
-  assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.input[0].text, approvalTurn.prompt);
-  assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.model, 'offline-alternate');
+  const approvalStart = replied.find(frame => frame.method === 'turn/start' && frame.params.input[0].text === approvalTurn.prompt);
+  assert.equal(approvalStart?.params.threadId, orchardResume.params.threadId);
+  assert.equal(approvalStart?.params.model, 'offline-alternate');
   assert.deepEqual(replied.find(frame => frame.id === approvalId)?.result, {decision: 'decline'});
   await exerciseTiling(window, BrowserWindow);
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);

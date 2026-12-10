@@ -497,16 +497,62 @@ pub(crate) async fn list_session_pins(data_dir: String) -> Result<Vec<String>> {
 pub(crate) async fn set_session_pinned(data_dir: String, id: String, pinned: bool) -> Result<()> {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir).await?;
-    blocking(move || {
-        let _edit = EDITS.lock().expect("preferences edit lock poisoned");
-        let store = store(lease.data_dir())?;
-        let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
-        let mut pins = load(&store)?.pinned;
-        let changed = if pinned { pins.insert(id) } else { pins.remove(&id) };
-        if !changed { return Ok(()); }
-        let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
-        write_setting(snapshot, &["pinned"], item)
+    blocking(move || edit_pins(lease.data_dir(), false, |pins| if pinned { pins.insert(id) } else { pins.remove(&id) })).await
+}
+
+#[napi]
+pub(crate) async fn list_project_pins(data_dir: String) -> Result<Vec<String>> {
+    let lease = Lease::acquire(data_dir).await?;
+    lease.projects(|lease| Ok(load(&store(lease.data_dir())?)?.pinned_projects.into_iter().collect())).await
+}
+
+#[napi]
+pub(crate) async fn set_project_pinned(data_dir: String, project: String, pinned: bool) -> Result<()> {
+    let lease = Lease::acquire(data_dir).await?;
+    lease.projects(move |lease| {
+        if pinned {
+            crate::notes::require_project(lease, &omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir()), &project)?;
+        }
+        edit_pins(lease.data_dir(), true, |pins| if pinned { pins.insert(project) } else { pins.remove(&project) })
     }).await
+}
+
+pub(crate) fn edit_sidebar_project(
+    data_dir: &Path, from: &str, to: Option<&str>, edit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if to == Some(from) { return edit(); }
+    let _lock = EDITS.lock().expect("preferences edit lock poisoned");
+    let (snapshot, config) = pin_config(data_dir)?;
+    let mut pins = config.pinned_projects;
+    let was_pinned = pins.remove(from);
+    let changed = match to {
+        Some(to) if was_pinned => { pins.insert(to.to_owned()); true }
+        Some(to) => pins.remove(to),
+        None => was_pinned,
+    };
+    edit()?;
+    if changed { write_pins(snapshot, true, pins)?; }
+    Ok(())
+}
+
+fn pin_config(data_dir: &Path) -> Result<(Snapshot, Config)> {
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    Ok((snapshot, load(&store)?))
+}
+
+fn write_pins(snapshot: Snapshot, project: bool, pins: BTreeSet<String>) -> Result<()> {
+    let key = if project { "pinned_projects" } else { "pinned" };
+    let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
+    write_setting(snapshot, &[key], item)
+}
+
+fn edit_pins(data_dir: &Path, project: bool, edit: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Result<()> {
+    let _lock = EDITS.lock().expect("preferences edit lock poisoned");
+    let (snapshot, config) = pin_config(data_dir)?;
+    let mut pins = if project { config.pinned_projects } else { config.pinned };
+    if edit(&mut pins) { write_pins(snapshot, project, pins)?; }
+    Ok(())
 }
 
 #[napi]

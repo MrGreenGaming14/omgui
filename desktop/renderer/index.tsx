@@ -9,10 +9,12 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
+import {PlusIcon} from './SidebarIcons';
 import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
+import {JamPanel} from './JamPanel';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
@@ -39,11 +41,7 @@ interface OperationState {
 }
 type TileCatalog = {status: 'loading' | 'ready' | 'error'; definitions: UserTileDef[]};
 const noRows: SessionRow[] = [];
-const newSessionIcon = (
-  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
+const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
 const manageTilesIcon = (
   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
     <path d="M6 4 2 8l4 4m4-8 4 4-4 4" />
@@ -78,41 +76,61 @@ function Workspace() {
   const compact = useCompact();
   useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection} | null>(null);
+  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection; rules?: boolean} | null>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
     setPage({name, selection});
   }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
-  const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
+  const [{refresh, cancel, markSeen, remove}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
   const [pins, setPins] = useState<Set<string> | null>(null);
+  const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [projectNames, setProjectNames] = useState<string[]>([]);
+  const [projectListError, setProjectListError] = useState(false);
+  const projectListRequest = useRef(0);
+  const loadProjects = useCallback(async () => {
+    const request = ++projectListRequest.current;
+    try {
+      const names = await window.omgui.listNoteProjects();
+      if (request !== projectListRequest.current) return;
+      setProjectNames(names);
+      setProjectListError(false);
+    } catch {
+      if (request === projectListRequest.current) setProjectListError(true);
+    }
+  }, []);
   const loadPins = useCallback(async () => {
     try {
-      setPins(new Set(await window.omgui.listSessionPins()));
+      const [sessions, projects] = await Promise.all([window.omgui.listSessionPins(), window.omgui.listProjectPins()]);
+      setPins(new Set(sessions));
+      setProjectPins(new Set(projects));
       setPinError(null);
     } catch {
-      setPinError('Could not load session pins.');
+      setPinError('Could not load pins.');
     }
   }, []);
   useEffect(() => { void loadPins(); }, [loadPins]);
-  const changePin = useCallback(async (session: string, pinned: boolean) => {
+  const changePin = useCallback(async (kind: 'session' | 'project', name: string, pinned: boolean) => {
     try {
-      await window.omgui.setSessionPinned(session, pinned);
-      setPins(current => {
+      if (kind === 'session') await window.omgui.setSessionPinned(name, pinned);
+      else await window.omgui.setProjectPinned(name, pinned);
+      const update = kind === 'session' ? setPins : setProjectPins;
+      update(current => {
         const next = new Set(current);
-        if (pinned) next.add(session);
-        else next.delete(session);
+        if (pinned) next.add(name);
+        else next.delete(name);
         return next;
       });
       setPinError(null);
     } catch {
-      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the session.`);
+      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the ${kind}.`);
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
   const [id, setId] = useState<SessionKey>(null);
+  const [newProject, setNewProject] = useState<string>();
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -157,13 +175,15 @@ function Workspace() {
     setFocusRequest(request => request + 1);
   }, []);
 
-  const select = useCallback((session: SessionKey) => {
+  const select = useCallback((session: SessionKey, project?: string) => {
     didSelectInitial.current = true;
     navigation.current++;
+    markSeen(session);
     setId(session);
+    setNewProject(project);
     setPicker(false);
     focusEditor();
-  }, [focusEditor]);
+  }, [focusEditor, markSeen]);
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const selectFromRail = useCallback((session: SessionKey) => {
@@ -174,12 +194,15 @@ function Workspace() {
 
   useEffect(() => {
     void refresh();
-    window.addEventListener('focus', refreshHistory);
+    void loadProjects();
+    const refreshSidebar = () => { refreshHistory(); void loadProjects(); };
+    window.addEventListener('focus', refreshSidebar);
     return () => {
-      window.removeEventListener('focus', refreshHistory);
+      window.removeEventListener('focus', refreshSidebar);
+      projectListRequest.current++;
       cancel();
     };
-  }, [refresh, refreshHistory, cancel]);
+  }, [refresh, refreshHistory, cancel, loadProjects]);
 
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
@@ -211,6 +234,20 @@ function Workspace() {
   }, [compact]);
 
   const historyRows = history.status === 'loading' ? noRows : history.rows ?? noRows;
+  const watchHistory = Boolean(operations.get(id)?.send) || historyRows.some(row => row.working || operations.get(row.id)?.send);
+  useEffect(() => {
+    if (!watchHistory) return;
+    let stopped = false;
+    let timer: number;
+    const schedule = () => {
+      timer = window.setTimeout(async () => {
+        await refresh({background: true});
+        if (!stopped) schedule();
+      }, document.hidden ? 2500 : 600);
+    };
+    schedule();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [watchHistory, refresh]);
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const [search, setSearch] = useState('');
@@ -220,8 +257,36 @@ function Workspace() {
   }, []);
   const terms = useMemo(() => search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [search]);
   const searching = terms.length > 0;
-  const groups = useMemo(() => groupSessions(rows, terms, pins), [rows, terms, pins]);
-  const sections = useMemo(() => sessionSections(groups, searching, expanded, id), [groups, searching, expanded, id]);
+  const active = rows.find(row => row.id === id);
+  const selectedProject = id === null ? newProject : active?.project?.trim();
+  const groups = useMemo(() => {
+    const groups = groupSessions(rows.map(row => operations.get(row.id)?.send && !row.working
+      ? {...row, working: true, done: false} : row), terms, pins);
+    for (const row of groups.pinned) {
+      const project = row.project?.trim();
+      if (project && !groups.projects.has(project)) groups.projects.set(project, []);
+    }
+    for (const project of projectNames) {
+      if (groups.projects.has(project)) continue;
+      const name = project.toLocaleLowerCase();
+      if (terms.every(term => name.includes(term))) groups.projects.set(project, []);
+    }
+    return groups;
+  }, [rows, terms, pins, operations, projectNames]);
+  const sections = useMemo(() => {
+    const result = sessionSections(groups, searching, expanded, id);
+    if (selectedProject) {
+      const selected = result.projects.find(entry => entry.project === selectedProject);
+      if (selected && !selected.active) {
+        selected.active = true;
+        selected.open = searching || (expanded.get(selectedProject) ?? true);
+      }
+    }
+    if (projectPins?.size) {
+      result.projects.sort((a, b) => Number(projectPins.has(b.project)) - Number(projectPins.has(a.project)));
+    }
+    return result;
+  }, [groups, searching, expanded, id, projectPins, selectedProject]);
 
   const workspaceShortcut = useCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
@@ -245,7 +310,6 @@ function Workspace() {
     return () => window.removeEventListener('keydown', workspaceShortcut);
   }, [workspaceShortcut]);
 
-  const active = rows.find(row => row.id === id);
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
   const draft = drafts.get(id) ?? emptyDraft;
@@ -284,34 +348,43 @@ function Workspace() {
     }
   }
 
-  async function send(session: string, submitted: Draft) {
+  function takeDraft(session: SessionKey, submitted: Draft) {
     setDrafts(current => {
       if (current.get(session) !== submitted) return current;
       const next = new Map(current);
       next.delete(session);
       return next;
     });
-    await run(session, 'send', () => deliverDraft(session, submitted), () => {
-      setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
-    });
+  }
+
+  function bringBackDraft(session: SessionKey, submitted: Draft) {
+    setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
+  }
+
+  async function send(session: string, submitted: Draft) {
+    takeDraft(session, submitted);
+    await run(session, 'send', () => deliverDraft(session, submitted), () => bringBackDraft(session, submitted));
   }
 
   async function start(sendDraft: boolean) {
     if (!harness || starting) return;
     didSelectInitial.current = true;
     const request = navigation.current;
+    const submitted = sendDraft ? draft : undefined;
+    if (submitted) takeDraft(null, submitted);
     patchOperation(null, current => ({...current, error: undefined}));
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness);
-      const session = await window.omgui.startSession(harness, choices);
+      const session = await window.omgui.startSession(harness, choices, newProject);
       const stillHere = navigation.current === request;
       if (!session) {
+        if (submitted) bringBackDraft(null, submitted);
         if (stillHere) focusEditor();
         return;
       }
       clearSessionLaunchChoices(harness, choices);
-      setCreated({id: session, title: 'New session', project: null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
+      setCreated({id: session, title: 'New session', project: newProject ?? null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
       setDrafts(current => {
         const latest = current.get(null);
         if ((!stillHere && latest !== draft) || !latest) return current;
@@ -322,8 +395,9 @@ function Workspace() {
       });
       if (stillHere) select(session);
       refreshHistory();
-      if (sendDraft) void send(session, draft);
+      if (submitted) void send(session, submitted);
     } catch (error) {
+      if (submitted) bringBackDraft(null, submitted);
       patchOperation(null, current => ({...current, error: explain('Could not start the session.', error)}));
       if (navigation.current === request) focusEditor();
     } finally {
@@ -339,7 +413,47 @@ function Workspace() {
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
     selection: id, newSessionIcon,
-    pins, pinError, onPin: changePin, onRetryPins: loadPins,
+    pins, pinError, projectPins, onRetryPins: loadPins,
+    projectListError, onRetryProjects: loadProjects,
+    onPin: (session: string, pinned: boolean) => changePin('session', session, pinned),
+    onPinProject: (project: string, pinned: boolean) => changePin('project', project, pinned),
+    onNewInProject: (project: string) => select(null, project),
+    onProjectChanged: (project: string, renamedTo?: string) => {
+      setExpanded(current => {
+        const wasOpen = current.get(project);
+        if (wasOpen === undefined) return current;
+        const next = new Map(current);
+        next.delete(project);
+        if (renamedTo) next.set(renamedTo, wasOpen);
+        return next;
+      });
+      setNewProject(current => current === project ? renamedTo : current);
+      setCreated(current => current?.project?.trim() === project ? {...current, project: renamedTo ?? null} : current);
+      refreshHistory();
+      void loadPins();
+      void loadProjects();
+    },
+    onSessionChanged: (kind: 'rename' | 'move' | 'delete', session: string) => {
+      if (kind === 'delete') {
+        remove(session);
+        setCreated(current => current?.id === session ? undefined : current);
+        setPins(current => {
+          if (!current?.has(session)) return current;
+          const next = new Set(current);
+          next.delete(session);
+          return next;
+        });
+        setDrafts(current => {
+          if (!current.has(session)) return current;
+          const next = new Map(current);
+          next.delete(session);
+          return next;
+        });
+        if (id === session) select(null);
+      }
+      if (kind !== 'rename') void loadProjects();
+      refreshHistory();
+    },
     onSelect: selectFromRail,
     onRetry: refreshHistory,
     onOpenPage: openPage,
@@ -348,8 +462,9 @@ function Workspace() {
   const conversation = useConversationTiles({
     id,
     title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
-    project: active?.project,
+    project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
+    openRules: () => setPage({name: 'Configs', rules: true}),
     waiting: active?.waiting ?? false,
     draft,
     updateDraft,
@@ -395,6 +510,8 @@ function Workspace() {
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
+            ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
@@ -402,7 +519,7 @@ function Workspace() {
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setPage(null); }}>
-        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} />}
+        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} />}
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
       </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}

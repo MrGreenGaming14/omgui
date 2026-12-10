@@ -14,8 +14,8 @@ Require green `ci` for the **same full SHA**: setup, workspace-hack and theme ch
 
 | Source | What it provides |
 | --- | --- |
-| [`bash scripts/stage-release.sh`](../scripts/stage-release.sh) | Local archive and `.sha256` under `target/release/` by default. Packages production `omgui-netd`, not the CI test daemon. No attestation or publication. |
-| CI `package` | Only runs on the publishing path. Builds the existing legacy desktop payload with the release profile at the release version and uploads Actions artifact `omgui-release-<platform>-<run attempt>`, containing the archive and checksum. These are the bytes `publish` releases. |
+| [`bash scripts/stage-release.sh`](../scripts/stage-release.sh) | Run `npm ci --prefix desktop` with Node.js 24 first. Produces a local Electron archive and `.sha256` under `target/release/` by default. Packages production `omgui-netd`, not the CI test daemon. No attestation or publication. |
+| CI `package` | Builds and validates the Electron payload on Linux and Windows x64 with the release profile. On the publishing path, uses the release version and uploads Actions artifact `omgui-release-<platform>-<run attempt>`, containing the archive and checksum. These are the bytes `publish` releases. |
 | CI `publish` ([`nightly.yml`](../.github/workflows/nightly.yml)) | GitHub release, a nightly prerelease or a stable release, with the six assets below; checks the package checksums, attests the archives and verifies the attestation before publishing. |
 
 | Platform | Archive | SHA-256 | Build attestation |
@@ -23,9 +23,9 @@ Require green `ci` for the **same full SHA**: setup, workspace-hack and theme ch
 | Linux x64 | `omgui-linux-x64.tar.gz` | `omgui-linux-x64.tar.gz.sha256` | `omgui-linux-x64.tar.gz.sigstore.json` |
 | Windows x64 | `omgui-windows-x64.tar.gz` | `omgui-windows-x64.tar.gz.sha256` | `omgui-windows-x64.tar.gz.sigstore.json` |
 
-Each archive root contains exactly `omgui`, `omgui-sandbox-stub`, and `omgui-netd` (all with `.exe` on Windows), with no enclosing directory. Keep them together. GitHub's generated source archives aren't binaries. A matching staging checksum is not a signature or proof of origin.
+Each archive root is the complete Electron runtime with no enclosing directory: `omgui`, its companions `omgui-bridge`, `omgui-sandbox-stub`, and `omgui-netd` (all with `.exe` on Windows), and the runtime's resources, libraries, and locales. Keep the entire extracted directory intact. GitHub's generated source archives aren't binaries. A matching staging checksum is not a signature or proof of origin.
 
-For published verification, use [Install](install.md) with the archive and both sidecars from the **same tag and platform**. The checksum file names and hashes the tarball, not its extracted binary. The GitHub CLI verification inputs are the archive, `--bundle <archive>.sigstore.json`, `--repo MrGreenGaming14/omp-gui`, `--signer-workflow MrGreenGaming14/omp-gui/.github/workflows/nightly.yml`, and `--source-ref refs/heads/main`. Compare the release tag SHA and publishing run SHA as a separate release check. Do not treat an attestation for another workflow, branch or artifact as equivalent.
+For published verification, use [Install](install.md) with the archive and both sidecars from the **same tag and platform**. The checksum file names and hashes the tarball, not its extracted binary. The GitHub CLI verification inputs are the archive, `--bundle <archive>.sigstore.json`, `--repo MrGreenGaming14/omgui`, `--signer-workflow MrGreenGaming14/omgui/.github/workflows/nightly.yml`, and `--source-ref refs/heads/main`. Compare the release tag SHA and publishing run SHA as a separate release check. Do not treat an attestation for another workflow, branch or artifact as equivalent.
 
 ## Collect clean-machine evidence
 
@@ -35,7 +35,7 @@ Copy this table into the release record. For each applicable platform, record **
 
 | Check | Windows x64 | Linux x64 | What to record |
 | --- | --- | --- | --- |
-| Download, verify, extract and launch | Not run | Not run | Staged/published, asset and digest, checksum/provenance results, three files, version shown |
+| Download, verify, extract and launch | Not run | Not run | Staged/published, asset and digest, checksum/provenance results, complete runtime directory, version shown |
 | First chat, Files and Terminal | Not run | Not run | Project opens; chat finishes with selected harness/model; Files and Terminal work |
 | Update and restart | Not run | Not run | Start from a prior verified build and disposable profile; record offered, installed and relaunched versions; if testing Nightly → Stable, confirm the change doesn't downgrade |
 | Rollback or manual recovery | Not run | Not run | Exercise **Roll back to** if a managed prior exists (use two successive managed installs where available); otherwise follow manual recovery. Record recovered version and retained project/history/settings |

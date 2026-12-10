@@ -15,6 +15,8 @@ mod updates;
 mod notes;
 mod project_files;
 mod project_diff;
+mod sidebar_sessions;
+mod sidebar_projects;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -57,6 +59,32 @@ async fn list_sessions(data_dir: String) -> Result<String> {
         let Some(app) = app else { return Ok("[]".into()); };
         let rows = app.list().map_err(|error| operation_error("List sessions", error))?;
         serde_json::to_string(&rows).map_err(|error| operation_error("Serialize sessions", error))
+    }).await
+}
+
+#[napi]
+async fn jam_snapshot(data_dir: String, session_id: String, known: Option<String>) -> Result<String> {
+    validate_session_id(&session_id)?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let snapshot = match app {
+            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref())
+                .map_err(|error| operation_error("Read jam", error))?,
+            None => Some(omgui_app::jam::JamSnapshot::default()),
+        };
+        serde_json::to_string(&snapshot).map_err(|error| operation_error("Serialize jam", error))
+    }).await
+}
+
+#[napi]
+async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
+    validate_session_id(&session_id)?;
+    let action = serde_json::from_str::<omgui_app::jam::JamAction>(&action)
+        .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
+    let lease = Lease::acquire(data_dir).await?;
+    lease.load().await?;
+    blocking(move || {
+        lease.app().expect("the workspace application is loaded")
+            .session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
     }).await
 }
 
@@ -142,14 +170,18 @@ async fn harnesses(data_dir: String) -> Result<String> {
 }
 
 #[napi]
-async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>) -> Result<String> {
+async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>, project: Option<String>) -> Result<String> {
     if find(&harness).is_none() {
         return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
     }
+    if project.as_deref().is_some_and(|name| !notes::valid_project(name)) {
+        return Err(Error::new(Status::InvalidArg, "Invalid project name"));
+    }
     let lease = Lease::acquire(data_dir).await?;
+    let _projects = lease.lock_projects().await;
     let cwd = PathBuf::from(cwd);
-    let projects = FileSettingsStore::in_data_dir(lease.data_dir());
-    let (cwd, project) = blocking(move || {
+    let (lease, cwd, project) = blocking(move || {
+        let projects = FileSettingsStore::in_data_dir(lease.data_dir());
         if !cwd.is_absolute() {
             return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
         }
@@ -157,13 +189,16 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         if !metadata.is_dir() {
             return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
         }
+        if let Some(project) = project.as_deref() {
+            notes::require_project(&lease, &projects, project)?;
+        }
         // An unreadable registration cannot authorize sharing, but it must
         // not prevent starting an ordinary session in the chosen folder.
-        let project = projects.project_for_folder(&cwd).unwrap_or_else(|error| {
+        let project = project.or_else(|| projects.project_for_folder(&cwd).unwrap_or_else(|error| {
             eprintln!("Starting without project context: {error}");
             None
-        });
-        Ok((cwd, project))
+        }));
+        Ok((lease, cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
@@ -215,10 +250,14 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
 
 async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?;
-    if app.binding(&id).is_none() {
-        updates::resume(&lease, &id, SessionConfig::default()).await?;
-    }
+    let app = {
+        let _projects = lease.lock_projects().await;
+        let app = lease.load().await?;
+        if app.binding(&id).is_none() {
+            updates::resume(&lease, &id, SessionConfig::default()).await?;
+        }
+        app
+    };
     let mut prompt = Prompt { text, ..Prompt::default() };
     if images.is_empty() {
         return app.send(&id, prompt).await.map_err(|error| operation_error("Send message", error));
@@ -304,6 +343,34 @@ async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Op
 #[napi]
 async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
     user_tiles::run(data_dir, instance, session, event).await
+}
+
+#[napi]
+async fn migrate_legacy_data(data_dir: String) -> Result<()> {
+    blocking(move || {
+        let data = std::path::Path::new(&data_dir);
+        let base = data.parent().filter(|_| data.file_name().is_some_and(|name| name == "omgui"))
+            .ok_or_else(|| Error::new(Status::InvalidArg, "Expected the Oh My GUI data directory"))?;
+        match omgui_util::fs::migrate_data_dir(base, "loa", "omgui") {
+            Ok(_) => Ok(()),
+            // Another launcher may have completed the move already.
+            Err(_) if data.is_dir() => Ok(()),
+            Err(error) => Err(operation_error("Move the legacy loa data directory to omgui", error)),
+        }
+    }).await
+}
+
+#[napi]
+fn init_workload() -> Option<String> {
+    match omgui_util::workload::init() {
+        omgui_util::workload::Protection::Unavailable(reason) if cfg!(target_os = "linux") => Some(reason),
+        _ => None,
+    }
+}
+
+#[napi]
+fn shutdown_workload() {
+    omgui_util::workload::shutdown();
 }
 
 // Native host only: quitting must release live harnesses and journal writers.

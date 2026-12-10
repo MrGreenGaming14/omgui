@@ -1,13 +1,34 @@
-import {memo, type ReactNode} from 'react';
+import {memo, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {Divider} from '@astryxdesign/core/Divider';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
+import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../shared/api';
 import {sessionTitle, type HistoryState, type SessionSections} from './history';
+import {NotesPanel} from './NotesPanel';
+import {ProjectActionDialog, type ProjectAction} from './ProjectActionDialog';
+import {SessionActionDialog, type SessionAction} from './SessionActionDialog';
 import {UsageSummary} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesButton} from './Updates';
+
+// Same Lucide glyphs (ISC) as the Rust sidebar.
+function ConfigsIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...props}>
+    <path d="M21 4h-7m-4 0H3m18 8h-9m-4 0H3m18 8h-5m-4 0H3M14 2v4m-6 4v4m8 4v4" />
+  </svg>;
+}
+
+function SettingsIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...props}>
+    <path d="M20 7h-9m3 10H5" />
+    <circle cx="17" cy="17" r="3" />
+    <circle cx="7" cy="7" r="3" />
+  </svg>;
+}
 
 export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
 
@@ -21,6 +42,13 @@ interface SidebarProps {
   pins: ReadonlySet<string> | null;
   pinError: string | null;
   onPin: (id: string, pinned: boolean) => Promise<void>;
+  projectPins: ReadonlySet<string> | null;
+  onPinProject: (project: string, pinned: boolean) => Promise<void>;
+  projectListError: boolean;
+  onRetryProjects: () => void;
+  onNewInProject: (project: string) => void;
+  onSessionChanged: (kind: SessionAction['kind'], id: string) => void;
+  onProjectChanged: (project: string, renamedTo?: string) => void;
   onRetryPins: () => void;
   selection: string | null;
   newSessionIcon: ReactNode;
@@ -30,21 +58,78 @@ interface SidebarProps {
   onClose?: () => void;
 }
 
+import {FolderIcon} from './SidebarIcons';
+
+function RenameIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M21.17 8.83a2.83 2.83 0 0 0-4-4L5 17l-1 5 5-1Z" /><path d="m15 7 4 4" />
+  </svg>;
+}
+
+function NotesIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v6h6M10 9H8m8 4H8m8 4H8" />
+  </svg>;
+}
+
+function PinIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <path d="M12 17v5m-6-5v-1.7c0-1 .5-1.9 1.3-2.4L9 12V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v7l1.7.9c.8.5 1.3 1.4 1.3 2.4V17Z" />
+  </svg>;
+}
+
+function DoneIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <circle cx="12" cy="12" r="9" /><path d="m8 12 2.5 2.5L16 9" />
+  </svg>;
+}
+
+type RowStatus = 'Needs you' | 'Running' | 'Done' | 'Pinned';
+function StatusIndicator({status}: {status: RowStatus}) {
+  return <HStack className="sidebar-row-status" vAlign="center">
+    {status === 'Needs you' ? <Icon icon="warning" color="warning" size="xsm" label={status} />
+      : status === 'Running' ? <Spinner size="sm" aria-label={status} />
+      : status === 'Done' ? <Icon icon={DoneIcon} color="success" size="xsm" label={status} />
+      : <Icon icon={PinIcon} color="secondary" size="xsm" label={status} />}
+  </HStack>;
+}
+
+function RowAction({label, target, icon, onClick, isDisabled}: {
+  label: string; target: string; icon: ReactNode; onClick: () => void | Promise<void>; isDisabled?: boolean;
+}) {
+  return <Button label={`${label}: ${target}`} tooltip={label} variant="ghost" size="sm" isIconOnly
+    className="sidebar-row-action" icon={icon} isDisabled={isDisabled} clickAction={onClick} />;
+}
+
 export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
-  pins, pinError, onPin, onRetryPins, selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose,
+  pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
+  onNewInProject, onSessionChanged, onProjectChanged,
+  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose,
 }: SidebarProps) {
+  const [action, setAction] = useState<SessionAction>();
+  const [projectAction, setProjectAction] = useState<ProjectAction>();
+  const [projectNotes, setProjectNotes] = useState<string>();
+  const pinnedProjectStatuses = new Map<string, 'Running' | 'Done'>();
+  if (projects.length) for (const row of pinned) {
+    const project = row.project?.trim();
+    if (!project || row.waiting || (!row.working && !row.done)) continue;
+    if (row.working || !pinnedProjectStatuses.has(project)) {
+      pinnedProjectStatuses.set(project, row.working ? 'Running' : 'Done');
+    }
+  }
 
   function sessionRow(row: SessionRow) {
     const title = sessionTitle(row);
     const isPinned = pins?.has(row.id);
     const project = isPinned ? row.project?.trim() : null;
     const label = project ? `${title} · ${project}` : title;
-    const action = isPinned ? 'Unpin' : 'Pin';
+    const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : isPinned ? 'Pinned' : undefined;
     return (
-      <HStack key={row.id} className="session-entry" gap={0} vAlign="center">
+      <HStack key={row.id} className="session-entry" data-active={row.id === selection ? 'true' : undefined} gap={0} vAlign="center">
         <StackItem size="fill">
-          <Button label={label} tooltip={row.waiting ? `${label} · Needs you` : undefined}
+          <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
             aria-current={row.id === selection ? 'true' : undefined} onClick={() => onSelect(row.id)}
             className={project ? 'session-row pinned-project-row' : 'session-row'} variant="ghost" size="sm" width="100%">
             <HStack gap={2} vAlign="center" className="row-label">
@@ -54,12 +139,21 @@ export const Sidebar = memo(function Sidebar({
                   {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
                 </VStack>
               </StackItem>
-              {row.waiting && <Icon icon="warning" color="warning" size="xsm" aria-hidden />}
+              {null}
             </HStack>
           </Button>
         </StackItem>
-        {pins && <Button label={action} aria-label={`${action} ${label}`} variant="ghost" size="sm" className="session-pin"
-          clickAction={() => onPin(row.id, !pins.has(row.id))} />}
+        <HStack gap={0} vAlign="center" className="sidebar-row-actions">
+          <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
+            onClick={() => setAction({kind: 'move', row})} />
+          <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
+            onClick={() => setAction({kind: 'rename', row})} />
+          <RowAction label={isPinned ? 'Unpin session' : 'Pin session'} target={title}
+            icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!pins} onClick={() => onPin(row.id, !isPinned)} />
+          <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
+            onClick={() => setAction({kind: 'delete', row})} />
+        </HStack>
+        {status && <StatusIndicator status={status} />}
       </HStack>
     );
   }
@@ -102,6 +196,10 @@ export const Sidebar = memo(function Sidebar({
           <Text type="supporting" role="alert">{pinError}</Text>
           {!pins && <Button label="Retry pins" size="sm" onClick={onRetryPins} />}
         </VStack>}
+        {projectListError && <VStack gap={1} className="rail-caption">
+          <Text type="supporting" role="alert">Could not list projects.</Text>
+          <Button label="Retry listing projects" size="sm" onClick={onRetryProjects} />
+        </VStack>}
         {pinned.length > 0 && (
           <section aria-label="Pinned" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Pinned</Text>
@@ -112,19 +210,41 @@ export const Sidebar = memo(function Sidebar({
           <section aria-label="Projects" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Projects</Text>
             {projects.map(({project, rows, active, open}) => {
+              const isPinned = projectPins?.has(project);
+              const pinnedStatus = pinnedProjectStatuses.get(project);
+              const status = pinnedStatus === 'Running' || rows.some(row => row.working && !row.waiting) ? 'Running'
+                : pinnedStatus === 'Done' || rows.some(row => row.done && !row.waiting) ? 'Done'
+                : isPinned ? 'Pinned' : undefined;
               return (
                 <section key={project} className="project-group" aria-label={project}>
-                  <Button label={project} variant="ghost" size="sm" width="100%"
-                    className="session-row project-row" data-active={active ? 'true' : undefined}
-                    aria-expanded={open} isDisabled={searching}
-                    onClick={() => onSetProjectExpanded(project, !open)}
-                  >
-                    <HStack gap={2} vAlign="center" className="row-label">
-                      <svg className="folder-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2Z" /></svg>
-                      <StackItem size="fill"><Text maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
-                      <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" aria-hidden />
+                  <HStack className="session-entry" data-active={active ? 'true' : undefined} gap={0} vAlign="center">
+                    <StackItem size="fill">
+                      <Button label={project} variant="ghost" size="sm" width="100%"
+                        className="session-row project-row"
+                        aria-expanded={open} aria-description={status} isDisabled={searching}
+                        onClick={() => onSetProjectExpanded(project, !open)}
+                      >
+                        <HStack gap={2} vAlign="center" className="row-label">
+                          <Icon icon={FolderIcon} size="sm" color="secondary" aria-hidden />
+                          <StackItem size="fill"><Text maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
+                          <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" aria-hidden />
+                        </HStack>
+                      </Button>
+                    </StackItem>
+                    <HStack gap={0} vAlign="center" className="sidebar-row-actions">
+                      <RowAction label="New session in project" target={project} icon={newSessionIcon}
+                        onClick={() => onNewInProject(project)} />
+                      <RowAction label="Project notes" target={project} icon={<Icon icon={NotesIcon} size="xsm" />}
+                        onClick={() => setProjectNotes(project)} />
+                      <RowAction label="Rename project" target={project} icon={<Icon icon={RenameIcon} size="xsm" />}
+                        onClick={() => setProjectAction({kind: 'rename', project})} />
+                      <RowAction label={isPinned ? 'Unpin project' : 'Pin project'} target={project}
+                        icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!projectPins} onClick={() => onPinProject(project, !isPinned)} />
+                      <RowAction label="Delete project" target={project} icon={<Icon icon="close" size="xsm" />}
+                        onClick={() => setProjectAction({kind: 'delete', project})} />
                     </HStack>
-                  </Button>
+                    {status && <StatusIndicator status={status} />}
+                  </HStack>
                   {open && <VStack gap={0.5} className="project-sessions">{rows.map(sessionRow)}</VStack>}
                 </section>
               );
@@ -141,11 +261,19 @@ export const Sidebar = memo(function Sidebar({
           <Text type="supporting" color="secondary" className="rail-caption">{searching ? 'No matching sessions' : 'No sessions yet'}</Text>
         )}
       </section>
-      <VStack gap={1} className="sidebar-tools" aria-label="Workspace tools">
+      {action && <SessionActionDialog action={action} onChanged={onSessionChanged} onClose={() => setAction(undefined)} />}
+      {projectAction && <ProjectActionDialog action={projectAction} onChanged={onProjectChanged} onClose={() => setProjectAction(undefined)} />}
+      {projectNotes && <Dialog aria-label="Project notes" isOpen purpose="required" width="min(90vw, 42rem)"
+        onOpenChange={open => { if (!open) setProjectNotes(undefined); }}>
+        <DialogHeader title="Project notes" />
+        <NotesPanel project={projectNotes} onClose={() => setProjectNotes(undefined)} />
+      </Dialog>}
+      <VStack as="section" gap={0.5} className="sidebar-tools" aria-label="Workspace tools">
         <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} />
+        <Divider />
         <UpdatesButton onOpen={() => onOpenPage('Updates')} />
-        <Button label="Configs" size="sm" variant="ghost" onClick={() => onOpenPage('Configs')} />
-        <Button label="Settings" size="sm" variant="ghost" onClick={() => onOpenPage('Settings')} />
+        <Button label="Configs" size="sm" variant="ghost" icon={<Icon icon={ConfigsIcon} color="secondary" />} onClick={() => onOpenPage('Configs')} />
+        <Button label="Settings" size="sm" variant="ghost" icon={<Icon icon={SettingsIcon} color="secondary" />} onClick={() => onOpenPage('Settings')} />
       </VStack>
     </VStack>
   );

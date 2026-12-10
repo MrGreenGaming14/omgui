@@ -4,7 +4,7 @@ export const updateProductNames = {
   app: 'Oh My GUI', omp: 'omp', claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode',
 } as const;
 export type UpdateProductId = keyof typeof updateProductNames;
-export type ManagedUpdateProduct = Exclude<UpdateProductId, 'app' | 'opencode'>;
+export type ManagedUpdateProduct = Exclude<UpdateProductId, 'opencode'>;
 export type UpdateChannel = 'stable' | 'nightly';
 
 interface UpdateGateReport {
@@ -60,7 +60,7 @@ function request<Args extends unknown[]>(
 }
 
 export function isManagedUpdateProduct(value: unknown): value is ManagedUpdateProduct {
-  return value === 'omp' || value === 'claude' || value === 'codex' || value === 'agy';
+  return value === 'app' || value === 'omp' || value === 'claude' || value === 'codex' || value === 'agy';
 }
 
 function isUpdateChannel(value: unknown): value is UpdateChannel {
@@ -110,7 +110,7 @@ function product(value: unknown): value is UpdateProduct {
     typeof value.changelog === 'string' && optionalText(value.current) && optionalText(value.offered) &&
     optionalText(value.newest) && optionalText(value.held) && optionalText(value.blocked) && optionalText(value.error) &&
     (value.lastCheckUnix === null || natural(value.lastCheckUnix)) && textList(value.staged) && gateReport(value.gateReport) &&
-    (value.action === null || (isManagedUpdateProduct(value.id) && typeof value.offered === 'string' &&
+    (value.action === null || (value.blocked === null && isManagedUpdateProduct(value.id) && typeof value.offered === 'string' &&
       (value.action === 'download' || value.action === 'install')));
 }
 export function parseUpdatesOverview(json: string): UpdatesOverview {

@@ -429,10 +429,47 @@ fn append_action_changes(summary: &mut String, actions: &[Action]) {
     if summary.is_empty() { summary.push_str("no nodes added, removed, started, or stopped"); }
 }
 
-pub fn user_control(app: &mut Runtime, root: &str, run: &str, control: Control) -> Effects {
-    let key = (root.into(), run.into());
-    let effect = advance(app, &key, |run| run.control(control, USER));
-    Effects::batch([effect, drive(app)])
+pub(super) fn user_control(app: &mut Runtime, root: &str, id: &str, control: Control) -> Result<Effects, String> {
+    let board = app.services.boards.load(root).map_err(|error| error.to_string())?;
+    run_entry(&board, id)?;
+    let key = (root.into(), id.into());
+    let current = run(app, &key).ok_or_else(|| format!("Jam run {id:?} is no longer live."))?;
+    let allowed = match control {
+        Control::Pause => current.status == RunStatus::Running,
+        Control::Resume => current.status == RunStatus::Paused,
+        Control::Cancel => live(current),
+    };
+    if !allowed {
+        return Err(format!("Cannot {} jam run {id:?}: it is {}.",
+            match control { Control::Pause => "pause", Control::Resume => "resume", Control::Cancel => "cancel" },
+            if current.status == RunStatus::Paused { "paused" } else { "not paused" }));
+    }
+
+    // Persist before changing the active scheduler or sending stop/start effects.
+    let mut next = current.clone();
+    next.set_clock(now_ms());
+    let actions = next.control(control, USER);
+    save(app, root, &next)?;
+    app.state.jam.runs.active.get_mut(&key).unwrap().run = next;
+    let effects = apply(app, &key, actions);
+    Ok(Effects::batch([effects, drive(app)]))
+}
+
+pub(super) fn user_rerun(app: &mut Runtime, root: &str, id: &str) -> Result<Effects, String> {
+    let board = app.services.boards.load(root).map_err(|error| error.to_string())?;
+    let entry = run_entry(&board, id)?;
+    let run = Run::from_record(&entry.record)?;
+    if live(&run) || self::run(app, &(root.into(), id.into())).is_some_and(live) {
+        return Err(format!("Jam run {id:?} is still live."));
+    }
+    let graph = run.loaded.graphs.get(&run.loaded.root).ok_or("The saved run has no root graph.")?;
+    // Like the Jam tile's Run again, retain the saved graph, bound arguments and
+    // source path; resolve dependencies and apply current approvals normally.
+    start_source(app, root, &graph::to_toml(graph), Some(&graph.path), run.loaded.args, false, false)
+}
+
+fn run_entry<'a>(board: &'a Board, id: &str) -> Result<&'a RunEntry, String> {
+    board.runs.iter().find(|entry| entry.id == id).ok_or_else(|| format!("No jam run with ID {id:?} on this board."))
 }
 
 pub fn changed(app: &mut Runtime, change: &Change) -> Effects {

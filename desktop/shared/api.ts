@@ -16,6 +16,8 @@ export interface SessionRow {
   harness: string | null;
   node: string;
   waiting: boolean;
+  working?: boolean;
+  done?: boolean;
   bound: boolean;
   updated: number;
 }
@@ -35,8 +37,18 @@ export interface SentImage {
   label: string;
 }
 
+export interface TranscriptActivity {
+  kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
+  label: string;
+  status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
+  durationMs: number | null;
+}
+
 export interface Transcript {
-  messages: { id: string; role: string; text: string; images?: SentImage[] }[];
+  cwd?: string;
+  branch?: string;
+  mode?: string;
+  messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
   decisions: PendingDecision[];
@@ -93,10 +105,17 @@ export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
+  listProjectPins(): Promise<string[]>;
+  setProjectPinned(project: string, pinned: boolean): Promise<void>;
+  renameProject(from: string, to: string): Promise<void>;
+  deleteProject(project: string): Promise<void>;
+  renameSession(id: string, title: string): Promise<void>;
+  moveSession(id: string, project: string | null): Promise<void>;
+  deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
-  startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
+  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
   send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;

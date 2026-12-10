@@ -108,13 +108,19 @@ pub struct ProjectService {
     sessions: LiveSessions,
     settings: FileSettingsStore,
     settings_write: Arc<Mutex<()>>,
-    rebuild: mpsc::UnboundedSender<String>,
+    rebuild: Option<mpsc::UnboundedSender<String>>,
+    manage_links: bool,
 }
 
 impl ProjectService {
+    /// Edit project data without starting digest workers or managing links in project folders.
+    pub fn local(sessions: LiveSessions, settings: FileSettingsStore) -> Self {
+        Self { sessions, settings, settings_write: Arc::default(), rebuild: None, manage_links: false }
+    }
+
     pub fn start(sessions: LiveSessions, settings: FileSettingsStore, summarizers: Summarizers) -> (Self, mpsc::UnboundedReceiver<RebuildOutcome>) {
         let (rebuild, outcomes) = spawn_rebuilds(sessions.clone(), settings.clone(), summarizers, DEBOUNCE);
-        (Self { sessions, settings, settings_write: Arc::default(), rebuild }, outcomes)
+        (Self { sessions, settings, settings_write: Arc::default(), rebuild: Some(rebuild), manage_links: true }, outcomes)
     }
 
     pub async fn run<T: Send + 'static>(&self, work: impl FnOnce(&Self) -> Result<T> + Send + 'static) -> Result<T> {
@@ -123,7 +129,7 @@ impl ProjectService {
     }
 
     pub fn notify(&self, session: &str) -> bool {
-        self.rebuild.send(session.to_owned()).is_ok()
+        self.rebuild.as_ref().is_some_and(|rebuild| rebuild.send(session.to_owned()).is_ok())
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectSummary>> {
@@ -149,8 +155,10 @@ impl ProjectService {
                 *cwd_at = info.last_active;
             }
         }
-        for (name, folder) in &folders {
-            links(name, folder, &dirs.remove(name).unwrap_or_default());
+        if self.manage_links {
+            for (name, folder) in &folders {
+                links(name, folder, &dirs.remove(name).unwrap_or_default());
+            }
         }
         let mut projects: Vec<ProjectSummary> = projects
             .into_iter()
@@ -233,7 +241,7 @@ impl ProjectService {
         let old = settings.folder.replace(folder.clone());
         self.settings.save(project, &settings)?;
         drop(write);
-        if let Some(old) = old {
+        if self.manage_links && let Some(old) = old {
             links(project, &old, &BTreeSet::new());
         }
         Ok(folder)
@@ -241,16 +249,22 @@ impl ProjectService {
 
     pub fn delete(&self, project: &str) -> Result<usize> {
         let _write = self.settings_write.locked();
-        let settings = self.settings.load(project)?;
+        let files = self.settings.project_files(project)?;
+        let mut sessions = self.sessions.all()?;
+        sessions.retain(|(info, _)| info.project == project);
+        if files.iter().all(Option::is_none) && sessions.is_empty() {
+            return fail(Errc::NotFound, "Project not found");
+        }
+        let folder = if self.manage_links && files[0].is_some() { self.settings.load(project)?.folder } else { None };
         let mut moved = 0;
-        for (info, dom) in self.sessions.all()? {
-            if let Some(root) = dom.root().filter(|_| info.project == project) {
+        for (info, dom) in sessions {
+            if let Some(root) = dom.root() {
                 self.sessions.commit(&info.id, Draft::clear(root.id, attr::PROJECT))?;
                 moved += 1;
             }
         }
-        self.settings.remove(project)?;
-        if let Some(folder) = settings.folder {
+        self.settings.remove(files)?;
+        if let Some(folder) = folder {
             links(project, &folder, &BTreeSet::new());
         }
         Ok(moved)

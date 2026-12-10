@@ -1,10 +1,12 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {createContext, isValidElement, memo, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
+import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
-import {VStack} from '@astryxdesign/core/Layout';
+import {Icon} from '@astryxdesign/core/Icon';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {Text} from '@astryxdesign/core/Text';
+import type {TranscriptActivity} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
 
@@ -135,12 +137,67 @@ function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
   );
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId}: {role: string; text: string; sessionId?: string}) {
+function FileIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" {...props}>
+    <path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" />
+  </svg>;
+}
+
+function TerminalIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
+    <rect x="3" y="5" width="18" height="14" rx="2" />
+    <path d="m7 9 3 3-3 3 M13 15h4" />
+  </svg>;
+}
+
+const activityIcons = {
+  file: FileIcon, search: 'search', command: TerminalIcon, agent: 'info', tool: 'wrench', thought: 'moreHorizontal',
+} as const;
+
+function formatDuration(ms: number) {
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function ActivityRow({activity, text}: {activity: TranscriptActivity; text: string}) {
+  const {kind, label, status, durationMs} = activity;
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const statusText = status === 'running' ? 'running…' : status === 'error' ? 'failed'
+    : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
+    ? status : null;
+  const duration = durationMs === null ? null : formatDuration(durationMs);
+
+  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}>
+    <Button size="sm" variant="ghost" className="transcript-activity-trigger"
+      label={statusText ? `${label} · ${statusText}${duration ? ` · ${duration}` : ''}` : duration ? `${label} · ${duration}` : label}
+      aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)}
+      icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
+      endContent={<HStack as="span" gap={2} vAlign="center">
+        {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
+        {duration && <Text type="supporting" color="secondary" hasTabularNumbers>{duration}</Text>}
+        <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
+      </HStack>}>
+      <Text type="supporting" color="secondary">{label}</Text>
+    </Button>
+    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
+      {expanded && <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />}
+    </section>
+  </VStack>;
+}
+
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity;
+}) {
   if (role === 'assistant') {
     return <SessionContext.Provider value={sessionId}>
       <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
     </SessionContext.Provider>;
   }
-  if (role === 'tool' || role === 'reasoning') return <Output role={role} text={text} />;
+  if (activity) return <ActivityRow activity={activity} text={text} />;
   return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
 });

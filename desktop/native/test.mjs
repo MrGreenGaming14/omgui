@@ -48,6 +48,7 @@ test('history and transcript read journals added after an empty result', async t
     harness: 'omp',
     node: 'node-key',
     waiting: false,
+    working: false,
     bound: false,
     updated: 1_700_000_000_000,
     seq: 40,

@@ -4,7 +4,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use store::Boards;
+pub use store::{BoardSnapshot, Boards};
 
 pub use crate::{MAIN, USER};
 use omgui_core::{Dom, ElementKind as K, Node, attr};

@@ -30,19 +30,27 @@ pub(crate) fn project(dom: &Dom) -> Value {
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
     let messages = dom.iter().filter_map(|node| project_node(dom, node)).collect();
-    Value::Object(Map::from_iter([
+    let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
         ("working".into(), Value::Bool(working)),
         ("decisions".into(), Value::Array(crate::decisions::pending(dom))),
-    ]))
+    ]);
+    if let Some(root) = root {
+        for (name, attr) in [("cwd", attr::CWD), ("mode", attr::MODE)] {
+            if let Some(value) = root.str_attr(attr) {
+                view.insert(name.into(), Value::String(value.to_owned()));
+            }
+        }
+    }
+    Value::Object(view)
 }
 
 fn project_node(dom: &Dom, node: &Node) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
-        ElementKind::Call => Some(row(node, "tool", call_text(dom, node))),
-        ElementKind::Job if !mirrors_shell_call(dom, node) => Some(row(node, "tool", job_text(node))),
+        ElementKind::Call => Some(project_call(dom, node)),
+        ElementKind::Job if !mirrors_shell_call(dom, node) => Some(project_job(node)),
         ElementKind::Ext => project_notice(node),
         _ => None,
     }
@@ -70,6 +78,10 @@ fn project_message(node: &Node) -> Option<Value> {
     };
     if !images.is_empty() {
         projected["images"] = Value::Array(images);
+    }
+    if role == "reasoning" {
+        let label = if status == Some(MessageStatus::Streaming) { "Thinking…" } else { "Thought" };
+        projected["activity"] = activity("thought", label, status.map(MessageStatus::as_str), None);
     }
     Some(projected)
 }
@@ -123,19 +135,68 @@ fn row(node: &Node, role: &str, text: impl Into<String>) -> Value {
     ]))
 }
 
-fn call_text(dom: &Dom, call: &Node) -> String {
+fn activity(kind: &str, label: &str, status: Option<&str>, duration_ms: Option<i64>) -> Value {
+    serde_json::json!({ "kind": kind, "label": label, "status": status, "durationMs": duration_ms })
+}
+
+fn duration(node: &Node, status: Option<&str>) -> Option<i64> {
+    if matches!(status, Some("pending" | "running")) { return None; }
+    node.int_attr(attr::ENDED)?.checked_sub(node.int_attr(attr::STARTED)?).filter(|ms| *ms >= 0)
+}
+
+fn call_operation(tool: &str) -> (&str, &str, &str) {
+    const OPERATIONS: &[(&[&str], &str, &str, &str)] = &[
+        (&["read", "read_file", "view"], "file", "Read", "1 file"),
+        (&["edit", "multiedit", "apply_patch", "ast_edit"], "file", "Edited", "1 file"),
+        (&["write", "write_file"], "file", "Wrote", "1 file"),
+        (&["bash", "shell", "exec", "exec_command", "remote_bash"], "command", "Ran", "1 command"),
+        (&["grep", "search"], "search", "Searched", "1 pattern"),
+        (&["glob", "find", "ls"], "search", "Listed", "1 pattern"),
+        (&["fetch", "webfetch", "web_fetch"], "file", "Fetched", "1 page"),
+        (&["websearch", "web_search"], "search", "Searched the web for", "1 query"),
+        (&["task", "agent"], "agent", "Ran", "1 agent"),
+    ];
+    OPERATIONS.iter().find_map(|&(names, kind, verb, count)| {
+        names.iter().any(|name| tool.eq_ignore_ascii_case(name)).then_some((kind, verb, count))
+    }).unwrap_or(("tool", "", tool))
+}
+
+fn command_summary(input: &str) -> Option<String> {
+    let args: Value = serde_json::from_str(input).ok()?;
+    let command = args.get("command").or_else(|| args.get("cmd"))?.as_str()?;
+    let line = summary_line(command)?;
+    Some(format!("Ran {line}"))
+}
+
+fn summary_line(text: &str) -> Option<&str> {
+    text.trim().lines().next().map(str::trim_end)
+}
+
+fn project_call(dom: &Dom, call: &Node) -> Value {
     let tool = call.str_attr(attr::TOOL).unwrap_or("tool");
     let mut text = tool.to_owned();
-    if let Some(title) = call.str_attr(attr::TITLE).filter(|title| !title.trim().is_empty() && *title != tool) {
+    let title = call.str_attr(attr::TITLE).filter(|title| !title.trim().is_empty() && *title != tool);
+    if let Some(title) = title {
         text.push_str(": ");
         text.push_str(title);
     }
-    let mut has_error = false;
-    for part in dom.children(call.id).filter(|node| !node.text.trim().is_empty()) {
+    let (kind, verb, count) = call_operation(tool);
+    let mut command = None;
+    let mut has_error_text = false;
+    let mut result_error = false;
+    for part in dom.children(call.id) {
+        let is_error = part.kind == ElementKind::Result && part.bool_attr(attr::IS_ERROR) == Some(true);
+        result_error |= is_error;
+        if part.text.trim().is_empty() { continue; }
         let heading = match part.kind {
-            ElementKind::Input => "Input",
-            ElementKind::Result if part.bool_attr(attr::IS_ERROR) == Some(true) => {
-                has_error = true;
+            ElementKind::Input => {
+                if kind == "command" && title.is_none() && command.is_none() {
+                    command = command_summary(&part.text);
+                }
+                "Input"
+            }
+            ElementKind::Result if is_error => {
+                has_error_text = true;
                 "Error"
             }
             ElementKind::Result => "Result",
@@ -146,12 +207,20 @@ fn call_text(dom: &Dom, call: &Node) -> String {
         text.push_str(":\n");
         text.push_str(&part.text);
     }
-    match call.str_attr(attr::STATUS).and_then(CallStatus::parse) {
-        Some(CallStatus::Error) if !has_error => text.push_str("\n\nFailed"),
+    let status = call.str_attr(attr::STATUS).and_then(CallStatus::parse);
+    match status {
+        Some(CallStatus::Error) if !has_error_text => text.push_str("\n\nFailed"),
         Some(CallStatus::Cancelled) => text.push_str("\n\n[interrupted]"),
         _ => {}
     }
-    text
+    let label = command.unwrap_or_else(|| {
+        let target = title.and_then(summary_line).unwrap_or(count);
+        if verb.is_empty() { target.to_owned() } else { format!("{verb} {target}") }
+    });
+    let status = if result_error { Some("error") } else { status.map(CallStatus::as_str) };
+    let mut projected = row(call, "tool", text);
+    projected["activity"] = activity(kind, &label, status, duration(call, status));
+    projected
 }
 
 fn is_shell(node: &Node) -> bool { node.str_attr(attr::KIND).and_then(JobKind::parse) == Some(JobKind::Shell) }
@@ -168,20 +237,28 @@ fn mirrors_shell_call(dom: &Dom, job: &Node) -> bool {
     job.str_attr(attr::ID).is_some_and(|id| dom.children_of_kind(job.parent, ElementKind::Call).any(|call| call.str_attr(attr::CALL_ID) == Some(id)))
 }
 
-fn job_text(job: &Node) -> String {
+fn project_job(job: &Node) -> Value {
     let name = [attr::TITLE, attr::AGENT, attr::COMMAND].into_iter().find_map(|attr| job.str_attr(attr).filter(|text| !text.trim().is_empty()))
         .or_else(|| job.str_attr(attr::KIND)).unwrap_or("job");
-    let status = match job.str_attr(attr::STATUS).and_then(JobStatus::parse) {
+    let status = job.str_attr(attr::STATUS).and_then(JobStatus::parse);
+    let marker = match status {
         Some(JobStatus::Error) => " · Failed",
         Some(JobStatus::Cancelled) => " · Interrupted",
         Some(JobStatus::Running) => " · Running",
         _ => "",
     };
-    if job.text.trim().is_empty() || job.text == name {
-        format!("{name}{status}")
+    let text = if job.text.trim().is_empty() || job.text == name {
+        format!("{name}{marker}")
     } else {
-        format!("{name}{status}\n\n{}", job.text)
-    }
+        format!("{name}{marker}\n\n{}", job.text)
+    };
+    let (kind, noun) = if is_shell(job) { ("command", "Shell") } else { ("agent", "Agent") };
+    let label = summary_line(name).filter(|name| Some(*name) != job.str_attr(attr::KIND))
+        .map_or_else(|| format!("{noun} job"), |name| format!("{noun}: {name}"));
+    let status = status.map(JobStatus::as_str);
+    let mut projected = row(job, "tool", text);
+    projected["activity"] = activity(kind, &label, status, duration(job, status));
+    projected
 }
 
 // These OMP extension records carry live user-facing notices, not transcript text
@@ -230,8 +307,10 @@ mod tests {
             "messages": [
                 {"id":notice.to_string(), "role":"system", "text":"Restored session"},
                 {"id":user.to_string(), "role":"user", "text":"Check the result"},
-                {"id":thought.to_string(), "role":"reasoning", "text":"I should inspect it."},
-                {"id":call.to_string(), "role":"tool", "text":"bash\n\nInput:\ninspect\n\nError:\npermission denied"},
+                {"id":thought.to_string(), "role":"reasoning", "text":"I should inspect it.",
+                    "activity":{"kind":"thought","label":"Thought","status":null,"durationMs":null}},
+                {"id":call.to_string(), "role":"tool", "text":"bash\n\nInput:\ninspect\n\nError:\npermission denied",
+                    "activity":{"kind":"command","label":"Ran 1 command","status":"error","durationMs":null}},
             ],
             "status": "Running", "working": true, "decisions": [],
         }));
@@ -250,6 +329,31 @@ mod tests {
         assert_eq!(finished["working"], false);
         assert_eq!(finished["messages"][4], json!({"id":assistant.to_string(), "role":"assistant", "text":"Partial answer\n\n\nFailed"}));
         assert_eq!(&finished["messages"].as_array().unwrap()[5..], &[json!({"id":error.to_string(), "role":"system", "text":"Provider rejected the request"})]);
+    }
+
+    #[test]
+    fn activity_summary_uses_journal_status_and_timing_not_payload_text() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        let read = w.insert(turn, ElementKind::Call, [(attr::TOOL, "read")], "").unwrap();
+        w.set(read, attr::STARTED, 20i64).unwrap();
+        w.set(read, attr::STATUS, CallStatus::Running).unwrap();
+        w.insert(read, ElementKind::Result, [(attr::IS_ERROR, false)], "Error:\n[interrupted]").unwrap();
+        let command = w.insert(turn, ElementKind::Call, [(attr::TOOL, "bash")], "").unwrap();
+        w.insert(command, ElementKind::Input, [(attr::FORMAT, "json")], r#"{"cmd":"wc -l orchard.txt\npwd"}"#).unwrap();
+        w.insert(command, ElementKind::Result, [(attr::IS_ERROR, true)], "").unwrap();
+        let live = sink.with_dom(project);
+        assert_eq!(live["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"running","durationMs":null}));
+        assert_eq!(live["messages"][1]["activity"], json!({"kind":"command","label":"Ran wc -l orchard.txt","status":"error","durationMs":null}));
+        w.set(read, attr::ENDED, 24i64).unwrap();
+        w.set(read, attr::STATUS, CallStatus::Done).unwrap();
+        let done = sink.with_dom(project);
+        assert_eq!(done["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"done","durationMs":4}));
+        assert_eq!(done["messages"][0]["text"], "read\n\nResult:\nError:\n[interrupted]");
     }
 
     #[test]

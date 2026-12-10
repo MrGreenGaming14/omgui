@@ -1,7 +1,7 @@
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type UserTileDef, type UserTileInput,
+  type TranscriptActivity, type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
@@ -237,13 +237,32 @@ export const requests = {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
     return [parseSessionId(id), pinned];
   }),
+  listProjectPins: request<[]>('listProjectPins', 0, () => []),
+  setProjectPinned: request<[string, boolean]>('setProjectPinned', 2, ([project, pinned]) => {
+    if (typeof pinned !== 'boolean') throw new TypeError('Invalid project pin state');
+    return [parseNoteProject(project), pinned];
+  }),
+  renameProject: request<[string, string]>('renameProject', 2, ([from, to]) => [parseNoteProject(from), parseNoteProject(to)]),
+  deleteProject: request<[string]>('deleteProject', 1, ([project]) => [parseNoteProject(project)]),
+  renameSession: request<[string, string]>('renameSession', 2, ([id, value]) => {
+    const title = typeof value === 'string' ? value.trim() : '';
+    if (!title || /[\p{Cc}\uD800-\uDFFF]/u.test(title) || !fitsUtf8(title, 4096)) {
+      throw new TypeError('Invalid session title');
+    }
+    return [parseSessionId(id), title];
+  }),
+  moveSession: request<[string, string | null]>('moveSession', 2, ([id, project]) =>
+    [parseSessionId(id), project === null ? null : parseNoteProject(project)]),
+  deleteSession: request<[string]>('deleteSession', 1, ([id]) => [parseSessionId(id)]),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
   sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
   harnesses: request<[]>('harnesses', 0, () => []),
-  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {
-    if (args.length !== 1 && args.length !== 2) throw new TypeError('startSession expects a harness and optional launch choices');
+  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
+    if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
-    return args[1] === undefined ? [harness] : [harness, parseSessionLaunchChoices(args[1])];
+    const choices = args[1] === undefined ? undefined : parseSessionLaunchChoices(args[1]);
+    if (args[2] !== undefined) return [harness, choices, parseNoteProject(args[2])];
+    return choices === undefined ? [harness] : [harness, choices];
   }},
   send: { channel: 'omgui:send', parse: parseSend },
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
@@ -360,7 +379,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    const { id, title, project, harness, node, waiting, bound, updated, seq } = row as Record<string, unknown>;
+    const { id, title, project, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
     if (
       typeof id !== 'string' ||
       typeof title !== 'string' ||
@@ -368,6 +387,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       (harness !== null && typeof harness !== 'string') ||
       typeof node !== 'string' ||
       typeof waiting !== 'boolean' ||
+      typeof working !== 'boolean' ||
       typeof bound !== 'boolean' ||
       typeof updated !== 'number' || !Number.isInteger(updated) ||
       typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0
@@ -375,7 +395,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    return { id, title, project, harness, node, waiting, bound, updated };
+    return { id, title, project, harness, node, waiting, working, bound, updated };
   });
 }
 
@@ -425,26 +445,46 @@ function parseSentImages(value: unknown): SentImage[] {
   });
 }
 
+function parseTranscriptActivity(value: unknown): TranscriptActivity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Invalid transcript activity');
+  }
+  const {kind, label, status, durationMs} = value as Record<string, unknown>;
+  if ((kind !== 'file' && kind !== 'search' && kind !== 'command' && kind !== 'agent' && kind !== 'tool' && kind !== 'thought') ||
+      typeof label !== 'string' ||
+      (status !== null && status !== 'pending' && status !== 'running' && status !== 'streaming' &&
+        status !== 'done' && status !== 'error' && status !== 'cancelled') ||
+      (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0))) {
+    throw new TypeError('Invalid transcript activity');
+  }
+  return {kind, label, status, durationMs};
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
 
   return {
+    ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
+    ...(typeof mode === 'string' && mode ? {mode} : {}),
     messages: messages.map((message: unknown, index) => {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      const { id, role, text, images } = message as Record<string, unknown>;
+      const { id, role, text, images, activity } = message as Record<string, unknown>;
       if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      return images === undefined ? { id, role, text } : { id, role, text, images: parseSentImages(images) };
+      const projected: Transcript['messages'][number] = {id, role, text};
+      if (images !== undefined) projected.images = parseSentImages(images);
+      if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
+      return projected;
     }),
     status,
     working,

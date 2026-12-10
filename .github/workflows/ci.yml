@@ -22,8 +22,8 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every candidate gets the same headless backend and Electron checks. Only
-# the official publishing path builds and stages the existing Iced release.
+# PRs stage the same Electron payloads for validation without publishing.
+# Only the official publishing path uploads release artifacts.
 jobs:
   setup:
     runs-on: ubuntu-24.04
@@ -215,9 +215,10 @@ jobs:
     name: Package release (${{ matrix.os }}-x64)
     needs: setup
     if: >-
-      needs.setup.outputs.channel != '' &&
+      github.event_name == 'pull_request' ||
+      (needs.setup.outputs.channel != '' &&
       github.repository == 'MrGreenGaming14/omgui' &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -229,18 +230,27 @@ jobs:
       RELEASE_VERSION: ${{ needs.setup.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/rust
         with:
           cache-key: release
-          save-cache: 'true'
-          trusted: 'true'
+          save-cache: ${{ github.event_name != 'pull_request' }}
+          trusted: ${{ github.event_name != 'pull_request' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: netd/go.mod
           cache-dependency-path: netd/go.sum
+          cache: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+        working-directory: desktop
       # After the rust action, so the version is not part of the cache key.
       - name: Set release workspace version
+        if: needs.setup.outputs.channel != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -260,6 +270,7 @@ jobs:
           OMGUI_RELEASE_PROFILE: release
         run: bash scripts/stage-release.sh
       - name: Upload staged app release archive
+        if: needs.setup.outputs.channel != ''
         uses: actions/upload-artifact@v4
         with:
           name: omgui-release-${{ matrix.os }}-x64-${{ github.run_attempt }}

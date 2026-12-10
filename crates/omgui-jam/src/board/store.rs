@@ -13,6 +13,12 @@ use tokio::sync::broadcast;
 #[derive(Clone)]
 pub struct Boards(Arc<Inner>);
 
+pub enum BoardSnapshot {
+    Missing,
+    Unchanged,
+    Changed { revision: u64, board: Arc<Board> },
+}
+
 // A journal has one exclusive writer; handles to the same directory share it.
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = LazyLock::new(Mutex::default);
 
@@ -26,6 +32,21 @@ struct Inner {
 struct Live {
     writer: SessionWriter,
     view: Mutex<Option<(u64, Arc<Board>)>>,
+}
+
+impl Live {
+    fn snapshot(&self, root: &str) -> Result<(u64, Arc<Board>)> {
+        let mut view = self.view.locked();
+        self.writer.with_dom(|dom| {
+            let revision = dom.seq();
+            if let Some((_, board)) = view.as_ref().filter(|(seq, _)| *seq == revision) {
+                return Ok((revision, Arc::clone(board)));
+            }
+            let board = Arc::new(Board::project(dom, board_root(dom, root)?)?);
+            *view = Some((revision, Arc::clone(&board)));
+            Ok((revision, board))
+        })
+    }
 }
 
 fn validate_permissions(mode: &str) -> Result<()> {
@@ -116,16 +137,44 @@ impl Boards {
     }
 
     pub fn load(&self, root: &str) -> Result<Arc<Board>> {
-        let live = self.attach(root)?;
-        let mut view = live.view.locked();
-        live.writer.with_dom(|dom| {
-            if let Some((_, board)) = view.as_ref().filter(|(seq, _)| *seq == dom.seq()) {
-                return Ok(Arc::clone(board));
+        self.attach(root)?.snapshot(root).map(|(_, board)| board)
+    }
+
+    /// Read current board state without acquiring an exclusive journal writer.
+    pub fn snapshot(&self, root: &str) -> Result<Option<Arc<Board>>> {
+        match self.snapshot_since(root, None)? {
+            BoardSnapshot::Changed { board, .. } => Ok(Some(board)),
+            BoardSnapshot::Missing => Ok(None),
+            BoardSnapshot::Unchanged => unreachable!("no revision was supplied"),
+        }
+    }
+
+    /// Read a consistent projection and journal sequence without projecting a
+    /// board again if the reader already has that revision.
+    pub fn snapshot_since(&self, root: &str, known: Option<u64>) -> Result<BoardSnapshot> {
+        let live = self.0.live.locked().get(root).cloned();
+        if let Some(live) = live {
+            if known.is_some_and(|known| live.writer.seq() == known) { return Ok(BoardSnapshot::Unchanged); }
+            let (revision, board) = live.snapshot(root)?;
+            return Ok(BoardSnapshot::Changed { revision, board });
+        }
+        if let Some(known) = known {
+            match self.0.store.inspect(root) {
+                Ok(info) if info.last_seq == 0 => return Ok(BoardSnapshot::Missing),
+                Ok(info) if info.last_seq == known => return Ok(BoardSnapshot::Unchanged),
+                Ok(_) => {}
+                Err(error) if error.code == Errc::NotFound => return Ok(BoardSnapshot::Missing),
+                Err(error) => return Err(error),
             }
-            let board = Arc::new(Board::project(dom, board_root(dom, root)?)?);
-            *view = Some((dom.seq(), Arc::clone(&board)));
-            Ok(board)
-        })
+        }
+        let dom = match self.0.store.read(root) {
+            Ok(dom) => dom,
+            Err(error) if error.code == Errc::NotFound => return Ok(BoardSnapshot::Missing),
+            Err(error) => return Err(error),
+        };
+        if dom.root().is_none() { return Ok(BoardSnapshot::Missing); }
+        let board = Arc::new(Board::project(&dom, board_root(&dom, root)?)?);
+        Ok(BoardSnapshot::Changed { revision: dom.seq(), board })
     }
 
     pub fn join(&self, root: &str, member: &str, label: &str) -> Result<String> {

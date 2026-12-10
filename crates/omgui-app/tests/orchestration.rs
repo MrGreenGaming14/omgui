@@ -177,6 +177,300 @@ async fn subagent_host_tools_require_a_registered_non_omp_caller_and_matching_ca
     app.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn jam_snapshot_projects_the_local_human_board_and_archived_graphs() {
+    use omgui_app::delegation::record_lineage;
+    use omgui_jam::{USER, board::AutoState, graph::{Roots, load_source}, run::{Action, Run}};
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = application(directory.path());
+    for id in ["lead", "member", "unrelated"] {
+        start(&app, directory.path(), id).await;
+    }
+    let lead = app.library().live("lead").unwrap().writer;
+    let root = lead.with_dom(|dom| dom.root().unwrap().id);
+    let member = app.library().live("member").unwrap().writer;
+    record_lineage(&member, "lead", root, "Worker", AccessLevel::ReadOnly).unwrap();
+
+    let root = app.open_jam("lead").unwrap();
+    let boards = app.orchestration_boards().unwrap();
+    boards.join(&root, "member", "worker").unwrap();
+    boards.status(&root, "member", Some("Reviewing the draft"), Some(AutoState::Working)).unwrap();
+    boards.channel(&root, "lead", "#private", &["member".into()]).unwrap();
+    let private = boards.post(&root, "member", Some("#private"), "Private post", "Private body @user").unwrap();
+    let private_reply = boards.reply(&root, "lead", &private, "Private reply").unwrap();
+    boards.mark_read(&root, USER, &[private.clone(), private_reply.clone()]).unwrap();
+    let public = boards.post(&root, "lead", None, "Public post", "Public body").unwrap();
+    let own_reply = boards.reply(&root, USER, &public, "My reply").unwrap();
+    let public_reply = boards.reply(&root, "member", &public, "Public reply @user").unwrap();
+    let followup = boards.reply(&root, "lead", &public, "Follow-up").unwrap();
+    boards.mark_read(&root, USER, std::slice::from_ref(&public)).unwrap();
+
+    let global = directory.path().join("jams");
+    std::fs::create_dir(&global).unwrap();
+    std::fs::write(global.join("checks.toml"), r#"
+[interface]
+outcomes = ["clear"]
+
+[[node]]
+id = "inspect"
+prompt = "Inspect the draft"
+outcomes = ["ready"]
+
+[[node]]
+id = "report"
+description = "Record the inspection result"
+prompt = "Report your findings"
+outcomes = ["clear"]
+
+[[edge]]
+from = "inspect"
+on = "ready"
+to = "report"
+"#).unwrap();
+    let loaded = load_source(r#"
+args = { release = "required" }
+
+[[node]]
+id = "review"
+agent = "reviewer"
+description = "Check the draft before publishing"
+prompt = "Review the draft"
+outcomes = ["done", "check"]
+
+[[node]]
+id = "publish"
+harness = "omp"
+prompt = "Publish the draft"
+after = ["review"]
+outcomes = ["done"]
+
+[[node]]
+id = "checks"
+graph = "checks"
+description = "Run an inspection on request"
+
+[[node]]
+id = "collect"
+prompt = "Collect the result"
+for_each = "review.items"
+outcomes = ["done"]
+
+[[node]]
+id = "baseline"
+graph = "checks"
+
+[[node]]
+id = "scan"
+description = "Scan the release"
+run = ["printf", "%s", "{{args.release}}"]
+outcomes = ["done"]
+
+[[node]]
+id = "announce"
+after = ["scan"]
+run = "printf '%s' \"$JAM_RUN\""
+outcomes = ["done"]
+
+[[edge]]
+from = "review"
+on = "check"
+to = "checks"
+max_visits = 2
+"#, &Roots { global, agents: vec!["reviewer".into()], ..Roots::default() }, [("release".into(), "nightly preview".into())].into()).unwrap();
+    let mut run = Run::new("release-run", loaded, 3);
+    run.set_clock(1234);
+    let exec = |action| match action { Action::Exec(exec) => Some(exec), _ => None };
+    let scan = run.start().into_iter().find_map(exec).unwrap();
+    let pending_scan = scan.resolve(directory.path());
+    run.hold(&scan.path, &pending_scan);
+    run.started("review", "member", None, None);
+    boards.save_run(&root, &run.id, "Release review", &run.to_record()).unwrap();
+    boards.save_layout(&root, &run.id, r#"{"review":[17.5,-25],"checks/report":[100,200]}"#).unwrap();
+
+    let loaded = load_source(r#"
+[[node]]
+id = "ship"
+prompt = "Ship the draft"
+outcomes = ["released"]
+
+[[node]]
+id = "notify"
+description = "Notify release recipients"
+for_each = "ship.items"
+run = ["printf", "%s", "{{item}}"]
+outcomes = ["sent"]
+
+[[node]]
+id = "verify"
+after = ["notify"]
+run = ["printf", "%s", "Verified"]
+outcomes = ["released"]
+"#, &Roots::default(), Default::default()).unwrap();
+    let mut finished = Run::new("finished-run", loaded, 1);
+    finished.set_clock(2000);
+    finished.start();
+    finished.set_clock(3000);
+    finished.done("ship", "released", "Draft shipped", vec!["first recipient".into(), "second recipient".into()]).unwrap();
+    let mut actions = finished.ended("ship");
+    let mut dispatched = Vec::new();
+    for (outcome, summary) in [("sent", "Delivered"), ("sent", "Delivered"), ("released", "Verified")] {
+        let command = actions.into_iter().find_map(exec).unwrap();
+        let invocation = command.resolve(directory.path());
+        dispatched.push(invocation.display_command());
+        finished.program_dispatched(&command.path, &invocation);
+        let report = json!({ "outcome": outcome, "summary": summary }).to_string();
+        actions = finished.exited(&command.path, Some(0), &report);
+    }
+    let mut revised = finished.loaded.clone();
+    revised.graphs.get_mut(&revised.root).unwrap().nodes.retain(|node| node.id != "verify");
+    finished.reconfigure(revised).unwrap();
+    boards.save_run(&root, &finished.id, "Shipping", &finished.to_record()).unwrap();
+    boards.save_layout(&root, &finished.id, r#"{"ship":"not a position"}"#).unwrap();
+
+    let snapshot = |app: &Application, id: &str| serde_json::to_value(app.session_jam_snapshot(id).unwrap()).unwrap();
+    let expected = snapshot(&app, "lead");
+    let revision = expected["revision"].as_str().unwrap();
+    assert!(revision.starts_with("lead:"));
+    assert!(app.session_jam_snapshot_since("member", Some(revision)).unwrap().is_none());
+    assert_eq!(expected["root"], "lead");
+    assert_eq!(expected["channels"], json!([
+        { "name": "#main", "private": false },
+        { "name": "#private", "private": true, "memberIds": ["lead", "member"] },
+    ]));
+    let worker = expected["members"].as_array().unwrap().iter().find(|m| m["id"] == "member").unwrap();
+    assert_eq!(worker["label"], "worker");
+    assert_eq!(worker["status"], "Reviewing the draft");
+    assert_eq!(worker["state"], "working");
+    assert!(worker["updated"].as_i64().unwrap() > 0);
+
+    let posts = expected["posts"].as_array().unwrap();
+    let [latest, first] = posts.as_slice() else { panic!("expected both board channels' posts") };
+    assert_eq!(first["id"], private);
+    assert_eq!(first["channel"], "#private");
+    assert_eq!(first["author"], "worker");
+    assert_eq!(first["body"], "Private body @user");
+    assert_eq!(first["unread"], false);
+    assert_eq!(first["mentioned"], true);
+    assert_eq!(first["mentionCount"], 0);
+    assert_eq!(first["replies"][0]["id"], private_reply);
+    assert_eq!(first["replies"][0]["body"], "Private reply");
+    assert_eq!(latest["id"], public);
+    assert_eq!(latest["title"], "Public post");
+    assert!(latest["created"].as_i64().unwrap() > 0);
+    assert_eq!(latest["unread"], true);
+    assert_eq!(latest["unreadCount"], 2);
+    assert_eq!(latest["mentionCount"], 1);
+    assert_eq!(latest["replies"][0]["id"], own_reply);
+    assert_eq!(latest["replies"][0]["author"], USER);
+    assert_eq!(latest["replies"][1]["id"], public_reply);
+    assert_eq!(latest["replies"][1]["author"], "worker");
+    assert!(latest["replies"][1]["created"].as_i64().unwrap() > 0);
+    assert_eq!(latest["replies"][2]["id"], followup);
+
+    let [finished, run] = expected["runs"].as_array().unwrap().as_slice() else { panic!("expected both saved runs") };
+    assert_eq!(finished["id"], "finished-run");
+    assert_eq!(finished["state"], "finished");
+    assert_eq!(finished["outcome"], "released");
+    assert_eq!(finished["positions"], json!({}));
+    let finished_nodes = finished["nodes"].as_array().unwrap();
+    let finished_node = |id: &str| finished_nodes.iter().find(|node| node["id"] == id).unwrap();
+    assert_eq!(finished_node("ship"), &json!({
+        "id": "ship", "label": "ship", "state": "done", "detail": "released — Draft shipped",
+        "definition": { "kind": "agent", "agent": null, "harness": null, "prompt": "Ship the draft", "description": null },
+        "runtime": null,
+    }));
+    let notify_definition = json!({
+        "kind": "program", "argv": ["printf", "%s", "{{item}}"], "shell": null, "description": "Notify release recipients",
+    });
+    assert_eq!(finished_node("notify")["definition"], notify_definition);
+    assert_eq!(finished_node("notify")["detail"], "2/2 done");
+    assert!(finished_node("notify")["runtime"].is_null());
+    for (id, command) in ["notify[0]", "notify[1]"].into_iter().zip(&dispatched) {
+        let row = finished_node(id);
+        assert_eq!(row["state"], "done");
+        assert_eq!(row["detail"], "sent (exit 0) — Delivered");
+        assert_eq!(row["definition"], notify_definition);
+        assert_eq!(row["runtime"], json!({
+            "kind": "program", "argv": null, "shell": null, "command": command, "commandState": "dispatched",
+        }));
+    }
+    assert_eq!(finished_node("verify"), &json!({
+        "id": "verify", "label": "verify", "state": "done", "detail": "released (exit 0) — Verified",
+        "definition": null,
+        "runtime": { "kind": "program", "argv": null, "shell": null, "command": dispatched[2], "commandState": "dispatched" },
+    }));
+    assert!(finished["activity"].as_array().unwrap().contains(&json!({"at": 3000, "text": "Run finished"})));
+    assert_eq!(run["id"], "release-run");
+    assert_eq!(run["title"], "Release review");
+    assert_eq!(run["state"], "running");
+    assert!(run["outcome"].is_null());
+    assert_eq!(run["activity"][0], json!({"at": 1234, "text": "Run started"}));
+    assert_eq!(run["positions"], json!({"review": [17.5, -25.0], "checks/report": [100.0, 200.0]}));
+    let nodes = run["nodes"].as_array().unwrap();
+    let node = |id: &str| nodes.iter().find(|node| node["id"] == id).unwrap();
+    assert_eq!(node("review")["state"], "running");
+    assert_eq!(node("review")["detail"], "Reviewing the draft");
+    assert_eq!(node("review")["definition"], json!({
+        "kind": "agent", "agent": "reviewer", "harness": null, "prompt": "Review the draft",
+        "description": "Check the draft before publishing",
+    }));
+    assert_eq!(node("review")["runtime"], json!({
+        "kind": "agent", "agent": "reviewer", "harness": "omp", "prompt": "Review the draft",
+    }));
+    assert_eq!(node("publish")["state"], "waiting");
+    assert_eq!(node("publish")["detail"], "");
+    assert_eq!(node("publish")["definition"], json!({
+        "kind": "agent", "agent": null, "harness": "omp", "prompt": "Publish the draft", "description": null,
+    }));
+    assert!(node("publish")["runtime"].is_null());
+    assert_eq!(node("checks")["definition"], json!({
+        "kind": "graph", "graph": "checks", "description": "Run an inspection on request",
+    }));
+    assert_eq!(node("checks/report")["state"], "waiting");
+    assert_eq!(node("checks/report")["detail"], "");
+    assert_eq!(node("checks/report")["definition"], json!({
+        "kind": "agent", "agent": null, "harness": null, "prompt": "Report your findings",
+        "description": "Record the inspection result",
+    }));
+    assert_eq!(node("baseline/inspect")["runtime"], json!({
+        "kind": "agent", "agent": null, "harness": "omp", "prompt": "Inspect the draft",
+    }));
+    assert_eq!(node("scan")["state"], "held");
+    assert_eq!(node("scan")["detail"], "approval needed");
+    assert_eq!(node("scan")["definition"], json!({
+        "kind": "program", "argv": ["printf", "%s", "{{args.release}}"], "shell": null, "description": "Scan the release",
+    }));
+    assert_eq!(node("scan")["runtime"], json!({
+        "kind": "program", "argv": ["printf", "%s", "nightly preview"], "shell": null,
+        "command": pending_scan.display_command(), "commandState": "pending",
+    }));
+    assert_eq!(node("announce")["definition"], json!({
+        "kind": "program", "argv": null, "shell": "printf '%s' \"$JAM_RUN\"", "description": null,
+    }));
+    let edges = run["edges"].as_array().unwrap();
+    assert!(edges.contains(&json!({"from": "review", "to": "publish", "label": "after"})));
+    assert!(edges.contains(&json!({"from": "review", "to": "collect", "label": "for each"})));
+    assert!(edges.contains(&json!({"from": "review", "to": "checks", "label": "check", "maxVisits": 2})));
+    assert!(edges.contains(&json!({"from": "checks/inspect", "to": "checks/report", "label": "ready"})));
+    boards.mark_read(&root, USER, std::slice::from_ref(&followup)).unwrap();
+    let updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(revision)).unwrap().unwrap()).unwrap();
+    assert_ne!(updated["revision"], revision);
+    assert_eq!(updated["posts"][0]["unreadCount"], 1);
+    app.shutdown().await.unwrap();
+    drop(boards);
+    drop(app);
+
+    let history = Application::open_local(directory.path().into(), NodeKey([1; 32]), "test-node".into()).unwrap();
+    assert_eq!(snapshot(&history, "member"), updated);
+    assert_eq!(snapshot(&history, "lead"), updated);
+    assert!(history.session_jam_snapshot_since("lead", updated["revision"].as_str()).unwrap().is_none());
+    let empty = json!({ "root": null, "revision": "", "channels": [], "members": [], "posts": [], "runs": [] });
+    assert_eq!(snapshot(&history, "unrelated"), empty);
+    assert!(history.session_jam_snapshot_since("unrelated", Some("")).unwrap().is_none());
+    assert_eq!(snapshot(&history, "unknown"), empty);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn jam_persists_reviewed_program_output_and_cancels_a_live_program() {

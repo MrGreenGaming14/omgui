@@ -14,11 +14,13 @@ import './tiling.css';
 const titles: Record<BuiltinTile, string> = {
   sidebar: 'Sidebar', chat: 'Chat', composer: 'Composer', decisions: 'Decisions', notes: 'Notes',
   files: 'Files', terminal: 'Terminal', diff: 'Diff',
+  jam: 'Jam', 'jam.board': 'Jam Board', 'jam.graph': 'Jam Graph',
 };
 type GlyphName = IconName | 'plus' | 'maximize' | 'restore' | 'chat' | 'lock' | 'script' | 'notes' | 'folder';
 const icons: Record<BuiltinTile, GlyphName> = {
   sidebar: 'viewColumns', chat: 'chat', composer: 'arrowUp', decisions: 'checkDouble', notes: 'notes',
   files: 'folder', terminal: 'script', diff: 'viewColumns',
+  jam: 'folder', 'jam.board': 'chat', 'jam.graph': 'viewColumns',
 };
 const paneMinPixels = 50;
 
