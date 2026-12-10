@@ -2,7 +2,7 @@ use super::*;
 use crate::style::{self, ButtonKind};
 use iced::{Color, Font};
 use iced::widget::button;
-use omgui_settings::app::ThemeRef;
+use omgui_settings::app::{Appearance, ThemeRef};
 use omgui_util::fs::canonicalize;
 use std::fs;
 use std::path::Path;

@@ -149,6 +149,21 @@ impl StyleSpec {
         }
     }
 
+    /// Only fields that differ from the inherited recipe, so a child doesn't
+    /// freeze unrelated parent fields when it is saved from profile overrides.
+    fn without(self, inherited: Self) -> Self {
+        let mut patch = self;
+        macro_rules! subtract {
+            ($($part:ident $(.$corner:ident)?),+ $(,)?) => {$(
+                if patch.$part$(.$corner)? == inherited.$part$(.$corner)? { patch.$part$(.$corner)? = None; }
+            )+};
+        }
+        subtract!(bg, fg, border, border_width, radius, shadow, shadow_x, shadow_y, shadow_blur,
+            padding_x, padding_y, rail_color, rail_width, rail_gap,
+            cut.top_left, cut.top_right, cut.bottom_left, cut.bottom_right);
+        patch
+    }
+
     fn is_empty(&self) -> bool { *self == Self::default() }
 }
 
@@ -429,7 +444,10 @@ impl TokenSet {
             "style" => return self.apply_style(name, &v).ok_or_else(|| bad("unknown recipe or value")),
             _ => None,
         };
-        *target.ok_or_else(unknown)? = num(&v)?;
+        let target = target.ok_or_else(unknown)?;
+        let n = num(&v)?;
+        if kind == "alpha" && !(0.0..=1.0).contains(&n) { return Err(bad("must be within [0, 1]")); }
+        *target = n;
         Ok(())
     }
 
@@ -747,6 +765,7 @@ impl TokenSet {
             }
             "gradient.stops" => {
                 let Some(arr) = v.as_array() else { errors.push(bad("expected an array of colours or [colour, offset] pairs")); return };
+                if arr.len() > 256 { errors.push(bad("at most 256 stops are supported")); return }
                 if arr.len() < 2 { errors.push(bad("need at least 2 stops")); return }
                 let mut stops = Vec::with_capacity(arr.len());
                 let mut form: Option<bool> = None; // Some(true) = colour names, Some(false) = [colour, offset] pairs
@@ -972,8 +991,9 @@ impl TokenSet {
         let mut style = toml::Table::new();
         for (key, states) in &self.styles {
             for (i, spec) in states.0.iter().enumerate() {
-                let Some(spec) = spec.filter(|s| !s.is_empty()) else { continue };
-                if baseline.and_then(|t| t.styles.get(key)).and_then(|s| s.0[i]) == Some(spec) { continue }
+                let Some(spec) = spec else { continue };
+                let spec = baseline.and_then(|t| t.styles.get(key)).and_then(|s| s.0[i]).map_or(*spec, |base| spec.without(base));
+                if spec.is_empty() { continue; }
                 let path = [key.component, key.part, StyleState::ALL[i].as_str()];
                 let mut table = &mut style;
                 for segment in path {
@@ -1141,7 +1161,13 @@ fn font_entry<'a>(fonts: &mut Vec<(&'a str, FontPatch)>, key: &str, path: &'a st
     };
     let patch = &mut fonts[i].1;
     match field {
-        None | Some("family") => patch.family = Some(text()?.to_owned()),
+        None | Some("family") => {
+            let name = text()?;
+            if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+                return Err(bad("expected a nonempty font family name of at most 256 bytes"));
+            }
+            patch.family = Some(name.to_owned());
+        }
         Some("weight") => {
             patch.weight = Some(match v {
                 toml::Value::Integer(n) => weight_number(*n),

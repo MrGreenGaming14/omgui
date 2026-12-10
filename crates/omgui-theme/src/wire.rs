@@ -123,7 +123,6 @@ pub fn resolve(appearance: &Appearance, preferred: Variant) -> (TokenSet, WireTo
                 let source = set.recipe_slots(key, state).find_map(|(slot, state)| {
                     let key = recipe_key(slot, state, field);
                     recipe_slots.contains_key(&key).then(|| declared.get(&key).map_or(builtin.as_str(), String::as_str))
-                        .flatten_if_needed()
                 }).unwrap_or(&builtin);
                 let key = recipe_key(key, state, field);
                 sources.insert(key.clone(), source.to_owned());

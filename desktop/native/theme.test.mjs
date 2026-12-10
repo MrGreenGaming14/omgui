@@ -93,6 +93,7 @@ border_width = 3
   await assert.rejects(edit(dir, {kind: 'override', key: 'style.button.primary.hover.bg', value: 'text@nan'}), /unknown recipe or value/);
   await edit(dir, {kind: 'override', key: 'color.accent', value: null});
   assert.equal((await read(dir)).values['color.accent'], '#2060a0');
+  await edit(dir, {kind: 'override', key: 'scale.space', value: '1.2'});
 
   await edit(dir, {kind: 'save', id: 'copied', name: 'Copied', includeSizing: false, extend: false});
   state = await read(dir);
@@ -100,8 +101,18 @@ border_width = 3
   assert.equal(state.values['color.accent'], '#2060a0');
   assert.equal(state.values['text.body'], '21');
   assert.equal(state.overrides['color.ok'], undefined);
+  assert.equal(state.overrides['scale.space'], '1.2', 'excluded sizes stay with the profile');
+  await edit(dir, {kind: 'override', key: 'style.button.primary.base.shadow_x', value: '4'});
   await edit(dir, {kind: 'save', id: 'layer', name: 'Layer', includeSizing: true, extend: true});
   assert.match(await readFile(join(themes, 'layer.toml'), 'utf8'), /extends = "copied"/);
+  const copied = join(themes, 'copied.toml');
+  const copiedText = await readFile(copied, 'utf8');
+  assert.match(copiedText, /border_width\s*=\s*3/);
+  await writeFile(copied, copiedText.replace(/(border_width\s*=\s*)3/, (_, key) => `${key}4`));
+  state = await read(dir);
+  assert.equal(state.values['style.button.primary.hover.border_width'], '4', 'saved children still inherit live parent recipes');
+  assert.equal(state.values['style.button.primary.hover.shadow_x'], '4', 'the child keeps its own independent field');
+  assert.equal(state.overrides['scale.space'], undefined);
   await edit(dir, {kind: 'export', id: 'resolved', name: 'Resolved'});
   assert.equal((await read(dir)).active, 'layer');
   assert.match(await readFile(join(themes, 'resolved.toml'), 'utf8'), /base = "light"/);

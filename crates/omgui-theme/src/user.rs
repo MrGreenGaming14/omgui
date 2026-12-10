@@ -487,6 +487,9 @@ pub fn save_as_theme_named(dir: &Path, id: &str, name: &str, current: &Appearanc
     let chain = theme_chain(current.theme.as_str());
     let extend = extend && !chain.is_empty();
     if extend && chain.len() >= 8 { return Err(Error::new(Errc::InvalidArgument, "extends chain would be deeper than 8")); }
+    let theme_only = (!chain.is_empty()).then(|| {
+        resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
+    });
     let mut table = toml::Table::new();
     if extend {
         table.insert("extends".into(), toml::Value::String(current.theme.as_str().to_owned()));
@@ -496,21 +499,22 @@ pub fn save_as_theme_named(dir: &Path, id: &str, name: &str, current: &Appearanc
             flatten("", &theme.table, &mut flat);
             for (k, v) in flat {
                 if k.starts_with("font.") { continue; }
+                if let Some(ground) = k.strip_prefix("ground.") {
+                    let canonical = format!("window.ground.{ground}");
+                    if override_value(&theme.table, &canonical).is_none() { copy_key(&mut table, &final_set, canonical, v); }
+                    continue;
+                }
                 copy_key(&mut table, &final_set, k, v);
             }
         }
         if let Some(image) = final_set.ground.as_ref().and_then(|g| g.image.as_ref()).and_then(|p| p.file_name()) {
-            table.remove("ground.image");
             table.insert("window.ground.image".into(), toml::Value::String(format!("images/{}", image.to_string_lossy())));
         }
         if final_set.icon.dir.is_some() {
             table.insert("icon.set".into(), toml::Value::String("custom".into()));
         }
     }
-    let theme_only = (!include_sizing && !extend && !chain.is_empty()).then(|| {
-        resolve(&Appearance { theme: current.theme.clone(), ..Appearance::default() }, variant).0
-    });
-    if let Some(set) = if include_sizing { Some(&final_set) } else { theme_only.as_ref() } {
+    if !extend && let Some(set) = if include_sizing { Some(&final_set) } else { theme_only.as_ref() } {
         for role in TextRole::ALL {
             table.insert(format!("font.{}", role.as_str()), export_font(set.font(*role)));
         }
@@ -518,13 +522,15 @@ pub fn save_as_theme_named(dir: &Path, id: &str, name: &str, current: &Appearanc
     let mut flat = Vec::new();
     flatten("", &current.overrides, &mut flat);
     for (k, v) in flat.into_iter().filter(|(k, _)| moved(k)) {
-        if include_sizing && k.starts_with("font.") { continue }
+        if include_sizing && !extend && k.starts_with("font.") { continue }
         copy_key(&mut table, &final_set, k, v);
     }
-    let styles = final_set.export_styles(Some(&builtin_tokens(final_set.variant)));
+    let builtin = builtin_tokens(final_set.variant);
+    let baseline = if extend { theme_only.as_ref().expect("extends a known theme") } else { &builtin };
+    let styles = final_set.export_styles(Some(baseline));
     if !styles.is_empty() { table.insert("style".into(), toml::Value::Table(styles)); }
     let images = (!extend).then(|| final_set.ground.as_ref()?.image.clone()).flatten();
-    let icons = if !extend { icon_files(final_set.icon.dir.as_deref())? } else { Vec::new() };
+    let icons = if !extend { icon_files(theme_only.as_ref().and_then(|set| set.icon.dir.as_deref()))? } else { Vec::new() };
     let fonts = if extend { &[][..] } else { &final_set.fonts[..] };
     write_theme(dir, id, name, final_set.variant, table, fonts, images.as_slice(), &icons)?;
     let mut appearance = current.clone();

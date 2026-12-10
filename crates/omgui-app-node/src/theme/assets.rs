@@ -167,12 +167,15 @@ fn fonts(set: &TokenSet, profile_fonts: Option<&Path>, wire: &mut WireTokens, as
     };
     let wanted: HashSet<_> = TextRole::ALL.iter().filter_map(|&r| omgui_theme::font_name(set.font(r))).map(str::to_lowercase).collect();
     let mut loaded = HashSet::new();
+    let mut font_bytes = 0u64;
     'files: for path in profile.iter().chain(&set.fonts) {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let bytes = match read_local(path, MAX_FONT_BYTES) {
             Ok(bytes) => bytes,
             Err(e) => { notices.push(format!("Can't use font `{file}`: {e}")); continue; }
         };
+        font_bytes += bytes.len() as u64;
+        if font_bytes > 32 * 1024 * 1024 { notices.push("Bundled font files exceed 32 MiB".into()); break; }
         let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1);
         if !(1..=MAX_FACES).contains(&count) { notices.push(format!("Can't use font `{file}`: too many faces")); continue; }
         for i in 0..count {

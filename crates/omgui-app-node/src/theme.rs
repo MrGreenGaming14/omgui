@@ -73,7 +73,7 @@ impl ProfileSource {
         let store = ProfileStore::new(root);
         let path = store.path(&config.profile);
         let bytes = if !fresh && optional_dir(&store.dir(&config.profile))? { optional_document(&path)? } else { None };
-        let default = (config.profile == "default").then(|| Profile::new(config.legacy_theme.clone().unwrap_or_default(), fresh));
+        let default = (bytes.is_none() && config.profile == "default").then(|| Profile::new(config.legacy_theme.clone().unwrap_or_default(), fresh));
         if bytes.is_none() && default.is_none() {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("active profile `{}` not found", config.profile)));
         }
@@ -212,7 +212,7 @@ fn stamp_tree(path: &Path, depth: usize, remaining: &mut usize, hash: &mut Defau
     }
 }
 
-fn read(data: &Path, dark: bool, known: Option<&str>) -> SnapshotResult {
+fn read(data: &Path, dark: bool, known: Option<&str>) -> Option<Snapshot> {
     let raw = read_config(data);
     let settings = raw.as_ref().map_err(|e| operation_error("Read appearance preferences", e)).and_then(|c| config(c.as_deref()));
     let fallback = Config::default();
@@ -220,10 +220,10 @@ fn read(data: &Path, dark: bool, known: Option<&str>) -> SnapshotResult {
     let source = ProfileSource::read(data, config);
     let themes = data.join("themes");
     let revision = revision(data, dark, &raw, &source, &themes);
-    if known == Some(revision.as_str()) { return Ok(None); }
+    if known == Some(revision.as_str()) { return None; }
     let preferred = preferred(config, dark);
     let mut notices = Vec::new();
-    if let Err(e) = settings { notices.push(e.to_string()); }
+    if settings.is_err() { notices.push("Appearance preferences could not be read; using defaults".into()); }
     let profile = source.as_ref().map_err(|e| operation_error("Read active profile", e)).and_then(ProfileSource::profile);
     let appearance = match profile {
         Ok((profile, warnings)) => { notices.extend(warnings); profile.appearance }
@@ -246,13 +246,12 @@ fn read(data: &Path, dark: bool, known: Option<&str>) -> SnapshotResult {
         if !notice.starts_with("Theme:") { notice.insert_str(0, "Theme: "); }
         notice.truncate(notice.floor_char_boundary(2048));
     }
-    Ok(Some(Snapshot {
+    Some(Snapshot {
         revision, active, variant: set.variant.as_str(), choices, values: wire.values,
         overrides: wire.overrides, sources: wire.sources, recipe_slots: wire.recipe_slots, notices, assets,
-    }))
+    })
 }
 
-type SnapshotResult = Result<Option<Snapshot>>;
 
 fn checked_value(key: &str, input: &str) -> Result<Value> {
     let input = input.trim();
@@ -347,7 +346,7 @@ pub(crate) async fn theme_read(data_dir: String, dark: bool, revision: Option<St
     let lease = Lease::acquire(data_dir).await?;
     lease.observe_theme_system(dark);
     blocking(move || {
-        let snapshot = read(lease.data_dir(), dark, revision.as_deref())?;
+        let snapshot = read(lease.data_dir(), dark, revision.as_deref());
         serde_json::to_string(&snapshot).map_err(|e| operation_error("Serialize theme", e))
     }).await
 }
