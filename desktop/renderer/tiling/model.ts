@@ -1,4 +1,8 @@
-export type Tile = 'sidebar' | 'chat' | 'composer' | 'decisions';
+import {parseUserTileInstance, type UserTileInstance} from '../../shared/api';
+
+export const BUILTIN_TILES = ['sidebar', 'chat', 'composer', 'decisions'] as const;
+export type BuiltinTile = typeof BUILTIN_TILES[number];
+export type Tile = BuiltinTile | UserTileInstance;
 export type Pane = {type: 'pane'; id: string; tabs: Tile[]; active: Tile};
 export type Split = {type: 'split'; id: string; axis: 'row' | 'column'; ratio: number; first: Tree; second: Tree};
 export type Tree = Pane | Split;
@@ -16,7 +20,7 @@ export type LayoutAction =
 
 export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
-const TILES = ['sidebar', 'chat', 'composer', 'decisions'] as const;
+export const MAX_LAYOUT_TILES = 32;
 
 export function defaultLayout(): LayoutState {
   return {
@@ -142,9 +146,18 @@ function restorePane(state: LayoutState, pane: HiddenPane, active = pane.active)
   return {...state, root, focus: pane.id, maximized: null, hidden: state.hidden?.filter(item => item !== pane)};
 }
 
+function countTabs(node: Tree): number {
+  return node.type === 'pane' ? node.tabs.length : countTabs(node.first) + countTabs(node.second);
+}
+
+function hasRoom(state: LayoutState): boolean {
+  return countTabs(state.root) + (state.hidden?.reduce((count, pane) => count + pane.tabs.length, 0) ?? 0) < MAX_LAYOUT_TILES;
+}
+
 function moveTile(state: LayoutState, target: Pane, action: Extract<LayoutAction, {type: 'move'}>): LayoutState {
   const {tile, zone, before} = action;
   const source = findTile(state.root, tile);
+  if (!source && !state.hidden?.some(pane => pane.tabs.includes(tile)) && !hasRoom(state)) return state;
   if (zone === 'center') {
     const from = source === target ? target.tabs.indexOf(tile) : -1;
     const marker = before === undefined ? -1 : target.tabs.indexOf(before);
@@ -200,6 +213,7 @@ export function reducer(state: LayoutState, action: LayoutAction): LayoutState {
       if (existing) return selectTab(state, existing, action.tile);
       const hidden = state.hidden?.find(item => item.tabs.includes(action.tile));
       if (hidden) return restorePane(state, hidden, action.tile);
+      if (!hasRoom(state)) return state;
       const root = replaceNode(state.root, pane.id, {...pane, tabs: [...pane.tabs, action.tile], active: action.tile});
       return focusPane({...state, root}, pane.id);
     }
@@ -248,8 +262,12 @@ function claimId(id: unknown, seen: Seen): id is string {
   return true;
 }
 
-function isTile(tile: unknown): tile is Tile {
-  return TILES.some(value => tile === value);
+export function isBuiltinTile(tile: unknown): tile is BuiltinTile {
+  return BUILTIN_TILES.some(value => tile === value);
+}
+
+export function isTile(tile: unknown): tile is Tile {
+  return isBuiltinTile(tile) || parseUserTileInstance(tile) !== null;
 }
 
 function isAxis(axis: unknown): axis is Split['axis'] {
@@ -263,15 +281,18 @@ function isRatio(ratio: unknown): ratio is number {
 function parsePane(value: unknown, seen: Seen, hidden = false): HiddenPane | null {
   if (!hasKeys(value, ['type', 'id', 'tabs', 'active'], hidden ? 'placement' : undefined)) return null;
   const {type, id, tabs, active, placement} = value;
-  if (type !== 'pane' || !claimId(id, seen) || !Array.isArray(tabs) || !tabs.length || tabs.length > TILES.length || !isTile(active)) return null;
+  if (type !== 'pane' || !claimId(id, seen) || !Array.isArray(tabs) || !tabs.length ||
+    tabs.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
   const validated: Tile[] = [];
+  let selected: Tile | undefined;
   for (const tab of tabs) {
     if (!isTile(tab) || seen.tiles.has(tab)) return null;
     validated.push(tab);
     seen.tiles.add(tab);
+    if (tab === active) selected = tab;
   }
-  if (!validated.includes(active)) return null;
-  const pane: Pane = {type, id, tabs: validated, active};
+  if (!selected) return null;
+  const pane: Pane = {type, id, tabs: validated, active: selected};
   if (!Object.hasOwn(value, 'placement')) return pane;
   if (!hasKeys(placement, ['split', 'beside', 'axis', 'ratio', 'after'])) return null;
   const {split, beside, axis, ratio, after} = placement;
@@ -281,7 +302,7 @@ function parsePane(value: unknown, seen: Seen, hidden = false): HiddenPane | nul
 
 function parseTree(value: unknown, seen: Seen, depth: number): Tree | null {
   // Every leaf needs a distinct tile, so no valid root-to-leaf path is deeper.
-  if (depth >= TILES.length) return null;
+  if (depth >= MAX_LAYOUT_TILES) return null;
   if (typeof value === 'object' && value !== null && 'type' in value && value.type === 'pane') return parsePane(value, seen);
   if (!hasKeys(value, ['type', 'id', 'axis', 'ratio', 'first', 'second']) || value.type !== 'split') return null;
   const {id, axis, ratio} = value;
@@ -302,7 +323,7 @@ export function parseLayout(raw: unknown): LayoutState | null {
   if (!root || findNode(root, focus)?.type !== 'pane' || (maximized !== null && findNode(root, maximized)?.type !== 'pane')) return null;
   const state = {root, focus, locked, maximized};
   if (!Object.hasOwn(raw, 'hidden')) return state;
-  if (!Array.isArray(raw.hidden) || raw.hidden.length > TILES.length - seen.tiles.size) return null;
+  if (!Array.isArray(raw.hidden) || raw.hidden.length > MAX_LAYOUT_TILES - seen.tiles.size) return null;
   const hidden: HiddenPane[] = [];
   for (const item of raw.hidden) {
     const pane = parsePane(item, seen, true);

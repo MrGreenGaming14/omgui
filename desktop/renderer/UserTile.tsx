@@ -1,0 +1,243 @@
+import {Button} from '@astryxdesign/core/Button';
+import {Stack, VStack} from '@astryxdesign/core/Layout';
+import {Text} from '@astryxdesign/core/Text';
+import {useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import type {TileEvent, TileNode, UserTileDef, UserTileInstance} from '../shared/api';
+import {MessageContent} from './ConversationContent';
+import './userTile.css';
+
+type View = {node: TileNode} | {error: string};
+type Emit = (event: TileEvent) => void;
+interface TileViewProps {
+  node: TileNode;
+  emit?: Emit;
+}
+
+interface Runner {
+  emit: Emit;
+  retry(): boolean;
+  dispose(): void;
+}
+
+const refreshMs = 1_000;
+const maxQueuedEvents = 64;
+const ready = Promise.resolve(true);
+// A replacement mount waits for the previous request to settle before it can
+// send a different session or event to the same native instance.
+const inFlight = new Map<UserTileInstance, Promise<boolean>>();
+
+function startRunner(instance: UserTileInstance, session: string | null, publish: (view: View) => void,
+  reportBackpressure: (full: boolean) => void): Runner {
+  const queue: TileEvent[] = [];
+  let timer: number | undefined;
+  let busy = false;
+  let disposed = false;
+
+  function run(event: TileEvent | null) {
+    window.clearTimeout(timer);
+    busy = true;
+    const request = (inFlight.get(instance) ?? ready).then(async () => {
+      if (disposed) return false;
+      try {
+        const node = await window.omgui.runUserTile(instance, session, event);
+        if (!disposed) publish({node});
+        return true;
+      } catch (error) {
+        if (!disposed) publish({error: error instanceof Error ? error.message : String(error)});
+        return false;
+      }
+    });
+    inFlight.set(instance, request);
+    void request.then(ok => {
+      if (inFlight.get(instance) === request) inFlight.delete(instance);
+      busy = false;
+      if (disposed) return;
+      if (queue.length === maxQueuedEvents) reportBackpressure(false);
+      if (!ok) {
+        queue.length = 0;
+        return;
+      }
+      const next = queue.shift();
+      if (next) run(next);
+      else if (session !== null) timer = window.setTimeout(() => run(null), refreshMs);
+    });
+  }
+
+  run(null);
+  return {
+    emit(event: TileEvent) {
+      if (disposed) return;
+      if (!busy) run(event);
+      else if (queue.length < maxQueuedEvents) queue.push(event);
+      else reportBackpressure(true);
+    },
+    retry() {
+      if (disposed || busy) return false;
+      run(null);
+      return true;
+    },
+    dispose() {
+      disposed = true;
+      window.clearTimeout(timer);
+      queue.length = 0;
+    },
+  };
+}
+
+const noProps: Record<string, unknown> = {};
+
+function text(value: unknown) {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function length(value: unknown) {
+  if (typeof value === 'number') return Math.max(0, value);
+  return value === 'fill' ? '100%' : value === 'shrink' ? 'fit-content' : undefined;
+}
+
+function spacing(value: unknown) {
+  switch (value) {
+    case 'xs': return 1;
+    case 's': return 2;
+    case 'm': return 3;
+    case 'l': return 4;
+    case 'xl': return 6;
+  }
+}
+
+function TileChildren({node, emit}: TileViewProps) {
+  return node.children?.map((child, index) => (
+    <TileView key={child.id == null ? index : `id:${child.id}`} node={child} emit={emit} />
+  ));
+}
+
+function TileView({node, emit}: TileViewProps): ReactNode {
+  const props = node.props ?? noProps;
+  const id = node.id;
+  switch (node.type) {
+    case 'column':
+    case 'row':
+    case 'card': {
+      const card = node.type === 'card';
+      const row = node.type === 'row';
+      const align = props.align;
+      return (
+        <Stack className={card ? 'user-tile-card' : undefined}
+          direction={row ? 'horizontal' : 'vertical'} gap={spacing(props.spacing) ?? 2}
+          padding={spacing(props.padding) ?? (card ? 2 : 0)}
+          align={align === 'start' || align === 'center' || align === 'end' ? align : row ? 'center' : 'stretch'}
+          wrap={row && props.wrap === true ? 'wrap' : undefined}
+          width={length(props.width)} height={length(props.height)} maxWidth="100%"
+          data-surface={text(props.surface)} data-selected={props.selected === true ? true : undefined}>
+          {card && id != null && (
+            <Button size="sm" variant="ghost" label={text(props.label) ?? 'Open card'} isDisabled={!emit}
+              onClick={() => emit?.({kind: 'press', id, value: null})} />
+          )}
+          <TileChildren node={node} emit={emit} />
+        </Stack>
+      );
+    }
+    case 'stack':
+      return <section className="user-tile-stack"><TileChildren node={node} emit={emit} /></section>;
+    case 'scroll':
+      return <section className="user-tile-scroll" aria-label="Scrollable tile content" data-direction={text(props.direction)}
+        tabIndex={0} style={{height: length(props.height)}}><TileChildren node={node} emit={emit} /></section>;
+    case 'spacer':
+      return <VStack aria-hidden="true" width={length(props.width)} height={length(props.height)} />;
+    case 'divider':
+      return <hr className="user-tile-divider" />;
+    case 'section': {
+      if (id == null) break;
+      const open = props.open === true;
+      return (
+        <VStack as="section" gap={2} align="start">
+          <Button size="sm" variant="ghost" label={text(props.title) ?? ''} aria-expanded={open} isDisabled={!emit}
+            onClick={() => emit?.({kind: 'toggle', id, value: !open})} />
+          {open && <TileChildren node={node} emit={emit} />}
+        </VStack>
+      );
+    }
+    case 'text': {
+      const role = text(props.role);
+      const Tag = role === 'title' ? 'h2' : role === 'heading' ? 'h3' : 'p';
+      return <Tag className="user-tile-text" data-role={role} data-tone={text(props.tone)}
+        data-wrap={props.wrap === false ? false : undefined} style={{width: length(props.width)}}>{text(props.text)}</Tag>;
+    }
+    case 'markdown':
+      return <MessageContent role="assistant" text={text(props.text) ?? ''} />;
+    case 'code':
+      return <pre className="user-tile-code"><code>{text(props.text)}</code></pre>;
+    case 'badge':
+      return <Text type="supporting" className="user-tile-badge" data-tone={text(props.tone)}>{text(props.text)}</Text>;
+    case 'button': {
+      if (id == null) break;
+      const tone = props.tone;
+      const variant = tone === 'primary' || tone === 'ghost' ? tone : tone === 'danger' ? 'destructive' : 'secondary';
+      return <Button label={text(props.label) ?? ''} size={props.compact === true ? 'sm' : 'md'}
+        variant={variant} isDisabled={!emit || props.disabled === true}
+        onClick={() => emit?.({kind: 'press', id, value: null})} />;
+    }
+    case 'checkbox':
+    case 'toggle':
+      if (id == null) break;
+      return (
+        <label className="user-tile-check">
+          <input type="checkbox" role={node.type === 'toggle' ? 'switch' : undefined} disabled={!emit}
+            checked={(node.type === 'toggle' ? props.on : props.checked) === true}
+            onChange={event => emit?.({kind: 'toggle', id, value: event.currentTarget.checked})} />
+          {text(props.label)}
+        </label>
+      );
+    case 'empty':
+      return <p className="user-tile-empty">{text(props.text)}</p>;
+    case 'progress': {
+      const label = text(props.label);
+      const value = typeof props.value === 'number' ? props.value : 0;
+      return <label className="user-tile-field">{label}<progress aria-label={label ?? 'Progress'} value={value} max={1} /></label>;
+    }
+    case 'spinner':
+      return <p className="user-tile-spinner" role="status">{text(props.label) ?? 'Loading…'}</p>;
+  }
+  return <p className="user-tile-unsupported">Unsupported tile element: <code>{node.type}</code></p>;
+}
+
+export function UserTileBody({definition, instance, session, revision}: {
+  definition: UserTileDef;
+  instance: UserTileInstance;
+  session: string | null;
+  revision?: number;
+}) {
+  const selected = definition.granted && definition.sessionRead ? session : null;
+  const refreshRevision = selected === null ? undefined : revision;
+  // Tag results with a render scope so an old view never renders during the
+  // commit that changes permission, script, or selected session.
+  const scope = useMemo(() => ({instance, selected}),
+    [instance, selected, definition.source, definition.title, definition.granted, definition.sessionRead, refreshRevision]);
+  const runner = useRef<Runner | null>(null);
+  const [result, setResult] = useState<{scope: typeof scope; view: View} | null>(null);
+  const [backpressure, setBackpressure] = useState<typeof scope | null>(null);
+
+  useLayoutEffect(() => {
+    const active = startRunner(scope.instance, scope.selected, view => setResult({scope, view}),
+      full => setBackpressure(full ? scope : null));
+    runner.current = active;
+    return () => {
+      active.dispose();
+      runner.current = null;
+    };
+  }, [scope]);
+
+  const view = result?.scope === scope ? result.view : null;
+  return (
+    <VStack className="user-tile-body" gap={2} padding={3}>
+      {definition.sessionRead && !definition.granted && <p className="user-tile-empty">Session access not granted.</p>}
+      {backpressure === scope && <p role="status">Tile is busy. Try again in a moment.</p>}
+      {!view ? <p role="status">Loading tile…</p> : 'error' in view ? (
+        <VStack gap={2} align="start">
+          <p className="user-tile-error" role="alert">Could not run tile: {view.error}</p>
+          <Button label="Retry tile" size="sm" onClick={() => { if (runner.current?.retry()) setResult(null); }} />
+        </VStack>
+      ) : <TileView node={view.node} emit={selected === null ? event => runner.current?.emit(event) : undefined} />}
+    </VStack>
+  );
+}

@@ -1,6 +1,8 @@
 mod decisions;
 mod runtime;
 mod transcript;
+mod user_tile_store;
+mod user_tiles;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -130,6 +132,32 @@ async fn answer(data_dir: String, id: String, decision: String, values: Vec<Stri
     let lease = Lease::acquire(data_dir).await?;
     let app = lease.app().ok_or_else(|| not_running(&id))?;
     decisions::answer(app, &id, &decision, values, reason.unwrap_or_default()).await
+}
+
+#[napi]
+async fn user_tiles(data_dir: String) -> Result<String> {
+    user_tiles::list(data_dir).await
+}
+
+#[napi]
+async fn save_user_tile(data_dir: String, input: String) -> Result<()> {
+    user_tiles::save(data_dir, input).await
+}
+
+// Native host only: bind the confirmation dialog to the exact reviewed profile and source.
+#[napi]
+async fn review_user_tile(data_dir: String, id: String) -> Result<String> {
+    user_tiles::review(data_dir, id).await
+}
+
+#[napi]
+async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Option<String>) -> Result<()> {
+    user_tiles::grant(data_dir, id, allow, reviewed).await
+}
+
+#[napi]
+async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
+    user_tiles::run(data_dir, instance, session, event).await
 }
 
 // Native host only: quitting must release live harnesses and journal writers.

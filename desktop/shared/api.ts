@@ -28,6 +28,53 @@ export interface Transcript {
   decisions: PendingDecision[];
 }
 
+export const MAX_USER_TILE_TITLE_BYTES = 128;
+export const MAX_USER_TILE_SOURCE_BYTES = 65_536;
+
+export type UserTileInstance = `user:${string}:${string}`;
+
+export function isUserTileDefinitionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
+    !/[^a-z0-9-]/.test(value) && !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])$/.test(value);
+}
+
+export function parseUserTileInstance(value: unknown): { definitionId: string } | null {
+  if (typeof value !== 'string' || value.length > 106 || !value.startsWith('user:')) return null;
+  const separator = value.indexOf(':', 5);
+  if (separator < 0 || value.length - separator !== 37) return null;
+  const definitionId = value.slice(5, separator);
+  if (!isUserTileDefinitionId(definitionId) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.slice(separator + 1))) {
+    return null;
+  }
+  return { definitionId };
+}
+
+export interface UserTileInput {
+  id: string;
+  title: string;
+  source: string;
+  sessionRead: boolean;
+}
+
+export interface UserTileDef extends UserTileInput {
+  multiple: boolean;
+  granted: boolean;
+}
+
+export interface TileNode {
+  type: string;
+  id?: string;
+  props?: Record<string, unknown>;
+  children?: TileNode[];
+}
+
+export interface TileEvent {
+  kind: 'press' | 'toggle' | 'change' | 'submit' | 'select' | 'sort' | 'expand';
+  id: string;
+  value: unknown;
+}
+
 export interface OmguiApi {
   listSessions(): Promise<SessionRow[]>;
   transcript(id: string): Promise<Transcript>;
@@ -39,6 +86,10 @@ export interface OmguiApi {
   loadLayout(): Promise<unknown>;
   saveLayout(state: unknown): Promise<void>;
   authorizeTileWindow(tile: Tile): string | null;
+  userTiles(): Promise<UserTileDef[]>;
+  saveUserTile(definition: UserTileInput): Promise<void>;
+  grantUserTile(id: string, allow: boolean): Promise<void>;
+  runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
 }
 
 declare global {

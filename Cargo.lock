@@ -4814,9 +4814,14 @@ dependencies = [
  "omgui-harness",
  "omgui-session",
  "omgui-settings",
+ "omgui-tile-api",
  "omgui-util",
+ "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]
@@ -5177,7 +5182,6 @@ dependencies = [
 name = "omgui-tile-api"
 version = "0.1.0"
 dependencies = [
- "omgui-workspace-hack",
  "rhai",
  "serde",
  "serde_json",
@@ -5748,6 +5752,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "serde_spanned",
  "sha2 0.10.9",
  "sha2 0.11.1",
  "simd-adler32",
@@ -8515,6 +8520,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
 dependencies = [
  "indexmap",
+ "serde_core",
+ "serde_spanned",
  "toml_datetime",
  "toml_parser",
  "toml_writer",

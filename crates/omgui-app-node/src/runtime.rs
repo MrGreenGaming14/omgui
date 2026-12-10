@@ -6,13 +6,14 @@ use std::sync::{Arc, LazyLock, Mutex};
 use napi::{Error, Result, Status};
 use omgui_app::Application;
 use omgui_bus::NodeKey;
-use tokio::sync::{OnceCell, OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedRwLockReadGuard, RwLock};
 
 use crate::operation_error;
 
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
+    user_tiles: Arc<AsyncMutex<()>>,
     closed: bool,
 }
 
@@ -53,17 +54,30 @@ impl Lease {
         self,
         read: impl FnOnce(Option<&Application>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        blocking(move || self.with_history(read)).await
+    }
+
+    pub(crate) fn with_history<T>(&self, read: impl FnOnce(Option<&Application>) -> Result<T>) -> Result<T> {
+        if let Some(app) = self.app() {
+            return read(Some(app));
+        }
+        if !self.data_dir.join("sessions").try_exists().map_err(|error| operation_error("Inspect session store", error))? {
+            return read(None);
+        }
+        // Reading history must work without starting adapters or loading the user's identity.
+        let app = Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
+            .map_err(|error| operation_error("Open session store", error))?;
+        read(Some(&app))
+    }
+
+    pub(crate) async fn user_tiles<T: Send + 'static>(
+        self,
+        operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let transaction = self.state.user_tiles.clone().lock_owned().await;
         blocking(move || {
-            if let Some(app) = self.app() {
-                return read(Some(app));
-            }
-            if !self.data_dir.join("sessions").try_exists().map_err(|error| operation_error("Inspect session store", error))? {
-                return read(None);
-            }
-            // Reading history must work without starting adapters or loading the user's identity.
-            let app = Application::open_local(self.data_dir, NodeKey([0; 32]), String::new())
-                .map_err(|error| operation_error("Open session store", error))?;
-            read(Some(&app))
+            let _transaction = transaction;
+            operation(&self)
         }).await
     }
 }

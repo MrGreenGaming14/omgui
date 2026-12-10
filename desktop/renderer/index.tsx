@@ -9,11 +9,13 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
-import type {SessionRow} from '../shared/api';
+import type {SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {createSessionHistoryLoader, type HistoryState} from './history';
 import {Sidebar, sessionTitle} from './Sidebar';
-import {TileWorkbench} from './tiling/TileWorkbench';
+import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
+import {UserTileBody} from './UserTile';
+import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
 
 type SessionKey = string | null;
@@ -24,10 +26,16 @@ interface OperationState {
   error?: string;
   revision?: number;
 }
+type TileCatalog = {status: 'loading' | 'ready' | 'error'; definitions: UserTileDef[]};
 const noRows: SessionRow[] = [];
 const newSessionIcon = (
   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
     <path d="M12 5v14M5 12h14" />
+  </svg>
+);
+const manageTilesIcon = (
+  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 4 2 8l4 4m4-8 4 4-4 4" />
   </svg>
 );
 
@@ -64,6 +72,35 @@ function Workspace() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
   const [starting, setStarting] = useState(false);
+  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: []});
+  const tileRequest = useRef(0);
+  const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
+
+  const reloadTiles = useCallback(async () => {
+    const request = ++tileRequest.current;
+    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
+    try {
+      const definitions = await window.omgui.userTiles();
+      if (request === tileRequest.current) setTileCatalog({status: 'ready', definitions});
+    } catch (error) {
+      if (request === tileRequest.current) setTileCatalog({status: 'error', definitions: []});
+      throw error;
+    }
+  }, []);
+  const retryTiles = useCallback(() => { void reloadTiles().catch(() => {}); }, [reloadTiles]);
+  const invalidateTiles = useCallback(() => {
+    tileRequest.current++;
+    setTileCatalog(current => current.status === 'loading' ? current : {...current, status: 'loading'});
+  }, []);
+  function showTileAuthor(initial?: TileAuthorStart) {
+    if (tileCatalog.status === 'error') retryTiles();
+    setTileAuthor({initial});
+  }
+
+  useEffect(() => {
+    retryTiles();
+    return () => { tileRequest.current++; };
+  }, [retryTiles]);
 
   const focusEditor = useCallback(() => {
     setFocusRequest(request => request + 1);
@@ -256,6 +293,8 @@ function Workspace() {
     compactNav: compact && (
       <>
         <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
+        <Button label="Manage tiles" tooltip="Manage tiles" size="sm" variant="ghost" isIconOnly
+          icon={manageTilesIcon} onClick={() => showTileAuthor()} />
         <Dialog aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
           <Sidebar {...sidebarProps} onClose={closePicker} />
         </Dialog>
@@ -270,9 +309,13 @@ function Workspace() {
 
   return (
     <div className="workspace" onKeyDown={newSessionShortcut}>
-      <TileWorkbench compact={compact} renderTile={(tile, visible) => tile === 'sidebar'
-        ? <Sidebar {...sidebarProps} />
-        : conversation.renderTile(tile, visible)} />
+      <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+        author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
+        renderTile={(tile, visible) => tile === 'sidebar' ? <Sidebar {...sidebarProps} /> : conversation.renderTile(tile, visible)}
+        renderUserTile={(instance, definition) =>
+          <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
+      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}
+        onMutationStart={invalidateTiles} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}
     </div>
   );

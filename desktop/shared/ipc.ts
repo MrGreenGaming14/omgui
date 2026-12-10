@@ -1,12 +1,22 @@
-import type { PendingDecision, SessionRow, Transcript } from './api';
-import { parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import {
+  isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
+  type PendingDecision, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type UserTileDef, type UserTileInput,
+} from './api';
+import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
 const MAX_ANSWER_LENGTH = 1_048_576;
 const MAX_DECISION_ID = '18446744073709551615';
+const MAX_USER_TILE_DEFINITIONS = 64;
+const MAX_USER_TILE_DEFINITION_JSON = 6 * (MAX_USER_TILE_SOURCE_BYTES + MAX_USER_TILE_TITLE_BYTES) + 4_096;
+const MAX_TILE_EVENT_BYTES = 16_384;
+const MAX_TILE_NODE_BYTES = 1_048_576;
+const MAX_TILE_NODES = 2_000;
+const MAX_TILE_NODE_DEPTH = 128;
 
-export const MAX_LAYOUT_BYTES = 8_192;
+export const MAX_LAYOUT_BYTES = 65_536;
 export const RENDERER_URL_ARG = '--omgui-renderer-url=';
 
 export interface Request<Args extends unknown[]> {
@@ -93,8 +103,82 @@ export function parseStoredLayout(bytes: Uint8Array): LayoutState | null {
 }
 
 function parseTile(value: unknown): Tile {
-  if (value === 'sidebar' || value === 'chat' || value === 'composer' || value === 'decisions') return value;
+  if (isTile(value)) return value;
   throw new TypeError('Invalid desktop tile');
+}
+
+function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) &&
+    Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function fitsUtf8(value: string, maxBytes: number): boolean {
+  return value.length <= maxBytes && (value.length <= maxBytes / 3 ||
+    !/[^\x00-\x7f]/.test(value) || new TextEncoder().encode(value).length <= maxBytes);
+}
+
+function parseUserTileId(value: unknown): string {
+  if (!isUserTileDefinitionId(value)) throw new TypeError('Invalid user tile definition ID');
+  return value;
+}
+
+function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
+  const { id, title, source, sessionRead } = value;
+  if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || !title.trim() ||
+      !fitsUtf8(title.trim(), MAX_USER_TILE_TITLE_BYTES) || /[\uD800-\uDFFF]/u.test(title) ||
+      typeof source !== 'string' || !fitsUtf8(source, MAX_USER_TILE_SOURCE_BYTES) ||
+      !/\S/.test(source) || /[\uD800-\uDFFF]/u.test(source) || typeof sessionRead !== 'boolean') {
+    throw new TypeError('Invalid user tile definition');
+  }
+  return { id: parseUserTileId(id), title: title.trim(), source, sessionRead };
+}
+
+function parseSaveUserTile(value: unknown): UserTileInput {
+  if (!hasExactKeys(value, ['id', 'title', 'source', 'sessionRead'])) {
+    throw new TypeError('Invalid user tile definition');
+  }
+  return parseUserTileInput(value);
+}
+
+function parseGrantUserTile([id, allow]: readonly unknown[]): [string, boolean] {
+  if (typeof allow !== 'boolean') throw new TypeError('Invalid user tile permission');
+  return [parseUserTileId(id), allow];
+}
+
+function isEventText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_TILE_EVENT_BYTES && !/[\uD800-\uDFFF]/u.test(value);
+}
+
+function isTileEventValue(kind: unknown, value: unknown): kind is TileEvent['kind'] {
+  switch (kind) {
+    case 'press': return value === null;
+    case 'toggle': return typeof value === 'boolean';
+    case 'change': return isEventText(value) || (typeof value === 'number' && Number.isFinite(value));
+    case 'submit':
+    case 'select': return isEventText(value);
+    case 'sort': return hasExactKeys(value, ['column', 'desc']) && isEventText(value.column) && typeof value.desc === 'boolean';
+    case 'expand': return hasExactKeys(value, ['id', 'open']) && isEventText(value.id) && typeof value.open === 'boolean';
+    default: return false;
+  }
+}
+
+function parseTileEvent(event: unknown): TileEvent | null {
+  if (event === null) return null;
+  if (hasExactKeys(event, ['kind', 'id', 'value'])) {
+    const { kind, id, value } = event;
+    if (isEventText(id) && isTileEventValue(kind, value)) {
+      const parsed = { kind, id, value };
+      if (fitsUtf8(JSON.stringify(parsed), MAX_TILE_EVENT_BYTES)) return parsed;
+    }
+  }
+  throw new TypeError('Invalid user tile event');
+}
+
+function parseRunUserTile([instance, session, event]: readonly unknown[]): [string, string | null, TileEvent | null] {
+  if (typeof instance !== 'string' || !parseUserTileInstance(instance)) throw new TypeError('Invalid user tile instance');
+  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event)];
 }
 
 export const requests = {
@@ -108,6 +192,10 @@ export const requests = {
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  userTiles: request<[]>('userTiles', 0, () => []),
+  saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
+  grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
+  runUserTile: request('runUserTile', 3, parseRunUserTile),
 };
 
 export function assertRendererSender(
@@ -148,6 +236,54 @@ export function tileWindowPolicy() {
         : null;
     },
   };
+}
+
+function parseUserTileDefinition(value: unknown): UserTileDef {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid native user tile definition');
+  }
+  const definition = value as Record<string, unknown>;
+  const { multiple, granted } = definition;
+  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean') {
+    throw new TypeError('Invalid native user tile definition');
+  }
+  return { ...parseUserTileInput(definition), multiple, granted };
+}
+
+export function parseUserTiles(json: string): UserTileDef[] {
+  if (json.length > MAX_USER_TILE_DEFINITIONS * MAX_USER_TILE_DEFINITION_JSON) {
+    throw new TypeError('Invalid native user tile list');
+  }
+  const tiles: unknown = JSON.parse(json);
+  if (!Array.isArray(tiles) || tiles.length > MAX_USER_TILE_DEFINITIONS) {
+    throw new TypeError('Invalid native user tile list');
+  }
+  return tiles.map(parseUserTileDefinition);
+}
+
+export function parseUserTileReview(json: string): UserTileDef {
+  if (json.length > MAX_USER_TILE_DEFINITION_JSON) throw new TypeError('Invalid native user tile review');
+  return parseUserTileDefinition(JSON.parse(json));
+}
+
+export function parseTileNode(json: string): TileNode {
+  if (!fitsUtf8(json, MAX_TILE_NODE_BYTES)) throw new TypeError('Invalid user tile view');
+  const root: unknown = JSON.parse(json);
+  let count = 0;
+  function check(node: unknown, depth: number): node is TileNode {
+    if (++count > MAX_TILE_NODES || depth > MAX_TILE_NODE_DEPTH ||
+        node === null || typeof node !== 'object' || Array.isArray(node)) return false;
+    const { type, id, props, children } = node as Record<string, unknown>;
+    if (typeof type !== 'string' || !type || (id !== undefined && typeof id !== 'string') ||
+        (props !== undefined && (props === null || typeof props !== 'object' || Array.isArray(props)))) return false;
+    for (const key in node) {
+      if (key !== 'type' && key !== 'id' && key !== 'props' && key !== 'children') return false;
+    }
+    return children === undefined || (Array.isArray(children) &&
+      children.length <= MAX_TILE_NODES - count && children.every(child => check(child, depth + 1)));
+  }
+  if (!check(root, 0)) throw new TypeError('Invalid user tile view');
+  return root;
 }
 
 export function parseSessionRows(json: string): SessionRow[] {

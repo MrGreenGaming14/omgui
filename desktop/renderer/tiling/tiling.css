@@ -149,6 +149,12 @@
   white-space: nowrap;
 }
 
+.tile-tab-title {
+  max-inline-size: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tile-icon svg,
 .tile-tab svg,
 .tile-menu-item svg {

@@ -8,6 +8,7 @@ import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {approvalId, approvalTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -70,14 +71,18 @@ async function launch() {
     ]);
     await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
-    await childRun('Desktop workspace smoke', join(electronPackage, 'dist', executable), [
-      '--disable-background-networking', script,
-    ], {...env, LP_NUM_THREADS: '1'}, 35_000);
+    const electron = join(electronPackage, 'dist', executable);
+    const electronArgs = ['--disable-background-networking', script];
+    const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    await childRun('Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
     const frames = await protocolFrames(root);
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed').map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Desktop quit must close both resumed harnesses');
-    console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, and harness shutdown');
+    await childRun('Desktop user tile restart smoke', electron,
+      [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
+    assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
+    console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
   } finally {
     await rm(temporary, {recursive: true, force: true});
   }
@@ -147,6 +152,10 @@ function inPage(action, args) {
   const main = [...document.querySelectorAll('main, [role="main"]')].find(visible);
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
     .find(element => visible(element) && name(element) === title);
+  const author = document.querySelector('dialog[open][aria-label="User tiles"]');
+  const field = label => [...(author?.querySelectorAll('input, textarea') ?? [])].find(element =>
+    (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
+      .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
   const composer = [...document.querySelectorAll('textarea[aria-label="Message"]')].find(visible);
   const harness = main?.querySelector('select[aria-label="Harness"]');
   const transcript = main?.querySelector('[role="log"][aria-label="Transcript"]');
@@ -162,15 +171,18 @@ function inPage(action, args) {
     const {left, right, top, bottom, width, height} = pane.getBoundingClientRect();
     return {left, right, top, bottom, width, height};
   };
+  const userTileFor = tile => (document.querySelector(`[data-detached-tile="${tile}"]`) ??
+    document.querySelector(`[data-active-tile="${tile}"]`))?.querySelector('.tile-mount');
   const point = target => {
     if (!ready(target)) return null;
+    target.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     const rect = target.getBoundingClientRect();
     const x = Math.round(rect.left + rect.width / 2);
     const y = Math.round(rect.top + rect.height / 2);
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
-  return action({button, composer, dialog, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, tabFor, transcript, visible}, ...args);
+  return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
+    paneFor, paneRect, point, ready, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -191,7 +203,8 @@ function mouseClick(contents, point) {
 
 async function clickButton(contents, title, scope) {
   const point = await expectPage(contents, `a clickable ${JSON.stringify(title)} button`, (page, label, region) => {
-    const target = region === null ? document : (typeof region === 'string' ? page[region] : page.paneFor(region.pane)) ?? null;
+    const target = region === null ? document : (typeof region === 'string' ? page[region] :
+      region.userTile ? page.userTileFor(region.userTile) : page.paneFor(region.pane)) ?? null;
     return page.point(page.button(label, target));
   }, title, scope ?? null);
   mouseClick(contents, point);
@@ -202,12 +215,12 @@ async function clickTab(contents, tile) {
     ({point, tabFor}, tile) => point(tabFor(tile)), tile));
 }
 
-function pressKey(contents, keyCode) {
-  contents.sendInputEvent({type: 'keyDown', keyCode});
+function pressKey(contents, keyCode, modifiers = []) {
+  contents.sendInputEvent({type: 'keyDown', keyCode, modifiers});
   // Electron sends keyDown as RawKeyDown; Blink's native button activation
   // also needs the Enter character event. Its text must be CR, not "Enter".
-  if (keyCode === 'Enter') contents.sendInputEvent({type: 'char', keyCode: '\r'});
-  contents.sendInputEvent({type: 'keyUp', keyCode});
+  if (keyCode === 'Enter') contents.sendInputEvent({type: 'char', keyCode: '\r', modifiers});
+  contents.sendInputEvent({type: 'keyUp', keyCode, modifiers});
 }
 
 async function chooseByKeyboard(contents, title) {
@@ -447,7 +460,11 @@ async function exerciseTiling(window, BrowserWindow) {
   await expectPage(contents, 'unlocked edit controls restored', ({button, ready}) => ready(button('Add tile')));
 }
 
-async function exercise(window, BrowserWindow) {
+const tileUI = {
+  appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, selectSession, typeMessage, waitFor,
+};
+
+async function exercise(window, BrowserWindow, consent) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
   assert.equal(contents.getURL(), renderer.href);
@@ -511,10 +528,11 @@ async function exercise(window, BrowserWindow) {
   assert.equal(replied.find(frame => frame.method === 'turn/start')?.params.input[0].text, approvalTurn.prompt);
   assert.deepEqual(replied.find(frame => frame.id === approvalId)?.result, {decision: 'decline'});
   await exerciseTiling(window, BrowserWindow);
+  return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
 function runInElectron() {
-  const {app, BrowserWindow, Menu} = require('electron');
+  const {app, BrowserWindow, dialog, Menu} = require('electron');
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -522,6 +540,22 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
+    const consent = interceptSessionConsent(dialog);
+    const checkpoint = join(root, 'user-tile-smoke.json');
+    async function run(window) {
+      if (process.argv.includes('--user-tile-restart')) {
+        const contents = window.webContents;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.focus();
+        contents.focus();
+        window.setContentSize(1280, 800);
+        await exerciseUserTileRestart(window, consent, tileUI, JSON.parse(await readFile(checkpoint, 'utf8')));
+      } else {
+        const instances = await exercise(window, BrowserWindow, consent);
+        await writeFile(checkpoint, JSON.stringify(instances));
+      }
+    }
     app.disableHardwareAcceleration();
     const profile = join(root, 'electron');
     app.setPath('userData', profile);
@@ -536,7 +570,7 @@ function runInElectron() {
       assert.equal(Menu.getApplicationMenu(), null, 'Workspace windows must not acquire the stock Electron menu');
     });
     app.once('browser-window-created', (_event, window) => {
-      void exercise(window, BrowserWindow).then(() => {
+      void run(window).then(() => {
         completed = true;
         app.quit();
       }, async error => {

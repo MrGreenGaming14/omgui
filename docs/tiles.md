@@ -7,6 +7,25 @@ The machine-readable form of this page is
 `crates/omgui-tile-api/schema/v1.json`, generated from the catalog in
 `crates/omgui-tile-api/src/catalog.rs`; a test fails if they diverge.
 
+## Create a tile in the Electron workspace
+
+Choose **Create tile**, pick **Counter** or **Read-only transcript**, edit the
+title and Rhai source, then **Save tile**. Open the saved definition from **Add
+tile**. Each counter copy has its own count; moving or detaching a copy does
+not create a new instance.
+
+The counter needs no permissions. The transcript starter requests read access
+to the selected session, but saving it does **not** grant access. Open the
+definition for editing, choose **Grant session access**, and review the native
+confirmation. **Revoke session access** removes the grant. Editing the script
+requires a fresh grant. A tile cannot use this permission to send a message or
+answer an approval.
+
+These starters are editable examples, not special tile IDs. The Electron host
+supports local interaction and read-only transcript views at this milestone;
+the full v1 reference below also covers features of the original app, not a
+promise that Electron supports every effect or subscription.
+
 ## Definition
 
 Tiles are declared in `profile.toml`:

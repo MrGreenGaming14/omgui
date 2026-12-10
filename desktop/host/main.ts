@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
-  parseTranscript, RENDERER_URL_ARG, requests, tileWindowPolicy, type Request,
+  parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 
@@ -20,6 +21,11 @@ interface NativeBinding {
   send(dataDir: string, id: string, text: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
+  userTiles(dataDir: string): Promise<string>;
+  saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
+  reviewUserTile(dataDir: string, id: string): Promise<string>;
+  grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
+  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
   shutdown?(dataDir: string): Promise<void>;
 }
 
@@ -174,6 +180,46 @@ async function start(): Promise<void> {
     const write = saved.then(() => saveLayout(dataDir, layoutPath, layout));
     saved = write.catch(() => {}); // A failed write must not stop later saves.
     return write;
+  });
+
+  handle(requests.userTiles, async () => parseUserTiles(await native.userTiles(dataDir)));
+  handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
+  handle(requests.runUserTile, async (_window, instance, selectedSession, event) =>
+    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event))));
+
+  let reviewingUserTile = false;
+  handle(requests.grantUserTile, async (window, id, allow) => {
+    if (!allow) return native.grantUserTile(dataDir, id, false);
+    if (reviewingUserTile) throw new Error("A user tile permission is already being reviewed");
+    reviewingUserTile = true;
+    try {
+      const frame = window.webContents.mainFrame;
+      const reviewed = await native.reviewUserTile(dataDir, id);
+      const definition = parseUserTileReview(reviewed);
+      if (definition.id !== id || !definition.sessionRead) {
+        throw new Error("This user tile does not request session transcript access");
+      }
+      if (definition.granted || quitState !== "running" || window.isDestroyed()) return;
+      requireMainWindow({ sender: window.webContents, senderFrame: frame });
+
+      const title = definition.title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        title: "Allow session transcript access?",
+        message: `Allow “${title}” (${id}) to read the selected session’s transcript?`,
+        detail: "This read-only permission applies to the current script. Changing the script requires a new grant.",
+        buttons: ["Cancel", "Allow"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response !== 1 || quitState !== "running" || window.isDestroyed()) return;
+      requireMainWindow({ sender: window.webContents, senderFrame: frame });
+      // Only the store can match the opaque review to the definition it grants.
+      await native.grantUserTile(dataDir, id, true, reviewed);
+    } finally {
+      reviewingUserTile = false;
+    }
   });
 
   let startingSession = false;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeLayout, defaultLayout, parseLayout, reducer, type LayoutAction, type LayoutState, type Pane, type Split, type Tree } from './model';
+import { decodeLayout, defaultLayout, MAX_LAYOUT_TILES, parseLayout, reducer, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree } from './model';
 
 function pane(tree: Tree): Pane {
   assert.ok(tree.type === 'pane');
@@ -239,6 +239,46 @@ test('persistence rejects structurally invalid layouts instead of writing the de
     assert.equal(parseLayout(invalid), null, reason);
     assert.deepEqual(decodeLayout(invalid), state, reason);
   }
+});
+
+const counter = (n: number): Tile => `user:counter:d76a91e2-4dd9-4852-8a1e-${String(n).padStart(12, '0')}`;
+
+test('copies of one definition move, hide and restore by instance key without a catalog', () => {
+  const first = counter(1);
+  const second = counter(2);
+  let state = reducer(defaultLayout(), {type: 'open', pane: 'chat', tile: first});
+  state = reducer(state, {type: 'open', pane: 'chat', tile: second});
+  state = reducer(state, {type: 'move', pane: 'chat', tile: first, zone: 'right'});
+  const stack = pane(split(split(state.root).second).second);
+  assert.deepEqual(pane(split(split(state.root).second).first).tabs, ['chat', second]);
+  const hidden = reducer(state, {type: 'hide', pane: stack.id});
+  const restored = decodeLayout(JSON.parse(JSON.stringify(hidden)));
+  assert.deepEqual(restored.hidden?.[0].tabs, [first]);
+  assert.equal(pane(split(restored.root).second).active, second);
+  const reopened = reducer(restored, {type: 'restore', pane: stack.id});
+  assert.deepEqual(reopened.root, state.root);
+  assert.equal(parseLayout({...restored, hidden: [{...stack, tabs: [second], active: second}]}), null);
+  assert.equal(parseLayout({...restored, hidden: [{...stack, tabs: ['user:../counter:bad'], active: 'user:../counter:bad'}]}), null);
+});
+
+test('valid layouts with many nested instances round-trip and cannot grow past the tab budget', () => {
+  let state = defaultLayout();
+  for (let i = 0; i < MAX_LAYOUT_TILES - 2; i++) {
+    state = reducer(state, {type: 'move', pane: 'chat', tile: counter(i), zone: 'right'});
+  }
+  assert.deepEqual(parseLayout(JSON.parse(JSON.stringify(state))), state);
+  const hidden = reducer(state, {type: 'hide', pane: state.focus});
+  const tile = counter(MAX_LAYOUT_TILES);
+  assert.equal(reducer(hidden, {type: 'open', pane: 'chat', tile}), hidden);
+  assert.equal(reducer(hidden, {type: 'move', pane: 'chat', tile, zone: 'bottom'}), hidden);
+  assert.deepEqual(reducer(hidden, {type: 'restore', pane: state.focus}).root, state.root);
+
+  const oversized = {
+    ...state,
+    focus: 'chat',
+    root: {type: 'pane', id: 'chat', active: 'chat', tabs: ['chat', ...Array.from({length: MAX_LAYOUT_TILES}, (_, i) => counter(i))]},
+  };
+  assert.equal(parseLayout(oversized), null);
 });
 
 test('persistence accepts four nested panes but rejects deep or cyclic untrusted input', () => {

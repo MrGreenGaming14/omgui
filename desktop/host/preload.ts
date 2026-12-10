@@ -16,6 +16,10 @@ const api: OmguiApi = {
   answer: (...args: unknown[]) => invoke(requests.answer, args),
   loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
   saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
+  userTiles: (...args: unknown[]) => invoke(requests.userTiles, args),
+  saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
+  grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
+  runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
   authorizeTileWindow: (...args: unknown[]) => {
     if (!navigator.userActivation.isActive) return null;
     const request = requests.authorizeTileWindow;

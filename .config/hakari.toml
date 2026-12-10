@@ -48,6 +48,7 @@ workspace-members = [
     "omgui-session",
     "omgui-settings",
     "omgui-surfaces",
+    "omgui-tile-api",
     "omgui-trust",
     "omgui-updater",
     "omgui-util",

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionRow } from './api';
 import {
-  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTranscript,
-  requests, tileWindowPolicy,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTileNode,
+  parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
@@ -48,6 +48,10 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.loadLayout, ['/tmp/layout.json']],
     [requests.saveLayout, [{}, '/tmp/layout.json']],
     [requests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
+    [requests.userTiles, ['/tmp/tile-store']],
+    [requests.saveUserTile, [{}, '/tmp/tile-store']],
+    [requests.grantUserTile, ['counter', true, 'renderer-supplied-review']],
+    [requests.runUserTile, ['counter', null, null, '/tmp/tile-store']],
   ] as const;
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
@@ -237,4 +241,96 @@ test('projects only renderer fields while accepting the maximum native sequence'
   const json = `[${withWireSeq('18446744073709551615')},${JSON.stringify({ ...named, seq: 0 })}]`;
   assert.deepEqual(parseSessionRows(json), [row, named]);
   assert.deepEqual(parseSessionRows('[]'), []);
+});
+
+const instance = 'user:counter:00000000-0000-4000-8000-000000000001';
+const definition = { id: 'counter', title: 'Counter', source: '  fn init(p, s) { 0 }\n', sessionRead: false };
+
+test('a user tile instance survives storage and can use the existing one-time popup policy', () => {
+  const withTile = {
+    ...layout,
+    root: { ...layout.root, tabs: ['chat', instance], active: instance },
+  };
+  assert.deepEqual(requests.saveLayout.parse([withTile]), [withTile]);
+  assert.deepEqual(parseStoredLayout(Buffer.from(JSON.stringify(withTile))), withTile);
+  const [tile] = requests.authorizeTileWindow.parse([instance]);
+  const policy = tileWindowPolicy();
+  const frameName = policy.authorize(tile, 'nonce', 0);
+  assert.equal(policy.take({ ...blankPopup, frameName }, 1), instance);
+  assert.equal(policy.take({ ...blankPopup, frameName }, 2), null);
+});
+
+test('rejects filesystem-like, builtin, and ambiguous user tile instance IDs', () => {
+  for (const id of [
+    null, 'chat', instance.replace('counter', '../counter'), instance.replace('counter', 'COM1'),
+    instance.replace('counter', 'com1'), instance.replace('counter', 'a'.repeat(65)),
+    `${instance}\n`, instance.replace('4000', 'ABCD'), 'user:counter:1', instance.replace('counter', 'other:counter'),
+  ]) {
+    assert.throws(() => requests.runUserTile.parse([id, null, null]), /Invalid user tile instance/);
+    if (id !== 'chat') assert.throws(() => requests.authorizeTileWindow.parse([id]), /Invalid desktop tile/);
+  }
+  assert.throws(() => requests.runUserTile.parse([instance, '../other', null]), /Invalid session ID/);
+  assert.deepEqual(requests.runUserTile.parse([instance, null, null]), [instance, null, null]);
+});
+
+test('save cannot include grants or paths; grant accepts only a definition ID and explicit boolean', () => {
+  const requested = { ...definition, sessionRead: true };
+  assert.deepEqual(requests.saveUserTile.parse([requested]), [requested]);
+  assert.deepEqual(requests.grantUserTile.parse([definition.id, true]), [definition.id, true]);
+  assert.deepEqual(requests.grantUserTile.parse([definition.id, false]), [definition.id, false]);
+  for (const extra of [{ granted: true }, { capabilities: ['shell'] }, { reviewed: {} }, { path: '../profile' }]) {
+    assert.throws(() => requests.saveUserTile.parse([{ ...requested, ...extra }]), /Invalid user tile definition/);
+  }
+  assert.throws(() => requests.grantUserTile.parse([instance, true]), /definition ID/);
+  assert.throws(() => requests.grantUserTile.parse([definition.id, 'true']), /permission/);
+});
+
+test('checks source and title UTF-8 bounds without rewriting source', () => {
+  const source = '💬'.repeat(16_384);
+  const title = 'é'.repeat(64);
+  assert.deepEqual(requests.saveUserTile.parse([{ ...definition, source, title }]), [{ ...definition, source, title }]);
+  for (const fields of [{ source: `${source}x` }, { title: `${title}x` }, { title: ' ' }, { source: ' \n' }]) {
+    assert.throws(() => requests.saveUserTile.parse([{ ...definition, ...fields }]), /Invalid user tile definition/);
+  }
+});
+
+test('only accepts bounded v1 control events, never host-generated session or effect events', () => {
+  const valid = { kind: 'sort', id: 'items', value: { column: 'status', desc: true } };
+  assert.deepEqual(requests.runUserTile.parse([instance, row.id, valid]), [instance, row.id, valid]);
+  for (const event of [
+    { kind: 'session', id: 'session', value: { session: row.id } },
+    { kind: 'effect_result', id: 'read', value: null },
+    { kind: 'press', id: 'increment', value: true },
+    { kind: 'press', id: 'increment', value: null, sessionRead: true },
+    { kind: 'change', id: 'draft', value: Infinity },
+    { kind: 'change', id: 'draft', value: '💬'.repeat(4_096) },
+    { kind: 'change', id: 'draft', value: '\t'.repeat(9_000) },
+    { kind: 'expand', id: 'tree', value: { id: 'row', open: true, extra: true } },
+  ]) {
+    assert.throws(() => requests.runUserTile.parse([instance, row.id, event]), /Invalid user tile event/);
+  }
+});
+
+test('does not expose the host review binding or undeclared native definition fields', () => {
+  const publicDefinition = { ...definition, multiple: true, granted: false };
+  const review = { ...publicDefinition, opaque: 'native-only binding' };
+  assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
+  assert.deepEqual(parseUserTiles(JSON.stringify([review])), [publicDefinition]);
+  assert.throws(() => parseUserTiles(JSON.stringify(new Array(65).fill(publicDefinition))), /Invalid native user tile list/);
+});
+
+test('rejects malformed or unbounded tile views before forwarding them', () => {
+  const node = { type: 'text', props: { text: '1' } };
+  const view = { type: 'column', children: [node] };
+  assert.deepEqual(parseTileNode(JSON.stringify(view)), view);
+  for (const invalid of [
+    { ...node, props: [] },
+    { ...node, id: 4 },
+    { ...node, children: { type: 'text' } },
+    { ...node, hidden: true },
+    { ...node, props: { text: 'x'.repeat(1_048_576) } },
+    { ...view, children: new Array(2_000).fill(node) },
+  ]) {
+    assert.throws(() => parseTileNode(JSON.stringify(invalid)), /Invalid user tile view/);
+  }
 });
