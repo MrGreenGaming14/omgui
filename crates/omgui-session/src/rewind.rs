@@ -264,14 +264,15 @@ pub fn reject(live: &Live, operation: NodeId) -> Result<()> {
 
 // Accept partially applied projections written by earlier versions. A concurrent
 // turn or edit to the captured history is a different timeline and requires review.
-fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &ConfirmedReceipt, removals: &[NodeId]) -> Result<u64> {
+fn verified_revision(live: &Live, op: &Operation, root: &Node, receipt: &ConfirmedReceipt, removals: &[NodeId]) -> Result<u64> {
     let revision = live.writer.seq();
     let mut confirmed = false;
+    let omp = root.str_attr(attr::HARNESS) == Some("omp");
     for patch in live.journal.patches(op.source_revision + 1)? {
         let patch = patch?;
         if patch.seq > revision { break }
         match &patch.op {
-            Op::Set { name, value: Some(encoded) } if patch.node == root && name == MARKER => {
+            Op::Set { name, value: Some(encoded) } if patch.node == root.id && name == MARKER => {
                 let encoded = encoded.as_str().ok_or_else(|| Error::new(Errc::Corrupt, "invalid rewind phase"))?;
                 let Record::Rewind(saved) = serde_json::from_str(encoded)? else { return fail(Errc::Conflict, "rewind is already complete") };
                 match saved.phase {
@@ -280,7 +281,10 @@ fn verified_revision(live: &Live, op: &Operation, root: NodeId, receipt: &Confir
                     _ => return fail(Errc::Conflict, "rewind operation changed during recovery"),
                 }
             }
-            Op::Set { name, value } if confirmed && patch.node == root &&
+            // OMP navigation may clear extension status/widgets while the receipt is in flight.
+            // This is session chrome, not turn state or part of the native rewind projection.
+            Op::Set { name, .. } if omp && patch.node == root.id && name == attr::STATUS => {}
+            Op::Set { name, value } if confirmed && patch.node == root.id &&
                 receipt.root_attrs.iter().any(|(key, text)| key == name && value.as_ref().and_then(|v| v.as_str()) == text.as_deref()) => {}
             Op::Remove if confirmed && removals.contains(&patch.node) => {}
             _ => return fail(Errc::Conflict, "session changed during rewind; its journal has been preserved"),
@@ -338,8 +342,9 @@ pub fn recover(live: &Live) -> Result<Option<Recovery>> {
             if crate::session_id(&before)? != op.binding.session_id || removals.is_empty() {
                 return fail(Errc::Corrupt, "rewind target is absent from the recorded timeline");
             }
-            let root = before.root().ok_or_else(crate::no_session)?.id;
-            let revision = verified_revision(live, &op, root, receipt, &removals)?;
+            let source = before.root().ok_or_else(crate::no_session)?;
+            let root = source.id;
+            let revision = verified_revision(live, &op, source, receipt, &removals)?;
             let mut drafts: Vec<_> = receipt.root_attrs.iter().map(|(name, value)| match value {
                 Some(text) => Draft::set(root, name, text.as_str()),
                 None => Draft::clear(root, name),
