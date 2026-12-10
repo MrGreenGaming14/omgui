@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -531,11 +532,27 @@ impl OmpAdapter {
             }
         } else { None };
         self.config.add_goal_default(&config, &mut options).await?;
+        #[cfg(unix)]
+        if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
+            config.delegated_access.is_none() && config.disabled_tools.is_empty() {
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            // The launcher uses the native worker executor of this stock release.
+            // An unknown release must not be trusted to enforce its tool policy.
+            if access_probe(probe, &["--version"]).await.as_deref().is_some_and(super::jam::compatible) {
+                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
+                    .ok().and_then(|path| std::path::absolute(path).ok());
+            }
+        }
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
                 Err(StartFailure { error: RpcError::Exited { stderr, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
+                #[cfg(unix)]
+                Err(StartFailure { stage: "ready", error: RpcError::Exited { .. } }
+                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
+                    options.jam_extension = None;
+                }
                 Err(StartFailure { stage, error }) => return Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
             }
         };
@@ -1196,6 +1213,25 @@ impl HarnessSession for OmpSession {
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
         self.open()?;
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
+    }
+
+    fn native_worker_access(&self) -> &'static [AccessLevel] {
+        if self.open().is_err() { &[] } else { self.client.native_worker_access() }
+    }
+
+    async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.start_native_worker(config, tools).await
+    }
+
+    async fn native_worker_status(&self, attempt_id: &str) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.native_worker_status(attempt_id).await
+    }
+
+    async fn cancel_native_worker(&self, attempt_id: &str) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.cancel_native_worker(attempt_id).await
     }
 
     async fn promote_queued(&self, message: String) -> Result<bool> {

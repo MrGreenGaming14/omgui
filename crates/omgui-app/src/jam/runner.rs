@@ -1,6 +1,8 @@
+mod native;
 mod save;
 
 pub use save::save_config;
+pub(crate) use native::{native_live_count, native_root};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -12,7 +14,7 @@ use omgui_contracts_harness::Prompt;
 use omgui_core::attr;
 use omgui_jam::{MAIN, USER};
 use omgui_jam::board::{Board, CONTENT_MAX, RunEntry};
-use omgui_jam::graph::{self, Graph, Loaded, LoadError, NodeKind, Roots};
+use omgui_jam::graph::{self, Execution, Graph, Loaded, LoadError, NodeKind, Roots};
 use omgui_jam::run::{Action, AgentSettings, Control, Defaults, NodeState, ResolvedInvocation, Run, RunStatus, Start};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::{InteropSettings, JamSettings};
@@ -56,17 +58,22 @@ struct Launch { session: String, task: Effects, model: Option<String>, effort: O
 pub struct Runs {
     active: BTreeMap<Key, Active>,
     sessions: HashMap<String, Binding>,
+    native: HashMap<String, native::Binding>,
     notices: HashMap<String, VecDeque<Notice>>,
 }
 
 pub fn main_of(app: &Runtime, session: &str) -> Option<String> {
-    Some(app.state.jam.runs.sessions.get(session)?.main.clone())
+    let runs = &app.state.jam.runs;
+    runs.sessions.get(session).map(|binding| binding.main.clone())
+        .or_else(|| runs.native.get(session).map(|binding| binding.main.clone()))
 }
 
 pub(super) fn suppress_ping(app: &Runtime, session: &str, channel_add: Option<&str>) -> bool {
     if let Some(binding) = app.state.jam.runs.sessions.get(session) {
         return binding.terminal || channel_add.is_some_and(|channel| channel == binding.main || binding.channel.as_deref() == Some(channel));
     }
+    // Native workers can read board activity, but do not have a session notice inbox.
+    if native::is_member(session) { return true; }
     // Reopened workers from an earlier process no longer belong to a running node.
     let Some(open) = app.sessions().get(session).filter(|open| open.is_local() && open.is_delegated()) else { return false };
     let parent = open.with_journal(|dom| dom.root()?.str_attr(attr::PARENT_SESSION).map(str::to_owned));
@@ -75,13 +82,16 @@ pub(super) fn suppress_ping(app: &Runtime, session: &str, channel_add: Option<&s
 
 pub fn done(app: &mut Runtime, caller: &str, args: DoneArgs) -> Result<String, String> {
     let boards = app.services.boards.clone();
+    let native = native_root(app, caller).is_some();
     let runs = &mut app.state.jam.runs;
-    let binding = runs.sessions.get(caller).filter(|binding| !binding.terminal)
-        .ok_or("jam_done is only available to a running graph node")?;
-    let run = &mut runs.active.get_mut(&binding.key).ok_or("This graph node is no longer running")?.run;
+    let location = runs.sessions.get(caller).filter(|binding| !binding.terminal)
+        .map(|binding| (&binding.key, binding.path.as_str()))
+        .or_else(|| runs.native.get(caller).filter(|_| native).map(|binding| (&binding.key, binding.path.as_str())));
+    let (key, path) = location.ok_or("jam_done is only available to a running graph node")?;
+    let run = &mut runs.active.get_mut(key).ok_or("This graph node is no longer running")?.run;
     run.set_clock(now_ms());
-    run.done(&binding.path, &args.outcome, &args.summary, args.items.unwrap_or_default())?;
-    boards.save_run(&binding.key.0, &run.id, &run.loaded.top().name, &run.to_record()).map_err(|e| e.to_string())?;
+    run.done(path, &args.outcome, &args.summary, args.items.unwrap_or_default())?;
+    boards.save_run(&key.0, &run.id, &run.loaded.top().name, &run.to_record()).map_err(|e| e.to_string())?;
     Ok("Outcome recorded. End this turn to complete the node.".into())
 }
 
@@ -407,7 +417,7 @@ fn append_action_changes(summary: &mut String, actions: &[Action]) {
         let mut paths = actions.iter().filter_map(|action| match (&kind, action) {
             (Kind::Start, Action::Start(start)) => Some(start.path.as_str()),
             (Kind::Schedule, Action::Exec(exec)) => Some(exec.path.as_str()),
-            (Kind::Stop, Action::Stop { path, .. } | Action::Kill { path }) => Some(path.as_str()),
+            (Kind::Stop, Action::Stop { path, .. } | Action::StopNative { path, .. } | Action::Kill { path }) => Some(path.as_str()),
             _ => None,
         });
         if let Some(path) = paths.next() {
@@ -436,6 +446,7 @@ pub fn changed(app: &mut Runtime, change: &Change) -> Effects {
         _ => return Effects::none(),
     };
     let awaiting_ask = has_queued_ask(app, id);
+    let native = if closed { native::owner_closed(app, id) } else { Effects::none() };
     let effect = node_event(app, id, |run, path| {
         let reported = run.nodes.iter().any(|node| node.path == path && node.outcome.is_some());
         if !reported {
@@ -444,7 +455,7 @@ pub fn changed(app: &mut Runtime, change: &Change) -> Effects {
         }
         run.ended(path)
     });
-    Effects::batch([effect, drive(app)])
+    Effects::batch([effect, native, drive(app)])
 }
 
 pub(crate) fn launch_settled(app: &mut Runtime, id: &SessionId, started: bool) -> Effects {
@@ -635,6 +646,12 @@ fn apply(app: &mut Runtime, key: &Key, actions: Vec<Action>) -> Effects {
                 retire_binding(app, &session);
                 tasks.push(sessions::interrupt_and_close(app, &session));
             }
+            Action::RecoverNative { path, owner_session, attempt_id, worker_id, main, .. } => {
+                tasks.push(native::recover(app, key, path, owner_session, attempt_id, worker_id, main));
+            }
+            Action::StopNative { owner_session, attempt_id, .. } => {
+                tasks.push(native::stop(app, key, owner_session, attempt_id));
+            }
             Action::Exec(exec) => tasks.push(super::exec::start(app, key, exec)),
             Action::Kill { path } => {
                 app.state.admission.remove_jam(key, Some(&path));
@@ -696,12 +713,43 @@ pub(crate) fn drive(app: &mut Runtime) -> Effects {
     Effects::batch(tasks)
 }
 
-pub(crate) fn launch_queued(app: &mut Runtime, key: Key, start: Start) -> Attempt {
+pub(crate) fn launch_queued(app: &mut Runtime, key: Key, mut start: Start) -> Attempt {
     let Some(run) = run(app, &key).filter(|run| run.outcomes(&start.path).is_some()) else {
         return Attempt::done(Effects::none());
     };
     if run.status == RunStatus::Paused || app.state.interop.starting.is_some() {
         return Attempt::Retry(Entry::Agent { key, start }, Effects::none());
+    }
+    let config = match app.services.config.load() {
+        Ok(config) => config,
+        Err(_) => return refuse(app, &key, &start.path, "interop_disabled"),
+    };
+    let args = match start_args(app, &key, &start) {
+        Ok(args) => args,
+        Err(reason) => return refuse(app, &key, &start.path, reason),
+    };
+    if start.execution != Execution::Session {
+        match native::route(app, &key, &start, &args, &config) {
+            Ok(native::Route::Start(owner, access)) => {
+                return native::launch(app, key, start, args, owner, access);
+            }
+            Ok(native::Route::Session(reason)) if start.execution == Execution::Auto => {
+                let run = &mut app.state.jam.runs.active.get_mut(&key).unwrap().run;
+                run.set_clock(now_ms());
+                if !run.session_fallback(&start.path, reason) { return Attempt::done(Effects::none()); }
+                if let Err(error) = save(app, &key.0, &app.state.jam.runs.active[&key].run) {
+                    app.notify(format!("Can't save jam node fallback: {error}"));
+                    return refuse(app, &key, &start.path, "run_record_unavailable");
+                }
+                start.execution = Execution::Session;
+            }
+            Ok(native::Route::Session(reason)) | Err(reason) => {
+                if reason == "too_many_children" {
+                    return Attempt::Retry(Entry::Agent { key, start }, Effects::none());
+                }
+                return refuse(app, &key, &start.path, reason);
+            }
+        }
     }
     if app.needs_target_probe(&start.harness) {
         let effects = if std::mem::replace(&mut app.state.probe_for_jam, true) {
@@ -719,8 +767,7 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, start: Start) -> Attemp
         };
         return Attempt::Retry(Entry::Agent { key, start }, effects);
     }
-    let policy = app.services.config.load().map(|config| config.interop).map_err(|_| "interop_disabled");
-    match policy.and_then(|policy| launch(app, &key, &start, &policy)) {
+    match launch(app, &key, &start, args, &config.interop) {
         Ok(Launch { session, task, model, effort }) => {
             let launched = app.state.interop.starting.as_deref() == Some(session.as_str());
             let runs = &mut app.state.jam.runs;
@@ -734,11 +781,13 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, start: Start) -> Attemp
             if launched { Attempt::launched(task) } else { Attempt::done(task) }
         }
         Err("session_starting" | "too_many_children") => Attempt::Retry(Entry::Agent { key, start }, Effects::none()),
-        Err(error) => {
-            app.notify(format!("Can't start jam node {}: {error}", start.path));
-            Attempt::done(advance(app, &key, |run| run.failed(&start.path)))
-        }
+        Err(error) => refuse(app, &key, &start.path, error),
     }
+}
+
+fn refuse(app: &mut Runtime, key: &Key, path: &str, reason: &str) -> Attempt {
+    app.notify(format!("Can't start jam node {path}: {reason}"));
+    Attempt::done(advance(app, key, |run| run.launch_refused(path, reason)))
 }
 
 pub(crate) fn launch_paused(app: &Runtime, session: &str) -> bool {
@@ -746,7 +795,7 @@ pub(crate) fn launch_paused(app: &Runtime, session: &str) -> bool {
         .is_some_and(|run| run.status == RunStatus::Paused)
 }
 
-fn launch(app: &mut Runtime, key: &Key, start: &Start, policy: &InteropSettings) -> Result<Launch, &'static str> {
+fn start_args(app: &Runtime, key: &Key, start: &Start) -> Result<Delegate, &'static str> {
     let active = &app.state.jam.runs.active[key];
     let folder = active.run.agent_role_folder(&start.path);
     let definition = start.agent.as_deref().map(|name| active.agents.get(folder, name).ok_or("agent_definition_unavailable")).transpose()?;
@@ -758,9 +807,12 @@ fn launch(app: &mut Runtime, key: &Key, start: &Start, policy: &InteropSettings)
         "worktree" => Isolation::Worktree,
         _ => return Err("unknown_isolation"),
     };
-    let args = Delegate { task, model, isolation, harness: start.harness.clone(), access: Some(start.access.clone()),
+    Ok(Delegate { task, model, isolation, harness: start.harness.clone(), access: Some(start.access.clone()),
         title: Some(start.label.clone()), role: start.agent.clone(), effort, mode: Default::default(),
-        cwd: start.cwd.clone(), answer_by: Default::default(), timeout_ms: None, request_id: None };
+        cwd: start.cwd.clone(), answer_by: Default::default(), timeout_ms: None, request_id: None })
+}
+
+fn launch(app: &mut Runtime, key: &Key, start: &Start, args: Delegate, policy: &InteropSettings) -> Result<Launch, &'static str> {
     let root = &key.0;
     let (session, task) = interop::start_run_node(app, root, &args, policy, |app, session| {
         if let Err(error) = enroll(app, key, session, start) {

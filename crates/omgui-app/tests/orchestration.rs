@@ -224,3 +224,76 @@ to = 'next'
     }).await;
     app.shutdown().await.unwrap();
 }
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[tokio::test]
+async fn native_jam_cancellation_revokes_board_mutations_before_the_worker_acknowledges_start() {
+    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES, testing::FakeProcess};
+    use omgui_jam::run::{Control, NodeState, RunStatus};
+
+    let directory = tempfile::tempdir().unwrap();
+    let d = directory.path();
+    let omp = FakeProcess::install(d, r#"> {"type":"ready"}
+jam > {"type":"ready","protocolVersion":1,"supportsJamWorkers":true,"jamWorkerAccess":["read-only"]}
+< set_event_filter filter
+> {"type":"response","id":"{{filter}}","command":"set_event_filter","success":true,"data":{}}
+< set_subagent_subscription sub
+> {"type":"response","id":"{{sub}}","command":"set_subagent_subscription","success":true,"data":{}}
+< set_ask_dialog ask
+> {"type":"response","id":"{{ask}}","command":"set_ask_dialog","success":true,"data":{}}
+< set_host_tools tools
+> {"type":"response","id":"{{tools}}","command":"set_host_tools","success":true,"data":{}}
+< get_state state
+> {"type":"response","id":"{{state}}","command":"get_state","success":true,"data":{"sessionId":"owner"}}
+< live_stop voice
+> {"type":"response","id":"{{voice}}","command":"live_stop","success":false,"error":"Unknown command"}
+jam < start_jam_worker start
+jam > {"type":"host_tool_call","id":"allowed","jamAttemptId":"{{start_attempt}}","toolName":"board_post","arguments":{"title":"Before cancelling","content":"Active worker"}}
+jam < allowed
+await-file cancelled
+jam > {"type":"host_tool_call","id":"denied","jamAttemptId":"{{start_attempt}}","toolName":"board_post","arguments":{"title":"After cancelling","content":"Stale worker"}}
+jam < denied
+jam > {"type":"response","id":"{{start}}","command":"start_jam_worker","success":true,"data":{"workerId":"test-worker","state":"running"}}
+jam < cancel_jam_worker cancel
+jam > {"type":"response","id":"{{cancel}}","command":"cancel_jam_worker","success":true,"data":{"workerId":"test-worker","state":"cancelled"}}
+"#).unwrap();
+    std::fs::write(d.join("version"), "omp/19.4.4\n").unwrap();
+    let app = application(d);
+    let config = OmpAdapterConfig { executable: omp.executable().to_owned(), ..OmpAdapterConfig::new("test-node", d.join("omp")) };
+    app.register_adapter(Arc::new(OmpAdapter::new(config)), OMP_APPROVAL_MODES);
+    tokio::time::timeout(Duration::from_secs(6), app.start("omp", SessionConfig {
+        session_id: "lead".into(), cwd: d.to_owned(), approval_mode: Some("yolo".into()), ..Default::default()
+    })).await.unwrap_or_else(|_| {
+        let frames = omp.received();
+        panic!("fake OMP lead did not start after {:?}", frames.iter().map(|frame| frame["type"].as_str()).collect::<Vec<_>>());
+    }).unwrap();
+    let root = app.open_jam("lead").unwrap();
+    let graph = r#"
+[[node]]
+id = 'report'
+execution = 'native'
+prompt = 'Report to the board'
+outcomes = ['ok']
+"#;
+    let run = app.apply_jam_graph(&root, None, graph, false, Some(&[])).unwrap();
+    let response = |id: &str| omp.received_on_jam_lane().into_iter()
+        .find(|frame| frame["type"] == "host_tool_result" && frame["id"] == id);
+    let allowed = until(|| response("allowed")).await;
+    assert_ne!(allowed["isError"], true, "{allowed}");
+
+    app.control_jam(&root, &run, Control::Cancel);
+    let record = app.jam_run(&root, &run).unwrap();
+    assert_eq!(record.status, RunStatus::Cancelled);
+    assert_eq!(record.nodes[0].state, NodeState::Cancelled);
+    std::fs::write(d.join("cancelled"), b"").unwrap();
+    let denied = until(|| response("denied")).await;
+    assert_eq!(denied["isError"], true, "{denied}");
+    let cancel = until(|| omp.received_on_jam_lane().into_iter().find(|frame| frame["type"] == "cancel_jam_worker")).await;
+    assert_eq!(cancel["attemptId"], omp.received_on_jam_lane()[0]["attemptId"]);
+
+    let board = app.orchestration_boards().unwrap().load(&root).unwrap();
+    let post = board.posts.iter().find(|post| post.title == "Before cancelling").unwrap();
+    assert_ne!(post.author, root);
+    assert!(!board.posts.iter().any(|post| post.title == "After cancelling"));
+    tokio::time::timeout(Duration::from_secs(4), app.shutdown()).await.expect("stop the fake OMP lead").unwrap();
+}

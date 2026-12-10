@@ -320,6 +320,32 @@ pub enum SessionState {
     Closed,
 }
 
+/// A worker in the live harness process, scoped to the owning session and attempt.
+#[derive(Clone, Debug)]
+pub struct NativeWorkerConfig {
+    pub attempt_id: String,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub access: AccessLevel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeWorkerStatus {
+    pub worker_id: String,
+    pub state: NativeWorkerState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeWorkerState {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 #[async_trait]
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> &'static str;
@@ -546,6 +572,24 @@ pub trait HarnessSession: Send + Sync {
     async fn clear_context(&self) -> Result<()> { Err(unsupported(self.harness(), "clear_context")) }
 
     async fn cancel_subagent(&self, _id: &str) -> Result<bool> { Err(unsupported(self.harness(), "cancel_subagent")) }
+
+    /// Access levels this live native transport can enforce for a worker.
+    fn native_worker_access(&self) -> &'static [AccessLevel] { &[] }
+
+    /// Registers the host's attempt-scoped tools before sending the native start.
+    /// Only `Unsupported` guarantees no request was sent and permits a session fallback.
+    async fn start_native_worker(&self, _config: NativeWorkerConfig, _tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
+        Err(unsupported(self.harness(), "native jam workers"))
+    }
+
+    async fn native_worker_status(&self, _attempt_id: &str) -> Result<NativeWorkerStatus> {
+        Err(unsupported(self.harness(), "native jam workers"))
+    }
+
+    /// Cancellation may still be running; query status on the same binding until it settles.
+    async fn cancel_native_worker(&self, _attempt_id: &str) -> Result<NativeWorkerStatus> {
+        Err(unsupported(self.harness(), "native jam workers"))
+    }
 
     async fn set_option(&self, _option: SessionOption) -> Result<()> { Err(unsupported(self.harness(), "set_option")) }
 

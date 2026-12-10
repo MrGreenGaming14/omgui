@@ -120,6 +120,18 @@ fn graph_text(app: &Runtime, root: &str, board: &Board, id: Option<&str>) -> Res
     let mut visited = HashSet::new();
     for node in &run.nodes {
         let _ = write!(text, "\n- {}: {:?}; visit {}; outcome: {}", node.path, node.state, node.visit, node.outcome.as_deref().unwrap_or("none"));
+        use omgui_jam::run::ExecutionBinding;
+        match &node.execution {
+            Some(ExecutionBinding::Native { worker_id, .. }) => text.push_str(if worker_id.is_some() {
+                "; native worker started"
+            } else {
+                "; native launch pending"
+            }),
+            Some(ExecutionBinding::Session { fallback_reason: Some(why) }) => { let _ = write!(text, "; separate session ({why})"); }
+            Some(ExecutionBinding::Session { fallback_reason: None }) => text.push_str("; separate session"),
+            Some(ExecutionBinding::Refused { reason }) => { let _ = write!(text, "; launch refused ({reason})"); }
+            None => {}
+        }
         if app.state.admission.jam_queued(root, &entry.id, &node.path) { text.push_str("; launch queued"); }
         if node.state == NodeState::Held && let Some(exec) = run.held_exec(&node.path) {
             text.push_str("; waiting for user approval");

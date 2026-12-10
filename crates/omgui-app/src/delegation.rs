@@ -618,6 +618,35 @@ pub(super) fn start_run_node(
     Ok((id, task))
 }
 
+pub(super) fn native_run_owner(
+    app: &Runtime, root: &str, args: &Delegate, config: &omgui_settings::app::Config,
+) -> Result<Option<(Arc<dyn omgui_contracts_harness::HarnessSession>, AccessLevel)>, &'static str> {
+    let policy = &config.interop;
+    if !policy.inject("omp") || !policy.target("omp") { return Err("target_disabled"); }
+    validate(args)?;
+    let access_text = args.access.as_deref().unwrap_or("read-only");
+    let access = AccessLevel::parse(access_text).map_err(|_| "unknown_access_level")?;
+    if access.as_str() != access_text { return Err("unknown_access_level"); }
+    let board_cap = run_board_cap(app, root)?;
+    if access > board_cap { return Err("access_escalation_denied"); }
+    let Some(session) = app.sessions().get(root) else { return Ok(None) };
+    let Some(owner) = session.live_harness().filter(|live| live.harness() == "omp") else { return Ok(None) };
+    if let Some(reason) = session.binding_send_block() { return Err(reason); }
+    session.with_journal(|dom| {
+        let node = dom.root().ok_or("parent_not_active")?;
+        if access > run_source_access(app, root, dom, node, None) { return Err("access_escalation_denied"); }
+        let project = config.project_tools(node.str_attr(attr::PROJECT).unwrap_or_default());
+        if !project.disabled_tools.is_empty() || project.disabled_mcp_tools.get("loa").is_some_and(|tools| !tools.is_empty()) {
+            return Ok(None);
+        }
+        Ok(Some((owner, access)))
+    })
+}
+
+pub(super) fn native_run_capacity(app: &Runtime, root: &str, policy: &InteropSettings) -> Result<(), &'static str> {
+    check_capacity(app, root, "", policy, true)
+}
+
 fn run_board_cap(app: &Runtime, root: &str) -> Result<AccessLevel, &'static str> {
     let board = app.services.boards.load(root).map_err(|_| "board_unavailable")?;
     match board.permissions.as_deref() {
@@ -869,7 +898,7 @@ pub(super) fn recover_graph_jobs(app: &Runtime, parent: &str) {
 
 pub(crate) fn running_counts(app: &Runtime, parent_id: &str, id: &str) -> (usize, usize) {
     let live = &app.state.interop.live;
-    let mut total = 0;
+    let mut total = jam::runner::native_live_count(app);
     let mut siblings = 0;
     for (live_id, child) in live {
         if child.queued_delegate || live_id == id || app.state.interop.launches.get(live_id).is_some_and(launch_review::Pending::allowed) { continue; }

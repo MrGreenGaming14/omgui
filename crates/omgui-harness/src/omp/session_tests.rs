@@ -260,3 +260,149 @@ fn option_commands_serialize() {
         assert!(serde_json::to_value(option_command(opt)).unwrap()["type"].is_string());
     }
 }
+
+#[cfg(all(feature = "testing", unix))]
+fn native_worker_config() -> NativeWorkerConfig {
+    NativeWorkerConfig {
+        attempt_id: "attempt-1".into(),
+        prompt: "Review the diff.".into(),
+        model: Some("provider/model".into()),
+        effort: None,
+        access: AccessLevel::ReadOnly,
+    }
+}
+
+#[cfg(all(feature = "testing", unix))]
+#[tokio::test]
+async fn native_worker_private_lane_scopes_tools_and_revokes_cancelled_attempts() {
+    use crate::testing::FakeProcess;
+    use omgui_contracts_base::tools::ToolOutput;
+    use omgui_contracts_harness::NativeWorkerState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let omp = FakeProcess::install(dir.path(), r#"> {"type":"ready"}
+jam > {"type":"ready","protocolVersion":1,"supportsJamWorkers":true,"jamWorkerAccess":["read-only","full"]}
+jam < start_jam_worker start
+jam > {"type":"host_tool_call","id":"early","jamAttemptId":"attempt-1","toolName":"identity","arguments":{"attemptId":"other-worker","sessionId":"lead"}}
+jam < early
+jam > {"type":"host_tool_call","id":"lead-only","jamAttemptId":"attempt-1","toolName":"lead_only","arguments":{}}
+jam < lead-only
+jam > {"type":"host_tool_call","id":"unknown","jamAttemptId":"other-worker","toolName":"identity","arguments":{}}
+jam < unknown
+jam > {"type":"host_tool_call","id":"invalid","jamAttemptId":null,"toolName":"identity","arguments":{}}
+jam < invalid
+jam > {"type":"host_tool_call","id":"missing","toolName":"identity","arguments":{"jamAttemptId":"attempt-1"}}
+jam < missing
+> {"type":"host_tool_call","id":"spoof","jamAttemptId":"attempt-1","toolName":"identity","arguments":{}}
+< spoof
+> {"type":"host_tool_call","id":"lead","toolName":"identity","arguments":{"jamAttemptId":"attempt-1"}}
+< lead
+jam > {"type":"response","id":"{{start}}","command":"start_jam_worker","success":true,"data":{"workerId":"native-7","state":"running"}}
+jam < start_jam_worker sibling
+jam > {"type":"host_tool_call","id":"sibling-call","jamAttemptId":"other-worker","toolName":"identity","arguments":{"jamAttemptId":"attempt-1"}}
+jam < sibling-call
+jam > {"type":"response","id":"{{sibling}}","command":"start_jam_worker","success":true,"data":{"workerId":"native-8","state":"running"}}
+jam < cancel_jam_worker cancel
+jam > {"type":"response","id":"{{cancel}}","command":"cancel_jam_worker","success":true,"data":{"workerId":"native-7","state":"running"}}
+jam < get_jam_worker query
+jam > {"type":"response","id":"{{query}}","command":"get_jam_worker","success":true,"data":{"workerId":"native-7","state":"cancelled"}}
+jam < get_jam_worker missing
+jam > {"type":"host_tool_call","id":"stale","jamAttemptId":"attempt-1","toolName":"identity","arguments":{}}
+jam < stale
+jam > {"type":"host_tool_call","id":"still-live","jamAttemptId":"other-worker","toolName":"identity","arguments":{}}
+jam < still-live
+jam > {"type":"response","id":"{{missing}}","command":"get_jam_worker","success":false,"code":"unknown_jam_worker","error":"Unknown jam worker"}
+"#).unwrap();
+    let identity = |ctx: CallCtx, _: Json| async move { Ok(ToolOutput::text(ctx.session_id)) };
+    let mut opts = SpawnOptions::new(omp.executable());
+    opts.ctx.session_id = "lead".into();
+    opts.jam_extension = Some(dir.path().join("jam-launcher.ts"));
+    opts.host_tools = vec![
+        ToolSpec::typed("identity", "Caller identity", identity),
+        ToolSpec::typed("lead_only", "Lead-only identity", identity),
+    ];
+    let (client, _events) = RpcClient::spawn(opts).await.unwrap();
+    assert_eq!(client.native_worker_access(), [AccessLevel::ReadOnly]);
+    let mut elevated = native_worker_config();
+    elevated.access = AccessLevel::Full;
+    assert_eq!(client.start_native_worker(elevated, Vec::new()).await.unwrap_err().code, Errc::Unsupported);
+    let tool = ToolSpec::typed("identity", "Worker identity", identity);
+    let parameters = tool.input_schema.clone();
+    let started = client.start_native_worker(native_worker_config(), vec![tool]).await.unwrap();
+    assert_eq!((started.worker_id.as_str(), started.state), ("native-7", NativeWorkerState::Running));
+    assert_eq!(client.start_native_worker(native_worker_config(), Vec::new()).await.unwrap_err().code, Errc::Conflict);
+    let mut sibling = native_worker_config();
+    sibling.attempt_id = "other-worker".into();
+    let tool = ToolSpec::typed("identity", "Sibling identity", identity);
+    assert_eq!(client.start_native_worker(sibling, vec![tool]).await.unwrap().worker_id, "native-8");
+    assert_eq!(client.cancel_native_worker("attempt-1").await.unwrap().state, NativeWorkerState::Running);
+    assert_eq!(client.native_worker_status("attempt-1").await.unwrap().state, NativeWorkerState::Cancelled);
+    assert_eq!(client.native_worker_status("nonexistent").await.unwrap_err().code, Errc::NotFound);
+    client.shutdown(Duration::from_secs(1)).await;
+
+    let mut frames = omp.received_on_jam_lane();
+    let start = frames.remove(0);
+    assert_eq!(start, json!({
+        "type":"start_jam_worker", "id":start["id"], "attemptId":"attempt-1",
+        "prompt":"Review the diff.", "model":"provider/model", "access":"read-only",
+        "tools":[{"name":"identity","description":"Worker identity","parameters":parameters,"loadMode":"essential"}]
+    }));
+    let response = |id| frames.iter().find(|frame| frame["type"] == "host_tool_result" && frame["id"] == id).unwrap();
+    assert_eq!(response("early")["result"]["content"][0]["text"], "attempt-1");
+    assert_eq!(response("sibling-call")["result"]["content"][0]["text"], "other-worker");
+    assert_eq!(response("still-live")["result"]["content"][0]["text"], "other-worker");
+    for id in ["lead-only", "unknown", "invalid", "missing", "stale"] {
+        assert_eq!(response(id)["isError"], true, "{id}");
+    }
+    let commands: Vec<_> = frames.iter().filter(|frame| frame["type"] != "host_tool_result").map(|frame| {
+        (frame["type"].as_str().unwrap(), frame["attemptId"].as_str().unwrap())
+    }).collect();
+    assert_eq!(commands, [
+        ("start_jam_worker", "other-worker"), ("cancel_jam_worker", "attempt-1"),
+        ("get_jam_worker", "attempt-1"), ("get_jam_worker", "nonexistent"),
+    ]);
+    let stdio = omp.received();
+    assert_eq!(stdio.len(), 2, "worker commands must not happen on stdio");
+    assert_eq!(stdio[0]["id"], "spoof");
+    assert_eq!(stdio[0]["isError"], true);
+    assert_eq!(stdio[1]["id"], "lead");
+    assert_eq!(stdio[1]["result"]["content"][0]["text"], "lead");
+}
+
+#[cfg(all(feature = "testing", unix))]
+#[tokio::test]
+async fn native_worker_requires_a_valid_private_handshake_without_disabling_stdio() {
+    use crate::testing::FakeProcess;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ready = |version, supported, access: &str| json!({
+        "type":"ready", "protocolVersion":version, "supportsJamWorkers":supported, "jamWorkerAccess":[access],
+    });
+    for (install_extension, private_ready) in [
+        (false, None),
+        (true, None),
+        (true, Some(ready(2, true, "read-only"))),
+        (true, Some(ready(1, false, "read-only"))),
+        (true, Some(ready(1, true, "unrecognized"))),
+    ] {
+        let mut script = format!("> {}\n", ready(1, true, "read-only"));
+        if let Some(private_ready) = private_ready {
+            script.push_str(&format!("jam > {private_ready}\n"));
+        }
+        script.push_str(concat!(
+            "< get_state status\n",
+            "> {\"type\":\"response\",\"id\":\"{{status}}\",\"command\":\"get_state\",\"success\":true,\"data\":{\"mode\":\"stdio\"}}\n",
+        ));
+        let omp = FakeProcess::install(dir.path(), &script).unwrap();
+        let mut opts = SpawnOptions::new(omp.executable());
+        opts.env.push(("OMGUI_JAM_FD".into(), "3".into()));
+        opts.jam_extension = install_extension.then(|| dir.path().join("jam-launcher.ts"));
+        let (client, _events) = RpcClient::spawn(opts).await.unwrap();
+        assert!(client.native_worker_access().is_empty());
+        assert_eq!(client.start_native_worker(native_worker_config(), Vec::new()).await.unwrap_err().code, Errc::Unsupported);
+        assert_eq!(client.request::<Json>(Command::GetState).await.unwrap(), json!({"mode":"stdio"}));
+        client.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(omp.env().get("OMGUI_JAM_FD").map(String::as_str), install_extension.then_some("3"));
+        assert!(omp.received_on_jam_lane().is_empty());
+    }
+}
