@@ -504,6 +504,29 @@ fn claude_steer_echoes_are_acknowledged_and_shutdown_cancels_unconsumed_steers()
 }
 
 #[test]
+fn approval_without_linked_call_preserves_input_and_session_scope() {
+    let sink = Arc::new(omgui_core::MemorySink::new());
+    let mut mapper = Mapper::create(sink.clone(), &SessionConfig::default()).unwrap();
+    let turn = mapper.open_turn(&owner_prompt("Check the current branch"), "turn").unwrap();
+    let input = json!({"command": "git branch --show-current"});
+    mapper.on_can_use_tool("permission-request", &json!({
+        "tool_name": "Bash", "tool_use_id": "unseen-call", "description": "Show the current branch", "input": input,
+        "permission_suggestions": [
+            {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git branch *"}],
+             "behavior": "allow", "destination": "localSettings"}
+        ]
+    })).unwrap();
+    let dom = sink.dom();
+    let card = dom.children_of_kind(turn, E::Decision).find(|node| node.is_waiting_decision()).unwrap();
+    assert_eq!(card.text, "Show the current branch");
+    let preview: Value = serde_json::from_str(card.str_attr("x-claude-decision-input").unwrap()).unwrap();
+    assert_eq!(preview, input);
+    let scope: Value = serde_json::from_str(card.str_attr("x-claude-session-permissions").unwrap()).unwrap();
+    assert_eq!(scope[0]["rules"][0]["ruleContent"], "git branch *");
+    assert_eq!(scope[0]["destination"], "session");
+}
+
+#[test]
 fn allow_session_rewrites_suggestion_destinations_to_session() {
     let pending = Pending {
         request_id: "req-1".into(),

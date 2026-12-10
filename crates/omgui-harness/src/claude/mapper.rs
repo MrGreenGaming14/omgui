@@ -2028,7 +2028,16 @@ impl Mapper {
                 attrs.push((attr::OPTIONS, V::List(vec![answer::ALLOW_ONCE.into(), answer::ALLOW_SESSION.into(), answer::DENY.into()])));
                 attrs.extend(request["decision_reason"].as_str().map(|r| ("x-claude-decision-reason", r.into())));
                 attrs.extend(request["blocked_path"].as_str().map(|p| ("x-claude-blocked-path", p.into())));
-                let text = request["description"].as_str().map_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default(), str::to_owned);
+                let text = match request["description"].as_str() {
+                    Some(description) => {
+                        if let Some(input) = request.get("input") {
+                            attrs.push(("x-claude-decision-input", pretty_json(input).into()));
+                        }
+                        description.to_owned()
+                    }
+                    None => pretty_json(input),
+                };
+                attrs.push(("x-claude-session-permissions", pretty_json(&session_permission_rules(tool, request.get("permission_suggestions"))).into()));
                 vec![(attrs, text)]
             }
         };
@@ -2120,6 +2129,16 @@ fn removal_safety_reason(request: &Value) -> Option<&str> {
     })
 }
 
+fn pretty_json(value: &Value) -> String { serde_json::to_string_pretty(value).unwrap_or_default() }
+
+fn session_permission_rules(tool: &str, suggestions: Option<&Value>) -> Value {
+    let mut rules = suggestions.cloned().unwrap_or_else(|| json!([{"type": "addRules", "rules": [{"toolName": tool}], "behavior": "allow"}]));
+    for rule in rules.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        drop(rule.insert("destination".into(), "session".into()));
+    }
+    rules
+}
+
 fn permission_response(pending: &Pending) -> Value {
     let first = pending.decisions.first().and_then(|(_, a)| a.as_ref());
     let value = first.and_then(|a| a.values.first()).map_or("", String::as_str);
@@ -2127,8 +2146,7 @@ fn permission_response(pending: &Pending) -> Value {
     let mut input = pending.input.clone();
     match (pending.kind, value) {
         (DecisionKind::Approval, answer::ALLOW_SESSION) => {
-            let mut rules = pending.suggestions.clone().unwrap_or_else(|| json!([{"type": "addRules", "rules": [{"toolName": pending.tool}], "behavior": "allow"}]));
-            rules.as_array_mut().into_iter().flatten().filter_map(serde_json::Value::as_object_mut).for_each(|rule| drop(rule.insert("destination".into(), "session".into())));
+            let rules = session_permission_rules(&pending.tool, pending.suggestions.as_ref());
             return json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules});
         }
         (DecisionKind::Approval, answer::ALLOW_ONCE) | (DecisionKind::Plan, answer::APPROVE) => {}

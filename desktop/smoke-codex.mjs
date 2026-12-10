@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import {appendFileSync, readFileSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {fileURLToPath} from 'node:url';
+
+export const orchard = {
+  prompt: 'Plan the orchard pilot',
+  reply: 'The east beds are a good place to start. Keep the first planting small and record how much water it uses.',
+};
+export const station = {
+  prompt: 'Map the station routes',
+  reply: 'Use the north entrance as the reference point, then compare the two paths to the platforms.',
+};
+export const interruptTurn = {
+  prompt: 'Pause this route survey',
+  reply: 'I have started the route survey.',
+};
+export const seedInterruptTurn = {
+  prompt: 'Pause this seed turn',
+  reply: 'The seed turn is ready to stop.',
+};
+export const approvalTurn = {
+  prompt: 'What should we check before planting?',
+  partial: 'I’ll check the planting notes first.',
+  remainder: '\n\nWe can continue without the file. Check the drip lines, mark the shaded plots, and mulch the new beds after planting.',
+  command: 'cat planting-notes.txt',
+};
+export const approvalId = 'smoke-approval';
+export const protocolLog = root => join(root, 'codex.jsonl');
+
+// Offline stand-in for the Codex app-server binary, not for its Rust adapter.
+// Unknown requests hard-fail and nothing in this process executes a command.
+async function serve() {
+  if (process.argv.length === 3 && process.argv[2] === '--version') {
+    console.log('codex-cli 0.170.0');
+    return;
+  }
+  assert.deepEqual(process.argv.slice(-3), ['app-server', '--listen', 'stdio://']);
+  const root = process.env.OMGUI_SMOKE_ROOT;
+  assert.ok(root && [join(root, 'orchard'), join(root, 'station')].includes(process.cwd()));
+  const log = protocolLog(root);
+  const threadFile = join(process.cwd(), '.smoke-codex-thread');
+  const emit = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
+  const result = (id, payload = {}) => emit({id, result: payload});
+  const notify = (method, params) => emit({method, params: {threadId, ...params}});
+  let initialized = false;
+  let threadId;
+  let turnNumber = 0;
+  let active;
+
+  function delta(text) {
+    notify('item/agentMessage/delta', {turnId: active.id, itemId: active.itemId, delta: text});
+  }
+
+  function finish(status, text) {
+    if (text !== undefined) {
+      notify('item/completed', {turnId: active.id, item: {id: active.itemId, type: 'agentMessage', text}});
+    }
+    notify('turn/completed', {turn: {id: active.id, status}});
+    active = undefined;
+  }
+
+  for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
+    const frame = JSON.parse(line);
+    appendFileSync(log, `${JSON.stringify(frame)}\n`);
+    const {id, method, params} = frame;
+    switch (method) {
+      case 'initialize':
+        assert.equal(params.clientInfo.name, 'omgui');
+        result(id);
+        break;
+      case 'initialized':
+        initialized = true;
+        break;
+      case 'thread/start':
+      case 'thread/resume':
+        assert.ok(initialized && !threadId);
+        assert.equal(params.cwd, process.cwd());
+        if (method === 'thread/start') {
+          threadId = `smoke-thread-${process.pid}`;
+          writeFileSync(threadFile, threadId);
+        } else {
+          threadId = readFileSync(threadFile, 'utf8');
+          assert.equal(params.threadId, threadId);
+        }
+        result(id, {thread: {id: threadId}, model: 'offline-smoke'});
+        break;
+      case 'turn/start': {
+        assert.ok(threadId && !active);
+        assert.equal(params.threadId, threadId);
+        const [input] = params.input;
+        assert.equal(input.type, 'text');
+        const text = input.text;
+        active = {id: `turn-${process.pid}-${++turnNumber}`, itemId: `message-${turnNumber}`, prompt: text};
+        result(id, {turn: {id: active.id, status: 'inProgress'}});
+        notify('turn/started', {turn: {id: active.id, status: 'inProgress'}});
+        if (text === approvalTurn.prompt) {
+          delta(approvalTurn.partial);
+          emit({id: approvalId, method: 'item/commandExecution/requestApproval', params: {
+            threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
+          }});
+        } else {
+          const entry = [orchard, station, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
+          assert.ok(entry, `Unexpected prompt: ${text}`);
+          delta(entry.reply);
+          if (entry === orchard || entry === station) finish('completed', entry.reply);
+        }
+        break;
+      }
+      case 'turn/interrupt': {
+        assert.ok([interruptTurn, seedInterruptTurn].some(entry => entry.prompt === active?.prompt),
+          `Unexpected interrupt for ${active?.prompt}`);
+        assert.deepEqual(params, {threadId, turnId: active.id});
+        result(id);
+        finish('interrupted');
+        break;
+      }
+      case undefined:
+        assert.equal(active?.prompt, approvalTurn.prompt);
+        assert.equal(id, approvalId);
+        assert.deepEqual(frame.result, {decision: 'decline'});
+        delta(approvalTurn.remainder);
+        finish('completed', approvalTurn.partial + approvalTurn.remainder);
+        break;
+      default:
+        assert.fail(`Unexpected Codex request: ${method}`);
+    }
+  }
+  assert.ok(threadId && !active, 'Harness stdin closed during an active turn');
+  appendFileSync(log, `${JSON.stringify({event: 'stdin-closed', threadId})}\n`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await serve();

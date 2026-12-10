@@ -1,0 +1,139 @@
+mod decisions;
+mod runtime;
+mod transcript;
+
+use std::fmt::Display;
+use std::path::PathBuf;
+
+use napi::{Error, Result, Status};
+use napi_derive::napi;
+use omgui_contracts_harness::{Prompt, SessionConfig};
+use omgui_harness::registry::{HARNESSES, find};
+use omgui_settings::app::ConfigStore;
+use serde_json::Value;
+
+use runtime::{Lease, blocking};
+
+pub(crate) fn operation_error(operation: &str, error: impl Display) -> Error {
+    Error::from_reason(format!("{operation}: {error}"))
+}
+
+fn validate_session_id(id: &str) -> Result<()> {
+    // Match the journal's id alphabet; never pass a path from the renderer.
+    if (1..=128).contains(&id.len())
+        && !id.starts_with('.')
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && !(cfg!(windows) && id.ends_with('.'))
+    {
+        Ok(())
+    } else {
+        Err(Error::new(Status::InvalidArg, "Invalid local session id"))
+    }
+}
+
+fn not_running(id: &str) -> Error {
+    Error::from_reason(format!("Session {id} isn't running"))
+}
+
+#[napi]
+async fn list_sessions(data_dir: String) -> Result<String> {
+    Lease::acquire(data_dir).await?.history(|app| {
+        let Some(app) = app else { return Ok("[]".into()); };
+        let rows = app.list().map_err(|error| operation_error("List sessions", error))?;
+        serde_json::to_string(&rows).map_err(|error| operation_error("Serialize sessions", error))
+    }).await
+}
+
+#[napi]
+async fn transcript(data_dir: String, id: String) -> Result<String> {
+    validate_session_id(&id)?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
+        let mut projected = transcript::project(&dom);
+        if app.binding(&id).is_none() {
+            // Abandoned or externally owned turns are history, not controls for this runtime.
+            projected["working"] = Value::Bool(false);
+            projected["decisions"] = Value::Array(Vec::new());
+        }
+        Ok(projected.to_string())
+    }).await
+}
+
+#[napi]
+async fn harnesses(data_dir: String) -> Result<String> {
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || {
+        let settings = ConfigStore::in_dir(lease.data_dir()).load()
+            .map_err(|error| operation_error("Load harness settings", error))?;
+        let mut ids: Vec<_> = HARNESSES.iter().map(|entry| entry.id).collect();
+        if let Some(index) = ids.iter().position(|id| *id == settings.harness.default.as_str()) {
+            ids[..=index].rotate_right(1);
+        }
+        serde_json::to_string(&ids).map_err(|error| operation_error("Serialize harnesses", error))
+    }).await
+}
+
+#[napi]
+async fn start_session(data_dir: String, harness: String, cwd: String) -> Result<String> {
+    if find(&harness).is_none() {
+        return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
+    }
+    let lease = Lease::acquire(data_dir).await?;
+    let cwd = PathBuf::from(cwd);
+    let cwd = blocking(move || {
+        if !cwd.is_absolute() {
+            return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
+        }
+        let metadata = cwd.metadata().map_err(|error| operation_error("Open workspace folder", error))?;
+        if !metadata.is_dir() {
+            return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
+        }
+        Ok(cwd)
+    }).await?;
+    let id = omgui_util::text::unique("omgui");
+    lease.load().await?.start(&harness, SessionConfig {
+        session_id: id.clone(),
+        cwd,
+        ..SessionConfig::default()
+    }).await.map_err(|error| operation_error("Start session", error))?;
+    Ok(id)
+}
+
+#[napi]
+async fn send(data_dir: String, id: String, text: String) -> Result<()> {
+    validate_session_id(&id)?;
+    if text.trim().is_empty() {
+        return Err(Error::new(Status::InvalidArg, "Enter a message to send"));
+    }
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.load().await?;
+    if app.binding(&id).is_none() {
+        app.resume(&id, SessionConfig::default()).await
+            .map_err(|error| operation_error("Resume session", error))?;
+    }
+    app.send(&id, Prompt { text, ..Prompt::default() }).await
+        .map_err(|error| operation_error("Send message", error))
+}
+
+#[napi]
+async fn interrupt(data_dir: String, id: String) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.app().ok_or_else(|| not_running(&id))?;
+    app.interrupt(&id).await.map_err(|error| operation_error("Interrupt session", error))
+}
+
+#[napi]
+async fn answer(data_dir: String, id: String, decision: String, values: Vec<String>, reason: Option<String>) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.app().ok_or_else(|| not_running(&id))?;
+    decisions::answer(app, &id, &decision, values, reason.unwrap_or_default()).await
+}
+
+// Native host only: quitting must release live harnesses and journal writers.
+#[napi]
+async fn shutdown(data_dir: String) -> Result<()> {
+    runtime::shutdown(data_dir).await
+}

@@ -29,6 +29,7 @@ platforms = [
 # dependencies still inform the feature set generated for desktop builds.
 workspace-members = [
     "omgui-app",
+    "omgui-app-node",
     "omgui-bus",
     "omgui-contracts-account",
     "omgui-contracts-base",
