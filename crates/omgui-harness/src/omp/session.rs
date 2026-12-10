@@ -1080,7 +1080,11 @@ impl OmpSession {
 #[async_trait]
 impl HarnessSession for OmpSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        self.send_prompt(prompt).await.map_err(DeliveryError::into_error)
+        self.send_with_delivery(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+        self.send_prompt(prompt).await
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {

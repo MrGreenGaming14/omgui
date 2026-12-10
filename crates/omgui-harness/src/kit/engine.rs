@@ -2,7 +2,7 @@ use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -16,13 +16,12 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
 
-pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type Fut<'a, T, E = Error> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 pub type Reply = Pin<Box<dyn Future<Output = rpc::Result<Json>> + Send>>;
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 pub enum Cmd {
-    Prompt(Prompt),
     Interrupt,
     Answer(NodeId, Answer),
     SetModel(ModelSelection),
@@ -91,6 +90,7 @@ pub struct Dialect<M: 'static> {
     pub launch: fn(&mut Command, &SessionConfig, &Start<'_>) -> Result<()>,
     pub setup: for<'a> fn(Engine<M>, &'a SessionConfig, &'a Start<'a>) -> Fut<'a, Option<String>>,
     pub decode: fn(&mut M, &DomWriter<'_>, Frame<'_>) -> Result<Vec<Out>>,
+    pub prompt: fn(Engine<M>, Prompt) -> Fut<'static, (), DeliveryError>,
     pub command: fn(Engine<M>, Cmd) -> Fut<'static, Json>,
     pub approval_mode: fn(&M, bool) -> Option<String>,
     pub models: fn(Json) -> Result<Vec<HarnessModel>>,
@@ -271,12 +271,16 @@ impl<M: Send + 'static> Engine<M> {
 #[async_trait]
 impl<M: Send + 'static> HarnessSession for Engine<M> {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        self.send_with_delivery(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         match self.state() {
-            SessionState::Closed => return fail(Errc::Closed, "the session is closed"),
+            SessionState::Closed => return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed"))),
             SessionState::Idle => {}
-            _ => return fail(Errc::Busy, "a turn is already running"),
+            _ => return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "a turn is already running"))),
         }
-        self.run(Cmd::Prompt(prompt)).await.map(drop)
+        (self.shared.dialect.prompt)(self.clone(), prompt).await
     }
 
     async fn interrupt(&self) -> Result<()> {

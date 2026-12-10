@@ -21,7 +21,7 @@ pub use omgui_session::decision::TIMEOUT_BY;
 pub use session::{CloseSession, OpenSession, Retirement};
 pub use services::small_model_summarizers;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -44,6 +44,7 @@ pub(crate) struct Inner {
     data: PathBuf,
     node: String,
     adapters: RwLock<HashMap<&'static str, RegisteredAdapter>>,
+    configured_executables: Mutex<Option<BTreeMap<String, PathBuf>>>,
     sessions: Mutex<session::Sessions>,
     session_services: Mutex<Option<(PathBuf, omgui_projects::Summarizers)>>,
     events: broadcast::Sender<AppEvent>,
@@ -73,6 +74,7 @@ impl Application {
             data,
             node,
             adapters: RwLock::default(),
+            configured_executables: Mutex::default(),
             sessions: Mutex::default(),
             session_services: Mutex::default(),
             events: broadcast::channel(256).0,

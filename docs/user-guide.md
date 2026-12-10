@@ -23,7 +23,7 @@ Use **Open Background Jobs tab** for shell jobs reported by the active session. 
 
 ## Usage
 
-The sidebar shows up to five providers, starting with those closest to their five-hour limits. If a provider reports several five-hour limits, its row shows the highest reported percentage and identifies the account when more than one is signed in. **Not reported** means no five-hour usage was reported, not zero usage. Select **Usage** or **Details** to see all reporting providers, accounts, quota windows and reset times.
+In the desktop sidebar, select **Usage** for an overview, or expand a provider and select an account to focus its quota details. Each window shows the highest reported usage independently. **0%** means a measured zero; **<1%** means positive usage that would round to zero. **Not reported** means there is no reading for that window. After a failed refresh, cached readings are marked **last reported**.
 
 ## Process Manager
 
@@ -104,6 +104,10 @@ Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcut
 After a turn finishes in the session you're viewing, a small model (OMP's `@smol` role) guesses your next message, and the empty composer shows it in place of the placeholder. **Tab** or **→** inserts it without sending; **Esc** dismisses it. Typing the start of it shows the rest as ghost text. Each finished turn makes one extra small-model request; turn it off with **Predict my next prompt** in **Settings → General**. **Prediction alternatives** (off by default) asks for up to four different guesses, most likely first: a draft shows the first one it begins, and after inserting one, **Tab** swaps in the next (the composer shows how many more there are).
 
 ## Files and Surfaces
+
+In desktop Chat, paste PNGs and send them with or without text. **Open image 1**, **Open image 2**, and so on inspect the images in send order, including when you reopen the session. Press **Esc** to return to the same button. Inspection does not resend the prompt.
+
+For assistant Markdown, a PNG image reference and an ordinary link to the same PNG each have their own **Open** button when the file is available inside the local session folder. If it is missing, restore the file and choose **Retry**. Chat does not fetch remote images or open a system viewer.
 
 - **Files** browses the working folder. Open a text file in the editor and save with Ctrl/Cmd+S. Text files over 1 MiB are read-only; binary files and files over 8 MiB don't get a text view. If the disk file changes while you have edits, choose **Reload** or **Keep mine**. Save or discard explicitly when closing an edited file.
 - **Open document surface** opens the Surfaces launcher. Use the **Document** section to choose a PDF, XLSX/XLSM, DOCX, PPTX, PNG, JPEG, GIF, WebP or BMP file. This is a viewer, not an Office editor; documents are rendered inside the app for local scrolling and zoom. File changes can reload an open document. Supported file links in chat or the Files tile open in Surfaces; HTML files can open in the browser when available.

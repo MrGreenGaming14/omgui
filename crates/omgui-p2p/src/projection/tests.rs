@@ -137,12 +137,13 @@ fn legacy_native_file_parts_and_checkpoints_are_private_on_seed_updates_and_rece
 }
 
 #[test]
-fn editor_files_stay_out_of_seed_and_live_patches_and_older_peer_replicas() {
+fn local_attachments_stay_out_of_seed_and_live_patches_and_older_peer_replicas() {
+    use omgui_core::schema::native_attr;
     let mut source = Dom::new();
     let root_attrs = [(attr::ID, "s".into()), (attr::NODE, "owner".into()), (attr::HARNESS, "omp".into()), (attr::CREATED, Value::Int(1))];
     let root = source.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, root_attrs, ""), 1).unwrap();
     let files = DraftAttachments { mentions: vec!["notes.md".into()], images: [(1, "fixture.png".into())].into(), files: vec!["report.pdf".into()] };
-    let prompt = Prompt { text: "@notes.md [Image #1]".into(), editor_files: files.clone(), ..Default::default() };
+    let prompt = Prompt { text: "@notes.md [Image #1]".into(), editor_files: files.clone(), sent_images: vec!["private-key".into()], ..Default::default() };
     let message = || prompt.journal_message(root.node, [(attr::ROLE, "user"), ("x-shared", "tag")]).unwrap();
     let first = source.commit(message(), 2).unwrap();
     let (mut projection, seed) = Projection::seeded(&source, &|_, _, _| true, true).unwrap();
@@ -151,6 +152,7 @@ fn editor_files_stay_out_of_seed_and_live_patches_and_older_peer_replicas() {
     for patch in [seed.last().unwrap(), &public] {
         let Op::Insert { attrs, text, .. } = &patch.op else { panic!("expected a message") };
         assert!(!attrs.contains_key(attr::EDITOR_FILES));
+        assert!(!attrs.contains_key(native_attr::SENT_IMAGES));
         assert_eq!(attrs.get("x-shared"), Some(&Value::from("tag")));
         assert_eq!(text, &prompt.text);
     }

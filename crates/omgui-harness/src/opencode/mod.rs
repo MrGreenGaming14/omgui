@@ -6,7 +6,7 @@ pub use native::OpenCodeNative;
 
 use crate::kit::NativeCodec;
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_core::{DecisionKind, Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
@@ -297,17 +297,24 @@ impl OpenCodeSession {
 #[async_trait]
 impl HarnessSession for OpenCodeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        let inner = self.open()?;
+        self.send_with_delivery(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+        use DeliveryError::{Rejected, Uncertain};
+        let inner = self.open().map_err(Rejected)?;
         let id = native::ascending("msg", omgui_util::time::now_ms());
         let mut parts = vec![json!({ "type": "text", "text": prompt.text })];
         for attachment in &prompt.attachments {
-            let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else { return fail(Errc::InvalidArgument, "an attachment needs an absolute file path") };
+            let Ok(url) = reqwest::Url::from_file_path(&attachment.path) else {
+                return Err(Rejected(Error::new(Errc::InvalidArgument, "an attachment needs an absolute file path")));
+            };
             let filename = attachment.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             parts.push(json!({ "type": "file", "url": url.as_str(), "filename": filename, "mime": attachment.mime.as_deref().unwrap_or("application/octet-stream") }));
         }
         let mut body = json!({ "messageID": id, "parts": parts });
         if inner.mapper.locked().model().is_some() {
-            body["model"] = inner.model()?;
+            body["model"] = inner.model().map_err(Rejected)?;
         }
         if let Some(context) = &inner.context {
             body["system"] = json!(context);
@@ -315,10 +322,10 @@ impl HarnessSession for OpenCodeSession {
         if *inner.mode.locked() == SessionMode::Plan {
             body["agent"] = json!("plan");
         }
-        let turn = inner.write(|mapper, w| mapper.begin_turn(w, &id, &prompt))?;
+        let turn = inner.write(|mapper, w| mapper.begin_turn(w, &id, &prompt)).map_err(Rejected)?;
         if let Err(error) = inner.client.endpoint(Method::POST, &format!("/session/{}/prompt_async", inner.id()), Some(body)).await {
-            inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.msg))?;
-            return Err(error);
+            inner.write(|mapper, w| mapper.fail_turn(w, turn, &error.msg)).map_err(Uncertain)?;
+            return Err(Uncertain(error));
         }
         Ok(())
     }

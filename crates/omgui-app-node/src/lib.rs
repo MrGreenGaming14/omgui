@@ -1,5 +1,9 @@
 mod decisions;
+mod local_png;
+#[cfg(windows)]
+mod windows_image_file;
 mod runtime;
+mod sent_images;
 mod transcript;
 mod user_tile_store;
 mod user_tiles;
@@ -13,13 +17,12 @@ mod project_files;
 mod project_diff;
 
 use std::fmt::Display;
-use std::io::Write;
 use std::path::PathBuf;
 
-use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, BufferSlice};
+use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
-use omgui_contracts_harness::{Attachment, Prompt, SessionConfig};
+use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
 use omgui_settings::app::ConfigStore;
@@ -112,14 +115,18 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
 async fn harnesses(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let adapters = blocking(move || {
-        let settings = ConfigStore::in_dir(lease.data_dir()).load()
-            .map_err(|error| operation_error("Load harness settings", error))?;
-        let mut adapters: Vec<_> = HARNESSES.iter().map(|entry| {
-            lease.app().and_then(|app| app.adapter(entry.id)).unwrap_or_else(|| {
-                (entry.build)(&HarnessEnv::default(), settings.harness.executables.get(entry.id).cloned())
-            })
-        }).collect();
-        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == settings.harness.default) {
+        let (default, mut adapters): (_, Vec<_>) = if let Some(app) = lease.app() {
+            let default = app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))?;
+            (default, HARNESSES.iter().filter_map(|entry| app.adapter(entry.id)).collect())
+        } else {
+            let settings = ConfigStore::in_dir(lease.data_dir()).load()
+                .map_err(|error| operation_error("Load harness settings", error))?.harness;
+            let env = HarnessEnv::default();
+            (settings.default, HARNESSES.iter().map(|entry| {
+                (entry.build)(&env, settings.executables.get(entry.id).cloned())
+            }).collect())
+        };
+        if let Some(index) = adapters.iter().position(|adapter| adapter.harness() == default) {
             adapters[..=index].rotate_right(1);
         }
         Ok(adapters)
@@ -160,6 +167,10 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
+    blocking({
+        let app = app.clone();
+        move || app.refresh_harnesses().map_err(|error| operation_error("Load harness settings", error))
+    }).await?;
     let config = session_controls::launch_config(app, &harness, choices, SessionConfig {
         session_id: id.clone(),
         cwd,
@@ -177,28 +188,23 @@ fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Arr
 }
 
 fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
-    const MAX_IMAGES: u32 = 8;
-    const MAX_BYTES: usize = 16 * 1024 * 1024;
-    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-
     let mut owned = Vec::new();
     if let Some(images) = images {
-        if images.len() > MAX_IMAGES {
+        if images.len() > sent_images::MAX_IMAGES {
             return Err(Error::new(Status::InvalidArg, "Send at most 8 images at a time"));
         }
-        let mut remaining = MAX_BYTES;
+        let mut remaining = sent_images::MAX_BYTES;
         owned.reserve_exact(images.len() as usize);
         for index in 0..images.len() {
             let bytes = images.get::<BufferSlice<'_>>(index)?
-                .expect("index within array length");
+                .ok_or_else(|| Error::new(Status::InvalidArg, "Images must be buffers"))?;
             remaining = remaining.checked_sub(bytes.len())
                 .ok_or_else(|| Error::new(Status::InvalidArg, "Images must total at most 16 MiB"))?;
-            // Copy on the JS thread; a Buffer can be changed once its caller gets control back.
-            let bytes = bytes.to_vec();
-            if !bytes.starts_with(PNG_SIGNATURE) {
+            if !bytes.starts_with(sent_images::PNG_SIGNATURE) {
                 return Err(Error::new(Status::InvalidArg, "Images must be PNG"));
             }
-            owned.push(bytes);
+            // Copy on the JS thread; a Buffer can be changed once its caller gets control back.
+            owned.push(bytes.to_vec());
         }
     }
     if owned.is_empty() && text.trim().is_empty() {
@@ -213,35 +219,49 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
     if app.binding(&id).is_none() {
         updates::resume(&lease, &id, SessionConfig::default()).await?;
     }
-    let attachments = if images.is_empty() {
-        Vec::new()
+    let mut prompt = Prompt { text, ..Prompt::default() };
+    if images.is_empty() {
+        return app.send(&id, prompt).await.map_err(|error| operation_error("Send message", error));
+    }
+    let dir = sent_images::session_dir(lease.data_dir(), &id);
+    let (staged, attachments, keys) = blocking(move || {
+        sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
+    }).await?;
+    (prompt.attachments, prompt.sent_images) = (attachments, keys);
+    let delivery = app.send_with_delivery(&id, prompt).await;
+    // Keep originals if a send may have queued them or a journal already owns them.
+    if matches!(&delivery, Err(DeliveryError::Rejected(_))) {
+        let app = app.clone();
+        blocking(move || {
+            if sent_images::recorded(&app, &id, &sent_images::first_key(&staged)) == Some(false) {
+                if let Err(error) = staged.close() {
+                    eprintln!("Remove rejected prompt images: {error}");
+                }
+            } else {
+                let _ = staged.keep();
+            }
+            Ok(())
+        }).await?;
     } else {
-        let dir = lease.data_dir().to_owned();
-        blocking(move || persist_images(dir, images).map_err(|error| operation_error("Store pasted images", error))).await?
-    };
-    app.send(&id, Prompt { text, attachments, ..Prompt::default() }).await
-        .map_err(|error| operation_error("Send message", error))
+        let _ = staged.keep();
+    }
+    delivery.map_err(|error| operation_error("Send message", error.into_error()))
 }
 
-fn persist_images(data_dir: PathBuf, images: Vec<Vec<u8>>) -> std::io::Result<Vec<Attachment>> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("pasted-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
+#[napi]
+async fn sent_image(data_dir: String, id: String, key: String) -> Result<Option<Buffer>> {
+    validate_session_id(&id)?;
+    if sent_images::split_key(&key).is_none() {
+        return Err(Error::new(Status::InvalidArg, "Invalid sent image key"));
     }
-    let dir = builder.tempdir_in(data_dir)?;
-    let mut attachments = Vec::with_capacity(images.len());
-    for (index, bytes) in images.into_iter().enumerate() {
-        let path = dir.path().join(format!("{}.png", index + 1));
-        std::fs::File::create_new(&path)?.write_all(&bytes)?;
-        attachments.push(Attachment { path, mime: Some("image/png".into()) });
-    }
-    // Adapters can queue prompts or retain local image paths in their native histories.
-    // Once handed off, the files must outlive the send promise and the desktop process.
-    let _ = dir.keep();
-    Ok(attachments)
+    let lease = Lease::acquire(data_dir).await?;
+    let data_dir = lease.data_dir().to_owned();
+    lease.history(move |app| {
+        if !app.is_some_and(|app| sent_images::recorded(app, &id, &key) == Some(true)) {
+            return Ok(None);
+        }
+        Ok(sent_images::read(&data_dir, &id, &key).ok().map(Buffer::from))
+    }).await
 }
 
 #[napi]

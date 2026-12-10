@@ -32,6 +32,7 @@ export function createOmguiBridge(
     listSessionPins: (...args: unknown[]) => invoke(requests.listSessionPins, args),
     setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
+    sentImage: (...args: unknown[]) => invoke(requests.sentImage, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
     startSession: (...args: unknown[]) => invoke(requests.startSession, args),
     send: (...args: unknown[]) => invoke(requests.send, args),
@@ -43,6 +44,10 @@ export function createOmguiBridge(
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
+    probeSessionPng: (...args: unknown[]) => invoke(requests.probeSessionPng, args),
+    readSessionPng: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.readSessionPng, args)
+      : Promise.reject(new Error('Opening a local image requires a user gesture.')),
     listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
     chooseNoteProject: (...args: unknown[]) => hasUserActivation()
       ? invoke(requests.chooseNoteProject, args)

@@ -1411,12 +1411,16 @@ fn model(model: &Value) -> Option<HarnessModel> {
 #[async_trait]
 impl HarnessSession for ClaudeSession {
     async fn send(&self, prompt: Prompt) -> Result<()> {
+        self.send_with_delivery(prompt).await.map_err(DeliveryError::into_error)
+    }
+
+    async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
         if let Some(title) = Self::prompt_title(&prompt) {
             let _change = self.changes.lock().await;
-            return self.rename(title.to_owned()).await;
+            return self.rename(title.to_owned()).await.map_err(DeliveryError::Uncertain);
         }
-        let _gate = self.shared.app_gate.try_lock().map_err(|_| Error::new(Errc::Busy, "An MCP app tool is running"))?;
-        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await
     }
 
     fn reserve_notice(self: Arc<Self>) -> omgui_contracts_harness::NoticeAdmission {

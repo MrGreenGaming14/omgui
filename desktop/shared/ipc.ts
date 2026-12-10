@@ -1,12 +1,13 @@
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type HarnessChoice, type PendingDecision, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
+import {localPngPath} from './localPng';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -46,6 +47,13 @@ export function parseSessionId(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 128 ||
       value.startsWith('.') || /[^A-Za-z0-9_.-]/.test(value)) {
     throw new TypeError('Invalid session ID');
+  }
+  return value;
+}
+
+function parseSentImageKey(value: unknown): string {
+  if (typeof value !== 'string' || value.length !== 25 || !/^[A-Za-z0-9]{24}[1-8]$/.test(value)) {
+    throw new TypeError('Invalid sent image key');
   }
   return value;
 }
@@ -215,6 +223,13 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
   return [parseNoteProject(project), revision, text, shared];
 }
 
+function parseSessionPng([id, destination]: readonly unknown[]): [string, string] {
+  if (typeof destination !== 'string') throw new TypeError('Invalid local PNG reference');
+  const path = localPngPath(destination);
+  if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local PNG reference');
+  return [parseSessionId(id), destination];
+}
+
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
@@ -223,6 +238,7 @@ export const requests = {
     return [parseSessionId(id), pinned];
   }),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
+  sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
   harnesses: request<[]>('harnesses', 0, () => []),
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {
     if (args.length !== 1 && args.length !== 2) throw new TypeError('startSession expects a harness and optional launch choices');
@@ -239,6 +255,8 @@ export const requests = {
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
   runUserTile: request('runUserTile', 3, parseRunUserTile),
+  probeSessionPng: request('probeSessionPng', 2, parseSessionPng),
+  readSessionPng: request('readSessionPng', 2, parseSessionPng),
   listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
   chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
   loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
@@ -393,6 +411,20 @@ function parsePendingDecision(value: unknown, index: number): PendingDecision {
   };
 }
 
+function parseSentImages(value: unknown): SentImage[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid transcript images');
+  return value.map((image: unknown) => {
+    if (typeof image !== 'object' || image === null || Array.isArray(image)) {
+      throw new TypeError('Invalid transcript image');
+    }
+    const { key, label } = image as Record<string, unknown>;
+    if (typeof label !== 'string' || !/^Image [0-9]{1,10}$/.test(label)) {
+      throw new TypeError('Invalid transcript image label');
+    }
+    return { key: key === null ? null : parseSentImageKey(key), label };
+  });
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
@@ -408,11 +440,11 @@ export function parseTranscript(json: string): Transcript {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      const { id, role, text } = message as Record<string, unknown>;
+      const { id, role, text, images } = message as Record<string, unknown>;
       if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      return { id, role, text };
+      return images === undefined ? { id, role, text } : { id, role, text, images: parseSentImages(images) };
     }),
     status,
     working,

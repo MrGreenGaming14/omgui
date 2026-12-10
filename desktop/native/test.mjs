@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
+import {cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {isAbsolute, join, relative, sep} from 'node:path';
+import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {orchard, protocolLog} from '../smoke-codex.mjs';
+import {interruptTurn, orchard, protocolLog} from '../smoke-codex.mjs';
 
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
   answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
-  saveUserTile, send, shutdown, startSession, transcript, userTiles,
+  saveUserTile, send, sentImage, shutdown, startSession, transcript, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
 
@@ -73,11 +73,90 @@ test('harnesses reports why a configured executable is missing without dropping 
   assert.deepEqual(await readdir(dataDir), ['config.toml']);
 });
 
+test('harness retry honors executable edits and resets after the runtime is loaded', {
+  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const bin = join(root, 'bin');
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  await Promise.all(['bin', 'data', 'home', 'orchard', 'station'].map(name => mkdir(join(root, name))));
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  const shim = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`;
+  const override = join(root, 'codex-override');
+  const missing = join(root, 'missing-configured-codex');
+  const config = join(data, 'config.toml');
+  // Keep a different, absent harness as the saved default across every reload.
+  const base = 'version = 1\n[harness]\ndefault = "claude-code"\n';
+  await Promise.all([
+    writeFile(join(bin, 'codex'), shim, {mode: 0o700}),
+    writeFile(override, shim, {mode: 0o700}),
+    writeFile(config, `${base}[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`),
+  ]);
+
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {readFile, rm, writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    const [addon, root, base, override, missing, prompt] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const data = join(root, 'data');
+    const config = join(data, 'config.toml');
+    async function codex() {
+      const rows = JSON.parse(await native.harnesses(data));
+      assert.equal(rows[0].id, 'claude-code');
+      assert.match(rows[0].unavailableReason, /not found/);
+      return rows.find(row => row.id === 'codex').unavailableReason;
+    }
+    try {
+      // Session controls load the app before we repair the executable.
+      await native.sessionControls(data, null, 'codex', false);
+      assert.equal(await codex(), '\\x60' + missing + '\\x60 not found');
+      const edited = base + '[harness.executables]\\ncodex = ' + JSON.stringify(override) + '\\n';
+      await writeFile(config, edited);
+      assert.equal(await codex(), null);
+      assert.equal(await readFile(config, 'utf8'), edited);
+      const first = await native.startSession(data, 'codex', join(root, 'orchard'));
+
+      // The existing session remains bound, but a new launch must now use PATH.
+      await rm(override);
+      await writeFile(config, base);
+      assert.equal(await codex(), null);
+      assert.equal(await readFile(config, 'utf8'), base);
+      const second = await native.startSession(data, 'codex', join(root, 'station'));
+      const sessions = JSON.parse(await native.listSessions(data));
+      assert.ok(sessions.find(row => row.id === first)?.bound);
+      assert.ok(sessions.find(row => row.id === second)?.bound);
+      await native.send(data, first, prompt);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), root, base, override, missing, orchard.prompt], {
+    env: {
+      OMGUI_SMOKE_ROOT: root,
+      PATH: bin,
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(frames.filter(frame => frame.method === 'thread/start').map(frame => frame.params.cwd),
+    [join(root, 'orchard'), join(root, 'station')]);
+  assert.equal(frames.find(frame => frame.method === 'turn/start')?.params.input[0].text, orchard.prompt);
+});
+
 test('invalid send and start arguments are rejected before opening the workspace', async t => {
   const dataDir = await temporaryDataDir(t);
   for (const id of ['', '../s', 'a/b', 'a\\b', 'a'.repeat(129)]) {
     for (const [operation, args] of [
-      [transcript, []], [send, ['hello']], [interrupt, []], [answer, ['1', ['deny']]],
+      [transcript, []], [send, ['hello']], [sentImage, ['a'.repeat(24) + '1']], [interrupt, []], [answer, ['1', ['deny']]],
     ]) {
       await assert.rejects(operation(dataDir, id, ...args), /Invalid local session id/);
     }
@@ -86,6 +165,8 @@ test('invalid send and start arguments are rejected before opening the workspace
   await assert.rejects(send(dataDir, 's', ' \n ', []), /Enter a message/);
   await assert.rejects(send(dataDir, 's', 'hello', [Buffer.from('fake PNG')]), /must be PNG/);
   await assert.rejects(send(dataDir, 's', 'hello', [join(dataDir, 'image.png')]), /Buffer/);
+  await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
+  await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
   await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
   const large = Buffer.alloc(8 * 1024 * 1024 + 1);
@@ -96,7 +177,77 @@ test('invalid send and start arguments are rejected before opening the workspace
   assert.deepEqual(await readdir(dataDir), []);
 });
 
-test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
+test('failed native starts never publish a provisional recent session', {
+  skip: process.platform === 'win32', // The OMP fixture uses an executable shebang.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const omp = join(root, 'omp');
+  await Promise.all([mkdir(data), mkdir(home)]);
+  await cp(journals, join(data, 'sessions'), {recursive: true});
+  await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
+  await writeFile(omp, `#!/usr/bin/env node
+const fs = require('node:fs');
+if (!process.argv.includes('rpc-ui')) process.exit(0);
+fs.writeFileSync('startup-entered', '');
+setInterval(() => {
+  if (fs.existsSync('startup-release')) {
+    process.stderr.write('No default model selected\\n', () => process.exit(1));
+  }
+}, 10);
+`, {mode: 0o700});
+
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {access, readdir, writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    const rows = async () => JSON.parse(await native.listSessions(data));
+    const waitForStart = async () => {
+      const end = performance.now() + 3000;
+      do {
+        try { await access(join(root, 'startup-entered')); return; }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        await delay(10);
+      } while (performance.now() < end);
+      assert.fail('OMP never entered RPC startup');
+    };
+    try {
+      const saved = await rows();
+      assert.deepEqual(saved.map(row => row.id), ['s']);
+      const failed = assert.rejects(native.startSession(data, 'omp', root), /Could not start omp \\(ready\\): it exited/);
+      try {
+        await Promise.race([waitForStart(), failed.then(() => assert.fail('OMP exited before release'))]);
+        assert.deepEqual(await rows(), saved);
+      } finally {
+        await writeFile(join(root, 'startup-release'), '');
+        await failed;
+      }
+      assert.deepEqual(await rows(), saved);
+      assert.deepEqual((await readdir(join(data, 'sessions'), {withFileTypes: true}))
+        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort(), ['f', 's']);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root], {
+    env: {
+      PATH: dirname(process.execPath),
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+});
+
+test('sent PNGs are inspectable in order without a reply, including after restart', {
   skip: process.platform === 'win32', // The offline Codex executable uses the same shell shim as desktop smoke.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -110,23 +261,45 @@ test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
 
   const red = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const blue = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==';
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
     import {createRequire} from 'node:module';
-    const [addon, data, orchardDir, stationDir, text, red, blue] = process.argv.slice(1);
+    import {readdir} from 'node:fs/promises';
+    import {join} from 'node:path';
+    const [addon, data, orchardDir, stationDir, text, busyText, red, blue] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     try {
       const orchard = await native.startSession(data, 'codex', orchardDir);
       const station = await native.startSession(data, 'codex', stationDir);
       const redBuffer = Buffer.from(red, 'base64');
-      const blueBuffer = Buffer.from(blue, 'base64');
-      const sending = native.send(data, orchard, text, [redBuffer, blueBuffer]);
+      const sending = native.send(data, orchard, text, [redBuffer]);
       redBuffer.fill(0);
       await sending;
-      await native.send(data, station, '', [blueBuffer]);
+      await native.send(data, station, '', [Buffer.from(blue, 'base64'), Buffer.from(red, 'base64')]);
+      const orchardMessages = JSON.parse(await native.transcript(data, orchard)).messages;
+      const stationMessages = JSON.parse(await native.transcript(data, station)).messages;
+      for (const [session, messages, expectedText, expectedImages] of [
+        [orchard, orchardMessages, text, [red]], [station, stationMessages, '', [blue, red]],
+      ]) {
+        assert.equal(messages.length, 1, 'No assistant reply or duplicate prompt should be needed');
+        const [message] = messages;
+        assert.deepEqual([message.role, message.text], ['user', expectedText]);
+        assert.deepEqual(message.images.map(({label}) => label), expectedImages.map((_, i) => 'Image ' + (i + 1)));
+        assert.deepEqual(await Promise.all(message.images.map(async ({key}) =>
+          (await native.sentImage(data, session, key)).toString('base64')
+        )), expectedImages);
+      }
+      const busy = await native.startSession(data, 'codex', stationDir);
+      await native.send(data, busy, busyText);
+      await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')]), /turn is already running/);
+      assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
+        'A definitively rejected prompt must not retain an unreferenced image');
+      await native.interrupt(data, busy);
+      process.stdout.write(JSON.stringify({orchard, station, orchardMessages, stationMessages}));
     } finally {
       await native.shutdown(data);
     }
-  `, fileURLToPath(addon), data, join(root, 'orchard'), join(root, 'station'), orchard.prompt, red, blue], {
+  `, fileURLToPath(addon), data, join(root, 'orchard'), join(root, 'station'), orchard.prompt, interruptTurn.prompt, red, blue], {
     env: {
       OMGUI_SMOKE_ROOT: root,
       PATH: bin,
@@ -141,16 +314,51 @@ test('send delivers pasted PNGs byte-for-byte, including image-only prompts', {
   });
 
   const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  const turns = frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input);
+  const turns = frames.filter(frame => frame.method === 'turn/start' && frame.params.input.length > 1).map(frame => frame.params.input);
   assert.deepEqual(turns.map(([input]) => [input.type, input.text]), [['text', orchard.prompt], ['text', '']]);
-  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[red, blue], [blue]]);
+  assert.deepEqual(frames.filter(frame => frame.event === 'local-images').map(frame => frame.images), [[red], [blue, red]]);
+  const {orchard: orchardId, station: stationId, orchardMessages, stationMessages} = JSON.parse(stdout);
+  const expected = [
+    [orchardId, orchardMessages, [red]], [stationId, stationMessages, [blue, red]],
+  ];
+  for (const [session, messages, originals] of expected) {
+    assert.deepEqual(JSON.parse(await transcript(data, session)).messages, messages);
+    const journal = await readFile(join(data, 'sessions', session, 'journal.loaj'));
+    for (const [index, {key}] of messages[0].images.entries()) {
+      const bytes = await sentImage(data, session, key);
+      assert.equal(bytes.toString('base64'), originals[index]);
+      assert.equal(journal.includes(bytes) || journal.includes(originals[index]), false, 'No image bytes in the journal');
+    }
+  }
+  const orchardKey = orchardMessages[0].images[0].key;
+  assert.equal((await sentImage(data, stationId, orchardKey)) ?? null, null);
   const paths = turns.flatMap(inputs => inputs.slice(1).map(input => input.path));
   assert.equal(new Set(paths).size, 3);
   for (const [index, path] of paths.entries()) {
-    const subpath = relative(data, await realpath(path));
+    const subpath = relative(join(data, 'sessions', index === 0 ? orchardId : stationId), await realpath(path));
     assert.ok(subpath && subpath.split(sep)[0] !== '..' && !isAbsolute(subpath));
-    assert.equal(await readFile(path, 'base64'), index === 0 ? red : blue);
+    assert.equal(await readFile(path, 'base64'), [red, blue, red][index]);
   }
+
+  const unknownKey = (orchardKey[0] === 'x' ? 'y' : 'x') + orchardKey.slice(1);
+  const unknownBatch = join(data, 'sessions', orchardId, `sent-${unknownKey.slice(0, -1)}`);
+  await mkdir(unknownBatch);
+  await writeFile(join(unknownBatch, '1.png'), Buffer.from(red, 'base64'));
+  assert.equal((await sentImage(data, orchardId, unknownKey)) ?? null, null, 'A file must also be in the journal');
+
+  await rm(paths[0]);
+  await symlink(paths[1], paths[0]);
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow symlinks');
+  await rm(paths[0]);
+  await link(paths[1], paths[0]);
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not read hard links to another session');
+  await rm(paths[0]);
+  await rm(dirname(paths[0]), {recursive: true});
+  await symlink(dirname(paths[1]), dirname(paths[0]), 'dir');
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Do not follow a substituted parent directory');
+  await rm(dirname(paths[0]));
+  assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Missing original is unavailable');
+  assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
 });
 
 test('shutdown fences subsequent access to the same workspace, including path aliases', async t => {
