@@ -26,6 +26,8 @@ export function createOmguiBridge(
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
+    listSessionPins: (...args: unknown[]) => invoke(requests.listSessionPins, args),
+    setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
     startSession: (...args: unknown[]) => invoke(requests.startSession, args),

@@ -11,8 +11,8 @@ import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import type {SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
-import {createSessionHistoryLoader, type HistoryState} from './history';
-import {Sidebar, sessionTitle, type SidebarPage} from './Sidebar';
+import {createSessionHistoryLoader, sessionTitle, type HistoryState} from './history';
+import {Sidebar, type SidebarPage} from './Sidebar';
 import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
@@ -67,6 +67,31 @@ function Workspace() {
   const openPage = useCallback((next: SidebarPage) => { setPicker(false); setPage(next); }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
+  const [pins, setPins] = useState<Set<string> | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const loadPins = useCallback(async () => {
+    try {
+      setPins(new Set(await window.omgui.listSessionPins()));
+      setPinError(null);
+    } catch {
+      setPinError('Could not load session pins.');
+    }
+  }, []);
+  useEffect(() => { void loadPins(); }, [loadPins]);
+  const changePin = useCallback(async (session: string, pinned: boolean) => {
+    try {
+      await window.omgui.setSessionPinned(session, pinned);
+      setPins(current => {
+        const next = new Set(current);
+        if (pinned) next.add(session);
+        else next.delete(session);
+        return next;
+      });
+      setPinError(null);
+    } catch {
+      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the session.`);
+    }
+  }, []);
   const [created, setCreated] = useState<SessionRow>();
   const [id, setId] = useState<SessionKey>(null);
   const navigation = useRef(0);
@@ -275,6 +300,7 @@ function Workspace() {
 
   const sidebarProps = {
     history, rows, selection: id, newSessionIcon,
+    pins, pinError, onPin: changePin, onRetryPins: loadPins,
     onSelect: selectFromRail,
     onRetry: refreshHistory,
     onOpenPage: openPage,

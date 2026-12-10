@@ -37,6 +37,9 @@ test('requires the exact local renderer URL for the expected main frame', () => 
 test('rejects unexpected IPC arguments, including a renderer-supplied project or data directory', () => {
   const unexpected = [
     [requests.listSessions, ['/tmp/session-store']],
+    [requests.listSessionPins, ['/tmp/session-store']],
+    [requests.setSessionPinned, [row.id]],
+    [requests.setSessionPinned, [row.id, false, '/tmp/session-store']],
     [requests.harnesses, [undefined]],
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
@@ -136,8 +139,17 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     assert.throws(() => requests.transcript.parse([id]), /session ID/);
     assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
     assert.throws(() => requests.interrupt.parse([id]), /session ID/);
+    assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
+});
+
+test('session pins require an explicit boolean and preserve unpin requests', () => {
+  assert.deepEqual(requests.setSessionPinned.parse([row.id, true]), [row.id, true]);
+  assert.deepEqual(requests.setSessionPinned.parse([row.id, false]), [row.id, false]);
+  for (const value of [null, undefined, 0, 1, 'true', 'false', {}]) {
+    assert.throws(() => requests.setSessionPinned.parse([row.id, value]), /session pin state/);
+  }
 });
 
 test('rejects project paths and oversized or malformed harness names', () => {

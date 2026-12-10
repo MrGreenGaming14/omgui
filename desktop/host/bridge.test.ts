@@ -52,5 +52,8 @@ test('renderer-supplied profile paths are rejected before reaching privileged IP
   const invoke = mock.fn(async () => []);
   const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
   await assert.rejects(Reflect.apply(api.listSessions, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
+  await assert.rejects(Reflect.apply(api.listSessionPins, undefined, ['/tmp/other-profile']), /expects 0 arguments/);
+  await assert.rejects(Reflect.apply(api.setSessionPinned, undefined, ['local-session', false, '/tmp/other-profile']),
+    /expects 2 arguments/);
   assert.equal(invoke.mock.callCount(), 0);
 });

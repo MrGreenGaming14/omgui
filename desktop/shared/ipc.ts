@@ -184,6 +184,11 @@ function parseRunUserTile([instance, session, event]: readonly unknown[]): [stri
 
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
+  listSessionPins: request<[]>('listSessionPins', 0, () => []),
+  setSessionPinned: request<[string, boolean]>('setSessionPinned', 2, ([id, pinned]) => {
+    if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
+    return [parseSessionId(id), pinned];
+  }),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
   harnesses: request<[]>('harnesses', 0, () => []),
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {

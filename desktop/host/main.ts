@@ -20,6 +20,8 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 
 interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
   listSessions(dataDir: string): Promise<string>;
+  listSessionPins(dataDir: string): Promise<string[]>;
+  setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
@@ -114,7 +116,10 @@ async function start(): Promise<void> {
   let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
-  for (const method of ["listSessions", "transcript", "harnesses", "startSession", "send", "interrupt", "answer"] as const) {
+  for (const method of [
+    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "interrupt", "answer",
+  ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
 
@@ -181,6 +186,8 @@ async function start(): Promise<void> {
   registerPreferences(handle, native, dataDir);
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
+  handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
+  handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.send, (_window, id, text) => native.send(dataDir, id, text));

@@ -4,19 +4,19 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../shared/api';
-import type {HistoryState} from './history';
+import {groupSessions, sessionTitle, type HistoryState} from './history';
 import {UsageSummary} from './Usage';
 import {UpdatesButton} from './Updates';
 
 export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
 
-export function sessionTitle(row: SessionRow) {
-  return row.title.trim() || 'Untitled session';
-}
-
 interface SidebarProps {
   history: HistoryState;
   rows: SessionRow[];
+  pins: ReadonlySet<string> | null;
+  pinError: string | null;
+  onPin: (id: string, pinned: boolean) => Promise<void>;
+  onRetryPins: () => void;
   selection: string | null;
   newSessionIcon: ReactNode;
   onSelect: (id: string | null) => void;
@@ -25,51 +25,32 @@ interface SidebarProps {
   onClose?: () => void;
 }
 
-export const Sidebar = memo(function Sidebar({history, rows, selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose}: SidebarProps) {
+export const Sidebar = memo(function Sidebar({history, rows, pins, pinError, onPin, onRetryPins, selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose}: SidebarProps) {
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState(new Map<string, boolean>());
   const terms = useMemo(() => search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), [search]);
-  const {projects, recent} = useMemo(() => {
-    const projects = new Map<string, SessionRow[]>();
-    const recent: SessionRow[] = [];
-    for (const row of rows) {
-      const project = row.project?.trim();
-      if (terms.length) {
-        const haystack = `${sessionTitle(row)} ${project ?? ''} ${row.harness ?? ''}`.toLocaleLowerCase();
-        if (!terms.every(term => haystack.includes(term))) continue;
-      }
-      if (project) {
-        const group = projects.get(project);
-        if (group) group.push(row);
-        else projects.set(project, [row]);
-      } else {
-        recent.push(row);
-      }
-    }
-    return {projects, recent};
-  }, [rows, terms]);
+  const {pinned, projects, recent} = useMemo(() => groupSessions(rows, terms, pins), [rows, terms, pins]);
 
   function sessionRow(row: SessionRow) {
     const title = sessionTitle(row);
+    const action = pins?.has(row.id) ? 'Unpin' : 'Pin';
     return (
-      <Button
-        key={row.id}
-        label={title}
-        tooltip={row.waiting ? `${title} · Needs you` : undefined}
-        aria-current={row.id === selection ? 'true' : undefined}
-        onClick={() => onSelect(row.id)}
-        className="session-row"
-        variant="ghost"
-        size="sm"
-        width="100%"
-      >
-        <HStack gap={2} vAlign="center" className="row-label">
-          <StackItem size="fill">
-            <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
-          </StackItem>
-          {row.waiting && <Icon icon="warning" color="warning" size="xsm" aria-hidden />}
-        </HStack>
-      </Button>
+      <HStack key={row.id} className="session-entry" gap={0} vAlign="center">
+        <StackItem size="fill">
+          <Button label={title} tooltip={row.waiting ? `${title} · Needs you` : undefined}
+            aria-current={row.id === selection ? 'true' : undefined} onClick={() => onSelect(row.id)}
+            className="session-row" variant="ghost" size="sm" width="100%">
+            <HStack gap={2} vAlign="center" className="row-label">
+              <StackItem size="fill">
+                <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
+              </StackItem>
+              {row.waiting && <Icon icon="warning" color="warning" size="xsm" aria-hidden />}
+            </HStack>
+          </Button>
+        </StackItem>
+        {pins && <Button label={action} aria-label={`${action} ${title}`} variant="ghost" size="sm" className="session-pin"
+          clickAction={() => onPin(row.id, !pins.has(row.id))} />}
+      </HStack>
     );
   }
 
@@ -107,6 +88,16 @@ export const Sidebar = memo(function Sidebar({history, rows, selection, newSessi
             <Button label="Retry" size="sm" variant="secondary" onClick={onRetry} />
           </VStack>
         )}
+        {pinError && <VStack gap={1} className="rail-caption">
+          <Text type="supporting" role="alert">{pinError}</Text>
+          {!pins && <Button label="Retry pins" size="sm" onClick={onRetryPins} />}
+        </VStack>}
+        {pinned.length > 0 && (
+          <section aria-label="Pinned" className="rail-group">
+            <Text as="h2" type="supporting" color="secondary" className="rail-caption">Pinned</Text>
+            <VStack gap={0.5}>{pinned.map(sessionRow)}</VStack>
+          </section>
+        )}
         {projects.size > 0 && (
           <section aria-label="Projects" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Projects</Text>
@@ -138,7 +129,7 @@ export const Sidebar = memo(function Sidebar({history, rows, selection, newSessi
             <VStack gap={0.5}>{recent.map(sessionRow)}</VStack>
           </section>
         )}
-        {history.status === 'ready' && projects.size === 0 && recent.length === 0 && (
+        {history.status === 'ready' && pinned.length === 0 && projects.size === 0 && recent.length === 0 && (
           <Text type="supporting" color="secondary" className="rail-caption">{terms.length ? 'No matching sessions' : 'No sessions yet'}</Text>
         )}
       </section>
