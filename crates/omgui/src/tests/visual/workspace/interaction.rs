@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::Lifecycle as _;
 use futures::StreamExt;
 use iced::advanced::input_method;
 use iced::keyboard::key::Named;
@@ -135,7 +136,7 @@ fn workspace_opening_agents_reveals_its_tab_label_and_close_control() {
     }
     let (pane, _) = test.app.shell.tiles.find("agents").unwrap();
     let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
-    let mut tab_and_close = Id::new(format!("omgui-tiles-pill-{pane:?}-agents-group")).find();
+    let mut tab_and_close = Id::from(format!("omgui-tiles-pill-{pane:?}-agents-group")).find();
     ui.operate(&renderer, &mut operation::black_box(&mut tab_and_close));
     let Outcome::Some(Some(group)) = tab_and_close.finish() else { panic!("selected tab should be in the strip") };
     assert!(group.visible_bounds().is_some_and(|visible| visible.width >= group.bounds().width - 0.5));
@@ -150,12 +151,23 @@ fn pinned_chat_compares_two_live_sessions_and_keeps_input_and_decisions_separate
     let orchard = test.session("Review the orchard plan.");
     let harbor = test.session("Review the harbor notes.");
     let orchard_tile = format!("{SESSION_CHAT_PREFIX}{orchard}");
-    test.command(&format!("chat.pin.{orchard}"));
+    let size = Size::new(1600., 1000.);
+    let mut renderer = tiny_skia();
+    let run = |test: &mut TestApp, renderer: &mut Renderer, cache: Cache, message: Message| {
+        let task = test.app.update(message);
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, renderer);
+        widget_actions(task, &mut ui, renderer);
+        ui.into_cache()
+    };
+    let cache = run(&mut test, &mut renderer, Cache::new(), Message::Run("composer.focus".into()));
+    let cache = run(&mut test, &mut renderer, cache, Message::Run("palette.toggle".into()));
+    use shell_state::palette::Message as Palette;
+    test.send(Message::Shell(shell_state::Msg::Palette(Palette::QueryChanged("open chat for review the orchard plan".into()))));
+    let cache = run(&mut test, &mut renderer, cache, Message::Shell(shell_state::Msg::Palette(Palette::Submit)));
     assert!(test.app.sessions().is_active(&harbor));
     let orchard_pane = test.app.shell.tiles.find(&orchard_tile).unwrap().0;
     let harbor_pane = test.app.shell.tiles.find("chat").unwrap().0;
     assert_ne!(orchard_pane, harbor_pane);
-    let size = Size::new(1600., 1000.);
     {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
         let orchard = ui.find("Review the orchard plan.").unwrap().visible_bounds().unwrap();
@@ -163,24 +175,26 @@ fn pinned_chat_compares_two_live_sessions_and_keeps_input_and_decisions_separate
         assert!(harbor.x + harbor.width < orchard.x, "the open chats show different sessions side by side");
     }
 
-    let mut renderer = tiny_skia();
-    let focus = test.app.update(Message::Run("composer.focus".into()));
-    let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), &mut renderer);
-    widget_actions(focus, &mut ui, &renderer);
-    let mut messages = Vec::new();
+    let input = |test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event]| {
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, renderer);
+        let mut messages = Vec::new();
+        ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+        let cache = ui.into_cache();
+        for msg in messages { test.send(msg); }
+        cache
+    };
     let typed = iced_test::simulator::typewrite("ask").collect::<Vec<_>>();
-    ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
-    let cache = ui.into_cache();
-    for msg in messages.drain(..) { test.send(msg); }
+    let cache = input(&mut test, &mut renderer, cache, &typed);
     assert_eq!(chat::draft_text(&test.app, Some(&orchard.as_str().into())), "ask");
     assert_eq!(chat::draft_text(&test.app, Some(&harbor.as_str().into())), "");
 
-    let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+    let cache = run(&mut test, &mut renderer, cache, Message::Run("tile.focus.left".into()));
+    let cache = input(&mut test, &mut renderer, cache, &typed);
+    assert_eq!(chat::draft_text(&test.app, Some(&harbor.as_str().into())), "ask");
     let enter = iced_test::simulator::tap_key(Key::Named(Named::Enter), None).collect::<Vec<_>>();
-    ui.update(&enter, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
-    drop(ui);
-    for msg in messages { test.send(msg); }
-    test.prompt("ask");
+    let cache = input(&mut test, &mut renderer, cache, &enter);
+    let cache = run(&mut test, &mut renderer, cache, Message::Run("tile.focus.right".into()));
+    input(&mut test, &mut renderer, cache, &enter);
     let status = |app: &App, id: &str| app.sessions().get(id).and_then(|s| sessions::turn_status(&s.dom));
     test.until("both turns are live and waiting", |app| status(app, &orchard) == Some("Waiting") && status(app, &harbor) == Some("Waiting"));
 

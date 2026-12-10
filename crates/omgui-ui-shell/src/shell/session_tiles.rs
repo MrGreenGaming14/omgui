@@ -43,11 +43,26 @@ pub(super) fn open(app: &mut App, id: &str) -> Task<Message> {
     let target = tiles.focus.filter(|pane| tiles.grid.get(*pane).is_some_and(|stack| stack.tabs[stack.active] != "sidebar"))
         .or_else(|| tiles.find("chat").map(|(pane, _)| pane)).or(tiles.focus);
     let Some(pane) = target else { return Task::none() };
-    super::tiles::update(app, omgui_ui_core::shell::tiles::Msg::EditKind(pane, Edit::Split(Direction::Right), tab))
+    let opened = super::tiles::update(app, omgui_ui_core::shell::tiles::Msg::EditKind(pane, Edit::Split(Direction::Right), tab.clone()));
+    opened.chain(app.shell.tiles.find(&tab).map_or_else(Task::none, |(pane, _)| super::tiles::focus_keyboard(app, pane)))
 }
 
 pub(super) fn load(app: &mut App, id: &str) -> Task<Message> {
-    match sessions::open_in_tile(app, SessionId::from(id)) {
+    load_session(app, SessionId::from(id))
+}
+
+pub(super) fn load_tab(app: &mut App, tab: &str) -> Task<Message> {
+    chat_session(tab).map_or_else(Task::none, |id| load(app, id))
+}
+
+pub(super) fn load_active(app: &mut App, pane: iced::widget::pane_grid::Pane) -> Task<Message> {
+    let id = app.shell.tiles.grid.get(pane).and_then(|stack| chat_session(&stack.tabs[stack.active]))
+        .filter(|id| app.sessions().get(id).is_none()).map(SessionId::from);
+    id.map_or_else(Task::none, |id| load_session(app, id))
+}
+
+fn load_session(app: &mut App, id: SessionId) -> Task<Message> {
+    match sessions::open_in_tile(app, id) {
         Ok(task) => task,
         Err(error) => { app.notify(error); Task::none() }
     }
@@ -58,17 +73,19 @@ pub(super) fn restore(app: &mut App) -> Task<Message> {
     Task::batch(tabs.iter().filter_map(|tab| chat_session(tab)).map(|id| load(app, id)))
 }
 
+pub(super) fn primary_owns(app: &App, id: &str) -> bool {
+    app.sessions().is_active(id) && ["chat", "composer"].iter().any(|tile| {
+        app.shell.tiles.rendered(tile) || app.shell.windows.is_detached(tile)
+    })
+}
+
 pub(super) fn view<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     let session = app.sessions().get(id);
     let summary = app.sessions().summary(id);
     let heading = label(summary.map_or("Pinned Chat", |summary| summary.title.as_str()), T::Heading, Tone::Normal);
     let project = summary.and_then(|summary| summary.project.as_deref()).map(|project| label(project, T::Caption, Tone::Muted));
     let status = session.and_then(|session| sessions::turn_status(&session.dom)).map(|status| label(status, T::Caption, Tone::Muted));
-    let tiles = &app.shell.tiles;
-    let primary_shows_session = app.sessions().is_active(id) && ["chat", "composer"].iter().any(|tile| {
-        tiles.rendered(tile) || app.shell.windows.is_detached(tile)
-    });
-    let body = if primary_shows_session {
+    let body = if primary_owns(app, id) {
         label("This session is open in the main Chat. Choose another session in the sidebar to compare them.", T::Body, Tone::Muted).into()
     } else if session.is_some() {
         chat::view_pinned(app, &SessionId::from(id))

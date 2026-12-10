@@ -245,10 +245,11 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if app.shell.layout_locked { return Task::none() }
             detach(app, Detached::Tab(tab))
         }
-        Msg::Show(tab) => app.shell.windows.find(&Detached::Tab(tab)).map_or_else(Task::none, |id| {
+        Msg::Show(tab) => {
+            let Some(id) = app.shell.windows.find(&Detached::Tab(tab.clone())) else { return Task::none() };
             // Restore a locked detached tile that was minimized by a native close request.
-            window::minimize(id, false).chain(window::gain_focus(id))
-        }),
+            super::session_tiles::load_tab(app, &tab).chain(window::minimize(id, false)).chain(window::gain_focus(id))
+        }
         Msg::Dismiss(tab) => {
             if app.shell.layout_locked { return Task::none() }
             match app.shell.windows.find(&Detached::Tab(tab)) {

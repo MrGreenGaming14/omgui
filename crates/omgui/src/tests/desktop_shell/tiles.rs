@@ -112,6 +112,42 @@ fn locking_hides_single_tile_headers_but_keeps_multi_tab_navigation() {
     assert!(test.app.shell.tiles.rendered("diff"));
 }
 
+#[test]
+fn selecting_a_saved_pinned_chat_loads_only_that_journal() {
+    use omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX;
+    use omgui_ui_session::sessions::{self, StateAccess as _};
+    let mut test = fixture(stack(&["chat"], 0));
+    let orchard = test.session("Reopen my orchard conversation.");
+    let harbor = test.session("Leave my harbor conversation closed.");
+    let active = test.session("Keep my primary conversation.");
+    for id in [&orchard, &harbor] {
+        let task = sessions::close(&mut test.app, id, false);
+        test.run(task);
+        test.until("the local journal is unloaded", |app| app.sessions().get(id).is_none());
+    }
+    let orchard_tab = format!("{SESSION_CHAT_PREFIX}{orchard}");
+    let harbor_tab = format!("{SESSION_CHAT_PREFIX}{harbor}");
+    let layout = Layout { main: stack(&["chat", &orchard_tab, &harbor_tab], 0), hidden: vec![], windows: vec![] };
+    for locked in [false, true] {
+        let task = shell::windows::apply_layout(&mut test.app, &layout);
+        test.run(task);
+        test.app.shell.set_layout_locked(locked);
+        assert!(test.app.sessions().get(&orchard).is_none() && test.app.sessions().get(&harbor).is_none());
+        let title = test.app.sessions().summary(&orchard).unwrap().title.as_str();
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280., 800.), view(&test.app));
+        ui.click(title).unwrap();
+        for message in ui.into_messages() { test.send(message); }
+        assert!(test.app.shell.tiles.rendered(&orchard_tab));
+        assert!(test.app.sessions().get(&orchard).is_some_and(|s| s.live_harness().is_none()),
+            "selection loads the transcript but does not start a harness (locked={locked})");
+        assert!(test.app.sessions().get(&harbor).is_none(), "inactive sibling stays unloaded");
+        assert!(test.app.sessions().is_active(&active));
+        let task = sessions::close(&mut test.app, &orchard, false);
+        test.run(task);
+        test.until("the reopened session is unloaded", |app| app.sessions().get(&orchard).is_none());
+    }
+}
+
 fn chat_first(layout: &Layout) -> TestApp {
     let mut test = TestApp::test("chat-first-grid");
     test.app.profiles_mut().profile.chat_first = true;

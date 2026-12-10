@@ -131,11 +131,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     if tiles.menu.is_some_and(|(target, _)| target != pane) { tiles.menu = None; }
                     tiles.focus_pane(pane);
                 }
-                Msg::Select(pane, index) => tiles.select(pane, index),
+                Msg::Select(pane, index) => return select_tab(app, pane, index),
                 Msg::Close(pane, index) => { tiles.close(pane, index); }
                 Msg::HidePane(pane) => tiles.hide_pane(pane),
-                Msg::RestoreHidden => { tiles.restore_last_hidden(); }
-                Msg::RevealHidden(id) => { tiles.restore_tab(&id); }
+                Msg::RestoreHidden => {
+                    if tiles.restore_last_hidden() && let Some(pane) = tiles.focus {
+                        return super::session_tiles::load_active(app, pane);
+                    }
+                }
+                Msg::RevealHidden(id) => {
+                    if tiles.restore_tab(&id) { return super::session_tiles::load_tab(app, &id) }
+                }
                 Msg::MoveTile(pane, direction) => {
                     if let Some((index, target, insert)) = tiles.grid.get(pane).and_then(|source| {
                         let target = tiles.grid.adjacent(pane, direction)?;
@@ -345,6 +351,29 @@ fn strip_id(pane: Pane) -> String { format!("omgui-tiles-strip-{pane:?}") }
 pub fn add_tile_id(pane: Pane) -> String { format!("omgui-tiles-add-{pane:?}") }
 
 fn pill_id(pane: Pane, tile: &str) -> String { format!("omgui-tiles-pill-{pane:?}-{tile}") }
+
+fn select_tab(app: &mut App, pane: Pane, index: usize) -> Task<Message> {
+    app.shell.tiles.select(pane, index);
+    super::session_tiles::load_active(app, pane).chain(focus_keyboard(app, pane))
+}
+
+pub(super) fn focus_keyboard(app: &App, pane: Pane) -> Task<Message> {
+    let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
+    let tab = &stack.tabs[stack.active];
+    if !app.shell.windows.is_detached(tab) {
+        use omgui_ui_core::shell::tiles::chat_session;
+        let focus = match tab.as_str() {
+            "chat" if app.shell.screen.is_none() && !app.shell.tiles.contains("composer")
+                && !app.shell.windows.is_detached("composer") => chat::focus_editor(app, app.sessions().active.as_ref()),
+            "composer" => chat::focus_editor(app, app.sessions().active.as_ref()),
+            other => chat_session(other).filter(|id| !super::session_tiles::primary_owns(app, id))
+                .and_then(|id| chat::focus_editor(app, Some(&omgui_bus::SessionId::from(id)))),
+        };
+        if let Some(focus) = focus { return focus; }
+    }
+    // Focusing an absent pill (e.g. a hidden single-tab header) unfocuses the old editor.
+    operation::focus(pill_id(pane, tab))
+}
 
 struct RevealTab {
     strip: Id,
@@ -695,8 +724,7 @@ pub(super) fn cancel_drag(app: &mut App) -> bool {
 /// window when it lives there. Tabs in neither place are ignored.
 pub fn focus_tab(app: &mut App, id: &str) -> Task<Message> {
     if let Some((pane, index)) = app.shell.tiles.find(id) {
-        app.shell.tiles.select(pane, index);
-        Task::none()
+        select_tab(app, pane, index)
     } else if app.shell.windows.is_detached(id) {
         windows::update(app, WindowMsg::Show(id.to_owned()))
     } else {

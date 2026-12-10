@@ -496,6 +496,14 @@ pub fn set_prompt_predictions(app: &mut App, on: bool, alternatives: bool) {
     if !on { app.chat_mut().convs.values_mut().for_each(|conv| conv.composer.prediction = None) }
 }
 
+/// The actual text editor for a visible session. A pane without an editable
+/// composer falls back to its tab rather than stealing focus into another pane.
+pub fn focus_editor(app: &App, key: Option<&SessionId>) -> Option<Task<Message>> {
+    sessions::can_send(app, key).ok()?;
+    let editor = &app.chat().convs.get(&key.cloned())?.composer.editor;
+    Some(operation::focus(editor.clone()))
+}
+
 pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
     Command::new("composer.steer.", "", "", composer::steer_active).slash_only()

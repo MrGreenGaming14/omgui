@@ -77,7 +77,8 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
     } else {
         app.shell.tiles.open(id, true);
     }
-    Task::none()
+    let loaded = session_tiles::load_tab(app, id);
+    loaded.chain(app.shell.tiles.find(id).map_or_else(Task::none, |(pane, _)| tiles::focus_keyboard(app, pane)))
 }
 
 pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {

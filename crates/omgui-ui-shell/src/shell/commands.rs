@@ -23,7 +23,8 @@ fn tile_menu(app: &mut App, side: Option<pane_grid::Direction>) -> Task<Message>
 
 fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
     let Some(pane) = app.shell.tiles.focus.and_then(|pane| app.shell.tiles.grid.adjacent(pane, direction)) else { return Task::none() };
-    tiles::update(app, TileMsg::Focus(pane))
+    let focused = tiles::update(app, TileMsg::Focus(pane));
+    focused.chain(tiles::focus_keyboard(app, pane))
 }
 
 fn open_help(app: &mut App, page: &str) -> Task<Message> {
