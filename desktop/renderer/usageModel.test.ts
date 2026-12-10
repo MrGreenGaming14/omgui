@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit} from '../shared/usage';
-import {percent, resetCaption, usagePeaks} from './usageModel';
+import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider} from '../shared/usage';
+import {percent, resetCaption, selectedAccount, usagePeaks} from './usageModel';
 
 const now = 1_801_000_000_000;
 
@@ -39,4 +39,23 @@ test('uses the fresh observation when equal, and does not round excess usage dow
   ], now);
   assert.deepEqual(result['7d'], {fraction: 1.22, stale: false});
   assert.equal(percent(result['7d']!.fraction), '122%');
+});
+
+test('reserves zero percent for a measured zero', () => {
+  assert.deepEqual([0, Number.MIN_VALUE, 0.004, 0.005, 0.38].map(percent), ['0%', '<1%', '<1%', '1%', '38%']);
+});
+
+test('locates the selected account across reports without guessing among masked duplicates', () => {
+  const amber = {...account(), label: 'Amber'};
+  const silver = {...account(), label: 'Silver'};
+  const provider: UsageProvider = {id: 'codex', name: 'Codex', accounts: [amber, silver], capacity: null};
+  const selection = {provider, account: amber};
+  const report = (...providers: UsageProvider[]) => ({providers, generatedAt: null, showSummary: true, reportError: null});
+  const updated = {...amber};
+  assert.equal(selectedAccount(selection, report({...provider, id: 'other'})), undefined);
+  assert.equal(selectedAccount(selection, report({...provider, accounts: [silver, updated]})), updated);
+  const duplicates = {...provider, accounts: [updated, amber]};
+  assert.equal(selectedAccount(selection, report(duplicates)), undefined);
+  assert.equal(selectedAccount({provider: duplicates, account: amber}, report(provider)), undefined);
+  assert.equal(selectedAccount({provider: duplicates, account: amber}, report(duplicates)), amber);
 });
