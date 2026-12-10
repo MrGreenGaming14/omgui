@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use iced::widget::{column, row, space};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_contracts_harness::AvailabilityStatus;
+use omgui_harness::{claude, codex, omp, omp2};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
@@ -14,6 +15,7 @@ use omgui_ui_kit::style::{ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
 use omgui_ui_kit::widgets::{card, input, label, scrollable, section_header, text_button};
 use omgui_ui_core::shell::picker::{Choice, picker};
+use omgui_ui_core::shell::TAB_COMMAND;
 use omgui_ui_core::services::Harness;
 use omgui_ui_session::harness::{ACCESS, Msg, State, TAB, access_choices, access_options, clear_launch_mode, configured_access, current};
 use omgui_ui_session::sessions::{self, Change};
@@ -162,7 +164,25 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     Task::none()
 }
 
-fn harness_choices(app: &App) -> Option<(String, Vec<Choice>)> {
+fn picker_recovery(harness: &Harness, omp_ready: bool) -> Option<String> {
+    let status = harness.availability.as_ref()?.status;
+    if harness.available || status == AvailabilityStatus::Unknown {
+        return None;
+    }
+    Some(match harness.id.as_str() {
+        claude::HARNESS | codex::HARNESS => {
+            let action = if status == AvailabilityStatus::NotInstalled { "Install" } else { "Update or reinstall" };
+            format!("{action} the {} CLI, or set its executable in Harnesses. Then choose Recheck.", harness.label)
+        }
+        omp2::HARNESS => {
+            let fallback = if omp_ready { " Use regular omp for now." } else { "" };
+            format!("Use an omp build with RPC DOM streaming. Set its executable in Harnesses, then choose Recheck.{fallback}")
+        }
+        _ => return None,
+    })
+}
+
+fn harness_choices(app: &App) -> Option<(String, Vec<Choice>, bool)> {
     let list = &app.services.harnesses.list;
     if list.is_empty() {
         return None;
@@ -170,16 +190,36 @@ fn harness_choices(app: &App) -> Option<(String, Vec<Choice>)> {
     let selected = current(app);
     let shown = selected.map_or_else(|| "Harness".to_owned(), |id| app.services.harnesses.label(id).to_owned());
     let draft = app.sessions().active.is_none();
-    let choices = list.iter().map(|h| Choice {
-        label: h.label.clone(), detail: h.detail.clone(), current: selected == Some(h.id.as_str()),
-        on: h.available.then(|| own(if draft { Msg::PickForDraft(h.id.clone()) } else { Msg::Pick(h.id.clone()) })),
-    });
-    Some((shown, choices.collect()))
+    let omp_ready = app.services.harnesses.get(omp::HARNESS).and_then(|h| h.availability.as_ref()).is_some_and(|a| a.is_ready());
+    let mut recovery = false;
+    let mut choices: Vec<_> = list.iter().map(|h| {
+        let detail = match picker_recovery(h, omp_ready) {
+            Some(help) => {
+                recovery = true;
+                Some(match h.detail.as_deref() {
+                    Some(reason) => format!("{reason}\n{help}"),
+                    None => help,
+                })
+            }
+            None => h.detail.clone(),
+        };
+        Choice {
+            label: h.label.clone(), detail, current: selected == Some(h.id.as_str()),
+            on: h.available.then(|| own(if draft { Msg::PickForDraft(h.id.clone()) } else { Msg::Pick(h.id.clone()) })),
+        }
+    }).collect();
+    if recovery {
+        choices.push(Choice {
+            label: "Open Harnesses".into(), detail: None, current: false,
+            on: Some(Message::Run(format!("{TAB_COMMAND}{TAB}"))),
+        });
+    }
+    Some((shown, choices, recovery))
 }
 
 pub fn chip(app: &App, compact: bool) -> Option<Element<'_, Message>> {
-    let (shown, choices) = harness_choices(app)?;
-    Some(picker(app, "harness", Icon::Bot, shown, compact, false, choices))
+    let (shown, choices, recovery) = harness_choices(app)?;
+    Some(picker(app, "harness", Icon::Bot, shown, compact, recovery, choices))
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
