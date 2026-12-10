@@ -96,7 +96,7 @@ fn switch(app: &mut App, id: String, draft: bool) -> Task<Message> {
     app.edit_config("harness settings", |config| config.harness.default.clone_from(&id));
     let Some(session) = app.sessions().active() else {
         return if !draft { sessions::start_from_center(app, None) }
-            else if app.services.harnesses.traits(&id).has_roles { omgui_ui_session::hooks::read_model_catalog(app) }
+            else if app.services.harnesses.traits(&id).has_roles { (omgui_ui_session::hooks::configuration(app).read_model_catalog)(app) }
             else { Task::none() };
     };
     if session.harness_id() == Some(id.as_str()) {

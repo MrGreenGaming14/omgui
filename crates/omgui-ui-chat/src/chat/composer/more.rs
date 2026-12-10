@@ -54,7 +54,7 @@ fn categories(app: &App) -> impl Iterator<Item = Category> + '_ {
 
 fn can_open_child(app: &App, page: &str) -> bool {
     match page {
-        MODEL => hooks::has_model_choices(app),
+        MODEL => (hooks::configuration(app).has_model_choices)(app),
         ACCESS => {
             let modes = app.services.harnesses.traits(harness::current(app).unwrap_or_default()).approval_modes;
             harness::ACCESS.iter().any(|(id, ..)| modes.contains(id))
@@ -125,7 +125,7 @@ pub(super) fn controls<'a>(app: &'a App, state: &'a State, local: bool, busy: bo
     width_responsive(move |available| {
         let gap = sp(Sp::Xs);
         let pad = kit::button_padding(ButtonKind::Ghost, gap);
-        let effort = if local { hooks::effort_dropdown(app) } else { None };
+        let effort = if local { (hooks::configuration(app).effort_dropdown)(app) } else { None };
         let effort_space = if effort.is_some() { 8.0 * ts(T::Caption) + gap } else { 0.0 };
         let fixed = ts(T::Heading) * tokens().icon.scale + 2.0 * ts(T::Body) + 2.0 * (pad.left + pad.right) + 5.0 * gap
             + measure_text_width("More", ts(T::Caption), tokens().font(T::Caption));
@@ -152,7 +152,7 @@ pub(super) fn controls<'a>(app: &'a App, state: &'a State, local: bool, busy: bo
         if local { controls = controls.push(attachment_picker(app, &own)); }
         if inline {
             let fit = |chip| container(chip).max_width(selector_width).clip(true);
-            controls = controls.push(hooks::model_chip(app).map(fit)).push(harness::access_chip(app).map(fit));
+            controls = controls.push((hooks::configuration(app).model_chip)(app).map(fit)).push(harness::access_chip(app).map(fit));
         }
         let actions = controls.push(effort).push(more).push(alternatives.map(alternative_hint)).wrap();
         let toolbar = row![actions, submit_button(state, busy && local, &own)].spacing(gap).align_y(iced::Alignment::Center).width(Fill);
@@ -197,8 +197,8 @@ impl<'a> Row<'a> {
 fn choices(app: &App, page: &str) -> Option<Vec<Choice>> {
     match page {
         ACCESS => harness::access_choices(app).map(|(_, choices)| choices),
-        MODEL => hooks::model_choices(app).map(|(_, choices)| choices),
-        WORKFLOW => hooks::workflow_choices(app).1,
+        MODEL => (hooks::configuration(app).model_choices)(app).map(|(_, choices)| choices),
+        WORKFLOW => (hooks::configuration(app).workflow_choices)(app).1,
         _ => None,
     }
 }
@@ -214,7 +214,7 @@ fn menu<'a>(app: &'a App, page: &'static str, selected: Option<usize>, local: bo
                 ..Row::new(category.label, Some(category.icon), submenu.map(|page| own(Message::MoreOpen(page))))
             }
         }));
-        let rules = harness::is_omp(app).then(|| picker::picked(hooks::open_workflows(app)));
+        let rules = harness::is_omp(app).then(|| picker::picked((hooks::configuration(app).open_workflows)()));
         root.push(Row { hint: rules.is_none().then(|| harness::OMP_ONLY.to_owned()), ..Row::new("Rules", None, rules) });
     }
     if let Some((glyph, title, tone, on)) = mic {

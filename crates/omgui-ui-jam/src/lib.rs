@@ -96,7 +96,7 @@ impl FeatureMsg for Msg {
     fn update(self, app: &mut App) -> Task<Message> { update(app, self) }
 }
 
-pub(crate) fn active_root(app: &App) -> Option<String> { hooks::jam_root(app, app.sessions().active.as_ref()?.as_str()) }
+pub(crate) fn active_root(app: &App) -> Option<String> { (hooks::jam(app).root)(app, app.sessions().active.as_ref()?.as_str()) }
 
 pub(crate) fn current(app: &App) -> Option<&JamUi> { app.jam().jams.get(&active_root(app)?) }
 pub(crate) fn current_mut(app: &mut App) -> Option<&mut JamUi> {
@@ -164,13 +164,13 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Chip(msg) => return chip::update(app, msg),
         Msg::PrimeComposer => return empty::prime(app),
         Msg::List(session) => {
-            let configs = hooks::jam_list(app, &session);
+            let configs = (hooks::jam(app).list)(app, &session);
             app.jam_mut().available = Some((session, configs));
         }
         Msg::OpenConfig(name) => {
             let tile = keys::focused_tile(app).unwrap_or(Tile::Jam);
             let Some(session) = app.sessions().active.as_ref().map(|id| id.as_str().to_owned()) else { return Task::none() };
-            let opened = match active_root(app) { Some(root) => Ok(root), None => hooks::jam_open(app, &session) };
+            let opened = match active_root(app) { Some(root) => Ok(root), None => (hooks::jam(app).open)(app, &session) };
             let result = opened.and_then(|root| {
                 refresh(app, root.clone());
                 preview::open(app, &root, &name)
@@ -206,7 +206,7 @@ pub const COMMANDS: &[Command] = &[
 
 fn open(app: &mut App, tile: Tile, page: Page) -> Task<Message> {
     if active_root(app).is_none() && let Some(session) = app.sessions().active.as_ref().map(|id| id.as_str().to_owned()) {
-        let configs = hooks::jam_list(app, &session);
+        let configs = (hooks::jam(app).list)(app, &session);
         app.jam_mut().available = Some((session, configs));
     }
     if let Some(root) = active_root(app) {

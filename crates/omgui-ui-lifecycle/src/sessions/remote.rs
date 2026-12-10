@@ -73,7 +73,7 @@ pub(super) fn send(app: &mut App, id: &SessionId, prompt: Prompt) -> Task<Messag
     let (checked, view) = (remote.can_send(), Arc::clone(&remote.view));
     if let Err(reason) = checked {
         app.notify(reason);
-        return omgui_ui_session::hooks::unsent(app, Some(id), &prompt.text);
+        return (omgui_ui_session::hooks::chat(app).unsent)(app, Some(id), &prompt.text);
     }
     let (id, text) = (id.clone(), prompt.text);
     if let Some(session) = app.sessions_mut().get_mut(id.as_str()) { session.sent = true }
@@ -96,7 +96,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Answered(_, Err(error)) => return Task::done(Message::Notice(format!("{} didn't take the answer: {error}", remote.peer_name))),
         Msg::Fork => {
             let (peer, session) = (remote.view.peer().to_string(), remote.view.session().to_owned());
-            return omgui_ui_session::hooks::fork_remote(app, peer, session);
+            return (omgui_ui_session::hooks::configuration(app).fork_remote)(app, peer, session);
         }
         Msg::Answered(_, Ok(())) | Msg::Sent(..) | Msg::Close => {}
     }
@@ -112,5 +112,5 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
     let fork = remote.view.can(Action::Fork).then(|| text_button("Fork to this node", ButtonKind::Secondary, Some(own(Msg::Fork))));
     let title = column![label(title, TextRole::Title, Tone::Normal), label(subtitle, TextRole::Caption, Tone::Muted)].spacing(sp(SpaceRole::Xs)).width(Fill);
     let header = row![title].push(fork).push(icon_button(Icon::X, "Close", Some(own(Msg::Close)))).spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
-    Some(column![container(header).padding([sp(SpaceRole::L), sp(SpaceRole::Xl)]), container(omgui_ui_session::hooks::chat_view(app, Some(id))).height(Fill)].into())
+    Some(column![container(header).padding([sp(SpaceRole::L), sp(SpaceRole::Xl)]), container((omgui_ui_session::hooks::chat(app).view)(app, Some(id))).height(Fill)].into())
 }

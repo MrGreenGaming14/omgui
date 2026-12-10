@@ -207,8 +207,9 @@ pub fn omp(app: &App) -> Option<PathBuf> {
 }
 
 fn app_tools(app: &App) -> Vec<ToolInfo> {
-    let surfaces = omgui_ui_session::hooks::tool_specs(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
-    surfaces.chain([omgui_ui_session::hooks::sandbox_tool(app)]).collect()
+    let tools = omgui_ui_session::hooks::tools(app);
+    let surfaces = (tools.surface_specs)(app).into_iter().map(|spec| ToolInfo::new(spec.name, spec.description));
+    surfaces.chain([(tools.sandbox)(app)]).collect()
 }
 
 pub fn omp_tool_names(app: &App) -> Option<Result<Vec<String>, String>> {

@@ -395,7 +395,7 @@ fn control_run(test: &mut TestApp, root: &str, control: Control) {
     let run = record(&test.app, root);
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_control(&mut test.app, root, &run.id, control)
+        (hooks::jam(&test.app).control)(&mut test.app, root, &run.id, control)
     };
     test.run(task);
 }
@@ -496,14 +496,14 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
     }).unwrap();
     for (root, directory, label) in [(&alpha, "alpha-jams", "alpha"), (&beta, "project-jams", "project")] {
         let graph = graph::parse(Path::new("build.toml"), &source(label)).unwrap();
-        hooks::jam_save_config(&test.app, root, "build", &graph, false).unwrap();
+        (hooks::jam(&test.app).save_config)(&test.app, root, "build", &graph, false).unwrap();
         let cwd = test.app.sessions().get(root).unwrap().cwd().unwrap();
-        let listed = hooks::jam_configs(&test.app, root).unwrap();
+        let listed = (hooks::jam(&test.app).configs)(&test.app, root).unwrap();
         assert_eq!(listed.iter().find(|info| info.name == "build").unwrap().path, cwd.join(directory).join("build.toml"));
         assert_eq!(listed.iter().find(|info| info.name == "extra").unwrap().path, extra);
         let start = {
             let _entered = test.runtime.enter();
-            hooks::jam_start_config(&mut test.app, root, "build", Default::default(), false).unwrap()
+            (hooks::jam(&test.app).start_config)(&mut test.app, root, "build", Default::default(), false).unwrap()
         };
         test.run(start);
     }
@@ -512,7 +512,7 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
     boards.set_settings(&alpha, &JamOverrides {
         project_dir: Some("fresh-jams".into()), model: Some("test/fresh".into()), effort: Some("off".into()), ..Default::default()
     }).unwrap();
-    assert!(!hooks::jam_configs(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
+    assert!(!(hooks::jam(&test.app).configs)(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
     assert_eq!(boards.load(&alpha).unwrap().permissions.as_deref(), Some("ask"));
     let mut test = test.reopen_booted();
     for (root, old, name, model, effort, limit) in [
@@ -531,7 +531,7 @@ fn sessions_in_the_same_project_choose_independent_jam_defaults_and_keep_live_ru
         assert_eq!(config.model.as_deref(), Some(model));
         assert_eq!(config.effort.as_deref(), Some(effort));
     }
-    assert!(!hooks::jam_configs(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
+    assert!(!(hooks::jam(&test.app).configs)(&test.app, &alpha).unwrap().iter().any(|info| info.name == "build"));
 }
 
 #[test]

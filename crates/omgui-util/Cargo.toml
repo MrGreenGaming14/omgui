@@ -11,14 +11,13 @@ tls = ["dep:rustls", "dep:webpki-roots"]
 [dependencies]
 getrandom = "0.3"
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags", "process-group"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio.workspace = true
 webpki-roots = { version = "1", optional = true }
-omgui-workspace-hack.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"

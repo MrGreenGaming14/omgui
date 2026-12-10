@@ -6,7 +6,7 @@ mod drag;
 
 pub use catalog::{REVEAL_COMMAND, open as open_catalog, reveal};
 
-use omgui_ui_core::shell::tiles::{Edit, MAX_RATIO, MIN_RATIO, Msg, SIDE_QUESTIONS, Stack, Tiles, drag as drag_state, edits_layout};
+use omgui_ui_core::shell::tiles::{Edit, MAX_RATIO, MIN_RATIO, Msg, Stack, Tiles, drag as drag_state, edits_layout};
 use omgui_ui_profiles::profiles::StateAccess as _;
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_settings::app::{Instances, TileDef, parse_tile_tab, tile_tab};
@@ -27,16 +27,9 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, width};
 use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, popover, scrollable, tab_scroll, text_button, tile_tab_strip, width_responsive};
-use crate::shell::{button_bars, chat_first, sidebar, windows};
+use crate::shell::{button_bars, chat_first, windows};
 use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
-use omgui_ui_sandbox::sandbox;
-use omgui_ui_profiles::screens;
-use omgui_ui_settings::settings;
-use omgui_ui_surfaces::surfaces;
-use omgui_ui_terminal::terminal;
-use omgui_ui_tools::tools;
-use omgui_ui_usage::usage;
 
 const MIN_PANE_SIZE: f32 = 50.0;
 const WHEEL_LINE: f32 = 40.0;
@@ -59,56 +52,28 @@ const EDITS: [(&str, Edit); 6] = [
 const DIRECTIONS: [(&str, Direction); 4] = [("left", Direction::Left), ("right", Direction::Right), ("up", Direction::Up), ("down", Direction::Down)];
 const RESIZE_STEPS: [(&str, &str, f32); 2] = [("grow", "Enlarge active pane", 0.05), ("shrink", "Shrink active pane", -0.05)];
 
-type KindView = for<'a> fn(&'a App) -> Element<'a, Message>;
+/// A built-in tile's immutable presentation strategy, supplied by the product.
+pub struct Kind {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: Option<Icon>,
+    pub view: for<'a> fn(&'a App) -> Element<'a, Message>,
+}
 
-fn composer_view(app: &App) -> Element<'_, Message> {
+/// Product-owned built-ins; profile tiles remain runtime-defined.
+pub struct Catalog(pub &'static [Kind]);
+
+pub fn composer_view(app: &App) -> Element<'_, Message> {
     if app.profiles().profile.chat_first { chat_first::composer(app) } else { chat::view_composer(app, app.sessions().active.as_ref()) }
 }
 
-fn side_questions_view(app: &App) -> Element<'_, Message> {
+pub fn side_questions_view(app: &App) -> Element<'_, Message> {
     let body = panels::btw::view(app);
     if !app.profiles().profile.chat_first { return body; }
     container(column![label("Side questions", T::Heading, Tone::Normal), container(body).height(Fill)].spacing(sp(Sp::M)))
         .width(Fill).height(Fill).padding(sp(Sp::M)).style(style::container(Surface::Side)).into()
 }
 
-/// The tile catalog: `(id, title, icon, view)`. Unknown ids are kept and
-/// drawn as a placeholder with a remove button for forward compatibility.
-const KINDS: &[(&str, &str, Option<Icon>, KindView)] = &[
-    ("sidebar", "Sidebar", Some(Icon::PanelRight), sidebar::view),
-    ("chat", "Chat", Some(Icon::Chat), super::chat_tile),
-    ("composer", "Composer", Some(Icon::Brain), composer_view),
-    ("diff", "Diff", Some(Icon::GitCompare), |app| panels::diff::view_tab(app, "diff").unwrap()),
-    ("files", "Files", Some(Icon::Folder), |app| panels::files::view_tab(app, "files").unwrap()),
-    (settings::projects::notes::TAB, "Notes", Some(Icon::FileText), settings::projects::notes::view_tab),
-    ("terminal", "Terminal", Some(Icon::Terminal), |app| terminal::view_tab(app, "terminal").unwrap()),
-    ("process-manager", "Process Manager", Some(Icon::Cpu), |app| (super::hooks(app).process_manager)(app)),
-    ("harnesses", "Harnesses", Some(Icon::Cpu), |app| omgui_ui_session::harness::view_tab(app, "harnesses").unwrap()),
-    ("agents", "Agents", Some(Icon::Bot), |app| panels::agents::view_tab(app, "agents").unwrap()),
-    ("jobs", "Background Jobs", Some(Icon::Terminal), |app| panels::agents::view_tab(app, "jobs").unwrap()),
-    ("session", "Session tree", Some(Icon::GitFork), |app| panels::tree::view_tab(app, "session").unwrap()),
-    ("jam", "Jam", None, omgui_ui_jam::view),
-    ("jam.board", "Jam Board", None, omgui_ui_jam::view_board),
-    ("jam.graph", "Jam Graph", None, omgui_ui_jam::view_graph),
-    (SIDE_QUESTIONS, "Side questions", Some(Icon::CircleDot), side_questions_view),
-    ("tools", "Tools", Some(Icon::Wrench), |app| tools::view_tab(app, "tools").unwrap()),
-    ("remote-shell", "Remote shell", Some(Icon::Terminal), |app| terminal::view_tab(app, "remote-shell").unwrap()),
-    ("surfaces", "Surfaces", Some(Icon::Globe), |app| surfaces::view_tab(app, "surfaces").unwrap()),
-    ("peers", "Peers", Some(Icon::Globe), |app| settings::peers::view_tab(app, "peers").unwrap()),
-    ("sandbox", "Sandbox", Some(Icon::Shield), |app| sandbox::view_tab(app, "sandbox").unwrap()),
-    ("profiles", "Profiles", Some(Icon::Settings), screens::profiles::view),
-    ("buttons", "Buttons", Some(Icon::Play), screens::buttons::view),
-    ("screen.sessions", "Sessions", Some(Icon::GitFork), omgui_ui_session::sessions::transfer::view_screen),
-    ("screen.decisions", "Decisions", Some(Icon::Shield), omgui_ui_decisions::decisions::view_screen),
-    ("screen.models", "Models", Some(Icon::Cpu), settings::models::view_screen),
-    ("screen.agents", "Agents", Some(Icon::Bot), settings::agents::view_screen),
-    ("screen.workflows", "Workflows", Some(Icon::SlidersHorizontal), settings::workflows::view_screen),
-    ("screen.projects", "Projects", Some(Icon::Folder), settings::projects::view_screen),
-    ("screen.peers", "Peers", Some(Icon::Globe), settings::peers::view_screen),
-    ("screen.updates", "Updates", Some(Icon::Gauge), settings::updates::view_screen),
-    ("usage", "Usage", Some(Icon::Gauge), usage::view),
-    ("appearance", "Appearance", Some(Icon::SlidersHorizontal), crate::shell::windows::appearance_settings),
-];
 
 fn msg(m: Msg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Tiles(m)) }
 fn windows_msg(m: WindowMsg) -> Message { Message::Shell(omgui_ui_core::shell::Msg::Window(m)) }
@@ -369,7 +334,7 @@ pub fn add_tile_id(pane: Pane) -> String { format!("omgui-tiles-add-{pane:?}") }
 fn pill_id(pane: Pane, tile: &str) -> String { format!("omgui-tiles-pill-{pane:?}-{tile}") }
 
 pub fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
-    KINDS.iter().map(|&(id, title, icon, _)| (Cow::Borrowed(id), title, icon)).chain(
+    app.state::<Catalog>().0.iter().map(|kind| (Cow::Borrowed(kind.id), kind.title, kind.icon)).chain(
         button_bars::tile_bars(app).map(|bar| (Cow::Owned(format!("{}{}", button_bars::TILE_PREFIX, bar.id)), bar.id.as_str(), Some(Icon::Play))),
     ).chain(app.profiles().profile.tiles.iter().map(|def| (Cow::Owned(profile_tile_tab(app, def)), def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
 }
@@ -394,7 +359,7 @@ pub fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
-    KINDS.iter().find(|(kind, ..)| *kind == id).map(|&(_, title, icon, _)| (title, icon))
+    app.state::<Catalog>().0.iter().find(|kind| kind.id == id).map(|kind| (kind.title, kind.icon))
         .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
         .or_else(|| profile_tile(app, id).map(|def| (def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
         .or_else(|| omgui_ui_surfaces::editor::tab_label(app, id))
@@ -405,9 +370,9 @@ pub fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     if let Some(editor) = omgui_ui_surfaces::editor::view(app, id) { return editor }
     if profile_tile(app, id).is_some() && let Some(tile) = omgui_ui_profiles::tiles::view(app, id) { return tile }
-    KINDS.iter().find(|(kind, ..)| *kind == id).map_or_else(
+    app.state::<Catalog>().0.iter().find(|kind| kind.id == id).map_or_else(
         || unknown_kind(id, app.shell.tiles.find(id).filter(|(pane, _)| app.shell.tiles.can_close(*pane)).map(|(pane, index)| msg(Msg::Close(pane, index))), app.shell.layout_locked),
-        |(_, _, _, view)| view(app),
+        |kind| (kind.view)(app),
     )
 }
 

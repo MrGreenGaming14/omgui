@@ -136,7 +136,7 @@ fn fixture_invocation(run: &Run, id: &str) -> ResolvedInvocation {
 
 pub(super) fn demo_run(test: &mut TestApp, root: &str) -> Run {
     let child = graph::parse(Path::new("uart_core.toml"), CHILD).unwrap();
-    hooks::jam_save_config(&test.app, root, "uart_core", &child, true).unwrap();
+    (hooks::jam(&test.app).save_config)(&test.app, root, "uart_core", &child, true).unwrap();
     let loaded = graph::load_source(SOC, &Roots { global: test.app.services.dirs.jams.clone(), ..Roots::default() }, Default::default()).unwrap();
     let mut initial = loaded.clone();
     let top = initial.graphs.get_mut(&initial.root).unwrap();
@@ -453,7 +453,7 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     test.app.services.harnesses.add_adapter(Arc::new(test.harness.clone()), "omp", true, None, Some(test.dir.path().join("no-omp")));
     test.app.services.boards.create(&root, "lead", "ask").unwrap();
     let source = "[[node]]\nid = 'first'\nprompt = 'Begin'\noutcomes = ['ok']\n";
-    let task = hooks::jam_graph_apply(&mut test.app, &root, None, source, false, None).unwrap();
+    let task = (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, None, source, false, None).unwrap();
     test.run(task);
     test.until("first agent started", |app| app.services.boards.load(&root).unwrap().live_run()
         .and_then(|entry| Run::from_record(&entry.record).ok())
@@ -491,8 +491,8 @@ fn connecting_a_draft_preserves_the_running_agent_and_only_applies_after_an_outc
     click(&mut test, WIDE, "ok");
     click_outline(&mut test, WIDE, "node-1");
     let mut models = vec!["omp default".to_owned()];
-    models.extend(hooks::delegation_model_roles(&test.app, &root).into_iter().map(|role| format!("@{role}")));
-    models.extend(hooks::delegation_models(&test.app, "omp"));
+    models.extend((hooks::delegation(&test.app).model_roles)(&test.app, &root).into_iter().map(|role| format!("@{role}")));
+    models.extend((hooks::delegation(&test.app).models)(&test.app, "omp"));
     pick(&mut test, "jam.graph.model", &models, "@slow", "models-editor-model");
     let mut levels = THINKING_LEVELS;
     levels.rotate_right(1);

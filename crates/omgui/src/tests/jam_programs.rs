@@ -28,7 +28,7 @@ fn record(app: &App, root: &str) -> Run {
 
 fn apply(test: &mut TestApp, root: &str, source: &str) -> Task<Message> {
     let _entered = test.runtime.enter();
-    hooks::jam_graph_apply(&mut test.app, root, None, source, false, None).unwrap()
+    (hooks::jam(&test.app).graph_apply)(&mut test.app, root, None, source, false, None).unwrap()
 }
 
 fn approve(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool) {
@@ -41,7 +41,7 @@ fn approve(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool) {
 fn approve_reviewed(test: &mut TestApp, root: &str, run: &str, path: &str, yes: bool, reviewed: Option<&str>) {
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_approve(&mut test.app, root, run, path, yes, reviewed)
+        (hooks::jam(&test.app).approve)(&mut test.app, root, run, path, yes, reviewed)
     };
     test.run(task);
 }
@@ -150,7 +150,7 @@ fn tools_mode_holds_programs_and_full_access_releases_them_without_trusting_the_
     let set_mode = |test: &mut TestApp, mode| {
         let task = {
             let _entered = test.runtime.enter();
-            hooks::jam_permissions(&mut test.app, &root, mode)
+            (hooks::jam(&test.app).permissions)(&mut test.app, &root, mode)
         };
         test.run(task);
     };
@@ -208,7 +208,7 @@ fn applying_unrelated_graph_edits_does_not_approve_a_held_program() {
     let draft = original + "\n[[node]]\nid = 'other'\nrun = ['true']\noutcomes = ['checked']\n";
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&held.id), &draft, false, None).unwrap()
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&held.id), &draft, false, None).unwrap()
     };
     test.run(task);
     let applied = record(&test.app, &root);
@@ -229,10 +229,10 @@ fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
     assert!(refused.is_error, "{}", refused.joined_text());
     assert!(refused.joined_text().contains("Original check"));
     let next = graph::parse(Path::new("next.toml"), &next).unwrap();
-    hooks::jam_save_config(&test.app, &root, "next", &next, false).unwrap();
+    (hooks::jam(&test.app).save_config)(&test.app, &root, "next", &next, false).unwrap();
     let refused = omgui_ui_tools::tools::jam::runner::start_run(&mut test.app, &root, "next", Default::default()).err().unwrap();
     assert!(refused.contains("Original check"), "{refused}");
-    assert!(hooks::jam_start_config(&mut test.app, &root, "missing", Default::default(), true).is_err());
+    assert!((hooks::jam(&test.app).start_config)(&mut test.app, &root, "missing", Default::default(), true).is_err());
     let board = test.app.services.boards.load(&root).unwrap();
     assert_eq!(board.runs.len(), 1);
     assert_eq!(board.live_run().unwrap().id, live.id);
@@ -245,7 +245,7 @@ fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
 
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_config(&mut test.app, &root, "next", Default::default(), true).unwrap()
+        (hooks::jam(&test.app).start_config)(&mut test.app, &root, "next", Default::default(), true).unwrap()
     };
     test.run(task);
     let board = test.app.services.boards.load(&root).unwrap();
@@ -307,7 +307,7 @@ fn cancel_kills_a_running_program() {
     assert!(alive(parent) && alive(child));
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_control(&mut test.app, &root, &run.id, Control::Cancel)
+        (hooks::jam(&test.app).control)(&mut test.app, &root, &run.id, Control::Cancel)
     };
     test.run(task);
     test.until("the program tree is no longer alive", |_| worker.is_finished() && !alive(parent) && !alive(child));
@@ -340,7 +340,7 @@ fn install_bundle(cwd: &Path, name: &str, source: &str) -> PathBuf {
 
 fn start_bundle(test: &mut TestApp, root: &str, name: &str, replace: bool) -> Task<Message> {
     let _entered = test.runtime.enter();
-    hooks::jam_start_config(&mut test.app, root, name, Default::default(), replace).unwrap()
+    (hooks::jam(&test.app).start_config)(&mut test.app, root, name, Default::default(), replace).unwrap()
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn graph_apply_does_not_approve_a_bundle_invocation_that_changed_after_review() 
     std::fs::remove_file(&script).unwrap();
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&id), &single("['./check.sh']"), false,
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&id), &single("['./check.sh']"), false,
             Some(&[reviewed.approval_key().to_owned()])).unwrap()
     };
     test.run(task);
@@ -458,7 +458,7 @@ fn folder_jam_programs_run_their_scripts_and_sibling_graphs() {
     std::fs::set_permissions(folder.join("inner.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_config(&mut test.app, &root, "ci", Default::default(), false).unwrap()
+        (hooks::jam(&test.app).start_config)(&mut test.app, &root, "ci", Default::default(), false).unwrap()
     };
     test.run(task);
     let run = record(&test.app, &root);
@@ -485,14 +485,14 @@ fn imported_zip_jams_are_listed_and_start() {
     zip.start_file("shared/hello.sh", options).unwrap();
     zip.write_all(b"echo hello from the folder\n").unwrap();
     zip.finish().unwrap();
-    assert_eq!(hooks::jam_import(&test.app, &root, &zip_path).unwrap(), "shared");
-    let configs = hooks::jam_configs(&test.app, &root).unwrap();
+    assert_eq!((hooks::jam(&test.app).import)(&test.app, &root, &zip_path).unwrap(), "shared");
+    let configs = (hooks::jam(&test.app).configs)(&test.app, &root).unwrap();
     let shared = configs.iter().find(|config| config.name == "shared").unwrap();
     assert_eq!(shared.description, "From a friend");
-    assert!(hooks::jam_import(&test.app, &root, &zip_path).unwrap_err().contains("already exists"));
+    assert!((hooks::jam(&test.app).import)(&test.app, &root, &zip_path).unwrap_err().contains("already exists"));
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_config(&mut test.app, &root, "shared", Default::default(), false).unwrap()
+        (hooks::jam(&test.app).start_config)(&mut test.app, &root, "shared", Default::default(), false).unwrap()
     };
     test.run(task);
     assert_eq!(record(&test.app, &root).nodes[0].summary.as_deref(), Some("hello from the folder"));
@@ -520,7 +520,7 @@ fn status_lines_reach_the_running_node_and_clear_when_it_exits() {
         }
         true
     };
-    let status = |app: &App| hooks::jam_program_status(app, &root, &run, "gate").cloned();
+    let status = |app: &App| (hooks::jam(app).program_status)(app, &root, &run, "gate").cloned();
     while status(&test.app).is_none() { assert!(step(&mut test), "the program ended before reporting status"); }
     // Lines printed together coalesce into the latest one.
     assert_eq!(status(&test.app), Some(Status { text: "tests".into(), progress: Some((2, 3)) }));

@@ -54,7 +54,7 @@ pub(super) fn no_graph() -> Element<'static, Message> {
 
 pub(super) fn prime(app: &mut App) -> Task<Message> {
     let key = app.sessions().active.clone();
-    let draft = hooks::draft_text(app, key.as_ref());
+    let draft = (hooks::chat(app).draft_text)(app, key.as_ref());
     let insert = if draft.is_empty() || draft.ends_with(char::is_whitespace) { "jammin" } else { " jammin" };
-    Task::batch([shell::open_tab(app, "chat"), hooks::script_insert(app, &key, insert)])
+    Task::batch([shell::open_tab(app, "chat"), (hooks::chat(app).script_insert)(app, &key, insert)])
 }

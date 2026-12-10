@@ -733,11 +733,11 @@ fn refresh_popup(app: &mut App, key: &Key) {
         }
         PopupKind::File => {
             if previous.is_none() {
-                let _ = omgui_ui_session::hooks::files_refresh(app);
+                let _ = (session_hooks::workbench(app).files_refresh)(app);
             }
-            omgui_ui_session::hooks::files_paths(app).into_iter().map(|path| (path, String::new())).collect()
+            (session_hooks::workbench(app).files_paths)(app).into_iter().map(|path| (path, String::new())).collect()
         }
-        PopupKind::Model => omgui_ui_session::hooks::model_completions(app).into_iter().map(|model| (model, String::new())).collect(),
+        PopupKind::Model => (session_hooks::configuration(app).model_completions)(app).into_iter().map(|model| (model, String::new())).collect(),
     };
     let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
     let matches: Vec<(String, String)> = hits.into_iter().map(|i| rows[i].clone()).collect();
@@ -806,7 +806,7 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
         // A directly submitted gated command leaves the busy queue alone; a queued one keeps draining it.
         return if queued || command.when.is_none() { Task::batch([task, release(app, key)]) } else { task };
     }
-    let files = omgui_ui_session::hooks::files_paths(app);
+    let files = (session_hooks::workbench(app).files_paths)(app);
     let Some(prompt) = composer(app, key).map(|s| s.prompt(text, &files, attached, recovered)) else { return Task::none() };
     match key.clone() {
         Some(id) if recovered => sessions::send_recovered(app, id, prompt),
@@ -1330,7 +1330,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let compact = matches!(layout, ComposerLayout::Compact);
     let selectors = move || row![].push(harness::chip(app, compact)).push(sessions::plan::chip(app, compact))
-        .push(sessions::goal::chip(app)).push(session_hooks::jam_chip(app))
+        .push(sessions::goal::chip(app)).push((session_hooks::jam(app).chip)(app))
         .spacing(sp(Sp::Xs)).align_y(Center).width(Length::Fill);
     let dictation = key.and_then(|id| app.sessions().get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);
@@ -1346,7 +1346,8 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let controls: Element<'a, AppMessage> = match layout {
         ComposerLayout::Standard => {
             let controls = if local {
-                let chips = [session_hooks::model_chip(app), session_hooks::workflow_chip(app), harness::access_chip(app), session_hooks::workflow_rules(app)];
+                let configuration = session_hooks::configuration(app);
+                let chips = [(configuration.model_chip)(app), (configuration.workflow_chip)(app), harness::access_chip(app), (configuration.workflow_rules)(app)];
                 row![attachment_picker(app, &own)].spacing(sp(Sp::Xs)).align_y(Center).extend(chips.into_iter().flatten())
             } else {
                 row![].align_y(Center)
@@ -1355,7 +1356,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
             let mic = mic.map(|(glyph, hint, tone, press)| {
                 tip(button(icon(glyph, ts(T::Body)).style(kit::tint(tone))).padding(kit::button_padding(ButtonKind::Ghost, sp(Sp::Xs))).style(kit::button(ButtonKind::Ghost)).on_press_maybe(press), hint, Top)
             });
-            let effort = local.then(|| session_hooks::effort_chip(app)).flatten();
+            let effort = local.then(|| (session_hooks::configuration(app).effort_chip)(app)).flatten();
             row![tab_scroll(controls), effort, alternatives.map(alternative_hint), mic, submit_button(state, is_busy && local, &own)]
                 .align_y(Center).spacing(sp(Sp::Xs)).width(Length::Fill).into()
         }
@@ -1384,7 +1385,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     }
     let bar = width_responsive(move |available| {
         app.chat().bar_width.set(available);
-        selectors().push(session_hooks::project_chip(app)).push(shell::workspace::chip(app)).wrap().into()
+        selectors().push((session_hooks::configuration(app).project_chip)(app)).push(shell::workspace::chip(app)).wrap().into()
     });
     let bar: Element<'a, AppMessage> = if local { bar.into() } else { space().into() };
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()

@@ -18,7 +18,6 @@ omgui-ui-kit = { path = "../omgui-ui-kit" }
 omgui-ui-lifecycle = { path = "../omgui-ui-lifecycle" }
 omgui-ui-panels = { path = "../omgui-ui-panels" }
 omgui-ui-profiles = { path = "../omgui-ui-profiles" }
-omgui-ui-sandbox = { path = "../omgui-ui-sandbox" }
 omgui-ui-session = { path = "../omgui-ui-session" }
 omgui-ui-settings = { path = "../omgui-ui-settings" }
 omgui-ui-surfaces = { path = "../omgui-ui-surfaces" }

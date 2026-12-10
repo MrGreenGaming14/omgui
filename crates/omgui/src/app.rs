@@ -25,6 +25,8 @@ use omgui_ui_terminal::terminal;
 use omgui_ui_tools::tools;
 use omgui_ui_usage::usage;
 
+use omgui_ui_session::hooks as session_hooks;
+
 pub fn sync_config(app: &mut App) {
     let stamp = app.services.config.stamp();
     if stamp == app.config_stamp { return }
@@ -95,128 +97,174 @@ fn core_hooks() -> Hooks {
     }
 }
 
-/// The session feature's upcalls; the fan-out slices keep the order the features ran in before the split.
-fn session_hooks() -> omgui_ui_session::hooks::Hooks {
-    omgui_ui_session::hooks::Hooks {
-        lifecycle: omgui_ui_lifecycle::sessions::lifecycle(),
-        jam_root: tools::jam::root_of,
-        jam_control: tools::jam::runner::user_control,
-        jam_graph_apply: |app, root, run, toml, paused, reviewed| tools::jam::runner::apply_graph(app, root, run, toml, paused, reviewed).map(|(_, task)| task),
-        jam_graph_validate: tools::jam::runner::validate_graph,
-        jam_program_status: tools::jam::exec::status,
-        jam_start_config: tools::jam::runner::start_config,
-        jam_start_source: tools::jam::runner::start_source,
-        jam_configs: tools::jam::runner::configs,
-        jam_list: tools::jam::runner::list_for,
-        jam_open: tools::jam::open,
-        jam_preview: tools::jam::runner::preview,
-        jam_save_config: tools::jam::runner::save_config,
-        jam_import: tools::jam::runner::import_config,
-        jam_approve: tools::jam::exec::approve,
-        jam_permissions: tools::jam::set_permissions,
-        jam_chip: omgui_ui_jam::chip,
-        changed_chat: &[chat::changed],
-        changed_decisions: &[decisions::changed],
-        changed_appended: &[panels::subagents::changed],
-        changed_panels: &[panels::agents::changed, panels::subagents::changed, panels::tree::changed],
-        changed: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
-        contribute: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
-        host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
-        before_send: &[tools::jam::before_send, settings::updates::before_send],
-        contribute_delegated: tools::contribute_delegated,
-        finish_delegation: tools::finish_delegation,
-        release_delegation_results: tools::release_delegation_results,
-        forget_session: tools::forget_session,
-        cancel_delegation: tools::cancel_delegation,
-        detach_delegation: tools::detach_delegation,
-        close_delegations: tools::close_delegations,
-        reserve_delegated_turn: tools::reserve_delegated_turn,
-        starting_delegation: tools::starting_delegation,
-        is_active_child: tools::is_active_child,
-        answer_card: tools::answer_card,
-        answer_delegated_question: tools::answer_delegated_question,
-        begin_delegated_send: tools::begin_delegated_send,
-        opens_current_turn: tools::opens_current_turn,
-        hosts: |app| tools::hosts(app).cloned().collect(),
-        omp_tool_names: tools::omp_tool_names,
-        relist_omp_tools: tools::relist_omp_tools,
-        tool_specs: surfaces::tool_specs,
-        sandbox_tool: sandbox::tool_info,
-        delegation_models: settings::models::delegation_models,
-        delegation_model_roles: tools::jam::runner::configured_model_roles,
-        remote_service: |app| tools::StateAccess::tools(app).remote_service(),
-        transition_failed: script::transition_failed,
-        in_transition: script::in_transition,
-        session_starting: script::session_starting,
-        current_session_attempt: script::current_session_attempt,
-        session_started: |app, id, commit| {
-            let started = id.clone();
-            script::session_started(app, id, move |app| {
-                let (task, result) = commit(app);
-                (Task::batch([task, tools::jam::runner::launch_settled(app, &started, result.is_ok())]), result)
-            })
-        },
-        session_cancelled: script::session_cancelled,
-        context_changed: script::context_changed,
-        installation: settings::updates::installation,
-        set_model: settings::models::set_model,
-        model_completions: settings::models::completions,
-        model_chip: settings::models::model_chip,
-        model_choices: settings::models::model_choices,
-        has_model_choices: settings::models::has_model_choices,
-        read_model_catalog: settings::models::read_catalog_if_missing,
-        effort_chip: settings::models::effort_chip,
-        effort_dropdown: settings::models::effort_dropdown,
-        workflow_chip: settings::workflows::chip,
-        workflow_choices: settings::workflows::workflow_choices,
-        open_workflows: settings::workflows::open_message,
-        workflow_rules: settings::workflows::rules,
-        project_chip: settings::projects::chip,
-        fork_remote: |app, peer, session| settings::peers::update(app, settings::peers::Msg::ForkRemote { peer, session }),
-        btw_ask: panels::btw::ask,
-        files_paths: panels::files::paths,
-        files_refresh: panels::files::refresh,
-        diff_refresh: panels::diff::refresh,
-        tree_refresh: panels::tree::refresh,
-        tree_turns_read: panels::tree::turns_read,
-        subagents_send: panels::subagents::send,
-        subagents_can_send: panels::subagents::can_send,
-        open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
-        open_ref: omgui_ui_surfaces::editor::open_ref,
-        follow: terminal::follow,
-        answer: decisions::answer,
-        answered: |message| match message.feature::<decisions::Msg>() { Some(decisions::Msg::Answered { result, .. }) => Some(result), _ => None },
-        decision_open: decisions::is_open,
-        answer_failed: decisions::answer_failed,
-        card: decisions::card,
-        unsent_prompt: chat::unsent_prompt,
-        unsent: chat::unsent,
-        release: chat::release,
-        starting: chat::starting,
-        started: chat::started,
-        succeeded: chat::succeeded,
-        start_failed: chat::start_failed,
-        audio_start_failed: chat::audio_start_failed,
-        pending_center_send: chat::pending_center_send,
-        finish_image_delivery: chat::finish_image_delivery,
-        has_editor_history: chat::has_editor_history,
-        recovered_editor: chat::recovered_editor,
-        replace_recovered_draft: chat::replace_recovered_draft,
-        rewind_draft: chat::rewind_draft,
-        script_prompt: chat::composer::script_prompt,
-        script_insert: chat::composer::script_insert,
-        draft_text: chat::draft_text,
-        dictation_closing: chat::audio::dictation_closing,
-        audio_owns: chat::audio::owns,
-        audio_released: chat::audio::released,
-        chat_view: chat::view,
-        #[cfg(windows)]
-        open_notification: |app, session| {
-            let restored = shell::tray::restore(app);
-            let opened = shell::sidebar::open_session(app, session.to_string());
-            Task::batch([restored, opened])
-        },
-    }
+// The session feature's capabilities, each registered on its own in `build`.
+
+static JAM: session_hooks::Jam = session_hooks::Jam {
+    root: tools::jam::root_of,
+    control: tools::jam::runner::user_control,
+    graph_apply: |app, root, run, toml, paused, reviewed| tools::jam::runner::apply_graph(app, root, run, toml, paused, reviewed).map(|(_, task)| task),
+    graph_validate: tools::jam::runner::validate_graph,
+    program_status: tools::jam::exec::status,
+    start_config: tools::jam::runner::start_config,
+    start_source: tools::jam::runner::start_source,
+    configs: tools::jam::runner::configs,
+    list: tools::jam::runner::list_for,
+    open: tools::jam::open,
+    preview: tools::jam::runner::preview,
+    save_config: tools::jam::runner::save_config,
+    import: tools::jam::runner::import_config,
+    approve: tools::jam::exec::approve,
+    permissions: tools::jam::set_permissions,
+    chip: omgui_ui_jam::chip,
+};
+
+/// The order the features saw session changes in before the split; the lifecycle's `react` runs them by name.
+static OBSERVERS: session_hooks::Observers = session_hooks::Observers {
+    chat: chat::changed,
+    appended: panels::subagents::changed,
+    panels: &[panels::agents::changed, panels::subagents::changed, panels::tree::changed],
+    decisions: decisions::changed,
+    features: &[settings::projects::changed, tools::changed, surfaces::changed, settings::models::changed, settings::peers::changed, settings::updates::changed, sandbox::changed],
+};
+
+static CONTRIBUTIONS: session_hooks::Contributions = session_hooks::Contributions {
+    config: &[tools::contribute, surfaces::contribute, settings::models::contribute, settings::projects::contribute, settings::workflows::contribute],
+    host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
+    before_send: &[tools::jam::before_send, settings::updates::before_send],
+};
+
+static DELEGATION: session_hooks::Delegation = session_hooks::Delegation {
+    contribute: tools::contribute_delegated,
+    finish: tools::finish_delegation,
+    release_results: tools::release_delegation_results,
+    forget_session: tools::forget_session,
+    cancel: tools::cancel_delegation,
+    detach: tools::detach_delegation,
+    close_all: tools::close_delegations,
+    reserve_turn: tools::reserve_delegated_turn,
+    starting: tools::starting_delegation,
+    is_active_child: tools::is_active_child,
+    answer_card: tools::answer_card,
+    answer_question: tools::answer_delegated_question,
+    begin_send: tools::begin_delegated_send,
+    opens_current_turn: tools::opens_current_turn,
+    models: settings::models::delegation_models,
+    model_roles: tools::jam::runner::configured_model_roles,
+};
+
+static TOOLS: session_hooks::Tools = session_hooks::Tools {
+    hosts: |app| tools::hosts(app).cloned().collect(),
+    surface_specs: surfaces::tool_specs,
+    sandbox: sandbox::tool_info,
+    remote_service: |app| tools::StateAccess::tools(app).remote_service(),
+    omp_tool_names: tools::omp_tool_names,
+    relist_omp_tools: tools::relist_omp_tools,
+};
+
+static SCRIPT: session_hooks::Script = session_hooks::Script {
+    transition_failed: script::transition_failed,
+    in_transition: script::in_transition,
+    session_starting: script::session_starting,
+    current_session_attempt: script::current_session_attempt,
+    session_started: |app, id, commit| {
+        let started = id.clone();
+        script::session_started(app, id, move |app| {
+            let (task, result) = commit(app);
+            (Task::batch([task, tools::jam::runner::launch_settled(app, &started, result.is_ok())]), result)
+        })
+    },
+    session_cancelled: script::session_cancelled,
+    context_changed: script::context_changed,
+};
+
+static CONFIGURATION: session_hooks::Configuration = session_hooks::Configuration {
+    installation: settings::updates::installation,
+    set_model: settings::models::set_model,
+    model_completions: settings::models::completions,
+    model_chip: settings::models::model_chip,
+    model_choices: settings::models::model_choices,
+    has_model_choices: settings::models::has_model_choices,
+    read_model_catalog: settings::models::read_catalog_if_missing,
+    effort_chip: settings::models::effort_chip,
+    effort_dropdown: settings::models::effort_dropdown,
+    workflow_chip: settings::workflows::chip,
+    workflow_choices: settings::workflows::workflow_choices,
+    open_workflows: settings::workflows::open_message,
+    workflow_rules: settings::workflows::rules,
+    project_chip: settings::projects::chip,
+    fork_remote: |app, peer, session| settings::peers::update(app, settings::peers::Msg::ForkRemote { peer, session }),
+};
+
+static WORKBENCH: session_hooks::Workbench = session_hooks::Workbench {
+    btw_ask: panels::btw::ask,
+    files_paths: panels::files::paths,
+    files_refresh: panels::files::refresh,
+    diff_refresh: panels::diff::refresh,
+    tree_refresh: panels::tree::refresh,
+    tree_turns_read: panels::tree::turns_read,
+    subagents_send: panels::subagents::send,
+    subagents_can_send: panels::subagents::can_send,
+    open_mcp_app: |app, session, node| surfaces::update(app, surfaces::Msg::McpApp(surfaces::mcp_app::Msg::Open(session, node))),
+    open_ref: omgui_ui_surfaces::editor::open_ref,
+    follow: terminal::follow,
+};
+
+static DECISIONS: session_hooks::Decisions = session_hooks::Decisions {
+    answer: decisions::answer,
+    answered: |message| match message.feature::<decisions::Msg>() { Some(decisions::Msg::Answered { result, .. }) => Some(result), _ => None },
+    is_open: decisions::is_open,
+    answer_failed: decisions::answer_failed,
+    card: decisions::card,
+};
+
+static CHAT: session_hooks::Chat = session_hooks::Chat {
+    unsent_prompt: chat::unsent_prompt,
+    unsent: chat::unsent,
+    release: chat::release,
+    starting: chat::starting,
+    started: chat::started,
+    succeeded: chat::succeeded,
+    start_failed: chat::start_failed,
+    audio_start_failed: chat::audio_start_failed,
+    pending_center_send: chat::pending_center_send,
+    finish_image_delivery: chat::finish_image_delivery,
+    has_editor_history: chat::has_editor_history,
+    recovered_editor: chat::recovered_editor,
+    replace_recovered_draft: chat::replace_recovered_draft,
+    rewind_draft: chat::rewind_draft,
+    script_prompt: chat::composer::script_prompt,
+    script_insert: chat::composer::script_insert,
+    draft_text: chat::draft_text,
+    dictation_closing: chat::audio::dictation_closing,
+    audio_owns: chat::audio::owns,
+    audio_released: chat::audio::released,
+    view: chat::view,
+};
+
+#[cfg(windows)]
+static NOTIFICATIONS: session_hooks::Notifications = session_hooks::Notifications {
+    open: |app, session| {
+        let restored = shell::tray::restore(app);
+        let opened = shell::sidebar::open_session(app, session.to_string());
+        Task::batch([restored, opened])
+    },
+};
+
+/// Registers the session feature's capabilities, each as its own `&'static` table.
+fn insert_session_capabilities(app: &mut App) {
+    app.insert_state(&omgui_ui_lifecycle::sessions::LIFECYCLE);
+    app.insert_state(&OBSERVERS);
+    app.insert_state(&CONTRIBUTIONS);
+    app.insert_state(&CHAT);
+    app.insert_state(&DECISIONS);
+    app.insert_state(&DELEGATION);
+    app.insert_state(&JAM);
+    app.insert_state(&TOOLS);
+    app.insert_state(&SCRIPT);
+    app.insert_state(&CONFIGURATION);
+    app.insert_state(&WORKBENCH);
+    #[cfg(windows)]
+    app.insert_state(&NOTIFICATIONS);
 }
 
 pub fn build(services: Services) -> (App, Task<Message>) {
@@ -237,11 +285,11 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     let harness = omgui_ui_session::harness::State::new(services.harnesses.default_id());
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
-    app.insert_state(session_hooks());
+    insert_session_capabilities(&mut app);
+    app.insert_state(crate::tiles::CATALOG);
     app.insert_state(shell::Hooks {
         redispatch: update,
         quit: crate::quit::quit,
-        process_manager: process_manager::view,
         #[cfg(windows)]
         tray_icon: include_bytes!("../icons/omp.ico"),
     });

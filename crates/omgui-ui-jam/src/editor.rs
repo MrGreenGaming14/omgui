@@ -388,7 +388,7 @@ fn model_picker<'a>(app: &App, roles: &[String], model: Option<&str>) -> Element
     const DEFAULT: &str = "omp default";
     let mut options = vec![DEFAULT.to_owned()];
     options.extend(roles.iter().map(|role| format!("@{role}")));
-    options.extend(hooks::delegation_models(app, "omp"));
+    options.extend((hooks::delegation(app).models)(app, "omp"));
     if let Some(selector) = model.filter(|&selector| !options.iter().any(|option| option == selector)) {
         options.push(selector.to_owned());
     }
