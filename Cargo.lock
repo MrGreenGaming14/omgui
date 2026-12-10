@@ -5672,7 +5672,6 @@ dependencies = [
  "omgui-ui-lifecycle",
  "omgui-ui-panels",
  "omgui-ui-profiles",
- "omgui-ui-sandbox",
  "omgui-ui-session",
  "omgui-ui-settings",
  "omgui-ui-surfaces",

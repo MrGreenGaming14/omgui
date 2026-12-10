@@ -61,7 +61,7 @@ fn saved_configs(test: &TestApp, root: &str) {
         ("smoke", "Build and run the smoke tests", "smoke", true),
     ] {
         let graph = graph::parse(Path::new(name), &config(desc, node)).unwrap();
-        hooks::jam_save_config(&test.app, root, name, &graph, global).unwrap();
+        (hooks::jam(&test.app).save_config)(&test.app, root, name, &graph, global).unwrap();
     }
 }
 
@@ -183,13 +183,13 @@ outcomes = ['done']
     fs::write(original.join("agents/reporter.md"), AGENT).unwrap();
     let start = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_source(&mut test.app, &root, &disk, Some(&entry), Default::default(), true, false).unwrap()
+        (hooks::jam(&test.app).start_source)(&mut test.app, &root, &disk, Some(&entry), Default::default(), true, false).unwrap()
     };
     test.run(start);
     let id = record(&test.app, &root).id;
     let edit = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&id), &disk.replace("'disk'", "'saved'"), true, None).unwrap()
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&id), &disk.replace("'disk'", "'saved'"), true, None).unwrap()
     };
     test.run(edit);
     test.command("jam.runs");
@@ -273,7 +273,7 @@ fn jam_shell_empty_action_drafts_jammin_without_sending() {
     test.command("jam.open");
     capture(&test, "30-no-jam", 900.0, 360.0);
     click(&mut test, "Put “jammin” in the composer");
-    assert_eq!(hooks::draft_text(&test.app, test.app.sessions().active.as_ref()), "jammin");
+    assert_eq!((hooks::chat(&test.app).draft_text)(&test.app, test.app.sessions().active.as_ref()), "jammin");
     assert_eq!(test.harness.seen().prompts, ["Start a test session"]);
     assert!(!test.app.services.boards.exists(&root));
 

@@ -440,7 +440,7 @@ fn raise_approval(test: &TestApp, root: &str) {
 fn jam_mode(test: &mut TestApp, root: &str, mode: &str) {
     let task = {
         let _entered = test.runtime.enter();
-        omgui_ui_session::hooks::jam_permissions(&mut test.app, root, mode)
+        (omgui_ui_session::hooks::jam(&test.app).permissions)(&mut test.app, root, mode)
     };
     test.run(task);
 }

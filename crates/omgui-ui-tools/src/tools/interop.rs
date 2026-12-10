@@ -451,7 +451,7 @@ pub fn handle(app: &mut App, request: Request) -> Task<Message> {
                     let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
                     (!levels.is_empty()).then(|| json!({
                         "harness": target.id, "access": levels,
-                        "models": omgui_ui_session::hooks::delegation_models(app, &target.id),
+                        "models": (omgui_ui_session::hooks::delegation(app).models)(app, &target.id),
                     }))
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Task::none()))

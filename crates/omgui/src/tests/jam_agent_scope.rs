@@ -33,7 +33,7 @@ fn start_jam(test: &mut TestApp, root: &str) {
     test.app.services.boards.create(root, "lead", "ask").unwrap();
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_config(&mut test.app, root, "pipeline", Default::default(), false).unwrap()
+        (hooks::jam(&test.app).start_config)(&mut test.app, root, "pipeline", Default::default(), false).unwrap()
     };
     test.run(task);
 }
@@ -51,10 +51,10 @@ fn nested_jam_launches_an_agent_defined_only_by_the_child() {
 
     let run = record(&test.app, &root);
     let edited = format!("description = 'Revised pipeline'\n{PARENT}");
-    assert!(hooks::jam_graph_validate(&test.app, &root, &run, &edited).is_empty());
+    assert!((hooks::jam(&test.app).graph_validate)(&test.app, &root, &run, &edited).is_empty());
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&run.id), &edited, false, None).unwrap()
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&run.id), &edited, false, None).unwrap()
     };
     test.run(task);
     assert_eq!(record(&test.app, &root).loaded.top().description, "Revised pipeline");
@@ -145,7 +145,7 @@ max_visits = 1
     let original = &run.nodes[row(&run)];
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, &root, Some(&run.id), &parent("b"), false, None).unwrap()
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, &root, Some(&run.id), &parent("b"), false, None).unwrap()
     };
     test.run(task);
     let edited = record(&test.app, &root);

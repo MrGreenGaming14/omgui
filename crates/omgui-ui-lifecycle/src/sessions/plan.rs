@@ -126,7 +126,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     prompt
                 }
                 Err(error) => {
-                    omgui_ui_session::hooks::answer_failed(app, session.as_str(), decision, Some(format!("Can't answer the plan: {error}")));
+                    (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some(format!("Can't answer the plan: {error}")));
                     restore(app, &session);
                     return Task::none();
                 }
@@ -213,7 +213,7 @@ pub fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
 
 pub fn answer_plan(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
     let Some(open) = app.sessions().get(session.as_str()) else { return Task::none() };
-    let failed = |app: &mut App, error: &str| omgui_ui_session::hooks::answer_failed(app, session.as_str(), decision, Some(error.to_owned()));
+    let failed = |app: &mut App, error: &str| (omgui_ui_session::hooks::decisions(app).answer_failed)(app, session.as_str(), decision, Some(error.to_owned()));
     let Some(harness) = open.harness.clone() else {
         failed(app, "The session isn't running: send a message to resume it, then answer the plan");
         return Task::none();
