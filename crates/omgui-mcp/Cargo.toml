@@ -44,7 +44,6 @@ omgui-workspace-hack.workspace = true
 [dev-dependencies]
 libtest-mimic = "0.8"
 omgui-harness = { workspace = true, features = ["omp", "testing"] }
-rmcp = { version = "3.11", features = ["server", "transport-io"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

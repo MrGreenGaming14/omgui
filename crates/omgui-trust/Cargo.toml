@@ -12,6 +12,7 @@ omgui-bus = { path = "../omgui-bus" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# biscuit-auth 6.0.0 imports ToAnyParam unconditionally but defines it only with datalog-macro.
 biscuit-auth = { version = "6.0.0", default-features = false, features = ["datalog-macro"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "0.4"

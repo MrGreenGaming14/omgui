@@ -32,6 +32,6 @@ zip = { version = "9.7", default-features = false, features = ["deflate"] }
 omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
-axum = "0.8"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 omgui-core.workspace = true
 omgui-harness = { workspace = true, features = ["claude", "acp"] }

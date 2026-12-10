@@ -16,8 +16,8 @@ description = "cargo-hakari workspace-hack: unifies third-party features across 
 [dependencies]
 aho-corasick = { version = "1" }
 arrayvec = { version = "0.7" }
-axum = { version = "0.8" }
-axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
+aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 biscuit-parser = { version = "0.2", default-features = false, features = ["datalog-macro"] }
 bitflags = { version = "2", default-features = false, features = ["serde"] }
 byteorder = { version = "1" }
@@ -32,7 +32,6 @@ euclid = { version = "0.22", features = ["libm"] }
 fastrand = { version = "2" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 fontdb = { version = "0.23" }
-form_urlencoded = { version = "1" }
 futures = { version = "0.3", features = ["thread-pool"] }
 futures-core = { version = "0.3" }
 futures-executor = { version = "0.3", default-features = false, features = ["thread-pool"] }
@@ -41,7 +40,6 @@ futures-sink = { version = "0.3" }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
-getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
 iced_core = { version = "0.14", default-features = false, features = ["advanced", "crisp"] }
@@ -65,7 +63,6 @@ regex = { version = "1" }
 regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "rustls-no-provider", "stream"] }
-rmcp = { version = "3", features = ["client", "reqwest-tls-no-provider", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 schemars = { version = "1", features = ["chrono04"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -86,8 +83,6 @@ tokio-util = { version = "0.7", features = ["codec", "io-util"] }
 toml_datetime = { version = "1", features = ["serde"] }
 toml_parser = { version = "1" }
 toml_writer = { version = "1" }
-tower = { version = "0.5", default-features = false, features = ["log", "make", "util"] }
-tracing = { version = "0.1", features = ["log"] }
 ttf-parser = { version = "0.25", features = ["gvar-alloc", "no-std-float"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
 unicode-normalization = { version = "0.1" }
@@ -100,17 +95,13 @@ zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
 [build-dependencies]
 biscuit-parser = { version = "0.2", default-features = false, features = ["datalog-macro"] }
-cc = { version = "1", default-features = false, features = ["parallel"] }
 either = { version = "1", features = ["use_std"] }
 fastrand = { version = "2" }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
-hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
-indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 phf_shared = { version = "0.13", default-features = false, features = ["std"] }
 semver = { version = "1", features = ["serde"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
@@ -121,8 +112,6 @@ winnow = { version = "1" }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 ahash = { version = "0.8", features = ["compile-time-rng", "no-rng"] }
-aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
-aws-lc-sys = { version = "0.47", default-features = false, features = ["prebuilt-nasm"] }
 bit-set = { version = "0.8", default-features = false, features = ["std"] }
 bit-vec = { version = "0.8", default-features = false, features = ["std"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -140,13 +129,12 @@ linux-raw-sys = { version = "0.12", default-features = false, features = ["auxve
 num-rational = { version = "0.4", features = ["num-bigint-std"] }
 quick-xml-4beaf6d1349630b6 = { package = "quick-xml", version = "0.41", features = ["encoding"] }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "pty", "shm", "stdio", "system", "termios", "time"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "ring", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 slab = { version = "0.4" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 toml_edit = { version = "0.25" }
-tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
+tracing = { version = "0.1", features = ["log"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 wayland-backend = { version = "0.3", default-features = false, features = ["client_system", "dlopen"] }
 x11rb = { version = "0.13", default-features = false, features = ["dl-libxcb", "randr", "resource_manager", "shm", "xinput", "xkb"] }
@@ -154,6 +142,9 @@ x11rb-protocol = { version = "0.13", default-features = false, features = ["rand
 zbus = { version = "5" }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
+cc = { version = "1", default-features = false, features = ["parallel"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
+indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 quick-xml-4beaf6d1349630b6 = { package = "quick-xml", version = "0.41", features = ["encoding"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -161,8 +152,6 @@ toml_edit = { version = "0.25" }
 zbus_macros = { version = "5", features = ["blocking-api"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
-aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
-aws-lc-sys = { version = "0.47", default-features = false, features = ["prebuilt-nasm"] }
 bit-set = { version = "0.8", default-features = false, features = ["std"] }
 bit-vec = { version = "0.8", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
@@ -172,14 +161,13 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
 process-wrap = { version = "10", default-features = false, features = ["std"] }
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "ring", "std", "tls12"] }
-rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
-tower = { version = "0.5", default-features = false, features = ["retry", "timeout"] }
+tower = { version = "0.5", default-features = false, features = ["make", "retry", "timeout"] }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Devices_Communication", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
+cc = { version = "1", default-features = false, features = ["parallel"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Devices_Communication", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_WindowsProgramming", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
