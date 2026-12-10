@@ -4804,6 +4804,7 @@ dependencies = [
 name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "napi",
  "napi-build",
  "napi-derive",
@@ -4813,6 +4814,7 @@ dependencies = [
  "omgui-core",
  "omgui-harness",
  "omgui-models",
+ "omgui-projects",
  "omgui-session",
  "omgui-settings",
  "omgui-tile-api",

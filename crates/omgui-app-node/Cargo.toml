@@ -9,6 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+futures.workspace = true
 napi = { version = "3", features = ["tokio_rt"] }
 napi-derive = "3"
 omgui-app = { path = "../omgui-app" }
@@ -17,6 +18,7 @@ omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-harness.workspace = true
 omgui-models = { path = "../omgui-models" }
+omgui-projects = { path = "../omgui-projects" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-tile-api = { path = "../omgui-tile-api" }

@@ -6,12 +6,14 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {Transcript} from '../shared/api';
+import type {HarnessChoice, Transcript} from '../shared/api';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {PastedImage} from './PastedImage';
+import {pasteLimit, type Draft} from './promptDraft';
 
 interface TranscriptRead {
   id: string | null;
@@ -88,7 +90,7 @@ const Message = memo(function Message({role, text}: {role: string; text: string}
 });
 
 interface NewSession {
-  harnesses: string[] | null;
+  harnesses: HarnessChoice[] | null;
   harness: string;
   loadFailed: boolean;
   starting: boolean;
@@ -103,8 +105,9 @@ interface ConversationOptions {
   project?: string | null;
   harness?: string | null;
   waiting: boolean;
-  draft: string;
-  updateDraft: (draft: string) => void;
+  draft: Draft;
+  updateDraft: (draft: Draft) => void;
+  pasteError: (message: string | undefined) => void;
   focusRequest: number;
   revision: number;
   sending: boolean;
@@ -122,7 +125,7 @@ interface ConversationOptions {
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'error' | 'newSession' | 'send' | 'interrupt' | 'interrupting' | 'revision'>;
+    | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt' | 'interrupting' | 'revision'>;
   canStart: boolean;
   canSend: boolean;
   working: boolean;
@@ -155,21 +158,32 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
           <select className="harness-picker" aria-label="Harness" value={newSession.harness}
             disabled={!newSession.harnesses?.length || newSession.starting || newSession.loadFailed}
             onChange={event => newSession.chooseHarness(event.target.value)}>
-            {!newSession.harnesses?.length && <option value="">{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
-            {newSession.harnesses?.map(option => <option key={option} value={option}>{option}</option>)}
+            {!newSession.harness && <option value="" disabled>{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
+            {newSession.harnesses?.map(({id, unavailableReason}) => (
+              <option key={id} value={id} disabled={unavailableReason !== null}>
+                {unavailableReason === null ? id : `${id} · ${unavailableReason}`}
+              </option>
+            ))}
           </select>
-          {newSession.loadFailed || newSession.harnesses?.length === 0
-            ? <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />
-            : <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />}
+          <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />
+          {(newSession.loadFailed || (newSession.harnesses && !newSession.harness))
+            && <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />}
         </HStack>
       )}
       <HStack gap={1} vAlign="center" wrap="wrap">
         <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null} />
       </HStack>
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
+      {draft.images.length > 0 && <VStack gap={1} className="composer-images" aria-label="Pasted images">
+        {draft.images.map((file, index) => <PastedImage key={index} file={file} number={index + 1}
+          remove={() => {
+            updateDraft({...draft, images: draft.images.filter((_, position) => position !== index)});
+            options.pasteError(undefined);
+          }} />)}
+      </VStack>}
       <ChatComposer
         onSubmit={sendDraft}
-        value={draft}
+        value={draft.text}
         elevation="none"
         className="conversation-composer"
         input={
@@ -181,8 +195,16 @@ function Composer({options, editor, working, canStart, canSend, readRevision}: C
             placeholder={working ? 'Draft your next message…' : harness ? `Ask ${harness} anything…` : 'Ask anything…'}
             enterKeyHint="send"
             rows={2}
-            value={draft}
-            onChange={event => updateDraft(event.target.value)}
+            value={draft.text}
+            onChange={event => updateDraft({...draft, text: event.target.value})}
+            onPaste={event => {
+              const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
+              if (!files.length) return; // Keep the browser's ordinary text paste and selection handling.
+              event.preventDefault();
+              const warning = pasteLimit(draft.images, files);
+              options.pasteError(warning);
+              if (!warning) updateDraft({...draft, images: [...draft.images, ...files]});
+            }}
             onKeyDown={onEditorKey}
           />
         }
@@ -317,7 +339,7 @@ export function useConversationTiles(options: ConversationOptions) {
   const needsInput = Boolean(decisions?.length || (!data && waiting));
   const starting = !id && newSession.starting;
   const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
-  const canSend = Boolean(draft.trim() && (id
+  const canSend = Boolean((draft.text.trim() || draft.images.length) && (id
     ? data && readRevision === revision && !readFailed && !working && !needsInput && !sending
     : canStart));
   const status = starting ? 'Starting…' : needsInput ? 'Needs you'

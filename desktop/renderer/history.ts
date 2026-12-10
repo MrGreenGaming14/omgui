@@ -1,5 +1,29 @@
 import type { SessionRow } from '../shared/api';
 
+export function sessionTitle(row: SessionRow) {
+  return row.title.trim() || 'Untitled session';
+}
+
+export function groupSessions(rows: SessionRow[], terms: string[], pins: ReadonlySet<string> | null) {
+  const projects = new Map<string, SessionRow[]>();
+  const pinned: SessionRow[] = [];
+  const recent: SessionRow[] = [];
+  for (const row of rows) {
+    const project = row.project?.trim();
+    if (terms.length) {
+      const haystack = `${sessionTitle(row)} ${project ?? ''} ${row.harness ?? ''}`.toLocaleLowerCase();
+      if (!terms.every(term => haystack.includes(term))) continue;
+    }
+    if (pins?.has(row.id)) pinned.push(row);
+    else if (project) {
+      const group = projects.get(project);
+      if (group) group.push(row);
+      else projects.set(project, [row]);
+    } else recent.push(row);
+  }
+  return {pinned, projects, recent};
+}
+
 export type HistoryState =
   | { status: 'loading' }
   | { status: 'ready'; rows: SessionRow[] }

@@ -1,6 +1,12 @@
 import type {FeatureApi} from './features';
+import type {ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
+
+export interface HarnessChoice {
+  id: string;
+  unavailableReason: string | null;
+}
 
 export interface SessionRow {
   id: string;
@@ -79,10 +85,12 @@ export interface TileEvent {
 
 export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
+  listSessionPins(): Promise<string[]>;
+  setSessionPinned(id: string, pinned: boolean): Promise<void>;
   transcript(id: string): Promise<Transcript>;
-  harnesses(): Promise<string[]>;
+  harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
-  send(id: string, text: string): Promise<void>;
+  send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   loadLayout(): Promise<unknown>;
@@ -92,6 +100,10 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
+  listNoteProjects(): Promise<string[]>;
+  chooseNoteProject(): Promise<string | null>;
+  loadProjectNote(project: string): Promise<ProjectNote>;
+  saveProjectNote(project: string, revision: string, text: string, shared: boolean): Promise<ProjectNote>;
 }
 
 declare global {

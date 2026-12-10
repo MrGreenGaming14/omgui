@@ -30,6 +30,7 @@ test('settings IPC accepts discrete field edits only and validates numeric range
   for (const value of [19, 241, 64.5, NaN, '64']) {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value}]), /preference change/);
   }
+  assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'colorScheme', value: 'sepia'}]), /preference change/);
   assert.throws(() => requests.preferencesEditSetting.parse([{profile: 'default', harness: {default: 'codex'}}]), /preference change/);
   assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
     [{kind: 'chatLineLength', value: null}]);

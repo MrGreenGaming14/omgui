@@ -9,10 +9,12 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
-import type {SessionRow, UserTileDef} from '../shared/api';
+import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
-import {createSessionHistoryLoader, type HistoryState} from './history';
-import {Sidebar, sessionTitle, type SidebarPage} from './Sidebar';
+import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {createSessionHistoryLoader, sessionTitle, type HistoryState} from './history';
+import {Sidebar, type SidebarPage} from './Sidebar';
+import {NotesPanel} from './NotesPanel';
 import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
@@ -67,14 +69,39 @@ function Workspace() {
   const openPage = useCallback((next: SidebarPage) => { setPicker(false); setPage(next); }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
+  const [pins, setPins] = useState<Set<string> | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const loadPins = useCallback(async () => {
+    try {
+      setPins(new Set(await window.omgui.listSessionPins()));
+      setPinError(null);
+    } catch {
+      setPinError('Could not load session pins.');
+    }
+  }, []);
+  useEffect(() => { void loadPins(); }, [loadPins]);
+  const changePin = useCallback(async (session: string, pinned: boolean) => {
+    try {
+      await window.omgui.setSessionPinned(session, pinned);
+      setPins(current => {
+        const next = new Set(current);
+        if (pinned) next.add(session);
+        else next.delete(session);
+        return next;
+      });
+      setPinError(null);
+    } catch {
+      setPinError(`Could not ${pinned ? 'pin' : 'unpin'} the session.`);
+    }
+  }, []);
   const [created, setCreated] = useState<SessionRow>();
   const [id, setId] = useState<SessionKey>(null);
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
-  const [drafts, setDrafts] = useState(new Map<SessionKey, string>());
+  const [drafts, setDrafts] = useState(new Map<SessionKey, Draft>());
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
-  const [harnesses, setHarnesses] = useState<string[] | null>(null);
+  const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
@@ -153,6 +180,7 @@ function Workspace() {
   useEffect(() => {
     if (id !== null) return;
     let cancelled = false;
+    setHarnesses(null);
     setLoadFailed(false);
     window.omgui.harnesses().then(
       available => { if (!cancelled) setHarnesses(available); },
@@ -181,19 +209,20 @@ function Workspace() {
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const active = rows.find(row => row.id === id);
-  const harness = harnesses?.includes(preferredHarness) ? preferredHarness : harnesses?.[0] ?? '';
-  const draft = drafts.get(id) ?? '';
+  const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
+    ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
+  const draft = drafts.get(id) ?? emptyDraft;
   const operation = operations.get(id);
 
   function patchOperation(session: SessionKey, update: (current: OperationState) => OperationState) {
     setOperations(current => new Map(current).set(session, update(current.get(session) ?? {})));
   }
 
-  function updateDraft(value: string) {
+  function updateDraft(value: Draft) {
     didSelectInitial.current = true;
     setDrafts(current => {
       const next = new Map(current);
-      if (value) next.set(id, value);
+      if (value.text || value.images.length) next.set(id, value);
       else next.delete(id);
       return next;
     });
@@ -218,18 +247,15 @@ function Workspace() {
     }
   }
 
-  async function send(session: string, text: string) {
+  async function send(session: string, submitted: Draft) {
     setDrafts(current => {
-      if (current.get(session) !== text) return current;
+      if (current.get(session) !== submitted) return current;
       const next = new Map(current);
       next.delete(session);
       return next;
     });
-    await run(session, 'send', () => window.omgui.send(session, text), () => {
-      setDrafts(current => {
-        const unsent = current.get(session);
-        return new Map(current).set(session, unsent ? `${text}\n\n${unsent}` : text);
-      });
+    await run(session, 'send', () => deliverDraft(session, submitted), () => {
+      setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
     });
   }
 
@@ -275,6 +301,7 @@ function Workspace() {
 
   const sidebarProps = {
     history, rows, selection: id, newSessionIcon,
+    pins, pinError, onPin: changePin, onRetryPins: loadPins,
     onSelect: selectFromRail,
     onRetry: refreshHistory,
     onOpenPage: openPage,
@@ -288,6 +315,7 @@ function Workspace() {
     waiting: active?.waiting ?? false,
     draft,
     updateDraft,
+    pasteError: error => patchOperation(id, current => ({...current, error})),
     focusRequest,
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,
@@ -327,7 +355,9 @@ function Workspace() {
     <div className="workspace" onKeyDown={newSessionShortcut}>
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
-        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} /> : conversation.renderTile(tile, visible, detached)}
+        renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
+          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && <Dialog aria-label={page} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"

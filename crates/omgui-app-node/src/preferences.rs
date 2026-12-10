@@ -10,15 +10,15 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, Config, ConfigStore, SessionHook},
+    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
-use crate::{operation_error, runtime::{Lease, blocking}};
+use crate::{operation_error, runtime::{Lease, blocking}, validate_session_id};
 
 const MAX_DOCUMENT: usize = 256 * 1024;
 const MAX_DOCUMENTS: usize = 1024;
@@ -329,6 +329,7 @@ struct HarnessSetting { id: &'static str, label: &'static str, app_rules: Option
 #[serde(rename_all = "camelCase")]
 struct Settings<'a> {
     default_harness: &'a str,
+    color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
     interop_enabled: bool,
@@ -357,6 +358,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
     }).collect();
     encode(Settings {
         default_harness: &config.harness.default,
+        color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
         interop_enabled: config.interop.enabled,
@@ -374,6 +376,7 @@ pub(crate) async fn preferences_settings(data_dir: String) -> Result<String> {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Setting {
     DefaultHarness { value: String },
+    ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
     InteropEnabled { value: bool },
@@ -413,6 +416,12 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if !HARNESSES.iter().any(|h| h.id == id) { return Err(Error::from_reason("Unknown harness")); }
             if config.harness.default != id { edit(&["harness", "default"], Some(value(id.clone())))?; }
             config.harness.default = id;
+        }
+        Setting::ColorScheme { value: scheme } => {
+            if config.color_scheme != scheme {
+                edit(&["color_scheme"], scheme.map(|s| value(match s { ColorScheme::Light => "light", ColorScheme::Dark => "dark" })))?;
+            }
+            config.color_scheme = scheme;
         }
         Setting::ReduceMotion { value: choice } => {
             if config.reduce_motion != choice { edit(&["reduce_motion"], choice.map(value))?; }
@@ -475,6 +484,28 @@ pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) ->
         let _edit = EDITS.lock().expect("preferences edit lock poisoned");
         let config = edit_setting(&store(lease.data_dir())?, change)?;
         settings(&lease, &config)
+    }).await
+}
+
+#[napi]
+pub(crate) async fn list_session_pins(data_dir: String) -> Result<Vec<String>> {
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || Ok(load(&store(lease.data_dir())?)?.pinned.into_iter().collect())).await
+}
+
+#[napi]
+pub(crate) async fn set_session_pinned(data_dir: String, id: String, pinned: bool) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || {
+        let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+        let store = store(lease.data_dir())?;
+        let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+        let mut pins = load(&store)?.pinned;
+        let changed = if pinned { pins.insert(id) } else { pins.remove(&id) };
+        if !changed { return Ok(()); }
+        let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
+        write_setting(snapshot, &["pinned"], item)
     }).await
 }
 

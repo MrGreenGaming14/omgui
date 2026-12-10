@@ -10,9 +10,11 @@ const utf8 = new TextEncoder();
 let appearanceRevision = 0;
 let chosenProject: PreferencesProject | null = null;
 
-function applyAppearance({reduceMotion, chatLineLength}: PreferencesSettings) {
+function applyAppearance({colorScheme, reduceMotion, chatLineLength}: PreferencesSettings) {
   appearanceRevision++;
   const root = document.documentElement;
+  if (colorScheme === null) delete root.dataset.theme;
+  else root.dataset.theme = colorScheme;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
   else root.dataset.omguiReduceMotion = String(reduceMotion);
   if (chatLineLength === null) root.style.removeProperty('--omgui-chat-width');
@@ -355,6 +357,13 @@ function Settings({tab}: {tab: SettingsTab}) {
         <Text type="supporting">Used when opening the new-session picker if that harness is available.</Text>
       </>}
       {tab === 'Appearance' && <>
+        <label>Theme<select value={value.colorScheme ?? 'system'} disabled={busy}
+          onChange={event => {
+            const scheme = event.currentTarget.value;
+            void save({kind: 'colorScheme', value: scheme === 'light' || scheme === 'dark' ? scheme : null});
+          }}>
+          <option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select></label>
         <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}
           onChange={event => void save({kind: 'reduceMotion', value: event.currentTarget.value === 'system' ? null : event.currentTarget.value === 'true'})}>
           <option value="system">Follow system</option><option value="true">Always reduce</option><option value="false">Don’t reduce</option>

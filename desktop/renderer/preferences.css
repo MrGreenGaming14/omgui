@@ -112,6 +112,10 @@
 }
 
 /* Shared appearance settings apply to the Electron workspace as well as this panel. */
+:root:not([data-theme]) {
+  color-scheme: light dark;
+}
+
 :root .chat-layout .astryx-chat-message-list {
   inline-size: min(calc(100% - 2 * var(--spacing-3)), var(--omgui-chat-width, 43.75rem));
 }

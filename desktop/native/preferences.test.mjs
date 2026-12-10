@@ -98,14 +98,28 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal((await edit('interopEnabled', true)).interopEnabled, true);
   const changed = await edit('appRules', true, {harness: 'codex'});
   assert.equal(changed.harnesses.find(h => h.id === 'codex').appRules, true);
-  await edit('defaultHarness', 'codex');
-  assert.equal(JSON.parse(await native.harnesses(dir))[0], 'codex');
+  assert.equal((await edit('defaultHarness', 'codex')).defaultHarness, 'codex');
   const onDisk = await readFile(file, 'utf8');
   for (const key of ['top', 'harness', 'interop', 'codex']) assert.match(onDisk, new RegExp(`future_${key} = "keep"`));
   assert.match(onDisk, /# This comment belongs to the user\./);
   assert.doesNotMatch(onDisk, /app_rules|chat_line_length/);
   await assert.rejects(edit('chatLineLength', 241), /between 20 and 240/);
   assert.equal(await readFile(file, 'utf8'), onDisk);
+});
+
+test('workspace color scheme survives a fresh read and Follow system removes only the override', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, 'version = 1\nreduce_motion = true\n');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  assert.equal((await read()).colorScheme, null);
+  for (const value of ['light', 'dark', null]) {
+    await native.preferencesEditSetting(dir, JSON.stringify({kind: 'colorScheme', value}));
+    assert.equal((await read()).colorScheme, value);
+  }
+  const saved = await readFile(file, 'utf8');
+  assert.doesNotMatch(saved, /color_scheme/);
+  assert.match(saved, /reduce_motion = true/);
 });
 
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {

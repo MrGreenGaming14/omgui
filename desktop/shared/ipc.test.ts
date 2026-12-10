@@ -5,6 +5,7 @@ import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTileNode,
   parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
+import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -37,11 +38,14 @@ test('requires the exact local renderer URL for the expected main frame', () => 
 test('rejects unexpected IPC arguments, including a renderer-supplied project or data directory', () => {
   const unexpected = [
     [requests.listSessions, ['/tmp/session-store']],
+    [requests.listSessionPins, ['/tmp/session-store']],
+    [requests.setSessionPinned, [row.id]],
+    [requests.setSessionPinned, [row.id, false, '/tmp/session-store']],
     [requests.harnesses, [undefined]],
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],
@@ -136,8 +140,17 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     assert.throws(() => requests.transcript.parse([id]), /session ID/);
     assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
     assert.throws(() => requests.interrupt.parse([id]), /session ID/);
+    assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
+});
+
+test('session pins require an explicit boolean and preserve unpin requests', () => {
+  assert.deepEqual(requests.setSessionPinned.parse([row.id, true]), [row.id, true]);
+  assert.deepEqual(requests.setSessionPinned.parse([row.id, false]), [row.id, false]);
+  for (const value of [null, undefined, 0, 1, 'true', 'false', {}]) {
+    assert.throws(() => requests.setSessionPinned.parse([row.id, value]), /session pin state/);
+  }
 });
 
 test('rejects project paths and oversized or malformed harness names', () => {
@@ -154,9 +167,40 @@ test('rejects invalid message text without trimming a valid draft', () => {
   assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ']), [row.id, '  code\n    here  ']);
 });
 
-test('accepts native harness IDs but rejects a path or nonstring item', () => {
-  assert.deepEqual(parseHarnesses('["omp","omp2"]'), ['omp', 'omp2']);
-  for (const json of ['{}', '[null]', '["/usr/bin/omp"]']) {
+const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+
+test('accepts image-only and mixed prompts but not empty submissions', () => {
+  assert.deepEqual(requests.send.parse([row.id, '', [png]]), [row.id, '', [png]]);
+  assert.deepEqual(requests.send.parse([row.id, '  Hello\n', [png]]), [row.id, '  Hello\n', [png]]);
+  assert.deepEqual(requests.send.parse([row.id, 'Hello', undefined]), [row.id, 'Hello']);
+  assert.throws(() => requests.send.parse([row.id, ' \t', []]), /Invalid message/);
+  for (const text of [null, 'a\0b', 'x'.repeat(65_537)]) {
+    assert.throws(() => requests.send.parse([row.id, text, [png]]), /Invalid message/);
+  }
+});
+
+test('rejects paths and non-PNG byte values as prompt images', () => {
+  for (const images of [null, png, '/tmp/image.png', ['/tmp/image.png'], [{ path: '/tmp/image.png' }],
+    [Array.from(png)], [Uint8ClampedArray.from(png)], [png.subarray(0, -1)], [new Uint8Array(png.length)], Array(1)]) {
+    assert.throws(() => requests.send.parse([row.id, 'Hello', images]), /Invalid prompt image/);
+  }
+});
+
+test('enforces both prompt image count and aggregate byte limits', () => {
+  const images = Array<Uint8Array>(MAX_PROMPT_IMAGES).fill(png);
+  assert.equal(requests.send.parse([row.id, '', images])[2]?.length, MAX_PROMPT_IMAGES);
+  assert.throws(() => requests.send.parse([row.id, '', [...images, png]]), /at most/);
+
+  const half = new Uint8Array(MAX_PROMPT_IMAGE_BYTES / 2);
+  half.set(png);
+  assert.equal(requests.send.parse([row.id, '', [half, half]])[2]?.[1]?.byteLength, half.byteLength);
+  assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
+});
+
+test('preserves harness readiness and rejects malformed choices', () => {
+  const choices = [{id: 'omp', unavailableReason: null}, {id: 'codex', unavailableReason: '`codex` not found'}];
+  assert.deepEqual(parseHarnesses(JSON.stringify(choices)), choices);
+  for (const json of ['{}', '[null]', '["omp"]', '[{"id":"omp"}]', '[{"id":"/usr/bin/omp","unavailableReason":null}]']) {
     assert.throws(() => parseHarnesses(json), /Invalid harness list/);
   }
 });

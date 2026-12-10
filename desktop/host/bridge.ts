@@ -26,6 +26,8 @@ export function createOmguiBridge(
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
+    listSessionPins: (...args: unknown[]) => invoke(requests.listSessionPins, args),
+    setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
     startSession: (...args: unknown[]) => invoke(requests.startSession, args),
@@ -38,6 +40,12 @@ export function createOmguiBridge(
     saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
     grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
     runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
+    listNoteProjects: (...args: unknown[]) => invoke(requests.listNoteProjects, args),
+    chooseNoteProject: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.chooseNoteProject, args)
+      : Promise.reject(new Error('Choosing a project folder requires a user gesture.')),
+    loadProjectNote: (...args: unknown[]) => invoke(requests.loadProjectNote, args),
+    saveProjectNote: (...args: unknown[]) => invoke(requests.saveProjectNote, args),
     authorizeTileWindow: (...args: unknown[]) => {
       if (!hasUserActivation()) return null;
       const request = requests.authorizeTileWindow;

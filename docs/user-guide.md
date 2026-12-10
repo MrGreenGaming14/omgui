@@ -81,6 +81,8 @@ While a node runs, its box in the graph (and its row in **Outline**) shows what 
 
 Open a tile through the command palette (for example, **Open Files tab**, **Open Diff tab** or **Open Terminal tab**) or the **Add tile** (+) menu. Group tiles as tabs or split the focused pane with **Split pane left**, **right**, **up** or **down** (Ctrl/Cmd+Left, Right, Up or Down), drag tabs to rearrange them, and resize split panes with their divider. Use **Open in a window** to move a tile into a separate window and **Reattach** to put it back. If layout editing is locked, use **Unlock tile layout** in the palette. **Reset layout** restores the default arrangement for the current profile. For custom panels rather than built-in tiles, see the [scripted tile reference](tiles.md).
 
+In the desktop workbench, choose **Arrange layout → Split horizontally → Notes** on Chat to keep a project note beside the conversation. **Add tile → Notes** opens it as a tab instead. Choose a project in Notes, edit, and click **Save**; no session is required. Leave **Use notes as agent context** unchecked to keep the note private, or check it and save to share it with new chats in that project.
+
 Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcuts** with Ctrl/Cmd+/ for the list in your build.
 
 | Shortcut | Action |
@@ -107,6 +109,8 @@ After a turn finishes in the session you're viewing, a small model (OMP's `@smol
 ## Settings, profiles and themes
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
+
+In Electron, **Settings → Appearance → Theme** defaults to **Follow system**. Choose **Light** or **Dark** to change only the app; the choice persists after restart.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
