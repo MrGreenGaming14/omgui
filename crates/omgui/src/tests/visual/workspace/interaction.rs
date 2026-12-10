@@ -71,27 +71,41 @@ fn workspace_modal_shortcuts_never_type_behind_settings_or_usage() {
 
 #[test]
 fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
-    use iced::keyboard::{Key, Modifiers};
+    use iced::advanced::widget::{Operation as _, operation::Outcome};
     let mut test = workspace();
     let session = test.session("Keep the typing target after cancelling.");
     let size = Size::new(1280., 800.);
     let mut renderer = tiny_skia();
     let mut cache = Cache::new();
+    let focus_id = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer| {
+        let mut focused = operation::focusable::find_focused();
+        ui.operate(renderer, &mut operation::black_box(&mut focused));
+        match focused.finish() {
+            Outcome::Some(id) => Some(id),
+            _ => None,
+        }
+    };
     for (command, text) in [("sidebar.search", "finder"), ("composer.focus", "draft")] {
         let focused = test.app.update(Message::Run(command.into()));
         let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
         widget_actions(focused, &mut ui, &renderer);
+        let before = focus_id(&mut ui, &renderer).unwrap_or_else(|| panic!("{command} must focus a field before the palette opens"));
+        if command == "sidebar.search" { assert_eq!(before, Id::new(shell_state::sidebar::SEARCH_ID)); }
         cache = ui.into_cache();
 
         let opened = test.app.update(Message::Run("palette.toggle".into()));
         let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
         widget_actions(opened, &mut ui, &renderer);
-        cache = ui.into_cache();
-
-        test.send(shortcut(Key::Named(Named::Escape), Modifiers::empty()));
-        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
-        let typed = iced_test::simulator::typewrite(text).collect::<Vec<_>>();
+        assert_ne!(focus_id(&mut ui, &renderer), Some(before.clone()));
         let mut messages = Vec::new();
+        let escape = iced_test::simulator::tap_key(Named::Escape, None).collect::<Vec<_>>();
+        ui.update(&escape, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+        cache = ui.into_cache();
+        for msg in messages.drain(..) { test.send(msg); }
+        assert!(!test.app.shell.palette.is_open(), "one Escape closes the palette");
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+        assert_eq!(focus_id(&mut ui, &renderer), Some(before), "{command} should retain focus");
+        let typed = iced_test::simulator::typewrite(text).collect::<Vec<_>>();
         ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
         cache = ui.into_cache();
         for msg in messages { test.send(msg); }
@@ -150,6 +164,13 @@ fn pinned_chat_compares_two_live_sessions_and_keeps_input_and_decisions_separate
     let mut test = workspace();
     let orchard = test.session("Review the orchard plan.");
     let harbor = test.session("Review the harbor notes.");
+    for (id, title) in [(&orchard, "Orchard"), (&harbor, "Harbor")] {
+        let session = test.app.sessions().get(id).unwrap();
+        DomWriter::new(session.writer.as_deref().unwrap()).set(session.dom.root().unwrap().id, attr::TITLE, title).unwrap();
+        test.until("the sidebar title differs from the visible transcript", |app| {
+            app.sessions().summary(id).is_some_and(|summary| summary.title == title)
+        });
+    }
     let orchard_tile = format!("{SESSION_CHAT_PREFIX}{orchard}");
     let size = Size::new(1600., 1000.);
     let mut renderer = tiny_skia();
@@ -162,7 +183,7 @@ fn pinned_chat_compares_two_live_sessions_and_keeps_input_and_decisions_separate
     let cache = run(&mut test, &mut renderer, Cache::new(), Message::Run("composer.focus".into()));
     let cache = run(&mut test, &mut renderer, cache, Message::Run("palette.toggle".into()));
     use shell_state::palette::Message as Palette;
-    test.send(Message::Shell(shell_state::Msg::Palette(Palette::QueryChanged("open chat for review the orchard plan".into()))));
+    test.send(Message::Shell(shell_state::Msg::Palette(Palette::QueryChanged("open chat for orchard".into()))));
     let cache = run(&mut test, &mut renderer, cache, Message::Shell(shell_state::Msg::Palette(Palette::Submit)));
     assert!(test.app.sessions().is_active(&harbor));
     let orchard_pane = test.app.shell.tiles.find(&orchard_tile).unwrap().0;

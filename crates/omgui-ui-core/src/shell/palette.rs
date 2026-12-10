@@ -151,15 +151,13 @@ impl State {
     }
     pub fn subscription(&self) -> Subscription<Message> {
         if !self.open { return Subscription::none() }
-        iced::event::listen_with(|event, status, _| {
+        iced::event::listen_with(|event, _, _| {
             let iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), modifiers, .. }) = event else { return None };
             if modifiers.control() || modifiers.alt() || modifiers.logo() { return None }
             match named {
                 Named::ArrowUp => Some(Message::SelectPrevious),
                 Named::ArrowDown => Some(Message::SelectNext),
                 Named::Enter => Some(Message::Submit),
-                // The shell handles Escape when the focused control leaves it unhandled.
-                Named::Escape if status == iced::event::Status::Captured => Some(Message::Close),
                 _ => None,
             }
         })

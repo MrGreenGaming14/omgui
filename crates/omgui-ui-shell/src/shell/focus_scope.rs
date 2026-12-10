@@ -7,10 +7,14 @@ use omgui_ui_core::app::Message;
 /// An obscured layer stays mounted, but cannot receive input or take part in
 /// focus traversal. Its last focused control is still focused when uncovered.
 pub(super) fn view<'a>(active: bool, child: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    Element::new(FocusScope { active, child: child.into() })
+    Element::new(FocusScope { active, palette: false, child: child.into() })
 }
 
-struct FocusScope<'a> { active: bool, child: Element<'a, Message> }
+pub(super) fn palette(child: Element<'_, Message>) -> Element<'_, Message> {
+    Element::new(FocusScope { active: true, palette: true, child })
+}
+
+struct FocusScope<'a> { active: bool, palette: bool, child: Element<'a, Message> }
 
 impl Widget<Message, Theme, Renderer> for FocusScope<'_> {
     fn children(&self) -> Vec<Tree> { vec![Tree::new(&self.child)] }
@@ -23,6 +27,14 @@ impl Widget<Message, Theme, Renderer> for FocusScope<'_> {
     }
 
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: layout::Layout<'_>, cursor: mouse::Cursor, renderer: &Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        // Handle Escape before the palette's editor or the global shortcut
+        // subscription sees it; a single press closes only this layer.
+        if self.palette && matches!(event, Event::Keyboard(key) if super::is_escape(key)) {
+            use omgui_ui_core::shell::{Msg, palette};
+            shell.publish(Message::Shell(Msg::Palette(palette::Message::Close)));
+            shell.capture_event();
+            return;
+        }
         let widget = self.child.as_widget_mut();
         let state = &mut tree.children[0];
         if self.active {

@@ -345,7 +345,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
         layers = layers.push(scrim).push(focus_scope::view(!palette_open, windows::overlay_view(app, overlay)));
     }
-    if palette_open { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
+    if palette_open {
+        layers = layers.push(focus_scope::palette(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))));
+    }
     crate::ground::layer(app, layers)
 }
 

@@ -133,10 +133,27 @@ fn selecting_a_saved_pinned_chat_loads_only_that_journal() {
         test.run(task);
         test.app.shell.set_layout_locked(locked);
         assert!(test.app.sessions().get(&orchard).is_none() && test.app.sessions().get(&harbor).is_none());
-        let title = test.app.sessions().summary(&orchard).unwrap().title.as_str();
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280., 800.), view(&test.app));
-        ui.click(title).unwrap();
-        for message in ui.into_messages() { test.send(message); }
+        fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+            iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280., 800.), view(app))
+        }
+        let pane = test.app.shell.tiles.find(&orchard_tab).unwrap().0;
+        let pill = iced::widget::Id::from(format!("omgui-tiles-pill-{pane:?}-{orchard_tab}"));
+        let mut ui = render(&test.app);
+        if locked {
+            ui.click(pill).unwrap();
+            for message in ui.into_messages() { test.send(message); }
+        } else {
+            // The first frame starts drag tracking. Deliver the release after
+            // updating the app, just as the iced event loop does.
+            let point = ui.find(pill).unwrap().visible_bounds().unwrap().center();
+            ui.point_at(point);
+            ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+            for message in ui.into_messages() { test.send(message); }
+            let mut ui = render(&test.app);
+            ui.point_at(point);
+            ui.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
+            for message in ui.into_messages() { test.send(message); }
+        }
         assert!(test.app.shell.tiles.rendered(&orchard_tab));
         assert!(test.app.sessions().get(&orchard).is_some_and(|s| s.live_harness().is_none()),
             "selection loads the transcript but does not start a harness (locked={locked})");
