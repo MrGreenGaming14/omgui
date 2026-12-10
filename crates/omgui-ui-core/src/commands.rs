@@ -14,6 +14,7 @@ pub type Section = &'static str;
 /// A command table: one slice per module that defines commands; the first is the root's own.
 pub type Table = &'static [&'static [Command]];
 
+#[derive(Clone, Copy)]
 pub struct Command {
     pub id: &'static str,
     pub title: &'static str,

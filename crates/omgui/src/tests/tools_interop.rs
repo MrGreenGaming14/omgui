@@ -110,13 +110,13 @@ fn delegation_starts_a_child_in_the_callers_workspace_and_reuses_its_request_id(
     let generation = test.app.sessions().get(parent.as_str()).unwrap().feed_generation;
     test.send(Message::from(sessions::Msg::Feed(parent.clone(), generation, sessions::Feed::Synced(Arc::new(writer.with_dom(Dom::clone))))));
     {
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), crate::shell::view(&test.app));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(1280.0, 800.0), omgui_ui_shell::shell::view(&test.app));
         assert!(ui.find("omp · @slow").is_ok(), "the parent shows the delegated tab and target");
     }
     assert!(!omgui_ui_session::sessions::subagents::showing_child(&test.app), "a new tab keeps the parent selected");
     test.send(Message::from(omgui_ui_panels::panels::subagents::Msg::Select(Some(child.clone()))));
     assert!(omgui_ui_session::sessions::subagents::showing_child(&test.app));
-    let in_recents = |app: &App| crate::shell::sidebar::recents(app).iter().any(|row| row.id == child);
+    let in_recents = |app: &App| omgui_ui_shell::shell::sidebar::recents(app).iter().any(|row| row.id == child);
     assert!(!in_recents(&test.app));
     test.send(Message::Shell(omgui_ui_core::shell::Msg::Sidebar(omgui_ui_core::shell::sidebar::Msg::ShowDelegated(true))));
     assert!(in_recents(&test.app));
@@ -488,7 +488,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
 
 #[test]
 fn delegated_tab_renders_streamed_output_and_stops_the_child() {
-    use crate::shell::chat_tile;
+    use omgui_ui_shell::shell::chat_tile;
 
     let mut test = crate::app::tests::TestApp::test("claude");
     let adapter = target(&mut test.app).with_question();
@@ -790,7 +790,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     }).unwrap();
     test.send(Message::Window(window, iced::window::Event::Closed));
     assert!(is_active_child(&test.app, &parent, &child));
-    let listed = |app: &App, id: &str| crate::shell::sidebar::recents(app).iter().any(|row| row.id == id);
+    let listed = |app: &App, id: &str| omgui_ui_shell::shell::sidebar::recents(app).iter().any(|row| row.id == id);
     assert!(!listed(&test.app, &child));
     test.send(Message::from(agents::Msg::Detach(job)));
     test.until("detached child appears in ordinary Recents", |app| listed(app, &child));

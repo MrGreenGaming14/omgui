@@ -15,7 +15,7 @@ description = "cargo-hakari workspace-hack: unifies third-party features across 
 ### BEGIN HAKARI SECTION
 [dependencies]
 aho-corasick = { version = "1" }
-arrayvec = { version = "0.7" }
+arrayvec = { version = "0.7", default-features = false, features = ["std"] }
 axum = { version = "0.8" }
 axum-core = { version = "0.5", default-features = false, features = ["tracing"] }
 biscuit-parser = { version = "0.2", default-features = false, features = ["datalog-macro"] }
@@ -48,13 +48,12 @@ iced_core = { version = "0.14", default-features = false, features = ["advanced"
 iced_futures = { version = "0.14", default-features = false, features = ["thread-pool", "tokio"] }
 iced_graphics = { version = "0.14", default-features = false, features = ["fira-sans", "geometry", "image", "svg", "web-colors"] }
 iced_renderer = { version = "0.14", default-features = false, features = ["fira-sans", "geometry", "image", "svg", "tiny-skia", "wayland", "web-colors", "wgpu", "wgpu-bare", "x11"] }
-image = { version = "0.25" }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 indexmap = { version = "2", features = ["serde"] }
-libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 moxcms = { version = "0.8", features = ["in_place"] }
-num-traits = { version = "0.2", features = ["i128", "libm"] }
+num-traits = { version = "0.2", features = ["libm"] }
 once_cell = { version = "1", features = ["portable-atomic"] }
 percent-encoding = { version = "2" }
 phf = { version = "0.13", features = ["macros"] }
@@ -128,7 +127,7 @@ bit-vec = { version = "0.8", default-features = false, features = ["std"] }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
 cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding"] }
-crossbeam-utils = { version = "0.8" }
+crossbeam-utils = { version = "0.8", default-features = false, features = ["std"] }
 digest-a6292c17cd707f01 = { package = "digest", version = "0.11", default-features = false, features = ["mac"] }
 futures-channel = { version = "0.3", features = ["sink"] }
 half = { version = "2", features = ["num-traits"] }
@@ -136,8 +135,9 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
 inout = { version = "0.2", default-features = false, features = ["block-padding"] }
+libc = { version = "0.2", features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
-num-rational = { version = "0.4", features = ["num-bigint-std"] }
+num-traits = { version = "0.2", default-features = false, features = ["i128"] }
 quick-xml-4beaf6d1349630b6 = { package = "quick-xml", version = "0.41", features = ["encoding"] }
 rustix = { version = "1", features = ["event", "mm", "net", "pipe", "process", "pty", "shm", "stdio", "system", "termios", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "ring", "std", "tls12"] }
@@ -166,11 +166,14 @@ aws-lc-sys = { version = "0.47", default-features = false, features = ["prebuilt
 bit-set = { version = "0.8", default-features = false, features = ["std"] }
 bit-vec = { version = "0.8", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
+crossbeam-utils = { version = "0.8", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3", features = ["sink"] }
 half = { version = "2", features = ["num-traits"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "http1", "server", "service"] }
+image = { version = "0.25", default-features = false, features = ["ico"] }
+libc = { version = "0.2", features = ["extra_traits"] }
 process-wrap = { version = "10", default-features = false, features = ["std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "ring", "std", "tls12"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "ring", "std"] }

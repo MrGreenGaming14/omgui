@@ -5,7 +5,7 @@ use omgui_ui_kit::theme::{self, ColorRole, TextRole};
 use crate::app::tests::TestApp;
 use omgui_ui_kit::theme::Variant;
 use omgui_ui_profiles::screens::appearance::Msg;
-use crate::shell::windows::appearance_settings;
+use omgui_ui_shell::shell::windows::appearance_settings;
 
 fn send(test: &mut TestApp, msg: Msg) {
     test.send(Message::from(msg));

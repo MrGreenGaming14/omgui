@@ -13,7 +13,7 @@ const MODEL: &str = "omgui-jam-model";
 const FOLDER: &str = "omgui-jam-project-dir";
 
 fn tile(app: &App, size: Size) -> Simulator<'_, Message> {
-    Simulator::with_size(iced::Settings::default(), size, crate::shell::tiles::view_kind(app, "jam"))
+    Simulator::with_size(iced::Settings::default(), size, omgui_ui_shell::shell::tiles::view_kind(app, "jam"))
 }
 
 fn interact(test: &mut TestApp, simulate: impl FnOnce(&mut Simulator<'_, Message>)) {

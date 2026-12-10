@@ -1,8 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(target_os = "linux")]
-mod instance;
-
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -11,9 +8,11 @@ use omgui_ui_core::app::App;
 use omgui_ui_core::services::Dirs;
 use omgui_util::workload;
 #[cfg(target_os = "linux")]
-use instance::{primary, report_launch, Launch};
+use omgui_ui_shell::shell::instance::{primary, report_launch, Launch};
+#[cfg(target_os = "linux")]
+use omgui_ui_terminal::terminal::{PTY_BOOTSTRAP_FLAG, terminal_bootstrap};
 #[cfg(windows)]
-use omgui::shell::tray::{primary, report_launch, Launch};
+use omgui_ui_shell::shell::tray::{primary, report_launch, Launch};
 use tracing_subscriber::filter::LevelFilter;
 
 fn main() -> ExitCode {
@@ -25,7 +24,7 @@ fn main() -> ExitCode {
     let subcommand = std::env::args_os().nth(1);
     let subcommand = subcommand.as_deref().and_then(std::ffi::OsStr::to_str);
     #[cfg(target_os = "linux")]
-    if subcommand == Some("--pty-bootstrap") {
+    if subcommand == Some(PTY_BOOTSTRAP_FLAG) {
         let error = terminal_bootstrap(std::env::args_os().skip(2));
         eprintln!("cannot start shell: {error}");
         return ExitCode::FAILURE;
@@ -71,8 +70,8 @@ fn main() -> ExitCode {
         .default_font(omgui_ui_kit::fonts::DEFAULT);
     #[cfg(target_os = "linux")]
     let daemon = {
-        let listener = instance.listener.clone();
-        daemon.subscription(move |app: &App| iced::Subscription::batch([app::subscription(app), instance::subscription(&listener)]))
+        let wakeups = instance.wakeups();
+        daemon.subscription(move |app: &App| iced::Subscription::batch([app::subscription(app), wakeups()]))
     };
     #[cfg(not(target_os = "linux"))]
     let daemon = daemon.subscription(app::subscription);
@@ -81,7 +80,7 @@ fn main() -> ExitCode {
     // The single-instance lock must be free before a restart starts the next process.
     #[cfg(any(windows, target_os = "linux"))]
     drop(instance);
-    omgui::shell::quit::relaunch_if_requested();
+    omgui::quit::relaunch_if_requested();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -89,29 +88,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn terminal_bootstrap(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Error {
-    use std::io;
-    use std::os::unix::{net::UnixDatagram, process::CommandExt};
-    use std::path::Path;
-
-    let (Some(procs), Some(socket), Some(program), Some(argv0)) = (args.next(), args.next(), args.next(), args.next()) else {
-        return io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal bootstrap arguments");
-    };
-    let entry = (|| {
-        let handshake = UnixDatagram::unbound()?;
-        handshake.connect(socket)?;
-        let joined = workload::join_terminal(Path::new(&procs));
-        match &joined {
-            Ok(()) => handshake.send(b"+")?,
-            Err(error) => handshake.send(error.to_string().as_bytes())?,
-        };
-        joined
-    })();
-    if let Err(error) = entry { return error; }
-    std::process::Command::new(program).arg0(argv0).args(args).exec()
 }
 
 /// Starts the newer app build the updater swapped in, passing the arguments through. Returns
@@ -126,7 +102,7 @@ fn hand_off() -> Option<ExitCode> {
     let mut command = std::process::Command::new(&exe);
     command.args(std::env::args_os().skip(1)).env(omgui_updater::HANDOFF_ENV, "1");
     if let Ok(launcher) = std::env::current_exe() {
-        command.env(omgui::shell::quit::LAUNCHER_ENV, launcher);
+        command.env(omgui::quit::LAUNCHER_ENV, launcher);
     }
     #[cfg(unix)]
     let error = std::os::unix::process::CommandExt::exec(&mut command);
