@@ -123,7 +123,7 @@ fn restore(app: &mut App, parent: &str) {
     let children: Vec<_> = session.dom.iter().filter(|job| is_delegation(job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true)).filter_map(|job| {
         let id = job.str_attr(attr::ID)?.to_owned();
         let mut child = Child::new(id, Some(job));
-        if child.live() && !omgui_ui_session::hooks::starting_delegation(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
+        if child.live() && !(omgui_ui_session::hooks::delegation(app).starting)(app, &child.id) { child.status = Some(JobStatus::Cancelled); }
         Some(child)
     }).collect();
     for child in children { track(app, parent, child); }
@@ -136,7 +136,7 @@ pub fn open_child(app: &mut App, id: String) -> Task<Message> {
         return sessions::open(app, SessionId::from(id.as_str()));
     }
     let mut child = Child::new(id.clone(), job);
-    if child.delegated && child.live() && !omgui_ui_session::hooks::starting_delegation(app, &id) { child.status = Some(JobStatus::Cancelled); }
+    if child.delegated && child.live() && !(omgui_ui_session::hooks::delegation(app).starting)(app, &id) { child.status = Some(JobStatus::Cancelled); }
     let Some(tabs) = tabs_mut(app, &parent) else { return Task::none() };
     tabs.dismissed.remove(&id);
     tabs.selected = Some(id.clone());
@@ -165,7 +165,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if child(app, &parent, &id).is_some_and(|tab| tab.delegated)
                 || subagent(app, |job| job.str_attr(attr::ID) == Some(id.as_str()) && job.attr(attr::DELEGATED_ACCESS).is_some()).is_some()
             {
-                return omgui_ui_session::hooks::cancel_delegation(app, &parent, &id);
+                return (omgui_ui_session::hooks::delegation(app).cancel)(app, &parent, &id);
             }
             let Some(harness) = capability(app, &parent, Feature::CancelSubagent) else { return Task::none() };
             let addressable = child(app, &parent, &id).is_some_and(|c| c.addressable);
@@ -207,10 +207,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             tab.addressable_stale = tab.loading;
             if let Err((closed, _)) = &result { tab.addressable &= !closed }
             let after = match result {
-                Ok(()) => omgui_ui_session::hooks::release(app, &key),
+                Ok(()) => (omgui_ui_session::hooks::chat(app).release)(app, &key),
                 Err((_, error)) => {
                     app.notify(error);
-                    omgui_ui_session::hooks::unsent(app, Some(&key), &text)
+                    (omgui_ui_session::hooks::chat(app).unsent)(app, Some(&key), &text)
                 }
             };
             Task::batch([after, fetch(app, &parent, &id)])
@@ -245,7 +245,7 @@ pub fn send(app: &mut App, key: &SessionId, prompt: Prompt) -> Task<Message> {
     let ready = can_send(app, key);
     let Some(harness) = capability(app, &parent, Feature::SubagentMessages).filter(|_| ready.is_ok()) else {
         if let Err(reason) = ready && !reason.is_empty() { app.notify(reason) }
-        return omgui_ui_session::hooks::unsent(app, Some(key), &prompt.text);
+        return (omgui_ui_session::hooks::chat(app).unsent)(app, Some(key), &prompt.text);
     };
     let Some(generation) = child(app, &parent, &id).map(|t| t.generation) else { return Task::none() };
     if let Some(session) = app.sessions_mut().get_mut(key.as_str()) { session.sent = true }
@@ -386,7 +386,7 @@ fn view_child<'a>(app: &'a App, parent_id: &'a str, parent: &'a Session, c: &'a 
     let key = c.delegated.then(|| app.sessions().open.get_key_value(c.id.as_str())).flatten()
         .or_else(|| app.sessions().open.get_key_value(key(parent_id, &c.id).as_str())).map(|(key, _)| key);
     let transcript: Element<'a, Message> = match key {
-        Some(key) => omgui_ui_session::hooks::chat_view(app, Some(key)),
+        Some(key) => (omgui_ui_session::hooks::chat(app).view)(app, Some(key)),
         None if readable || c.delegated => empty(if c.loading { "Loading subagent transcript…" } else { "No transcript loaded" }),
         None => space().height(Fill).into(),
     };

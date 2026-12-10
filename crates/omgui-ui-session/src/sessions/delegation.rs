@@ -14,8 +14,8 @@ pub struct DelegatedSend(pub Option<Arc<Mutex<Delivery>>>);
 
 impl DelegatedSend {
     /// The send to a live delegated child `id`; `None` when `id` isn't one.
-    pub fn begin(app: &mut App, id: &str) -> Option<Self> { crate::hooks::begin_delegated_send(app, id) }
+    pub fn begin(app: &mut App, id: &str) -> Option<Self> { (crate::hooks::delegation(app).begin_send)(app, id) }
 
     /// Whether this send opened the child's current turn.
-    pub fn opens_current_turn(&self, app: &App, id: &str) -> bool { crate::hooks::opens_current_turn(self, app, id) }
+    pub fn opens_current_turn(&self, app: &App, id: &str) -> bool { (crate::hooks::delegation(app).opens_current_turn)(self, app, id) }
 }

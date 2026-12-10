@@ -71,7 +71,7 @@ pub(super) fn mark_read(app: &mut App) -> Task<Message> {
 }
 
 fn set_menu(app: &mut App, root: &str, tile: Tile, menu: Option<Menu>) {
-    let configs = (menu == Some(Menu::Configs)).then(|| hooks::jam_configs(app, root));
+    let configs = (menu == Some(Menu::Configs)).then(|| (hooks::jam(app).configs)(app, root));
     let Some(ui) = app.jam_mut().jams.get_mut(root) else { return; };
     let state = &mut ui.headers[tile.index()];
     state.menu = menu;
@@ -85,7 +85,7 @@ fn set_menu(app: &mut App, root: &str, tile: Tile, menu: Option<Menu>) {
 
 fn imported(app: &mut App, tile: Tile, root: &str, selection: Result<Option<PathBuf>, String>) {
     let result = match selection {
-        Ok(Some(zip)) => hooks::jam_import(app, root, &zip),
+        Ok(Some(zip)) => (hooks::jam(app).import)(app, root, &zip),
         Ok(None) => return,
         Err(error) => Err(error),
     };
@@ -184,15 +184,15 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let result = match start {
                 Start::Config(name) => {
                     let name = name.clone();
-                    hooks::jam_start_config(app, &root, &name, args, replace)
+                    (hooks::jam(app).start_config)(app, &root, &name, args, replace)
                 }
-                Start::Blank => hooks::jam_start_source(app, &root, &graph::to_toml(&super::editor::starter()), None, args, true, replace),
+                Start::Blank => (hooks::jam(app).start_source)(app, &root, &graph::to_toml(&super::editor::starter()), None, args, true, replace),
                 Start::Again(id) => {
                     let Some(run) = ui.records().find(|run| &run.id == id) else { return Task::none(); };
                     let source = graph::to_toml(run.loaded.top());
                     let args = run.loaded.args.clone();
                     let path = run.loaded.top().path.clone();
-                    hooks::jam_start_source(app, &root, &source, Some(&path), args, false, replace)
+                    (hooks::jam(app).start_source)(app, &root, &source, Some(&path), args, false, replace)
                 }
             };
             let ui = current_mut(app).unwrap();
@@ -230,7 +230,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             let Some(Prompt::Save { run, name, global }) = ui.headers[i].prompt.as_ref() else { return Task::none(); };
             let Some(run) = ui.records().find(|record| &record.id == run) else { return Task::none(); };
             if name.trim().is_empty() { return Task::none(); }
-            let result = hooks::jam_save_config(app, &root, name.trim(), run.loaded.top(), *global);
+            let result = (hooks::jam(app).save_config)(app, &root, name.trim(), run.loaded.top(), *global);
             let state = &mut current_mut(app).unwrap().headers[i];
             state.error = result.err();
             if state.error.is_none() { state.prompt = None; }
@@ -274,7 +274,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
             return mark_read(app);
         }
         Msg::Permissions(mode) => {
-            let task = hooks::jam_permissions(app, &root, mode);
+            let task = (hooks::jam(app).permissions)(app, &root, mode);
             refresh(app, root);
             return task;
         }
@@ -294,7 +294,7 @@ pub(super) fn update(app: &mut App, tile: Tile, msg: Msg) -> Task<Message> {
 }
 
 fn control(app: &mut App, root: String, run: String, action: Control) -> Task<Message> {
-    let task = hooks::jam_control(app, &root, &run, action);
+    let task = (hooks::jam(app).control)(app, &root, &run, action);
     refresh(app, root);
     task
 }

@@ -27,7 +27,7 @@ fn lead(test: &mut TestApp, approval: Option<&str>, board: &str) -> String {
 fn apply(test: &mut TestApp, root: &str, source: &str) {
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_graph_apply(&mut test.app, root, None, source, false, None).unwrap()
+        (hooks::jam(&test.app).graph_apply)(&mut test.app, root, None, source, false, None).unwrap()
     };
     test.run(task);
 }
@@ -218,7 +218,7 @@ fn agent_node_rejects_blank_rendered_cwd_before_starting_worker() {
         let args = checkout.into_iter().map(|dir| ("checkout".into(), dir.into())).collect();
         let task = {
             let _entered = test.runtime.enter();
-            hooks::jam_start_source(&mut test.app, &root, &source, None, args, false, false).unwrap()
+            (hooks::jam(&test.app).start_source)(&mut test.app, &root, &source, None, args, false, false).unwrap()
         };
         test.run(task);
         test.until("worker fails or starts", |app| {
@@ -306,7 +306,7 @@ fn folder_jam_agents_come_from_its_agents_folder() {
     std::fs::write(folder.join("agents/fixer.md"), "---\nname: fixer\n---\nBundled fixer instructions.\n").unwrap();
     let task = {
         let _entered = test.runtime.enter();
-        omgui_ui_session::hooks::jam_start_config(&mut test.app, &root, "fix", Default::default(), false).unwrap()
+        (omgui_ui_session::hooks::jam(&test.app).start_config)(&mut test.app, &root, "fix", Default::default(), false).unwrap()
     };
     test.run(task);
     child(&mut test, &root, "worker");

@@ -53,6 +53,6 @@ omgui-session = { path = "../omgui-session" }
 omgui-harness = { path = ".", default-features = false, features = ["testing"] }
 omgui-models = { path = "../omgui-models" }
 base64 = "0.23"
-axum = "0.8"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, features = ["test-util"] }

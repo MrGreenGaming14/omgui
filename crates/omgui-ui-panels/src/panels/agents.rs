@@ -108,7 +108,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if let Some(parent) = app.sessions().active.clone()
                 && let Some(id) = node(app, n).and_then(|job| attr_of(job, attr::SESSION)).map(str::to_owned)
             {
-                return omgui_ui_session::hooks::detach_delegation(app, parent.as_str(), &id);
+                return (omgui_ui_session::hooks::delegation(app).detach)(app, parent.as_str(), &id);
             }
         }
         Msg::Transcript(n) => {
@@ -226,7 +226,7 @@ fn presence(app: &App, parent: &Session, job: &Node) -> Presence {
     match app.sessions().get(id).filter(|child| child.is_local()) {
         Some(child) if child.busy() => Presence::Live,
         Some(child) if child.live_harness().is_some() => Presence::Idle,
-        _ if running && omgui_ui_session::hooks::starting_delegation(app, id) => Presence::Live,
+        _ if running && (omgui_ui_session::hooks::delegation(app).starting)(app, id) => Presence::Live,
         _ => Presence::Asleep,
     }
 }

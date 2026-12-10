@@ -87,7 +87,7 @@ pub fn listed(app: &App) -> impl Iterator<Item = (&str, bool)> { app.agents().fi
 
 fn tool_choices(app: &App) -> (Vec<String>, Option<String>) {
     let defaults = |reason: String| (bridge::DEFAULT_TOOLS.iter().map(|tool| (*tool).to_owned()).collect(), Some(format!("Showing omp's default tools: {reason}")));
-    match omgui_ui_session::hooks::omp_tool_names(app) {
+    match (omgui_ui_session::hooks::tools(app).omp_tool_names)(app) {
         Some(Ok(tools)) if !tools.is_empty() => (tools, None),
         Some(Ok(_)) => defaults("omp reported no tools".to_owned()),
         Some(Err(error)) => defaults(error),
@@ -107,7 +107,7 @@ fn open_for(app: &mut App, load: Load, show_screen: bool) -> Task<Message> {
     }
     let read = read(app, load);
     let screen = if show_screen { omgui_ui_core::shell::show_screen(app, "agents") } else { Task::none() };
-    Task::batch([screen, read, omgui_ui_session::hooks::relist_omp_tools(app), super::models::read_catalog_if_missing(app)])
+    Task::batch([screen, read, (omgui_ui_session::hooks::tools(app).relist_omp_tools)(app), super::models::read_catalog_if_missing(app)])
 }
 
 pub fn view_configs(app: &App) -> Option<Element<'_, Message>> { (is_omp(app) && app.agents().ready).then(|| app.agents().body(app)) }

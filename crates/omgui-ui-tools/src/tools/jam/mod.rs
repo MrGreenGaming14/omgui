@@ -272,7 +272,7 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
 }
 
 fn allow_once(app: &mut App, session: SessionId, decision: NodeId) -> Task<Message> {
-    hooks::answer(app, session, decision, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "jam".into(), ..Default::default() })
+    (hooks::decisions(app).answer)(app, session, decision, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "jam".into(), ..Default::default() })
 }
 
 fn permissions_changed(app: &mut App, root: &str, mode: &str) -> Task<Message> {
@@ -282,7 +282,7 @@ fn permissions_changed(app: &mut App, root: &str, mode: &str) -> Task<Message> {
     for member in &board.members {
         let Some(open) = app.sessions().get(&member.id).filter(|open| open.is_local() && open.harness.is_some()) else { continue };
         let decisions = open.with_journal(|dom| dom.iter()
-            .filter(|node| app_approval(dom, node) && hooks::decision_open(app, open, node.id))
+            .filter(|node| app_approval(dom, node) && (hooks::decisions(app).is_open)(open, node.id))
             .map(|node| node.id).collect::<Vec<_>>());
         tasks.extend(decisions.into_iter().map(|decision| allow_once(app, SessionId::from(member.id.as_str()), decision)));
     }
@@ -323,7 +323,7 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
             if let Change::DecisionWaiting { decision, .. } = change
                 && matches!(board.permissions.as_deref(), Some("tools" | "full"))
                 && let Some(open) = app.sessions().get(caller).filter(|open| open.is_local() && open.harness.is_some())
-                && hooks::decision_open(app, open, *decision)
+                && (hooks::decisions(app).is_open)(open, *decision)
                 && open.with_journal(|dom| dom.get(*decision).is_some_and(|node| app_approval(dom, node)))
             {
                 approval = allow_once(app, id.clone(), *decision);

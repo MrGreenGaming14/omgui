@@ -155,7 +155,7 @@ fn release_held(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::none() };
     if !std::mem::take(&mut session.role.held) || !active || session.turn_busy() { return Task::none() }
     session.sent = false;
-    omgui_ui_session::hooks::release(app, id)
+    (omgui_ui_session::hooks::chat(app).release)(app, id)
 }
 
 pub(super) fn before_send(app: &mut App, id: &SessionId, prompt: &mut Prompt) {

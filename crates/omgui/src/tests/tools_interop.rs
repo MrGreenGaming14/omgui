@@ -1738,7 +1738,7 @@ fn antigravity_launch_review_settles_once_and_honours_the_timeout() {
         // Deny, as a timeout's default answer would.
         answer_launch_review_by(&mut test, &parent, decision, omgui_core::answer::DENY, by);
         let repeat = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.to_owned()], by: "user".into(), ..Default::default() };
-        let refused = omgui_ui_session::hooks::answer_delegated_question(&mut test.app, &SessionId::from(parent.as_str()), decision, &repeat);
+        let refused = (omgui_ui_session::hooks::delegation(&test.app).answer_question)(&mut test.app, &SessionId::from(parent.as_str()), decision, &repeat);
         assert!(refused.is_some_and(|result| result.is_err()), "a second answer is refused");
         test.until("the refusal lands", |_| status.borrow()["status"] == "failed");
         assert_eq!(status.borrow()["text"], "launch_review_declined", "the first answer wins");

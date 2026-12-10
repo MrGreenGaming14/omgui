@@ -18,7 +18,7 @@ pub(crate) struct Preview {
 
 /// Show `name` in the jam's graph view without running it.
 pub(crate) fn open(app: &mut App, root: &str, name: &str) -> Result<(), String> {
-    let (loaded, file) = hooks::jam_preview(app, root, name)?;
+    let (loaded, file) = (hooks::jam(app).preview)(app, root, name)?;
     let run = Run::new("preview", loaded, 1);
     let positions = std::fs::read_to_string(graph::layout_path(&file)).ok()
         .and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();

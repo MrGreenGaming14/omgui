@@ -268,10 +268,11 @@ pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answe
     if let Some(card) = app.sessions_mut().get_mut(&key).and_then(|s| s.cards.get_mut::<Cards>().cards.get_mut(&decision)) {
         card.pending = true;
     }
-    if let Some(result) = omgui_ui_session::hooks::answer_delegated_question(app, &session, decision, &answer) {
+    let delegation = omgui_ui_session::hooks::delegation(app);
+    if let Some(result) = (delegation.answer_question)(app, &session, decision, &answer) {
         return Task::done(own(Msg::Answered { session: key, decision, result }));
     }
-    match omgui_ui_session::hooks::answer_card(app, &session, decision, &answer) {
+    match (delegation.answer_card)(app, &session, decision, &answer) {
         Some(Err(_)) => answer_failed(app, &key, decision, None),
         Some(Ok(())) => {}
         None => {
@@ -385,7 +386,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Notified(_) => {}
         #[cfg(windows)]
-        Msg::OpenNotification(session) => return omgui_ui_session::hooks::open_notification(app, session),
+        Msg::OpenNotification(session) => return (omgui_ui_session::hooks::notifications(app).open)(app, session),
         Msg::Answered { session, decision, result: Err(error) } => answer_failed(app, &session, decision, Some(error)),
         Msg::Answered { .. } => {}
         Msg::Enabled(true) => {

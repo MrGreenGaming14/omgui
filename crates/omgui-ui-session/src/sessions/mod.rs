@@ -500,7 +500,7 @@ pub fn can_send(app: &App, key: Option<&SessionId>) -> Result<(), String> {
     match &session.source {
         Source::Local => session.rewind_block().map_or(Ok(()), |reason| Err(reason.to_owned())),
         Source::Remote(remote) => remote.can_send(),
-        Source::Child { .. } => key.map_or(Ok(()), |key| crate::hooks::subagents_can_send(app, key)),
+        Source::Child { .. } => key.map_or(Ok(()), |key| (crate::hooks::workbench(app).subagents_can_send)(app, key)),
         Source::Copy { .. } => Err(String::new()),
     }
 }

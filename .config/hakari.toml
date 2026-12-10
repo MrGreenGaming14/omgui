@@ -13,7 +13,7 @@ dep-format-version = "4"
 # Matches the workspace (v2 and v3 are identical from hakari's perspective).
 resolver = "3"
 
-# Every crate depends on the hack as `omgui-workspace-hack.workspace = true`; the root
+# Participating crates depend on the hack as `omgui-workspace-hack.workspace = true`; the root
 # [workspace.dependencies] entry is path-only so nightly's prerelease version bump keeps
 # resolving under --locked.
 workspace-hack-line-style = "workspace-dotted"
@@ -23,3 +23,7 @@ platforms = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
 ]
+
+[final-excludes]
+# Keep standalone utility builds independent of renderer, codec, and networking stacks.
+workspace-members = ["omgui-util"]
