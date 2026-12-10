@@ -346,6 +346,21 @@ async fn run_user_tile(data_dir: String, instance: String, session: Option<Strin
 }
 
 #[napi]
+async fn migrate_legacy_data(data_dir: String) -> Result<()> {
+    blocking(move || {
+        let data = std::path::Path::new(&data_dir);
+        let base = data.parent().filter(|_| data.file_name().is_some_and(|name| name == "omgui"))
+            .ok_or_else(|| Error::new(Status::InvalidArg, "Expected the Oh My GUI data directory"))?;
+        match omgui_util::fs::migrate_data_dir(base, "loa", "omgui") {
+            Ok(_) => Ok(()),
+            // Another launcher may have completed the move already.
+            Err(_) if data.is_dir() => Ok(()),
+            Err(error) => Err(operation_error("Move the legacy loa data directory to omgui", error)),
+        }
+    }).await
+}
+
+#[napi]
 fn init_workload() -> Option<String> {
     match omgui_util::workload::init() {
         omgui_util::workload::Protection::Unavailable(reason) if cfg!(target_os = "linux") => Some(reason),

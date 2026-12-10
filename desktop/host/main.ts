@@ -54,6 +54,7 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
   readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
+  migrateLegacyData(dataDir: string): Promise<void>;
   initWorkload(): string | null;
   shutdownWorkload(): void;
   shutdown?(dataDir: string): Promise<void>;
@@ -144,10 +145,11 @@ async function start(): Promise<void> {
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "initWorkload", "shutdownWorkload",
+    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
+  await native.migrateLegacyData(dataDir);
   // A shortcut may still point at the initial install. Electron's relaunch
   // helper waits until this process exits and releases the instance lock.
   function relaunch(executable: string) {
