@@ -150,8 +150,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: electron-addon-ci
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: '22'
           cache: npm
@@ -161,9 +167,49 @@ jobs:
         run: python scripts/ci-rust.py addon --check-only
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build:native -- --profile ci
+      - name: Fingerprint the CI native addon
+        id: addon-key
+        working-directory: .
+        shell: bash
+        env:
+          NODE_VERSION: ${{ steps.node.outputs.node-version }}
+        run: |
+          set -euo pipefail
+          # Tree IDs cover manifests, sources, build scripts and embedded assets,
+          # without hashing target/ or invalidating on renderer-only changes.
+          shopt -s inherit_errexit
+          inputs=$(
+            {
+              git ls-tree HEAD -- .cargo .gitattributes crates Cargo.toml Cargo.lock rust-toolchain rust-toolchain.toml \
+                .github/actions .github/workflows/ci.yml desktop/native/build.mjs desktop/package.json desktop/package-lock.json
+              rustc -vV
+              cargo -V
+              printf '%s\n' "$NODE_VERSION" "${ImageOS:?}" "${ImageVersion:?}"
+              env | LC_ALL=C sort | sed -nE '/^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[^=]*|CARGO_PROFILE_[^=]*|CARGO_TARGET_[^=]*|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS)=/p'
+            } | sha256sum
+          )
+          echo "key=electron-addon-ci-${RUNNER_OS}-${RUNNER_ARCH}-${inputs%% *}" >> "$GITHUB_OUTPUT"
+      - name: Restore native addon
+        id: addon
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native/omgui_app.node
+      - if: steps.addon.outputs.cache-hit != 'true'
+        run: npm run build:native -- --profile ci
       - run: npm test
       - run: npm run build
+      - name: Save tested native addon
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.addon-key.outputs.key }}
+          path: desktop/native/omgui_app.node
+      - name: Report Rust compiler cache stats
+        if: always() && env.RUSTC_WRAPPER == 'sccache'
+        working-directory: .
+        shell: bash
+        run: bash scripts/sccache-stats.sh
 
   package:
     name: Package release (${{ matrix.os }}-x64)
