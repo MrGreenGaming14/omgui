@@ -10,7 +10,7 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, Config, ConfigStore, SessionHook},
+    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -329,6 +329,7 @@ struct HarnessSetting { id: &'static str, label: &'static str, app_rules: Option
 #[serde(rename_all = "camelCase")]
 struct Settings<'a> {
     default_harness: &'a str,
+    color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
     interop_enabled: bool,
@@ -357,6 +358,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
     }).collect();
     encode(Settings {
         default_harness: &config.harness.default,
+        color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
         interop_enabled: config.interop.enabled,
@@ -374,6 +376,7 @@ pub(crate) async fn preferences_settings(data_dir: String) -> Result<String> {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Setting {
     DefaultHarness { value: String },
+    ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
     InteropEnabled { value: bool },
@@ -413,6 +416,12 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if !HARNESSES.iter().any(|h| h.id == id) { return Err(Error::from_reason("Unknown harness")); }
             if config.harness.default != id { edit(&["harness", "default"], Some(value(id.clone())))?; }
             config.harness.default = id;
+        }
+        Setting::ColorScheme { value: scheme } => {
+            if config.color_scheme != scheme {
+                edit(&["color_scheme"], scheme.map(|s| value(match s { ColorScheme::Light => "light", ColorScheme::Dark => "dark" })))?;
+            }
+            config.color_scheme = scheme;
         }
         Setting::ReduceMotion { value: choice } => {
             if config.reduce_motion != choice { edit(&["reduce_motion"], choice.map(value))?; }

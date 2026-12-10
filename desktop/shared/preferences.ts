@@ -17,6 +17,7 @@ export interface ModelRoleEdit {role: string; before: Selectors; after: Selector
 
 export interface PreferencesSettings {
   defaultHarness: string;
+  colorScheme: 'light' | 'dark' | null;
   reduceMotion: boolean | null;
   chatLineLength: number | null;
   interopEnabled: boolean;
@@ -28,6 +29,7 @@ export interface ConfiguredTools {
 }
 export type SettingEdit =
   | {kind: 'defaultHarness'; value: string}
+  | {kind: 'colorScheme'; value: PreferencesSettings['colorScheme']}
   | {kind: 'reduceMotion'; value: boolean | null}
   | {kind: 'chatLineLength'; value: number | null}
   | {kind: 'interopEnabled'; value: boolean}
@@ -131,6 +133,9 @@ function settingEdit(raw: unknown): SettingEdit {
   const {kind, value, harness} = record(raw);
   switch (kind) {
     case 'defaultHarness': return {kind, value: identifier(value)};
+    case 'colorScheme':
+      if (value === null || value === 'light' || value === 'dark') return {kind, value};
+      break;
     case 'reduceMotion':
       if (value === null || typeof value === 'boolean') return {kind, value};
       break;

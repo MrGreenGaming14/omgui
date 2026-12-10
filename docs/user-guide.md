@@ -108,6 +108,8 @@ After a turn finishes in the session you're viewing, a small model (OMP's `@smol
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
+In Electron, **Settings → Appearance → Theme** defaults to **Follow system**. Choose **Light** or **Dark** to change only the app; the choice persists after restart.
+
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
 Try a theme by saving `harbor.toml` in the [themes folder](themes.md#where-theme-files-live):

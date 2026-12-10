@@ -108,6 +108,21 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
 
+test('workspace color scheme survives a fresh read and Follow system removes only the override', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, 'version = 1\nreduce_motion = true\n');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  assert.equal((await read()).colorScheme, null);
+  for (const value of ['light', 'dark', null]) {
+    await native.preferencesEditSetting(dir, JSON.stringify({kind: 'colorScheme', value}));
+    assert.equal((await read()).colorScheme, value);
+  }
+  const saved = await readFile(file, 'utf8');
+  assert.doesNotMatch(saved, /color_scheme/);
+  assert.match(saved, /reduce_motion = true/);
+});
+
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {
   const dir = await fixture(t);
   const data = join(dir, 'new');

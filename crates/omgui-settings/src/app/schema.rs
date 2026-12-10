@@ -35,6 +35,10 @@ fn default_profile() -> String { "default".to_owned() }
 fn six_hours() -> u64 { 6 * 60 * 60 }
 fn docker_image() -> String { "debian:stable-slim".to_owned() }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorScheme { Light, Dark }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 // There is intentionally no `#[serde(default)]` on the struct: it would fill
 // missing fields from `Config::default()`, which deserializes an empty table
@@ -60,6 +64,9 @@ pub struct Config {
     pub close_to_tray: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_hint_seen: bool,
+    /// Electron workspace override. When absent, follow the system color scheme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<ColorScheme>,
     /// The **Reduce motion** setting: `None` follows the system, `Some(true)` always reduces, `Some(false)` never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
