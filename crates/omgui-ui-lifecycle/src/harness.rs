@@ -14,7 +14,7 @@ use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{ButtonKind, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use omgui_ui_kit::widgets::{card, input, label, scrollable, section_header, text_button};
-use omgui_ui_core::shell::picker::{Choice, menu};
+use omgui_ui_core::shell::picker::{Choice, menu, picker};
 use omgui_ui_core::shell::{TAB_COMMAND, picker_with};
 use omgui_ui_core::services::Harness;
 use omgui_ui_session::harness::{ACCESS, Msg, State, TAB, access_choices, access_options, clear_launch_mode, configured_access, current};
