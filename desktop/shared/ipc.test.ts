@@ -5,6 +5,7 @@ import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTileNode,
   parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
+import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -44,7 +45,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],
@@ -164,6 +165,36 @@ test('rejects invalid message text without trimming a valid draft', () => {
     assert.throws(() => requests.send.parse([row.id, text]), /Invalid message/);
   }
   assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ']), [row.id, '  code\n    here  ']);
+});
+
+const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+
+test('accepts image-only and mixed prompts but not empty submissions', () => {
+  assert.deepEqual(requests.send.parse([row.id, '', [png]]), [row.id, '', [png]]);
+  assert.deepEqual(requests.send.parse([row.id, '  Hello\n', [png]]), [row.id, '  Hello\n', [png]]);
+  assert.deepEqual(requests.send.parse([row.id, 'Hello', undefined]), [row.id, 'Hello']);
+  assert.throws(() => requests.send.parse([row.id, ' \t', []]), /Invalid message/);
+  for (const text of [null, 'a\0b', 'x'.repeat(65_537)]) {
+    assert.throws(() => requests.send.parse([row.id, text, [png]]), /Invalid message/);
+  }
+});
+
+test('rejects paths and non-PNG byte values as prompt images', () => {
+  for (const images of [null, png, '/tmp/image.png', ['/tmp/image.png'], [{ path: '/tmp/image.png' }],
+    [Array.from(png)], [Uint8ClampedArray.from(png)], [png.subarray(0, -1)], [new Uint8Array(png.length)], Array(1)]) {
+    assert.throws(() => requests.send.parse([row.id, 'Hello', images]), /Invalid prompt image/);
+  }
+});
+
+test('enforces both prompt image count and aggregate byte limits', () => {
+  const images = Array<Uint8Array>(MAX_PROMPT_IMAGES).fill(png);
+  assert.equal(requests.send.parse([row.id, '', images])[2]?.length, MAX_PROMPT_IMAGES);
+  assert.throws(() => requests.send.parse([row.id, '', [...images, png]]), /at most/);
+
+  const half = new Uint8Array(MAX_PROMPT_IMAGE_BYTES / 2);
+  half.set(png);
+  assert.equal(requests.send.parse([row.id, '', [half, half]])[2]?.[1]?.byteLength, half.byteLength);
+  assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
 });
 
 test('preserves harness readiness and rejects malformed choices', () => {

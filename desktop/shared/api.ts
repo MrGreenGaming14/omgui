@@ -90,7 +90,7 @@ export interface OmguiApi extends FeatureApi {
   transcript(id: string): Promise<Transcript>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
-  send(id: string, text: string): Promise<void>;
+  send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   loadLayout(): Promise<unknown>;

@@ -11,6 +11,7 @@ import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
+import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createSessionHistoryLoader, sessionTitle, type HistoryState} from './history';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
@@ -98,7 +99,7 @@ function Workspace() {
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
-  const [drafts, setDrafts] = useState(new Map<SessionKey, string>());
+  const [drafts, setDrafts] = useState(new Map<SessionKey, Draft>());
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
   const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
@@ -210,18 +211,18 @@ function Workspace() {
   const active = rows.find(row => row.id === id);
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
-  const draft = drafts.get(id) ?? '';
+  const draft = drafts.get(id) ?? emptyDraft;
   const operation = operations.get(id);
 
   function patchOperation(session: SessionKey, update: (current: OperationState) => OperationState) {
     setOperations(current => new Map(current).set(session, update(current.get(session) ?? {})));
   }
 
-  function updateDraft(value: string) {
+  function updateDraft(value: Draft) {
     didSelectInitial.current = true;
     setDrafts(current => {
       const next = new Map(current);
-      if (value) next.set(id, value);
+      if (value.text || value.images.length) next.set(id, value);
       else next.delete(id);
       return next;
     });
@@ -246,18 +247,15 @@ function Workspace() {
     }
   }
 
-  async function send(session: string, text: string) {
+  async function send(session: string, submitted: Draft) {
     setDrafts(current => {
-      if (current.get(session) !== text) return current;
+      if (current.get(session) !== submitted) return current;
       const next = new Map(current);
       next.delete(session);
       return next;
     });
-    await run(session, 'send', () => window.omgui.send(session, text), () => {
-      setDrafts(current => {
-        const unsent = current.get(session);
-        return new Map(current).set(session, unsent ? `${text}\n\n${unsent}` : text);
-      });
+    await run(session, 'send', () => deliverDraft(session, submitted), () => {
+      setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
     });
   }
 
@@ -317,6 +315,7 @@ function Workspace() {
     waiting: active?.waiting ?? false,
     draft,
     updateDraft,
+    pasteError: error => patchOperation(id, current => ({...current, error})),
     focusRequest,
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,

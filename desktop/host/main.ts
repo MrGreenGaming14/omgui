@@ -30,7 +30,7 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string): Promise<void>;
+  send(dataDir: string, id: string, text: string, images?: Buffer[]): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
   userTiles(dataDir: string): Promise<string>;
@@ -205,7 +205,9 @@ async function start(): Promise<void> {
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
-  handle(requests.send, (_window, id, text) => native.send(dataDir, id, text));
+  handle(requests.send, (_window, id, text, images = undefined) => images === undefined
+    ? native.send(dataDir, id, text)
+    : native.send(dataDir, id, text, images.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength))));
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
   handle(requests.loadLayout, async () => {

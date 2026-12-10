@@ -69,3 +69,18 @@ test('Notes validates workspace requests before passing them to privileged IPC',
   await assert.rejects(api.saveProjectNote('repo', 'a'.repeat(64), 'invalid: \uD800', false), /Invalid project note edit/);
   assert.equal(invoke.mock.callCount(), 0);
 });
+
+test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', async () => {
+  const invoke = mock.fn(async (..._args: unknown[]) => {});
+  const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
+  const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+
+  await api.send('local-session', 'Hello');
+  await api.send('local-session', '', [png]);
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
+
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:send', 'local-session', 'Hello'],
+    ['omgui:send', 'local-session', '', [png]],
+  ]);
+});
