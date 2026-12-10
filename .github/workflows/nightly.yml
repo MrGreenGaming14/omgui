@@ -26,7 +26,7 @@ jobs:
   publish:
     # Any public repository can call this workflow, and the certificate would
     # still name this file on main. Only this repository's main may attest.
-    if: github.repository == 'MrGreenGaming14/omp-gui' && github.ref == 'refs/heads/main'
+    if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

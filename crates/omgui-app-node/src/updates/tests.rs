@@ -13,7 +13,7 @@ async fn checking_a_published_release_discovers_the_app_offer_without_installing
         while !request.ends_with(b"\r\n\r\n") {
             request.push(stream.read_u8().await.unwrap());
         }
-        assert!(request.starts_with(b"GET /repos/MrGreenGaming14/omp-gui/releases?"));
+        assert!(request.starts_with(b"GET /repos/MrGreenGaming14/omgui/releases?"));
         let json = r#"[{"tag_name":"v999.0.0","body":"Nightly tooling improvements"}]"#;
         let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len());
         stream.write_all(response.as_bytes()).await.unwrap();
