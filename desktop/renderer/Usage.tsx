@@ -1,5 +1,6 @@
-import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {useEffect, useId, useRef, useState, useSyncExternalStore, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack, StackItem} from '@astryxdesign/core/Layout';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Text} from '@astryxdesign/core/Text';
@@ -99,52 +100,87 @@ function Meter({fraction, label}: {fraction: number; label: string}) {
 }
 
 function CompactMeters({peaks, stale = false}: {peaks: UsagePeaks; stale?: boolean}) {
-  return <HStack className="usage-compact-meters" gap={2} aria-label="Highest reported usage per window">
+  return <HStack className="usage-compact-meters" gap={2} paddingInline={2} role="group" aria-label="Highest reported usage per window">
     {usageWindows.map(window => {
       const peak = peaks[window];
       const period = window === '5h' ? '5-hour' : '7-day';
       const label = peak === null ? `${period} usage not reported` : `${period} usage: ${percent(peak.fraction)}${stale || peak.stale ? ', last reported' : ''}`;
       return <VStack key={window} gap={0.5} className="usage-meter">
-        <Text type="supporting" color="secondary" aria-label={label}>{window} {peak === null ? '—' : percent(peak.fraction)}{peak && (stale || peak.stale) ? '*' : ''}</Text>
+        <Text type="supporting" color="secondary" hasTabularNumbers textWrap="nowrap" aria-label={label}>
+          {window} {peak === null ? '—' : percent(peak.fraction)}{peak && (stale || peak.stale) ? '*' : ''}
+        </Text>
         {peak && <Meter fraction={peak.fraction} label={label} />}
       </VStack>;
     })}
   </HStack>;
 }
 
-const chevron = <svg width="1em" height="1em" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>;
+// Same Lucide glyph (ISC) as the Rust sidebar.
+function GaugeIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" {...props}>
+    <path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0" />
+  </svg>;
+}
+
+function ProviderSummary({provider, now, stale, onOpen}: {
+  provider: UsageProvider; now: number; stale: boolean; onOpen: (selection?: UsageSelection) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const accountsId = useId();
+  return <VStack gap={0.5} className="usage-sidebar-provider" data-provider={provider.id}>
+    {provider.accounts.length > 0
+      ? <Button label={provider.name} size="sm" variant="ghost" className="usage-row-control"
+          aria-expanded={expanded} aria-controls={accountsId} onClick={() => setExpanded(value => !value)}
+          endContent={<Icon className="usage-row-chevron" icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />} />
+      : <StackItem className="usage-provider-name"><Text type="label">{provider.name}</Text></StackItem>}
+    <CompactMeters peaks={usagePeaks(provider.accounts, now)} stale={stale} />
+    <section id={accountsId} hidden={!expanded} className="usage-sidebar-accounts" aria-label={`${provider.name} accounts`}>
+      {expanded && provider.accounts.map((account, index) => <VStack key={index} gap={0.5} className="usage-sidebar-account">
+        <Button label={account.label} size="sm" variant="ghost" className="usage-row-control" aria-haspopup="dialog"
+          endContent={<Icon className="usage-row-chevron" icon="chevronRight" size="xsm" color="secondary" />}
+          onClick={() => onOpen({provider, account})} />
+        <CompactMeters peaks={usagePeaks([account], now)} stale={stale} />
+      </VStack>)}
+    </section>
+  </VStack>;
+}
 
 export function UsageSummary({onOpen}: {onOpen: (selection?: UsageSelection) => void}) {
   const {history, live, now} = useUsage('history');
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
+  const providersId = useId();
   const showLive = live.current && !live.current.reportError && (live.receivedAt ?? 0) + USAGE_REFRESH_MS > now;
   const report = showLive ? live.current : history.lastGood ?? live.lastGood;
+  const providers = report?.providers;
   const error = history.current?.reportError;
   const stale = !showLive && (!!error || (!history.lastGood && !!live.lastGood));
   const showMeters = (live.receivedAt ?? 0) > (history.receivedAt ?? 0) ? live.current?.showSummary : history.current?.showSummary;
   const peaks = usagePeaks(usageAccounts(report), now);
   const anyStale = peaks['5h']?.stale || peaks['7d']?.stale;
-  const caption = stale && report?.providers.length ? 'Last reported usage' : !showLive && error ? 'Usage unavailable'
-    : !report ? 'Reading usage…' : report.providers.length === 0 ? 'No reported subscriptions'
-    : anyStale ? '* Last reported usage' : !showLive ? 'Recorded usage' : null;
+  const caption = stale && providers?.length ? 'Last reported usage' : !showLive && error ? 'Usage unavailable'
+    : !report ? 'Reading usage…' : !providers?.length ? 'No reported subscriptions'
+    : anyStale ? '* Last reported usage' : null;
+  const recorded = !showLive && !caption;
   return <VStack gap={1} className="usage-summary">
     <HStack gap={1} align="center">
-      <StackItem size="fill"><Button label="Usage" aria-label="Usage" size="sm" width="100%" variant="ghost" onClick={() => onOpen()} /></StackItem>
-      {report && report.providers.length > 0 && <Button label={expanded ? 'Hide usage providers' : 'Show usage providers'} isIconOnly icon={chevron}
-        aria-expanded={expanded} size="sm" variant="ghost" onClick={() => setExpanded(value => !value)} />}
+      <StackItem size="fill">
+        <Button label="Usage" size="sm" width="100%" variant="ghost" className="usage-row-control usage-toggle"
+          aria-expanded={expanded} aria-controls={providersId} onClick={() => setExpanded(value => !value)}
+          tooltip={recorded ? 'Recorded usage' : undefined}
+          icon={<Icon icon={GaugeIcon} />}
+          endContent={<Icon className="usage-row-chevron" icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />}>
+          <Text type="inherit" weight="semibold">Usage</Text>
+        </Button>
+      </StackItem>
+      <Button label="Details" size="sm" variant="ghost" className="usage-details" aria-haspopup="dialog" onClick={() => onOpen()} />
     </HStack>
     {showMeters !== false && <CompactMeters peaks={peaks} stale={stale} />}
-    {caption && <Text type="supporting" color="secondary" className="usage-summary-note">{caption}</Text>}
-    {expanded && report && <VStack gap={1} className="usage-sidebar-providers">
-      {report.providers.map(provider => <details key={provider.id} className="usage-sidebar-provider">
-        <summary><Text type="supporting">{provider.name}</Text></summary>
-        <CompactMeters peaks={usagePeaks(provider.accounts, now)} stale={stale} />
-        {provider.accounts.map((account, index) => <VStack key={index} gap={0.5} className="usage-sidebar-account">
-          <Button label={account.label} size="sm" variant="ghost" onClick={() => onOpen({provider, account})} />
-          <CompactMeters peaks={usagePeaks([account], now)} stale={stale} />
-        </VStack>)}
-      </details>)}
-    </VStack>}
+    <section id={providersId} hidden={!expanded || !providers?.length} aria-label="Usage providers">
+      {expanded && providers?.length ? <VStack gap={1} isScrollable className="usage-sidebar-providers">
+        {providers.map(provider => <ProviderSummary key={provider.id} provider={provider} now={now} stale={stale} onOpen={onOpen} />)}
+      </VStack> : null}
+    </section>
+    {caption && <Text type="supporting" color="secondary" role="status" className="usage-summary-note">{caption}</Text>}
   </VStack>;
 }
 

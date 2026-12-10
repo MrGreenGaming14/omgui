@@ -16,6 +16,7 @@ const row: SessionRow = {
   harness: null,
   node: 'local',
   waiting: false,
+  working: false,
   bound: true,
   updated: -1,
 };
@@ -41,6 +42,9 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.listSessionPins, ['/tmp/session-store']],
     [requests.setSessionPinned, [row.id]],
     [requests.setSessionPinned, [row.id, false, '/tmp/session-store']],
+    [requests.renameSession, [row.id, 'Name', '/tmp/session-store']],
+    [requests.moveSession, [row.id]],
+    [requests.deleteSession, [row.id, '/tmp/session-store']],
     [requests.harnesses, [undefined]],
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
@@ -141,6 +145,9 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
     assert.throws(() => requests.interrupt.parse([id]), /session ID/);
     assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
+    assert.throws(() => requests.renameSession.parse([id, 'Name']), /session ID/);
+    assert.throws(() => requests.moveSession.parse([id, null]), /session ID/);
+    assert.throws(() => requests.deleteSession.parse([id]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
 });
@@ -153,11 +160,22 @@ test('session pins require an explicit boolean and preserve unpin requests', () 
   }
 });
 
+test('session titles are bounded and moves distinguish detaching from an invalid project', () => {
+  assert.deepEqual(requests.renameSession.parse([row.id, '  Orchard diary  ']), [row.id, 'Orchard diary']);
+  for (const title of ['', ' \t ', 'a\nb', '🌳'.repeat(1025)]) {
+    assert.throws(() => requests.renameSession.parse([row.id, title]), /session title/);
+  }
+  assert.deepEqual(requests.moveSession.parse([row.id, null]), [row.id, null]);
+  assert.deepEqual(requests.moveSession.parse([row.id, 'Release / plan']), [row.id, 'Release / plan']);
+  assert.throws(() => requests.moveSession.parse([row.id, '']), /project name/);
+});
+
 test('rejects project paths and oversized or malformed harness names', () => {
   for (const harness of [null, '', '/tmp/omp', 'C:\\omp', '../omp', 'o mp', 'omp\n', 'x'.repeat(65)]) {
     assert.throws(() => requests.startSession.parse([harness]), /harness ID/);
   }
   assert.deepEqual(requests.startSession.parse(['omp2']), ['omp2']);
+  assert.deepEqual(requests.startSession.parse(['omp2', undefined, 'Release / plan']), ['omp2', undefined, 'Release / plan']);
 });
 
 test('rejects invalid message text without trimming a valid draft', () => {
@@ -244,6 +262,21 @@ test('projects transcript data and rejects malformed messages or status', () => 
   }
 });
 
+test('transcript activities preserve ordered summaries and distinguish unknown from a zero duration', () => {
+  const read = {id: '1', role: 'tool', text: 'read\n\nResult:\nFull file content',
+    activity: {kind: 'file', label: 'Read 1 file', status: 'done', durationMs: 0}};
+  const thought = {id: '2', role: 'reasoning', text: 'Private to the expanded row',
+    activity: {kind: 'thought', label: 'Thought', status: null, durationMs: null}};
+  const transcript = {status: '', working: false, decisions: []};
+  const parse = (activity: unknown) => parseTranscript(JSON.stringify({
+    ...transcript, messages: [{...read, activity}, thought],
+  }));
+  assert.deepEqual(parse({...read.activity, raw: {path: '/private'}}), {...transcript, messages: [read, thought]});
+  for (const invalid of [{kind: 'markdown'}, {status: 'success'}, {durationMs: -1}, {durationMs: '4'}]) {
+    assert.throws(() => parse({...read.activity, ...invalid}), /Invalid transcript activity/);
+  }
+});
+
 test('transcript images retain journal order, not local paths or bytes', () => {
   const first = {key: 'a'.repeat(24) + '1', label: 'Image 1'};
   const second = {key: null, label: 'Image 2'};
@@ -289,7 +322,7 @@ test('rejects malformed native session lists and rows', () => {
   }
   for (const wrongField of [
     { id: 1 }, { title: null }, { project: false }, { harness: {} }, { node: null },
-    { waiting: 'false' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
+    { waiting: 'false' }, { working: 'true' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
   ]) {
     const json = JSON.stringify([{ ...row, seq: 0, ...wrongField }]);
     assert.throws(() => parseSessionRows(json), `accepted ${json}`);
@@ -300,7 +333,7 @@ test('rejects malformed native session lists and rows', () => {
 });
 
 test('projects only renderer fields while accepting the maximum native sequence', () => {
-  const named = { ...row, id: 'second', project: 'work', harness: 'example' };
+  const named = { ...row, id: 'second', project: 'work', harness: 'example', working: true };
   const json = `[${withWireSeq('18446744073709551615')},${JSON.stringify({ ...named, seq: 0 })}]`;
   assert.deepEqual(parseSessionRows(json), [row, named]);
   assert.deepEqual(parseSessionRows('[]'), []);

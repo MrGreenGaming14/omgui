@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::operation_error;
 use crate::runtime::Lease;
 
-fn valid_project(project: &str) -> bool {
+pub(crate) fn valid_project(project: &str) -> bool {
     !project.is_empty() && project.len() <= 3072 && project.encode_utf16().count() <= 1024 && !project.contains('\0')
 }
 
@@ -25,7 +25,7 @@ fn session_projects(lease: &Lease) -> Result<BTreeSet<String>> {
     })
 }
 
-fn require_project(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<()> {
+pub(crate) fn require_project(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<()> {
     if !valid_project(project) {
         return Err(Error::new(Status::InvalidArg, "Invalid project name"));
     }

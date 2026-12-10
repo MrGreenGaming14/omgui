@@ -496,16 +496,36 @@ pub(crate) async fn list_session_pins(data_dir: String) -> Result<Vec<String>> {
 #[napi]
 pub(crate) async fn set_session_pinned(data_dir: String, id: String, pinned: bool) -> Result<()> {
     validate_session_id(&id)?;
+    set_pin(data_dir, id, pinned, false).await
+}
+
+#[napi]
+pub(crate) async fn list_project_pins(data_dir: String) -> Result<Vec<String>> {
+    let lease = Lease::acquire(data_dir).await?;
+    blocking(move || Ok(load(&store(lease.data_dir())?)?.pinned_projects.into_iter().collect())).await
+}
+
+#[napi]
+pub(crate) async fn set_project_pinned(data_dir: String, project: String, pinned: bool) -> Result<()> {
+    set_pin(data_dir, project, pinned, true).await
+}
+
+async fn set_pin(data_dir: String, id: String, pinned: bool, project: bool) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
     blocking(move || {
         let _edit = EDITS.lock().expect("preferences edit lock poisoned");
         let store = store(lease.data_dir())?;
+        let key = if project { "pinned_projects" } else { "pinned" };
         let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
-        let mut pins = load(&store)?.pinned;
+        let config = load(&store)?;
+        let mut pins = if project { config.pinned_projects } else { config.pinned };
+        if project && pinned {
+            crate::notes::require_project(&lease, &omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir()), &id)?;
+        }
         let changed = if pinned { pins.insert(id) } else { pins.remove(&id) };
         if !changed { return Ok(()); }
         let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
-        write_setting(snapshot, &["pinned"], item)
+        write_setting(snapshot, &[key], item)
     }).await
 }
 

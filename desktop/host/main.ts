@@ -25,10 +25,16 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
+  listProjectPins(dataDir: string): Promise<string[]>;
+  setProjectPinned(dataDir: string, project: string, pinned: boolean): Promise<void>;
+  renameSession(dataDir: string, id: string, title: string): Promise<void>;
+  moveSession(dataDir: string, id: string, project?: string): Promise<void>;
+  deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
-  startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
+  startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
+  projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
@@ -128,6 +134,7 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng",
   ] as const) {
@@ -217,6 +224,11 @@ async function start(): Promise<void> {
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
+  handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
+  handle(requests.setProjectPinned, (_window, project, pinned) => native.setProjectPinned(dataDir, project, pinned));
+  handle(requests.renameSession, (_window, id, title) => native.renameSession(dataDir, id, title));
+  handle(requests.moveSession, (_window, id, project) => native.moveSession(dataDir, id, project ?? undefined));
+  handle(requests.deleteSession, (_window, id) => native.deleteSession(dataDir, id));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
@@ -299,13 +311,17 @@ async function start(): Promise<void> {
   });
 
   let startingSession = false;
-  handle(requests.startSession, async (window, harness, choices = undefined) => {
+  handle(requests.startSession, async (window, harness, choices = undefined, project = undefined) => {
     if (startingSession) throw new Error("A new session is already being started");
     startingSession = true;
     try {
-      const cwd = await chooseFolder(window);
+      const frame = window.webContents.mainFrame;
+      const configuredFolder = project ? await native.projectSessionFolder(dataDir, project) : null;
+      if (quitState !== "running" || window.isDestroyed()) return "";
+      requireMainWindow({sender: window.webContents, senderFrame: frame});
+      const cwd = configuredFolder ?? await chooseFolder(window);
       if (cwd === null) return "";
-      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices)));
+      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices), project));
     } finally {
       startingSession = false;
     }

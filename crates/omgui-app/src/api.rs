@@ -27,6 +27,7 @@ pub struct SessionRow {
     pub harness: Option<String>,
     pub node: String,
     pub waiting: bool,
+    pub working: bool,
     pub bound: bool,
     pub updated: i64,
     pub seq: u64,
@@ -36,7 +37,8 @@ impl SessionRow {
     fn of(dom: &Dom, bound: bool) -> Option<Self> {
         let SessionSummary { id, title, project, node, waiting, updated } = SessionSummary::from_dom(dom)?;
         let harness = dom.root()?.str_attr(attr::HARNESS).map(str::to_owned);
-        Some(Self { id, title, project, harness, node, waiting, bound, updated, seq: dom.seq() })
+        let working = bound && crate::delegation::sessions::dom_busy(dom);
+        Some(Self { id, title, project, harness, node, waiting, working, bound, updated, seq: dom.seq() })
     }
 }
 

@@ -1,11 +1,8 @@
 .usage-summary {
   min-inline-size: 0;
-  border: thin solid var(--color-border);
-  border-radius: var(--radius-element);
-  padding: var(--spacing-1);
 }
 
-.usage-compact-meters, .usage-summary-note {
+.usage-summary-note, .usage-provider-name {
   padding-inline: var(--spacing-2);
 }
 
@@ -14,26 +11,36 @@
   min-inline-size: 0;
 }
 
+.usage-compact-meters .astryx-progress-bar-track {
+  block-size: var(--spacing-1);
+}
+
 .usage-error {
   color: var(--color-text-error);
 }
 
-.usage-meter > :first-child {
-  white-space: nowrap;
-}
-
 .usage-sidebar-providers {
-  max-block-size: 12rem;
-  overflow-y: auto;
+  max-block-size: min(12rem, 25dvh);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
 
-.usage-sidebar-provider > summary, .usage-provider > summary {
+.usage-row-control {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.usage-row-control :has(> .usage-row-chevron) {
+  margin-inline-start: auto;
+}
+
+.usage-provider > summary {
   cursor: pointer;
   padding: var(--spacing-2);
 }
 
-.usage-sidebar-account {
-  margin: var(--spacing-2) 0 0 var(--spacing-2);
+.usage-sidebar-accounts {
+  margin-inline-start: var(--spacing-2);
   border-inline-start: thin solid var(--color-border);
 }
 

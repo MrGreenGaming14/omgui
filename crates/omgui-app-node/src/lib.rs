@@ -15,6 +15,7 @@ mod updates;
 mod notes;
 mod project_files;
 mod project_diff;
+mod sidebar_sessions;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -142,9 +143,12 @@ async fn harnesses(data_dir: String) -> Result<String> {
 }
 
 #[napi]
-async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>) -> Result<String> {
+async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>, project: Option<String>) -> Result<String> {
     if find(&harness).is_none() {
         return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
+    }
+    if project.as_deref().is_some_and(|name| !notes::valid_project(name)) {
+        return Err(Error::new(Status::InvalidArg, "Invalid project name"));
     }
     let lease = Lease::acquire(data_dir).await?;
     let cwd = PathBuf::from(cwd);
@@ -159,10 +163,10 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         }
         // An unreadable registration cannot authorize sharing, but it must
         // not prevent starting an ordinary session in the chosen folder.
-        let project = projects.project_for_folder(&cwd).unwrap_or_else(|error| {
+        let project = project.or_else(|| projects.project_for_folder(&cwd).unwrap_or_else(|error| {
             eprintln!("Starting without project context: {error}");
             None
-        });
+        }));
         Ok((cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");

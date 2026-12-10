@@ -31,6 +31,13 @@ export function createOmguiBridge(
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
     listSessionPins: (...args: unknown[]) => invoke(requests.listSessionPins, args),
     setSessionPinned: (...args: unknown[]) => invoke(requests.setSessionPinned, args),
+    listProjectPins: (...args: unknown[]) => invoke(requests.listProjectPins, args),
+    setProjectPinned: (...args: unknown[]) => invoke(requests.setProjectPinned, args),
+    renameSession: (...args: unknown[]) => invoke(requests.renameSession, args),
+    moveSession: (...args: unknown[]) => invoke(requests.moveSession, args),
+    deleteSession: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.deleteSession, args)
+      : Promise.reject(new Error('Deleting a session requires a user gesture.')),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
     sentImage: (...args: unknown[]) => invoke(requests.sentImage, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
