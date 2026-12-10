@@ -30,7 +30,7 @@ For Rust tests that start companions, point `OMGUI_NETD` at the absolute path to
 
 [CI's backend workflow](../.github/workflows/ci-platform.yml) runs Rust library, binary, and integration tests on Linux and Windows with the unoptimized `ci` profile and lockfile, excluding the legacy Iced app and its UI crates. Linux additionally runs backend doctests and the `omgui-surfaces/remote-video` suite. The [top-level workflow](../.github/workflows/ci.yml) checks the Electron app on both platforms: from `desktop/`, it installs from the lockfile (`npm ci`), typechecks, builds the unoptimized native addon, runs `npm test`, and builds the app. For TypeScript unit tests alone, run `npm run test:unit` from `desktop/`.
 
-Pull request CI stages and validates Windows and Linux x64 Electron archives with the release profile but does not upload release archives or publish them. To stage one locally with Node.js 24, run `npm ci --prefix desktop` and then `bash scripts/stage-release.sh`. On the publishing path, package jobs stage the payloads with the release version and [`nightly.yml`](../.github/workflows/nightly.yml) publishes them once all checks pass. See the [release runbook](release-runbook.md).
+PR and branch CI test Electron but do not stage release archives. To stage one locally with Node.js 24, run `npm ci --prefix desktop` followed by `bash scripts/stage-release.sh`. On `main`, [release.yml](../.github/workflows/release.yml) builds the versioned Windows and Linux x64 archives; [nightly.yml](../.github/workflows/nightly.yml) attests and publishes them only after CI passes. See the [release runbook](release-runbook.md).
 
 ## Drive an isolated desktop copy
 
