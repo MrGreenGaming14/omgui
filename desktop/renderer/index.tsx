@@ -9,11 +9,11 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
-import {Layout, LayoutContent, LayoutPanel} from '@astryxdesign/core/Layout';
 import type {SessionRow} from '../shared/api';
-import {Conversation} from './Conversation';
+import {useConversationTiles} from './Conversation';
 import {createSessionHistoryLoader, type HistoryState} from './history';
 import {Sidebar, sessionTitle} from './Sidebar';
+import {TileWorkbench} from './tiling/TileWorkbench';
 import './workspace.css';
 
 type SessionKey = string | null;
@@ -111,15 +111,17 @@ function Workspace() {
     return () => { cancelled = true; };
   }, [id, harnessRequest]);
 
-  useEffect(() => {
-    function newSession(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.repeat || event.key.toLowerCase() !== 'n') return;
-      event.preventDefault();
-      select(null);
-    }
-    window.addEventListener('keydown', newSession);
-    return () => window.removeEventListener('keydown', newSession);
+  const newSessionShortcut = useCallback((event: Pick<KeyboardEvent, 'defaultPrevented' | 'preventDefault'
+    | 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey' | 'repeat'>) => {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey
+      || event.repeat || event.key.toLowerCase() !== 'n') return;
+    event.preventDefault();
+    select(null);
   }, [select]);
+  useEffect(() => {
+    window.addEventListener('keydown', newSessionShortcut);
+    return () => window.removeEventListener('keydown', newSessionShortcut);
+  }, [newSessionShortcut]);
 
   useEffect(() => {
     if (!compact) setPicker(false);
@@ -225,55 +227,54 @@ function Workspace() {
     onRetry: refreshHistory,
   };
 
+  const conversation = useConversationTiles({
+    id,
+    title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
+    project: active?.project,
+    harness: id ? active?.harness : harness,
+    waiting: active?.waiting ?? false,
+    draft,
+    updateDraft,
+    focusRequest,
+    revision: operation?.revision ?? 0,
+    sending: operation?.send ?? false,
+    interrupting: operation?.interrupt ?? false,
+    error: operation?.error,
+    newSession: {harness, harnesses, loadFailed, starting,
+      chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
+      retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
+    send: () => { if (id) void send(id, draft); },
+    interrupt: () => { if (id) void run(id, 'interrupt', () => window.omgui.interrupt(id)); },
+    answer: async (decision, values, reason) => {
+      if (!id) return;
+      await window.omgui.answer(id, decision, values, reason);
+      invalidate(id);
+      refreshHistory();
+    },
+    retry: () => { if (id) invalidate(id); },
+    onSettled: refreshHistory,
+    compactNav: compact && (
+      <>
+        <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
+        <Dialog aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
+          <Sidebar {...sidebarProps} onClose={closePicker} />
+        </Dialog>
+      </>
+    ),
+    compactNew: compact && (
+      <Button label="New session" tooltip="New session" size="sm" variant="ghost" isIconOnly
+        icon={newSessionIcon}
+        onClick={() => select(null)} />
+    ),
+  });
+
   return (
-    <Layout height="fill" padding={0} className="workspace"
-      start={compact ? undefined : (
-        <LayoutPanel width="17rem" padding={0} hasDivider isScrollable={false} className="workspace-rail">
-          <Sidebar {...sidebarProps} />
-        </LayoutPanel>
-      )}
-      content={
-        <LayoutContent padding={0} isScrollable={false} className="workspace-chat">
-          <Conversation
-            key={id === null ? 'new' : `session:${id}`}
-            id={id}
-            title={active ? sessionTitle(active) : id ? 'Session' : 'New session'}
-            project={active?.project}
-            harness={id ? active?.harness : harness}
-            waiting={active?.waiting ?? false}
-            draft={draft}
-            updateDraft={updateDraft}
-            focusRequest={focusRequest}
-            revision={operation?.revision ?? 0}
-            sending={operation?.send ?? false}
-            interrupting={operation?.interrupt ?? false}
-            error={operation?.error}
-            newSession={{harness, harnesses, loadFailed, starting,
-              chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
-              retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)}}
-            send={() => { if (id) void send(id, draft); }}
-            interrupt={() => { if (id) void run(id, 'interrupt', () => window.omgui.interrupt(id)); }}
-            answer={async (decision, values, reason) => {
-              if (!id) return;
-              await window.omgui.answer(id, decision, values, reason);
-              invalidate(id);
-              refreshHistory();
-            }}
-            retry={() => { if (id) invalidate(id); }}
-            onSettled={refreshHistory}
-            compactNav={compact && <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />}
-            compactNew={compact && <Button label="New session" tooltip="New session" size="sm" variant="ghost" isIconOnly
-              icon={newSessionIcon}
-              onClick={() => select(null)} />}
-          />
-          {compact && (
-            <Dialog aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
-              <Sidebar {...sidebarProps} onClose={closePicker} />
-            </Dialog>
-          )}
-        </LayoutContent>
-      }
-    />
+    <div className="workspace" onKeyDown={newSessionShortcut}>
+      <TileWorkbench compact={compact} renderTile={(tile, visible) => tile === 'sidebar'
+        ? <Sidebar {...sidebarProps} />
+        : conversation.renderTile(tile, visible)} />
+      {conversation.portals}
+    </div>
   );
 }
 

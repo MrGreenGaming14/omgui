@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { OmguiApi } from '../shared/api';
-import { requests, type Request } from '../shared/ipc';
+import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
 
 async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
   return ipcRenderer.invoke(request.channel, ...request.parse(args));
@@ -14,6 +14,18 @@ const api: OmguiApi = {
   send: (...args: unknown[]) => invoke(requests.send, args),
   interrupt: (...args: unknown[]) => invoke(requests.interrupt, args),
   answer: (...args: unknown[]) => invoke(requests.answer, args),
+  loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
+  saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
+  authorizeTileWindow: (...args: unknown[]) => {
+    if (!navigator.userActivation.isActive) return null;
+    const request = requests.authorizeTileWindow;
+    return ipcRenderer.sendSync(request.channel, ...request.parse(args));
+  },
 };
 
-contextBridge.exposeInMainWorld('omgui', api);
+// A same-origin about:blank window can share the renderer process, but it
+// must never get its own privileged bridge even if it inherits preload.
+const rendererURL = process.argv.find(arg => arg.startsWith(RENDERER_URL_ARG))?.slice(RENDERER_URL_ARG.length);
+if (process.isMainFrame && window.location.href === rendererURL) {
+  contextBridge.exposeInMainWorld('omgui', api);
+}

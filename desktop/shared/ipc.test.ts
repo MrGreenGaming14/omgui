@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionRow } from './api';
-import { assertRendererSender, parseHarnesses, parseSessionRows, parseTranscript, requests } from './ipc';
+import {
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionRows, parseStoredLayout, parseTranscript,
+  requests, tileWindowPolicy,
+} from './ipc';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -26,7 +29,7 @@ test('rejects a sender that is not the expected main frame, even at the right UR
 
 test('requires the exact local renderer URL for the expected main frame', () => {
   assertRendererSender(true, expectedURL, expectedURL);
-  for (const url of [undefined, `${expectedURL}?view=history`, `${expectedURL}#history`, 'file:///elsewhere/index.html']) {
+  for (const url of [undefined, 'about:blank', `${expectedURL}?view=history`, `${expectedURL}#history`, 'file:///elsewhere/index.html']) {
     assert.throws(() => assertRendererSender(true, url, expectedURL), /Unauthorized/);
   }
 });
@@ -42,9 +45,84 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.send, [row.id, 'Hello', '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
+    [requests.loadLayout, ['/tmp/layout.json']],
+    [requests.saveLayout, [{}, '/tmp/layout.json']],
+    [requests.authorizeTileWindow, ['sidebar', 'file:///elsewhere/index.html']],
   ] as const;
   for (const [request, args] of unexpected) {
     assert.throws(() => request.parse(args), /arguments/);
+  }
+});
+
+const layout = {
+  root: { type: 'pane', id: 'session', tabs: ['chat', 'composer'], active: 'chat' },
+  focus: 'session',
+  locked: false,
+  maximized: null,
+};
+
+test('saves a valid layout but rejects malformed or unbounded layout IPC payloads', () => {
+  assert.deepEqual(requests.saveLayout.parse([layout]), [layout]);
+  const malformed = [
+    null,
+    JSON.stringify(layout),
+    { ...layout, focus: 'missing' },
+    { ...layout, root: { ...layout.root, active: 'decisions' } },
+    { ...layout, root: { ...layout.root, tabs: ['chat', 'chat'] } },
+    { ...layout, root: { ...layout.root, id: 'x'.repeat(MAX_LAYOUT_BYTES) } },
+    { ...layout, path: '/tmp/other-config' },
+  ];
+  for (const value of malformed) assert.throws(() => requests.saveLayout.parse([value]), /Invalid desktop layout/);
+});
+
+test('preserves the original placement of a hidden pane in storage and IPC', () => {
+  const withHidden = {
+    ...layout,
+    hidden: [{
+      type: 'pane', id: 'rail', tabs: ['sidebar'], active: 'sidebar',
+      placement: { split: 'workspace', beside: 'session', axis: 'row', ratio: 0.21, after: false },
+    }],
+  };
+  assert.deepEqual(requests.saveLayout.parse([withHidden]), [withHidden]);
+  assert.deepEqual(parseStoredLayout(Buffer.from(JSON.stringify(withHidden))), withHidden);
+});
+
+test('corrupt and oversized stored layouts fall back without accepting a partial layout', () => {
+  const json = JSON.stringify(layout);
+  assert.deepEqual(parseStoredLayout(Buffer.from(json)), layout);
+  assert.equal(parseStoredLayout(Buffer.alloc(0)), null);
+  assert.equal(parseStoredLayout(Buffer.from(json.slice(0, -1))), null);
+  assert.equal(parseStoredLayout(Buffer.from(JSON.stringify({ ...layout, maximized: 'missing' }))), null);
+  assert.equal(parseStoredLayout(Buffer.from(json.padEnd(MAX_LAYOUT_BYTES + 1))), null);
+});
+
+const blankPopup = { url: 'about:blank', frameName: 'omgui-tile-chat', features: '', disposition: 'foreground-tab' };
+
+test('opens only a granted tile window and consumes that grant once', () => {
+  const policy = tileWindowPolicy();
+  assert.equal(policy.take(blankPopup, 0), null);
+  const frameName = policy.authorize('chat', 'only-once', 1);
+  assert.equal(policy.take({ ...blankPopup, frameName }, 2), 'chat');
+  assert.equal(policy.take({ ...blankPopup, frameName }, 2), null);
+  const expired = policy.authorize('chat', 'too-old', 3);
+  assert.equal(policy.take({ ...blankPopup, frameName: expired }, 10_000), null);
+  assert.throws(() => requests.authorizeTileWindow.parse(['../sidebar']), /Invalid desktop tile/);
+});
+
+test('denies alternate popup targets, dangerous options and form or download windows even with a grant', () => {
+  const policy = tileWindowPolicy();
+  for (const changes of [
+    { frameName: '_blank' },
+    { url: expectedURL },
+    { url: 'about:blank#somewhere' },
+    { url: 'https://example.com/' },
+    { features: 'noopener,nodeIntegration=yes,webviewTag=yes' },
+    { disposition: 'save-to-disk' },
+    { postBody: {} },
+  ]) {
+    const frameName = policy.authorize('chat', 'tile', 1);
+    assert.equal(policy.take({ ...blankPopup, frameName, ...changes }, 2), null);
+    assert.equal(policy.take({ ...blankPopup, frameName }, 2), null);
   }
 });
 

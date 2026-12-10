@@ -11,7 +11,7 @@
     "postinstall": "install-electron",
     "build:native": "node native/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test native/test.mjs && tsx --test shared/ipc.test.ts renderer/history.test.ts",
+    "test": "node --test native/test.mjs && tsx --test shared/ipc.test.ts renderer/history.test.ts renderer/tiling/model.test.ts",
     "build": "node build.mjs && npx --no -- astryx doctor --built dist/renderer",
     "start": "electron .",
     "smoke": "node smoke.mjs"

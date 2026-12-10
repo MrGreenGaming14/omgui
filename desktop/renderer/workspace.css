@@ -1,5 +1,4 @@
-/* The Iced chat-first shell uses a 272-wide rail, 700-wide composer,
-   and a 64-high header. Keep those structural widths without adding chrome. */
+/* Keep the Iced chat's 700-wide reading column and 64-high header inside its pane. */
 html,
 body,
 #root {
@@ -9,11 +8,14 @@ body,
 
 .workspace {
   block-size: 100dvh;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-inline-size: 0;
+  overflow: hidden;
   background: var(--color-background-surface);
   color: var(--color-text-primary);
 }
 
-.workspace-chat,
 .chat-content {
   display: flex;
   min-inline-size: 0;
@@ -28,7 +30,36 @@ body,
   min-block-size: 0;
 }
 
-.workspace-rail,
+.conversation,
+.standalone-composer {
+  container: conversation-pane / inline-size;
+}
+
+.standalone-composer,
+.standalone-decisions {
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: auto;
+  padding: var(--spacing-3);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.pane-session-title {
+  display: block;
+  inline-size: min(100%, 43.75rem);
+  margin-inline: auto;
+  margin-block-end: var(--spacing-2);
+}
+
+.decision-slot > div {
+  display: grid;
+  gap: var(--spacing-4);
+  min-inline-size: 0;
+}
+
 .session-sidebar {
   background: var(--color-background-body);
 }
@@ -269,13 +300,13 @@ body,
   overflow-wrap: anywhere;
 }
 
-@media (width < 52rem) {
+@container conversation-pane (width < 52rem) {
   .chat-header-row {
     padding-inline: var(--spacing-3);
   }
 }
 
-@media (width < 28rem) {
+@container conversation-pane (width < 28rem) {
   .chat-header-row {
     gap: var(--spacing-1);
   }

@@ -1,3 +1,5 @@
+import type { Tile } from '../renderer/tiling/model';
+
 export interface SessionRow {
   id: string;
   title: string;
@@ -34,6 +36,9 @@ export interface OmguiApi {
   send(id: string, text: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
+  loadLayout(): Promise<unknown>;
+  saveLayout(state: unknown): Promise<void>;
+  authorizeTileWindow(tile: Tile): string | null;
 }
 
 declare global {

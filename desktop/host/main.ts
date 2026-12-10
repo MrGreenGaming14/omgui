@@ -1,9 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { LayoutState, Tile } from "../renderer/tiling/model";
 import {
-  assertRendererSender, parseHarnesses, parseSessionId, parseSessionRows, parseTranscript, requests, type Request,
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
+  parseTranscript, RENDERER_URL_ARG, requests, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 
@@ -29,17 +34,69 @@ function isRendererAsset(rawURL: string, rendererDir: string): boolean {
   }
 }
 
+function restrictNavigation(contents: WebContents): void {
+  contents.on("will-frame-navigate", (event) => event.preventDefault());
+  contents.on("will-redirect", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
+async function loadLayout(path: string): Promise<LayoutState | null> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_LAYOUT_BYTES) return null;
+      const bytes = Buffer.allocUnsafe(stat.size + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await file.read(bytes, length, bytes.length - length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      return length === bytes.length ? null : parseStoredLayout(bytes.subarray(0, length));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("Unable to read the Electron layout:", error);
+    }
+    return null;
+  }
+}
+
+async function saveLayout(dataDir: string, path: string, layout: LayoutState): Promise<void> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  const file = await open(temp, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(JSON.stringify(layout));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
 function failStartup(error: unknown): void {
   console.error("Unable to start Oh My GUI Desktop:", error);
   app.exit(1);
 }
 
 async function start(): Promise<void> {
+  Menu.setApplicationMenu(null);
   const rendererDir = join(__dirname, "renderer");
   const entryURL = pathToFileURL(join(rendererDir, "index.html"));
   if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
   const expectedURL = entryURL.href;
   const dataDir = resolveDataDir();
+  const layoutPath = join(dataDir, "electron-layout.json");
+  let saved = Promise.resolve();
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of ["listSessions", "transcript", "harnesses", "startSession", "send", "interrupt", "answer"] as const) {
@@ -49,16 +106,14 @@ async function start(): Promise<void> {
   let quitState: "running" | "stopping" | "stopped" = "running";
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
-    if (quitState === "stopped" || typeof shutdown !== "function") {
-      quitState = "stopped";
-      return;
-    }
+    if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
     quitState = "stopping";
     void (async () => {
       try {
-        await shutdown(dataDir);
+        await saved;
+        await shutdown?.(dataDir);
       } catch (error) {
         console.error("Unable to shut down Oh My GUI Desktop:", error);
         app.exit(1);
@@ -69,31 +124,38 @@ async function start(): Promise<void> {
     })();
   });
 
+  let mainWindow: BrowserWindow | undefined;
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   rendererSession.setDevicePermissionHandler(() => false);
   rendererSession.on("will-download", (event) => event.preventDefault());
-  rendererSession.webRequest.onBeforeRequest(({ url, resourceType }, callback) => {
+  rendererSession.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
+    const isMainWindow = webContentsId !== undefined && webContentsId === mainWindow?.webContents.id;
     const allowed = resourceType === "mainFrame"
-      ? url === expectedURL
-      : resourceType !== "subFrame" && isRendererAsset(url, rendererDir);
+      ? url === expectedURL && (webContentsId === undefined || isMainWindow)
+      : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
+        isRendererAsset(url, rendererDir);
     callback({ cancel: !allowed });
   });
 
-  let mainWindow: BrowserWindow | undefined;
+  function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) throw new Error("Unauthorized desktop IPC sender");
+    const contents = window.webContents;
+    const frame = event.senderFrame;
+    assertRendererSender(!contents.isDestroyed() && event.sender === contents && frame === contents.mainFrame,
+      frame?.url, expectedURL);
+    if (quitState !== "running") throw new Error("Oh My GUI Desktop is shutting down");
+    return window;
+  }
+
   function handle<Args extends unknown[]>(
     request: Request<Args>,
     run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
   ): void {
     ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
-      const window = mainWindow;
-      if (!window || window.isDestroyed()) throw new Error("Unauthorized desktop IPC sender");
-      const contents = window.webContents;
-      const frame = event.senderFrame;
-      const senderIsMainFrame = !contents.isDestroyed() && event.sender === contents && frame === contents.mainFrame;
-      assertRendererSender(senderIsMainFrame, frame?.url, expectedURL);
-      if (quitState !== "running") throw new Error("Oh My GUI Desktop is shutting down");
+      const window = requireMainWindow(event);
       return run(window, ...request.parse(args));
     });
   }
@@ -104,6 +166,15 @@ async function start(): Promise<void> {
   handle(requests.send, (_window, id, text) => native.send(dataDir, id, text));
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
+  handle(requests.loadLayout, async () => {
+    await saved;
+    return loadLayout(layoutPath);
+  });
+  handle(requests.saveLayout, (_window, layout) => {
+    const write = saved.then(() => saveLayout(dataDir, layoutPath, layout));
+    saved = write.catch(() => {}); // A failed write must not stop later saves.
+    return write;
+  });
 
   let startingSession = false;
   handle(requests.startSession, async (window, harness) => {
@@ -121,6 +192,17 @@ async function start(): Promise<void> {
     }
   });
 
+  const rendererWebPreferences = {
+    session: rendererSession,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    webSecurity: true,
+    webviewTag: false,
+    devTools: false,
+    spellcheck: false,
+  };
+
   async function openWindow(): Promise<void> {
     const window = new BrowserWindow({
       width: 1440,
@@ -128,24 +210,56 @@ async function start(): Promise<void> {
       minWidth: 360,
       minHeight: 280,
       webPreferences: {
+        ...rendererWebPreferences,
         preload: join(__dirname, "preload.cjs"),
-        session: rendererSession,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        webSecurity: true,
-        webviewTag: false,
-        devTools: false,
-        spellcheck: false,
+        additionalArguments: [`${RENDERER_URL_ARG}${expectedURL}`],
       },
     });
     mainWindow = window;
     window.on("closed", () => { mainWindow = undefined; });
     const contents = window.webContents;
-    contents.on("will-frame-navigate", (event) => event.preventDefault());
-    contents.on("will-redirect", (event) => event.preventDefault());
-    contents.on("will-attach-webview", (event) => event.preventDefault());
-    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    restrictNavigation(contents);
+    const popupPolicy = tileWindowPolicy();
+    const detached = new Set<Tile>();
+    const authorize = requests.authorizeTileWindow;
+    contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
+      let frameName: string | null = null;
+      try {
+        requireMainWindow(event);
+        const [tile] = authorize.parse(args);
+        if (!detached.has(tile)) frameName = popupPolicy.authorize(tile, randomUUID(), performance.now());
+      } catch {
+        // Reject unauthenticated or malformed requests without issuing a name.
+      }
+      event.returnValue = frameName;
+    });
+    contents.setWindowOpenHandler((details) => {
+      const tile = popupPolicy.take(details, performance.now());
+      if (!tile || detached.has(tile) || quitState !== "running" || contents.mainFrame.url !== expectedURL) {
+        return { action: "deny" };
+      }
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 620,
+          height: 600,
+          minWidth: 320,
+          minHeight: 240,
+          webPreferences: rendererWebPreferences,
+        },
+        createWindow: (options) => {
+          // Electron has already created this about:blank WebContents in the
+          // opener's partition. Attach controls before returning it to Chromium.
+          const child = new BrowserWindow(options);
+          const childContents = child.webContents;
+          restrictNavigation(childContents);
+          childContents.setWindowOpenHandler(() => ({ action: "deny" }));
+          detached.add(tile);
+          child.on("closed", () => { detached.delete(tile); });
+          return childContents;
+        },
+      };
+    });
     await window.loadURL(expectedURL);
   }
 
