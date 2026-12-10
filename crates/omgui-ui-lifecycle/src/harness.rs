@@ -4,7 +4,7 @@ use omgui_settings::app::ApprovalPreference;
 use std::path::PathBuf;
 
 use iced::widget::{column, row, space};
-use iced::{Alignment, Element, Fill, Task};
+use iced::{Alignment, Element, Fill, Length, Task};
 use omgui_contracts_harness::AvailabilityStatus;
 use omgui_harness::{claude, codex, omp, omp2};
 
@@ -12,10 +12,10 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{ButtonKind, Tone};
-use omgui_ui_kit::theme::{SpaceRole, TextRole, sp};
+use omgui_ui_kit::theme::{LayoutRole, SpaceRole, TextRole, sp, width};
 use omgui_ui_kit::widgets::{card, input, label, scrollable, section_header, text_button};
-use omgui_ui_core::shell::picker::{Choice, picker};
-use omgui_ui_core::shell::TAB_COMMAND;
+use omgui_ui_core::shell::picker::{Choice, menu};
+use omgui_ui_core::shell::{TAB_COMMAND, picker_with};
 use omgui_ui_core::services::Harness;
 use omgui_ui_session::harness::{ACCESS, Msg, State, TAB, access_choices, access_options, clear_launch_mode, configured_access, current};
 use omgui_ui_session::sessions::{self, Change};
@@ -219,7 +219,9 @@ fn harness_choices(app: &App) -> Option<(String, Vec<Choice>, bool)> {
 
 pub fn chip(app: &App, compact: bool) -> Option<Element<'_, Message>> {
     let (shown, choices, recovery) = harness_choices(app)?;
-    Some(picker(app, "harness", Icon::Bot, shown, compact, recovery, choices))
+    let menu_width = width(if recovery { LayoutRole::ListWidth } else { LayoutRole::NavWidth });
+    let list = scrollable(menu(choices, recovery, menu_width)).width(menu_width).height(Length::Shrink);
+    Some(picker_with(app, "harness", Icon::Bot, shown, compact, list.into()))
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {
