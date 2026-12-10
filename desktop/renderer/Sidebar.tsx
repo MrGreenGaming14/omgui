@@ -6,6 +6,7 @@ import {Text} from '@astryxdesign/core/Text';
 import type {SessionRow} from '../shared/api';
 import {groupSessions, sessionTitle, type HistoryState} from './history';
 import {UsageSummary} from './Usage';
+import type {UsageSelection} from './usageModel';
 import {UpdatesButton} from './Updates';
 
 export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
@@ -21,7 +22,7 @@ interface SidebarProps {
   newSessionIcon: ReactNode;
   onSelect: (id: string | null) => void;
   onRetry: () => void;
-  onOpenPage: (page: SidebarPage) => void;
+  onOpenPage: (page: SidebarPage, selection?: UsageSelection) => void;
   onClose?: () => void;
 }
 
@@ -134,7 +135,7 @@ export const Sidebar = memo(function Sidebar({history, rows, pins, pinError, onP
         )}
       </section>
       <VStack gap={1} className="sidebar-tools" aria-label="Workspace tools">
-        <UsageSummary onOpen={() => onOpenPage('Usage')} />
+        <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} />
         <UpdatesButton onOpen={() => onOpenPage('Updates')} />
         <Button label="Configs" size="sm" variant="ghost" onClick={() => onOpenPage('Configs')} />
         <Button label="Settings" size="sm" variant="ghost" onClick={() => onOpenPage('Settings')} />

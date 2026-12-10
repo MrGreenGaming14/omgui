@@ -18,6 +18,7 @@ import {NotesPanel} from './NotesPanel';
 import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
+import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
@@ -65,8 +66,12 @@ function Workspace() {
   const compact = useCompact();
   useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<SidebarPage | null>(null);
-  const openPage = useCallback((next: SidebarPage) => { setPicker(false); setPage(next); }, []);
+  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection} | null>(null);
+  const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
+    // Keep the compact Sessions dialog beneath Usage so its opener survives.
+    if (name !== 'Usage') setPicker(false);
+    setPage({name, selection});
+  }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, cancel}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
   const [pins, setPins] = useState<Set<string> | null>(null);
@@ -360,9 +365,9 @@ function Workspace() {
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
-      {page && <Dialog aria-label={page} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+      {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setPage(null); }}>
-        {page === 'Usage' ? <UsagePanel /> : page === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page} />}
+        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} />}
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
       </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}

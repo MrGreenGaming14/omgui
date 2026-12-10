@@ -51,6 +51,15 @@
   padding: var(--spacing-3);
 }
 
+.usage-account[aria-current] {
+  border-inline-start: var(--spacing-1) solid var(--color-info);
+}
+
+.usage-account h3:focus-visible {
+  outline: thin solid var(--color-info);
+  outline-offset: var(--spacing-0-5);
+}
+
 .usage-capacity {
   display: block;
   padding: var(--spacing-2) var(--spacing-3);

@@ -23,7 +23,7 @@ Use **Open Background Jobs tab** for shell jobs reported by the active session. 
 
 ## Usage
 
-The sidebar shows up to five providers, starting with those closest to their five-hour limits. If a provider reports several five-hour limits, its row shows the highest reported percentage and identifies the account when more than one is signed in. **Not reported** means no five-hour usage was reported, not zero usage. Select **Usage** or **Details** to see all reporting providers, accounts, quota windows and reset times.
+In the desktop sidebar, select **Usage** for an overview, or expand a provider and select an account to focus its quota details. Each window shows the highest reported usage independently. **0%** means a measured zero; **<1%** means positive usage that would round to zero. **Not reported** means there is no reading for that window. After a failed refresh, cached readings are marked **last reported**.
 
 ## Process Manager
 
