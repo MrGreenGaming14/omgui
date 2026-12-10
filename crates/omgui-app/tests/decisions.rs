@@ -15,6 +15,7 @@ fn approval() -> Decision {
     Decision {
         id: NodeId(1), kind: DecisionKind::Approval, status: DecisionStatus::Waiting, title: Some("Run?".into()), body: "write files".into(), options: vec!["yes".into(), "no".into()],
         multi: false, answer: Vec::new(), by: None, reason: None, fields: None, default: Vec::new(), timeout_ms: Some(1000), created: None, tool: None, harness: Some("omp".into()),
+        target: None,
     }
 }
 

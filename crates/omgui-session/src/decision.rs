@@ -14,6 +14,9 @@ pub struct Decision {
     pub id: NodeId, pub kind: K, pub status: DecisionStatus, pub title: Option<String>, pub body: String, pub options: Vec<String>, pub multi: bool,
     pub answer: Vec<String>, pub by: Option<String>, pub reason: Option<String>, pub fields: Option<String>, pub default: Vec<String>,
     pub timeout_ms: Option<i64>, pub created: Option<i64>, pub tool: Option<String>, pub harness: Option<String>,
+    /// The file a file tool's approval is about, read from its linked call's arguments. A harness's
+    /// approval text may describe the grant's scope (such as the project folder) instead.
+    pub target: Option<String>,
 }
 
 impl Decision {
@@ -25,9 +28,12 @@ impl Decision {
         let attr_text = |name: &str| node.str_attr(name).map(str::to_owned);
         let named = node.int_attr(attr::CALL).and_then(|id| dom.get(NodeId(u64::try_from(id).ok()?))).filter(|n| n.kind == ElementKind::Call);
         let call = named.or_else(|| dom.ancestors(node.id).find(|n| n.kind == ElementKind::Call));
+        let kind = node.str_attr(attr::KIND).and_then(K::parse)?;
+        let tool = call.and_then(|c| c.str_attr(attr::TOOL)).map(str::to_owned);
+        let target = call.filter(|_| kind == K::Approval).zip(tool.as_deref()).and_then(|(call, tool)| file_target(dom, call, tool));
         Some(Self {
             id: node.id,
-            kind: node.str_attr(attr::KIND).and_then(K::parse)?,
+            kind,
             status: node.str_attr(attr::STATUS).and_then(DecisionStatus::parse).unwrap_or(DecisionStatus::Waiting),
             title: attr_text(attr::TITLE),
             body: node.text.clone(),
@@ -40,8 +46,9 @@ impl Decision {
             default: strings(attr::DEFAULT),
             timeout_ms: node.int_attr(attr::TIMEOUT_MS),
             created: node.int_attr(attr::CREATED),
-            tool: call.and_then(|c| c.str_attr(attr::TOOL)).map(str::to_owned),
+            tool,
             harness: attr_text(attr::HARNESS).or_else(|| dom.ancestors(node.id).find_map(|n| n.str_attr(attr::HARNESS)).map(str::to_owned)),
+            target,
         })
     }
 
@@ -82,6 +89,7 @@ impl Decision {
 
     pub fn summary(&self) -> String {
         let first = self.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let first = self.target.as_deref().unwrap_or(first);
         let lead = if self.kind == K::Approval && self.tool.is_some() { self.tool.as_ref() } else { self.title.as_ref() };
         match lead {
             Some(lead) if first.is_empty() => lead.clone(),
@@ -89,6 +97,16 @@ impl Decision {
             None => first.to_owned(),
         }
     }
+}
+
+/// Tools whose `path` argument names the file the call reads, writes or opens.
+const FILE_TOOLS: [&str; 5] = ["read", "write", "edit", "ast_edit", "surface_open_file"];
+
+fn file_target(dom: &Dom, call: &Node, tool: &str) -> Option<String> {
+    if !FILE_TOOLS.contains(&tool) { return None }
+    let input = dom.children_of_kind(call.id, ElementKind::Input).last()?;
+    let args: serde_json::Value = serde_json::from_str(&input.text).ok()?;
+    ["path", "file_path", "file"].into_iter().find_map(|key| args.get(key)?.as_str().map(str::trim).filter(|path| !path.is_empty())).map(str::to_owned)
 }
 
 pub type Choice = (&'static str, &'static str, &'static str);

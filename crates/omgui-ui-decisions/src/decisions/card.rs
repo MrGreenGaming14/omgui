@@ -211,7 +211,9 @@ impl Card {
                 let buttons = waiting.then(|| {
                     column![choices(&d.approvals()), field("Reason for denying (optional)")].spacing(sp(Sp::M))
                 });
-                column![preview].push(buttons).spacing(sp(Sp::M)).into()
+                // The harness's text may describe the grant's scope; name the exact file as well.
+                let target = d.target.as_deref().map(|path| row![label("File", T::Label, Tone::Muted), code(path, T::Label)].spacing(sp(Sp::S)).align_y(Vertical::Center));
+                column![].push(target).push(preview).push(buttons).spacing(sp(Sp::M)).into()
             }
             K::Question => {
                 let mut body = column![plain(&d.body, T::Body)].spacing(sp(Sp::M));

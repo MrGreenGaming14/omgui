@@ -44,6 +44,80 @@ fn tool_approval_links_only_an_exact_unique_running_call() {
 }
 
 #[test]
+fn file_approvals_name_the_target_only_when_uniquely_linked() {
+    use omgui_session::decision::Decision;
+
+    let (sink, mut mapper) = setup();
+    let w = DomWriter::new(&sink);
+    let apply = |mapper: &mut Mapper, value: Json| mapper.apply(Input::Frame(Incoming::from_json(value)), &w).unwrap();
+    let decision = |mapper: &Mapper, id: &str| {
+        let node_id = mapper.open.decisions[id];
+        sink.with_dom(|dom| Decision::from_node(dom, dom.get(node_id).unwrap()).unwrap())
+    };
+
+    apply(
+        &mut mapper,
+        json!({"type":"tool_execution_start","toolCallId":"r1","toolName":"read","args":{"path":"/workspace/proj/src/main.rs","sel":"L10-L40"}}),
+    );
+    apply(
+        &mut mapper,
+        json!({"type":"extension_ui_request","id":"d-read-1","method":"select","title":"Allow tool: read\nPath: /workspace/proj","options":["Approve Once","Approve read for this session","Deny"]}),
+    );
+    let d1 = decision(&mapper, "d-read-1");
+    assert_eq!(d1.tool.as_deref(), Some("read"));
+    assert_eq!(d1.target.as_deref(), Some("/workspace/proj/src/main.rs"));
+    assert_eq!(d1.summary(), "read: /workspace/proj/src/main.rs", "the notification names the file, not the folder");
+
+    // Arguments that arrive only in an update still name the target.
+    apply(&mut mapper, json!({"type":"tool_execution_end","toolCallId":"r1","result":"ok","isError":false}));
+    apply(&mut mapper, json!({"type":"tool_execution_start","toolCallId":"r2","toolName":"read"}));
+    apply(
+        &mut mapper,
+        json!({"type":"tool_execution_update","toolCallId":"r2","args":{"path":"/workspace/proj/Cargo.toml","offset":1,"limit":20}}),
+    );
+    apply(
+        &mut mapper,
+        json!({"type":"extension_ui_request","id":"d-read-2","method":"select","title":"Allow tool: read\nFolder: /workspace/proj","options":["Approve","Deny"]}),
+    );
+    let d2 = decision(&mapper, "d-read-2");
+    assert_eq!(d2.target.as_deref(), Some("/workspace/proj/Cargo.toml"));
+
+    // An unrelated open `read` must not block linking a unique `surface_open_file` call.
+    apply(
+        &mut mapper,
+        json!({"type":"tool_execution_start","toolCallId":"s1","toolName":"surface_open_file","args":{"path":"/workspace/proj/out.pdf"}}),
+    );
+    apply(
+        &mut mapper,
+        json!({"type":"extension_ui_request","id":"d-surface","method":"select","title":"Allow tool: surface_open_file","options":["Approve Once","Deny"]}),
+    );
+    let ds = decision(&mapper, "d-surface");
+    assert_eq!(ds.tool.as_deref(), Some("surface_open_file"));
+    assert_eq!(ds.target.as_deref(), Some("/workspace/proj/out.pdf"));
+
+    // Two concurrent open `read` calls are ambiguous: link neither and expose no target.
+    apply(
+        &mut mapper,
+        json!({"type":"tool_execution_start","toolCallId":"r3","toolName":"read","args":{"path":"/workspace/proj/secret.rs"}}),
+    );
+    apply(
+        &mut mapper,
+        json!({"type":"extension_ui_request","id":"d-ambiguous","method":"select","title":"Allow tool: read\nPath: /workspace/proj","options":["Approve","Deny"]}),
+    );
+    let d_amb = decision(&mapper, "d-ambiguous");
+    assert_eq!((d_amb.tool, d_amb.target), (None, None));
+
+    // Closed `surface_open_file` is unlinked: expose no target.
+    apply(&mut mapper, json!({"type":"tool_execution_end","toolCallId":"s1","result":"shown","isError":false}));
+    apply(
+        &mut mapper,
+        json!({"type":"extension_ui_request","id":"d-unlinked","method":"select","title":"Allow tool: surface_open_file","options":["Approve","Deny"]}),
+    );
+    let d_unlinked = decision(&mapper, "d-unlinked");
+    assert_eq!((d_unlinked.tool, d_unlinked.target), (None, None));
+}
+
+#[test]
 fn a_dropped_goal_clears_the_projection() {
     let (sink, mut mapper) = setup();
     let w = DomWriter::new(&sink);

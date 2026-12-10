@@ -388,15 +388,20 @@ impl Mapper {
     }
 
     fn tool_update(&mut self, w: &DomWriter, id: &str, args: Option<&Json>, partial: Option<&Json>) -> Result<()> {
-        if let (Some(input), Some(args)) = (self.open.inputs.get(id), args) {
-            let value = args.to_string();
-            let old = self.open.input_text.entry(id.to_owned()).or_default();
-            match value.strip_prefix(old.as_str()) {
-                Some("") => {}
-                Some(delta) => w.append(*input, delta)?,
-                None => w.set(*input, TEXT, value.as_str())?,
+        if let Some(args) = args {
+            let value = json_text(args);
+            if let Some(input) = self.open.inputs.get(id) {
+                let old = self.open.input_text.entry(id.to_owned()).or_default();
+                match value.strip_prefix(old.as_str()) {
+                    Some("") => {}
+                    Some(delta) => w.append(*input, delta)?,
+                    None => w.set(*input, TEXT, value.as_str())?,
+                }
+                *old = value;
+            } else if let Some(&call) = self.open.calls.get(id) {
+                self.open.input_text.insert(id.to_owned(), value.clone());
+                self.open.inputs.insert(id.to_owned(), w.insert(call, K::Input, [(attr::FORMAT, "json")], value)?);
             }
-            *old = value;
         }
         if let (Some(result), Some(job)) = (partial, self.open.jobs.get(id)) {
             w.set(*job, TEXT, tool_text(result))?;
