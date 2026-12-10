@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod composer;
+pub mod preferences;
 pub mod transcript;
 mod todos;
 

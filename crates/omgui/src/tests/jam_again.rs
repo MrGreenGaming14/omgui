@@ -88,7 +88,7 @@ outcomes = ['done']
     fs::write(&source_path, "[[node]]\nid = 'different'\nrun = ['false']\noutcomes = ['pass', 'fail']\n").unwrap();
     test.command("jam.runs");
     let messages = {
-        let tile = crate::shell::tiles::view_kind(&test.app, "jam");
+        let tile = omgui_ui_shell::shell::tiles::view_kind(&test.app, "jam");
         let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(1180.0, 760.0), tile);
         ui.click("Run again").unwrap();
         ui.into_messages()

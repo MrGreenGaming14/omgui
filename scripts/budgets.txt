@@ -44,3 +44,5 @@ map    omgui-ui-panels   omgui
 map    omgui-ui-profiles omgui
 map    omgui-ui-settings omgui
 map    omgui-ui-usage    omgui
+map    omgui-ui-shell    omgui
+map    omgui-ui-workloads omgui

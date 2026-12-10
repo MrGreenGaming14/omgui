@@ -257,7 +257,7 @@ Low. Deleting a parent breaks its children; the delete confirmation should name 
 ## 5. Icon tokens
 **Status: Implemented.** Stroke, scale and the custom set ship; custom icons are single-colour.
 
-Icons today are Lucide SVGs in `crates/omgui/icons/`, compiled in by `kit/icons.rs` (`icons!` macro, static `HANDLES`). They are stroke icons (`stroke="currentColor" stroke-width="2"`), sized from a text role or a literal size, and tinted through `svg::Style`.
+Built-in icons are Lucide SVGs in `crates/omgui-ui-kit/icons/`, embedded by `crates/omgui-ui-kit/src/icons.rs`. They are stroke icons (`stroke="currentColor" stroke-width="2"`), sized from a text role or a literal size, and tinted through `svg::Style`.
 
 ### Proposed keys
 

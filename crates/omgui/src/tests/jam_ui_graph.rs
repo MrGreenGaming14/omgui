@@ -23,7 +23,7 @@ const REVIEW_CWD: &str = r"C:\home\you\soc";
 const REVIEW_CWD: &str = "/home/you/soc";
 
 fn tile(app: &App, size: Size) -> Simulator<'_, Message> {
-    let tile = crate::shell::tiles::view_kind(app, "jam");
+    let tile = omgui_ui_shell::shell::tiles::view_kind(app, "jam");
     let chip = omgui_ui_jam::chip(app).unwrap_or_else(|| Element::from(iced::widget::Space::new()));
     Simulator::with_size(iced::Settings::default(), size, column![container(tile).height(Fill),
         container(chip).width(Fill).padding([sp(S::Xs), sp(S::M)]).style(style::container(Surface::Side))])

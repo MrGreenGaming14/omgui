@@ -33,7 +33,7 @@ fn full_usage_shows_accounts_and_windows_before_expanding_anything() {
 }
 
 fn sidebar(app: &App) -> iced_test::Simulator<'_, Message> {
-    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(260.0, 400.0), crate::shell::sidebar::view(app))
+    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(260.0, 400.0), omgui_ui_shell::shell::sidebar::view(app))
 }
 
 fn sidebar_click(app: &App, target: &str) -> Vec<Message> {

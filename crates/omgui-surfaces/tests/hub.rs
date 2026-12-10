@@ -180,6 +180,7 @@ async fn the_mcp_endpoint_declares_surfaces_and_a_second_hub_opens_them() {
     }
     while next_frame(&mut frames).await.input_seq != 7 {}
     let remote_doc = other.open(&doc.info.uri, None).await.unwrap();
+    other.reload(&remote_doc.info.uri).await.expect("an MCP document does not reload through the local docs server");
     assert_eq!(remote_doc.surface.document().await.unwrap().data, std::fs::read(&image).unwrap());
     let shot = run(&other.tools(), "surface_screenshot", json!({ "uri": doc.info.uri.as_str() })).await.unwrap();
     assert!(png_of(&shot).is_some_and(|png| png.starts_with(b"\x89PNG")), "{shot:?}");

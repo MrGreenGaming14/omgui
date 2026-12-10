@@ -114,7 +114,7 @@ fn a_delegate_that_fails_to_launch_does_not_join_the_board() {
 }
 
 fn tile(app: &App) -> Simulator<'_, Message> {
-    Simulator::with_size(iced::Settings::default(), Size::new(1000.0, 720.0), crate::shell::tiles::view_kind(app, "jam"))
+    Simulator::with_size(iced::Settings::default(), Size::new(1000.0, 720.0), omgui_ui_shell::shell::tiles::view_kind(app, "jam"))
 }
 
 fn tile_click(test: &mut TestApp, label: &str) {
@@ -131,7 +131,7 @@ fn jammin_attaches_the_board_and_second_send_keeps_it() {
     let mut test = omp_app();
     let root = test.session("jammin");
     test.until("the Jam chip is visible", |app| {
-        let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), crate::shell::view(app));
+        let mut ui = Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), omgui_ui_shell::shell::view(app));
         ui.find("Jam").is_ok() && ui.find("no jam").is_err()
     });
     let first = test.harness.seen();

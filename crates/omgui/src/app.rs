@@ -1,20 +1,14 @@
 use omgui_ui_decisions::decisions::StateAccess as _;
+#[cfg(test)]
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::harness::StateAccess as _;
-use iced::keyboard::key::Named;
-use iced::keyboard::Modifiers;
-use iced::widget::operation;
-use iced::widget::pane_grid;
 use iced::{Element, Subscription, Task, Theme, window};
 
-use omgui_ui_core::commands::{Command, unknown};
 use omgui_ui_core::hooks::Hooks;
 use omgui_ui_core::app::{App, Message, Routed};
 use omgui_ui_core::services::Services;
-use omgui_ui_core::shell::keymap::{ChordKey::{Char as C, Named as N}, PRIMARY};
-use omgui_ui_core::shell::{Msg as ShellMsg, palette, tiles::Msg as TileMsg, windows::{Msg as WindowMsg, SettingsTab}};
-use crate::shell::tiles;
-use crate::{process_manager, shell};
+use omgui_ui_shell::shell::{self, tiles};
+use omgui_ui_workloads as process_manager;
 use omgui_ui_core::shell::Shell;
 use omgui_ui_chat::chat;
 use omgui_ui_decisions::decisions;
@@ -38,9 +32,13 @@ pub fn sync_config(app: &mut App) {
     let Some(config) = app.read_config("settings") else { return };
     app.shell.apply_config(&config);
     shell::sidebar::reorder(app);
+    profiles::configured(app, &config.profile);
+    apply_feature_config(app, config);
+}
+
+fn apply_feature_config(app: &mut App, config: omgui_settings::app::Config) {
     app.harness_mut().access = config.harness.approval_modes;
     app.decisions_mut().policy = config.unattended;
-    profiles::configured(app, &config.profile);
     chat::set_line_length(app, config.chat_line_length);
     chat::set_expand_activity(app, config.expand_chat_activity);
     chat::set_prompt_predictions(app, config.prompt_predictions, config.prediction_alternatives);
@@ -240,7 +238,14 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     let mut app = App::new(services, shell, config_stamp);
     app.insert_state(core_hooks());
     app.insert_state(session_hooks());
-    app.insert_state(crate::kit::ground::State::default());
+    app.insert_state(shell::Hooks {
+        redispatch: update,
+        quit: crate::quit::quit,
+        process_manager: process_manager::view,
+        #[cfg(windows)]
+        tray_icon: include_bytes!("../icons/omp.ico"),
+    });
+    omgui_ui_shell::ground::install(&mut app);
     app.insert_state(profiles);
     app.insert_state(screens::profiles::State::default());
     app.insert_state(screens::buttons::State::default());
@@ -270,11 +275,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(usage::State::default());
     app.insert_state(process_manager::State::default());
     app.insert_state(screens::appearance::State::default());
-    app.harness_mut().access = saved.harness.approval_modes;
-    app.decisions_mut().policy = saved.unattended;
-    chat::set_line_length(&mut app, saved.chat_line_length);
-    chat::set_expand_activity(&mut app, saved.expand_chat_activity);
-    chat::set_prompt_predictions(&mut app, saved.prompt_predictions, saved.prediction_alternatives);
+    apply_feature_config(&mut app, saved);
     if let Some(error) = config_error { app.notify(format!("Can't read the settings: {error}")) }
     chat::boot(&mut app);
     let boots = [
@@ -370,122 +371,6 @@ impl Lifecycle for App {
     fn theme(&self) -> Theme { theme(self) }
     fn subscription(&self) -> Subscription<Message> { subscription(self) }
 }
-
-const NONE: Modifiers = Modifiers::empty();
-const SHIFT: Modifiers = Modifiers::SHIFT;
-const CTRL: Modifiers = Modifiers::CTRL;
-const FOCUS_MODS: Modifiers = CTRL.union(Modifiers::ALT);
-
-fn tile_menu(app: &mut App, side: Option<pane_grid::Direction>) -> Task<Message> {
-    let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-    tiles::update(app, TileMsg::Menu(pane, side))
-}
-
-fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
-    let Some(pane) = app.shell.tiles.focus.and_then(|pane| app.shell.tiles.grid.adjacent(pane, direction)) else { return Task::none() };
-    tiles::update(app, TileMsg::Focus(pane))
-}
-
-pub const COMMANDS: &[Command] = &[
-    Command::new("activity.pins.open", "Customize activity bar", "Commands", |app, _| shell::windows::update(app, WindowMsg::OpenSettings(SettingsTab::Workspace))),
-    Command::new("session.new", "New session", "Commands", |app, _| shell::sidebar::new_session(app)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
-    Command::new("panel.toggle", "Toggle dock", "Commands", |app, _| tiles::update(app, TileMsg::ToggleDock)).keys(&[(C('b'), PRIMARY)]),
-    Command::new("tile.close", "Close active tile", "Commands", |app, _| {
-        let Some(pane) = app.shell.tiles.focus.filter(|&pane| app.shell.tiles.can_close(pane)) else { return Task::none() };
-        let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
-        let active = stack.active;
-        tiles::update(app, TileMsg::Close(pane, active))
-    }),
-    Command::new("tile.split.left", "Split pane left", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Left))).keys(&[(N(Named::ArrowLeft), PRIMARY)]),
-    Command::new("tile.split.right", "Split pane right", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Right))).keys(&[(N(Named::ArrowRight), PRIMARY)]),
-    Command::new("tile.split.up", "Split pane up", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Up))).keys(&[(N(Named::ArrowUp), PRIMARY)]),
-    Command::new("tile.split.down", "Split pane down", "Commands", |app, _| tile_menu(app, Some(pane_grid::Direction::Down))).keys(&[(N(Named::ArrowDown), PRIMARY)]),
-    Command::new("tile.add", "Add tile", "Commands", |app, _| tile_menu(app, None)),
-    Command::new("tile.maximize", "Maximize or restore pane", "Commands", |app, _| {
-        let Some(pane) = app.shell.tiles.focus else { return Task::none() };
-        tiles::update(app, TileMsg::Maximize(pane))
-    }),
-    Command::new("tile.focus.left", "Focus pane to the left", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Left)).keys(&[(N(Named::ArrowLeft), FOCUS_MODS)]),
-    Command::new("tile.focus.right", "Focus pane to the right", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Right)).keys(&[(N(Named::ArrowRight), FOCUS_MODS)]),
-    Command::new("tile.focus.up", "Focus pane above", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Up)).keys(&[(N(Named::ArrowUp), FOCUS_MODS)]),
-    Command::new("tile.focus.down", "Focus pane below", "Commands", |app, _| tile_focus(app, pane_grid::Direction::Down)).keys(&[(N(Named::ArrowDown), FOCUS_MODS)]),
-    Command::new("layout.reset", "Reset layout", "Commands", |app, _| tiles::update(app, TileMsg::Reset)),
-    Command::new("layout.arrange.toggle", "", "Commands", |app, _| tiles::update(app, TileMsg::ToggleArrange))
-        .each(|app| vec![(String::new(), (if app.shell.arranging_tiles { "Finish arranging tiles" } else { "Arrange tiles" }).to_owned())]),
-    Command::new("tile.arrange.", "", "Arrange tiles", tiles::arrange_command).each(tiles::arrange_commands),
-    Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, TileMsg::ToggleLock))
-        .keys(&[(C('l'), PRIMARY.union(SHIFT))])
-        .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
-    Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| shell::open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
-    Command::new(settings::projects::notes::COMMAND, "Open notes", "Commands", |app, _| settings::projects::notes::open_active(app)),
-    Command::new("project.tabs.toggle", "", "Commands", |app, _| shell::workspace::toggle_tabs(app))
-    .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
-    Command::new("palette.toggle", "Command palette", "Commands", |app, _| shell::update(app, ShellMsg::Palette(palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
-    Command::new("panel.catalog", "Open panel chooser", "Commands", |app, _| tiles::open_catalog(app)).keys(&[(C('p'), PRIMARY.union(SHIFT))]),
-    Command::new(tiles::REVEAL_COMMAND, "", "Panels", tiles::reveal).hidden(),
-    Command::new(omgui_ui_core::shell::TAB_COMMAND, "", "Commands", shell::open_tab)
-        .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
-    Command::new("theme.", "", "Theme", |app, theme| {
-        if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
-            return unknown(app, "theme.", theme);
-        }
-        shell::update(app, ShellMsg::SetTheme(omgui_settings::app::ThemeRef(theme.to_owned())))
-    })
-    .each(|_| omgui_ui_kit::theme::theme_choices().into_iter().map(|(key, name)| (key, format!("Theme: {name}"))).collect()),
-    // Internal: the Updates screen sends it once no work is running, to start the installed update.
-    Command::new(omgui_ui_settings::settings::updates::RESTART_COMMAND, "", "Commands", |app, _| shell::quit::restart(app)),
-    Command::new("appearance.open", "Appearance settings", "Commands", |app, _| screens::appearance::open(app)),
-    Command::new("appearance.export", "Export resolved theme", "Theme", |app, _| screens::appearance::update(app, screens::appearance::Msg::Export)),
-    Command::new("appearance.text.bigger", "Bigger text", "Commands", |app, _| screens::appearance::step_text(app, 0.1)).keys(&[(C('='), PRIMARY)]),
-    Command::new("appearance.text.smaller", "Smaller text", "Commands", |app, _| screens::appearance::step_text(app, -0.1)).keys(&[(C('-'), PRIMARY)]),
-    Command::new("appearance.text.reset", "Reset text size", "Commands", |app, _| screens::appearance::reset_text(app)).keys(&[(C('0'), PRIMARY)]),
-    Command::new("session.next", "Next session", "Commands", |app, _| shell::sidebar::step(app, true)).keys(&[(N(Named::Tab), CTRL)]),
-    Command::new("session.previous", "Previous session", "Commands", |app, _| shell::sidebar::step(app, false)).keys(&[(N(Named::Tab), CTRL.union(SHIFT))]),
-    Command::new("project.tab.next", "Next project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, true)).keys(&[(N(Named::PageDown), PRIMARY)]),
-    Command::new("project.tab.previous", "Previous project tab", "Commands", |app, _| shell::workspace::step_project_tab(app, false)).keys(&[(N(Named::PageUp), PRIMARY)]),
-    Command::new("sidebar.search", "Search sessions", "Commands", |app, _| shell::sidebar::focus_search(app)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
-    Command::new("focus.next", "Focus the next field", "Commands", |app, _| settings::models::focus_next(app)).keys(&[(N(Named::Tab), NONE)]),
-    Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
-    Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| shell::update(app, ShellMsg::Palette(palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
-    Command::new("sidebar.tools", "Show tools", "Commands", |app, _| tools::open(app)),
-    Command::new("sidebar.peers", "Show peers", "Commands", |app, _| settings::peers::open(app)),
-    Command::new("session.goto.", "", "Sessions", |app, n| match n.parse::<usize>() {
-        Ok(index) => match omgui_ui_core::shell::sidebar::order(app).get(index.wrapping_sub(1)).cloned() {
-            Some(session) => shell::sidebar::open_session(app, session),
-            None => {
-                app.notify(format!("There is no session {n} in the sidebar"));
-                Task::none()
-            }
-        },
-        Err(_) => unknown(app, "session.goto.", n),
-    })
-    .each(|app| {
-        let title = |id: &str| app.sessions().summary(id).map_or(id.to_owned(), |s| s.title.clone());
-        omgui_ui_core::shell::sidebar::order(app).iter().enumerate().map(|(i, id)| ((i + 1).to_string(), format!("Go to session: {}", title(id)))).collect()
-    }),
-    Command::new("sidebar.pin", "", "Session", |app, _| match app.sessions().active.clone() {
-        Some(id) => shell::sidebar::update(app, omgui_ui_core::shell::sidebar::Msg::TogglePin(id.to_string())),
-        None => {
-            app.notify("Open a session to pin it");
-            Task::none()
-        }
-    })
-    .each(|app| {
-        let pinned = app.sessions().active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
-        pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
-    }),
-    Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {
-        Ok(index) => match app.shell.tiles.dock_tabs().get(index.wrapping_sub(1)).cloned() {
-            Some(tab) => shell::open_tab(app, &tab),
-            None => {
-                app.notify(format!("There is no dock tab {n}"));
-                Task::none()
-            }
-        },
-        Err(_) => unknown(app, "panel.tab.", n),
-    })
-    .hidden(),
-];
 
 #[cfg(test)]
 pub(crate) mod tests;

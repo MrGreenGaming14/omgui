@@ -3,6 +3,8 @@
 mod chat;
 mod composer;
 mod decisions;
+mod desktop_ground;
+mod desktop_shell;
 mod editor;
 mod harness;
 mod jam_access;

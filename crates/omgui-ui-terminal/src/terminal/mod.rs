@@ -1,6 +1,9 @@
 mod canvas;
 mod pty;
 
+#[cfg(target_os = "linux")]
+pub use self::pty::{PTY_BOOTSTRAP_FLAG, terminal_bootstrap};
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -260,14 +263,22 @@ pub fn interrupt(app: &mut App, id: u64) {
     }
 }
 
-pub fn close_for_quit(app: &mut App) -> bool {
-    let state = app.terminal_mut();
-    let local = state.local.tabs.iter().chain(&state.remote.tabs).any(|tab| matches!(tab.target, Target::Local(_)));
-    state.local.tabs.clear();
-    state.local.active = None;
-    state.remote.tabs.clear();
-    state.remote.active = None;
-    local
+/// Close Linux terminal tabs immediately; allow local PTYs time to exit before runtime shutdown.
+pub fn close_for_quit(app: &mut App) -> impl Future<Output = ()> + use<> {
+    let needs_grace = if cfg!(target_os = "linux") {
+        let state = app.terminal_mut();
+        let local = state.local.tabs.iter().chain(&state.remote.tabs).any(|tab| matches!(tab.target, Target::Local(_)));
+        state.local.tabs.clear();
+        state.local.active = None;
+        state.remote.tabs.clear();
+        state.remote.active = None;
+        local
+    } else {
+        false
+    };
+    async move {
+        if needs_grace { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
+    }
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
@@ -412,34 +423,4 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_encode_per_xterm() {
-        let (none, app, no, ctrl, shift) = (TermMode::empty(), TermMode::APP_CURSOR, Modifiers::empty(), Modifiers::CTRL, Modifiers::SHIFT);
-        let clip = if cfg!(target_os = "macos") { Modifiers::LOGO } else { Modifiers::CTRL | Modifiers::SHIFT };
-        let (ch, named, send) = (|c: &str| Key::Character(c.into()), Key::Named, |b: &[u8]| KeyAction::Send(Bytes::copy_from_slice(b)));
-        let cases = [
-            (ch("c"), ctrl, None, none, send(&[0x03])),
-            (ch("["), ctrl, None, none, send(&[0x1b])),
-            (ch("b"), Modifiers::ALT, Some("b"), none, send(b"\x1bb")),
-            (ch("é"), no, Some("é"), none, send("é".as_bytes())),
-            (named(Named::Backspace), no, None, none, send(b"\x7f")),
-            (named(Named::Tab), shift, None, none, send(b"\x1b[Z")),
-            (named(Named::ArrowUp), no, None, app, send(b"\x1bOA")),
-            (named(Named::ArrowUp), ctrl, None, app, send(b"\x1b[1;5A")),
-            (named(Named::F5), shift, None, none, send(b"\x1b[15;2~")),
-            (ch("C"), clip, None, none, KeyAction::Copy),
-            (named(Named::PageUp), shift, None, none, KeyAction::Scroll(Scroll::PageUp)),
-        ];
-        for (key, m, text, mode, want) in cases { assert_eq!(format!("{:?}", key_action(&key, m, text, mode)), format!("{:?}", Some(want)), "{key:?} {m:?}") }
-    }
-
-    #[test]
-    fn pastes_are_bracketed_or_carriage_returns() {
-        for (text, mode, want) in [("a\nb\r\nc", TermMode::empty(), &b"a\rb\rc"[..]), ("make\x1b\ntest", TermMode::BRACKETED_PASTE, b"\x1b[200~make\ntest\x1b[201~")] {
-            assert_eq!(encode_paste(text, mode), want);
-        }
-    }
-}
+mod tests;

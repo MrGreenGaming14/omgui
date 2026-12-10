@@ -1,6 +1,7 @@
 //! Oh My GUI's UI toolkit: theme tokens, styles, icons, fonts, text measuring and widgets.
 
 pub mod dialogs;
+pub mod ground;
 pub mod icons;
 pub mod motion;
 pub mod patch;

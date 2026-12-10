@@ -1,0 +1,62 @@
+use super::*;
+
+#[test]
+fn legacy_store_reserves_a_name_on_its_first_writer_operation() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = Store::new(fixture.path(), JournalOptions::default()).unwrap();
+    for delete_first in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = source.with_root(root.path()).unwrap();
+        source.create("child").unwrap().close().unwrap();
+        fs::rename(fixture.path().join("child"), root.path().join("child")).unwrap();
+        store.inspect("child").unwrap();
+        assert!(!root.path().join(PUBLICATION_LOCK).exists());
+
+        if delete_first {
+            store.delete("child").unwrap();
+        } else {
+            let writer = store.open("child").unwrap();
+            assert!(root.path().join(PUBLICATION_LOCK).is_file());
+            assert_eq!(store.delete("child").unwrap_err().code, Errc::Locked);
+            writer.close().unwrap();
+            store.delete("child").unwrap();
+        }
+        assert!(root.path().join(PUBLICATION_LOCK).is_file());
+        let replacement = store.create("child").unwrap();
+        assert_eq!(store.delete("child").unwrap_err().code, Errc::Locked);
+        assert_eq!(replacement.load().unwrap().seq(), 0);
+    }
+}
+
+#[test]
+fn reservation_covers_visible_child_until_its_writer_owns_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path(), JournalOptions::default()).unwrap();
+    let staging = tempfile::tempdir_in(root.path()).unwrap();
+    let staging_store = store.with_root(staging.path()).unwrap();
+    staging_store.create("child").unwrap().close().unwrap();
+    let staged = staging.path().join("child");
+    let dir = root.path().join("child");
+    let probe = || {
+        assert_eq!(store.inspect("child").unwrap().last_seq, 0);
+        let gate = File::open(root.path().join(PUBLICATION_LOCK)).unwrap();
+        assert!(matches!(gate.try_lock_shared(), Err(fs::TryLockError::WouldBlock)));
+    };
+
+    let failed = publish_directory(&staged, &dir, || {
+        probe();
+        fail(Errc::Io, "could not acquire child files")
+    });
+    assert_eq!(failed.err().unwrap().code, Errc::Io);
+    assert!(!dir.exists());
+    assert!(staging_store.open("child").is_ok());
+
+    let owned = publish_directory(&staged, &dir, || {
+        probe();
+        Journal::open(&dir, JournalOptions::default(), lock(&dir)?)
+    }).unwrap();
+    assert_eq!(store.open("child").err().unwrap().code, Errc::Locked);
+    assert_eq!(store.delete("child").unwrap_err().code, Errc::Locked);
+    owned.close().unwrap();
+    assert!(store.open("child").is_ok());
+}
