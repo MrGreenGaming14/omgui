@@ -31,13 +31,18 @@ if (process.versions.electron) {
     assert.equal(await run(`paint('.astryx-progress-bar-fill').backgroundColor`), 'rgb(208, 100, 127)');
     assert.equal(await run(`paint('.astryx-code-block code', '::highlight(astryx-keyword)').color`), 'rgb(23, 139, 171)');
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '420px');
+    assert.equal(await run(`paint('.composer-mention').color`), 'rgb(24, 105, 187)');
     assert.equal(await run(`paint('.astryx-button').fontSize`), '21px');
     assert.match(await run(`paint('.astryx-button').fontFamily`), /Theme Test Font/);
     assert.equal(await run(`document.fonts.size > 0 && [...document.fonts].some(font => font.family.includes('Theme Test Font'))`), true);
     assert.equal(await run(`paint('.astryx-spinner [aria-hidden] + span').animationName`), 'omgui-theme-spin');
+    await run(`document.documentElement.setAttribute('data-omgui-reduce-motion', 'true')`);
+    assert.ok(await run(`parseFloat(paint('.astryx-spinner [aria-hidden] + span').animationDuration) < 0.01`));
+    await run(`document.documentElement.removeAttribute('data-omgui-reduce-motion')`);
     assert.equal(await run(`paint('.workspace', '::before').opacity`), '0.45');
     assert.match(await run(`paint('.workspace', '::before').backgroundImage`), /^url\("data:image\/png;base64,/);
     assert.match(await run(`paint('.workspace').backgroundImage`), /linear-gradient\(37deg/);
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgba(0, 0, 0, 0)', 'ground stays visible under its default tile');
     assert.match(await run(`paint('[data-omgui-icon="search"]').maskImage`), /^url\("data:image\/png;base64,/);
 
     await run(`document.querySelector('.astryx-text-input input').focus()`);
@@ -54,6 +59,8 @@ if (process.versions.electron) {
     await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover']});
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)', 'selected fill wins over inherited hover');
     assert.equal(await run(`paint('.tile-tab').borderTopColor`), 'rgb(197, 185, 48)', 'unrelated hover border survives selection');
+    await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover', 'active']});
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(78, 98, 12)', 'pressed fill wins over selection');
     debuggerApi.detach();
     await run(`document.documentElement.style.setProperty('--omgui-chat-width', '300px')`);
     assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
@@ -63,7 +70,7 @@ if (process.versions.electron) {
     assert.equal(await run(`getComputedStyle(document.documentElement).colorScheme`), 'light');
     assert.equal(await run(`paint('.workspace', '::before').backgroundImage`), 'none');
     assert.equal(await run(`paint('[data-omgui-icon="search"]').maskImage`), 'none');
-    assert.equal(await run(`document.fonts.size`), 0);
+    assert.equal(await run(`[...document.fonts].some(font => font.family.includes('Theme Test Font'))`), false);
     await run('restore()');
     await run('settle()');
     assert.equal(await run(`document.documentElement.dataset.theme`), 'dark');
@@ -101,6 +108,7 @@ if (process.versions.electron) {
         import {Spinner} from '@astryxdesign/core/Spinner';
         import {TextInput} from '@astryxdesign/core/TextInput';
         import {applyTheme} from './renderer/applyTheme';
+        import {ComposerTextarea} from './renderer/ComposerTextarea';
         import './renderer/workspace.css';
         import './renderer/preferences.css';
         import './renderer/tiling/tiling.css';
@@ -110,7 +118,10 @@ if (process.versions.electron) {
         flushSync(() => fixture.render(<main className="workspace" style={{display: 'block'}}>
           <header className="tile-bar"><button className="tile-tab" aria-selected="true">Chat</button></header>
           <aside className="session-sidebar">Sessions</aside>
-          <ChatComposer input={<textarea aria-label="Prompt" />} />
+          <section className="tile-viewport">
+            <ChatComposer input={<ComposerTextarea ref={{current: null}} aria-label="Prompt"
+              value={'Check @"a path/ultrathink" for me'} className="composer-input" readOnly />} />
+          </section>
           <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
           <Button label="Go" variant="primary" icon={<Icon icon="search" />} />
           <TextInput label="Search" />
@@ -123,6 +134,7 @@ if (process.versions.electron) {
         const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {}, sources: {},
           values: {
             'color.ground': '#101010', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
+            'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
             'text.label': '21', 'font.label.family': 'Theme Test Font', 'layout.composer.width': '420',
             'icon.set': 'custom', 'motion.shimmer.cycle': '1300', 'motion.spinner.turns': '3',
             'window.ground.gradient.angle': '37', 'window.ground.gradient.stops': '[["#111133",0],["#441111",1]]',
@@ -130,6 +142,7 @@ if (process.versions.electron) {
           },
           recipeSlots: {
             'style.container.side.base.bg': '#0b151f', 'style.container.composer.base.bg': '#212b35',
+            'style.container.ground.base.bg': '#101010', 'style.tile.tab.pressed.bg': '#4e620c',
             'style.button.primary.base.bg': '#006600', 'style.button.tab.hover.bg': '#aaaaaa',
             'style.button.tab.hover.border': '#c5b930', 'style.tile.tab.selected.bg': '#474747',
             'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',

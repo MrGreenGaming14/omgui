@@ -160,7 +160,7 @@ export function TerminalPanel({session, project}: {session: string; project: str
       if (!event.repeat) void submit();
     }}>
       <VStack gap={2} align="start">
-        <TextArea ref={commandInput} label="Command" width="100%" rows={1} value={command}
+        <TextArea ref={commandInput} label="Command" controlClassName="terminal-command" width="100%" rows={1} value={command}
           enterKeyHint="go" hasAutoCorrect={false} hasSpellCheck={false} autoCapitalize="none"
           onChange={value => { setCommand(value); setError(''); }} />
         <Button type="submit" label="Run command" size="sm" isLoading={writing} isDisabled={writing || !command.trim()} />

@@ -324,7 +324,15 @@ export function applyTheme(snapshot: ThemeSnapshot | null, root: HTMLElement) {
     }
   }
   add(scope, base);
-  paintRecipes(values, snapshot.recipeSlots ?? values, scope, attach !== undefined, snapshot.sources, add);
+  paintRecipes(values, snapshot.recipeSlots ?? values, scope, attach !== undefined, add);
+  // Keep Astryx's compact intrinsic popovers for the stock layout. An explicit
+  // different width can make the picker wider as well as narrow it.
+  const popup = base['--omgui-layout-popup-width'];
+  if (popup && popup !== '520px') {
+    add(`${scope} :is(.tile-popover, .astryx-command-palette, .astryx-popover:has(.astryx-selector-option-row))`, {
+      'inline-size': `min(calc(100vw - 2 * var(--spacing-2)), ${popup})`,
+    });
+  }
   const chrome: Declarations = {};
   if (base['--omgui-window-caption-bg']) chrome['background-color'] = base['--omgui-window-caption-bg'];
   if (base['--omgui-window-caption-fg']) {

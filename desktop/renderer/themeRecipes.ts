@@ -5,7 +5,7 @@ const disable = ':is(:disabled, [aria-disabled="true"], [disabled], [data-disabl
 const button = ':focus-visible';
 const entry = ':focus-within';
 const rowSelected = `:is(${select}, .session-entry[data-active="true"] .session-row)`;
-const normalButton = '.astryx-button:not(.new-session, .session-row, [data-omgui-recipe]), button[data-theme-button]';
+const normalButton = '.astryx-button:not(.new-session, .session-row, [data-omgui-recipe])';
 
 interface RecipeTarget {
   part: string;
@@ -181,13 +181,15 @@ function cases(target: RecipeTarget): {state: Interaction; suffix: string}[] {
 }
 
 export function paintRecipes(values: Record<string, string>, slots: Record<string, string>, scope: string,
-  hasGround: boolean, sources: Record<string, string>, add: (selector: string, paint: Declarations) => void) {
+  hasGround: boolean, add: (selector: string, paint: Declarations) => void) {
   const parts = new Map(targets.map(({part}) => [part, readSlots(values, slots, part)]));
-  // Built-in ground yields to the decoration; a deliberate surface remains opaque.
-  const ground = parts.get('container.ground')!;
-  const source = sources['style.container.ground.base.bg'];
-  if (hasGround && ground.base?.bg && ground.base.bg === hex(values['color.ground']) &&
-    (!source || source === 'dark' || source === 'light')) ground.base.bg = '#00000000';
+  // Native effective values already distinguish a built-in ground that yields
+  // to decoration from an intentionally opaque recipe. Plain uses its raw slot.
+  if (hasGround && hex(values['style.container.ground.base.bg']) === '#00000000') {
+    const ground = parts.get('container.ground')!;
+    ground.base ??= {};
+    ground.base.bg = '#00000000';
+  }
 
   for (const target of targets) {
     const selector = `${scope} :is(${target.selector ? `${target.selector}, ` : ''}[data-omgui-recipe="${target.part}"])`;

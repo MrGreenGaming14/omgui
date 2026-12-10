@@ -53,6 +53,15 @@
 }
 
 [data-omgui-theme] .terminal-output { line-height: var(--omgui-line-terminal, var(--text-code-leading)); }
+[data-omgui-theme] .terminal-command textarea {
+  font-family: var(--font-family-code);
+  font-size: var(--text-code-size);
+  font-style: var(--omgui-mono-style);
+  font-stretch: var(--omgui-mono-stretch);
+  font-weight: var(--text-code-weight);
+  line-height: var(--omgui-line-terminal, var(--text-code-leading));
+  caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
+}
 [data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p) {
   line-height: var(--omgui-line-prose, var(--text-body-leading));
 }
@@ -102,6 +111,10 @@
   background-color: var(--omgui-check-fg, var(--color-on-accent));
   clip-path: polygon(0 45%, 20% 30%, 42% 59%, 82% 5%, 100% 22%, 42% 100%);
 }
+@media (forced-colors: active) {
+  [data-omgui-theme] .preferences-fields input[type='checkbox'] { appearance: auto; }
+  [data-omgui-theme] .preferences-fields input[type='checkbox']::before { display: none; }
+}
 [data-omgui-theme] .astryx-link { color: var(--color-text-info); }
 [data-omgui-theme] .tile-pane[data-drop]::after {
   border-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
@@ -114,7 +127,7 @@
   padding-inline-start: var(--omgui-rail-gap, 0px);
 }
 [data-omgui-theme] .new-session :is(svg, .astryx-icon) { background: var(--omgui-icon-paint, transparent); color: inherit; }
-[data-omgui-theme] .session-sidebar { --color-text-success: var(--omgui-color-done, var(--color-success)); }
+[data-omgui-theme] .sidebar-row-status { --color-text-success: var(--omgui-color-done, var(--color-success)); }
 [data-omgui-theme] .session-entry[data-active='true'] { background: none; }
 [data-omgui-theme] .session-search input { color: inherit; }
 [data-omgui-theme] .composer-keyword-field[data-highlights] .composer-input { color: transparent; }
@@ -136,10 +149,9 @@
 [data-omgui-theme] :is(.composer-area, .pane-session-title) {
   inline-size: min(100%, var(--omgui-chat-width, var(--omgui-layout-composer-width, 43.75rem)));
 }
-[data-omgui-theme] .session-sidebar { inline-size: min(100%, var(--omgui-layout-nav-width, 100%)); }
+[data-omgui-theme] .astryx-dialog .session-sidebar { inline-size: min(100%, var(--omgui-layout-nav-width, 100%)); }
 [data-omgui-theme] .chat-header-row { min-block-size: var(--omgui-layout-bar-height, 4rem); }
 [data-omgui-theme] .tile-bar { min-block-size: var(--omgui-layout-tile-bar-height, var(--spacing-12)); }
-[data-omgui-theme] .tile-tabs { padding-block: 0; }
 [data-omgui-theme] .detached-tile-header {
   min-block-size: var(--omgui-layout-tile-bar-height, var(--spacing-8));
   background-color: var(--omgui-window-caption-bg, var(--color-background-body));
