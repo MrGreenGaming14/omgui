@@ -27,6 +27,7 @@ pub struct Lifecycle {
     pub start_from_center: fn(&mut App, Option<Prompt>) -> Task<Message>,
     pub spawn: fn(&mut App, Spawn) -> Task<Message>,
     pub open: fn(&mut App, SessionId) -> Task<Message>,
+    pub open_in_tile: fn(&mut App, SessionId) -> Result<Task<Message>, String>,
     pub open_copy: OpenCopy,
     pub load_child: fn(&mut App, &SessionId, &SessionId, Dom) -> Task<Message>,
     pub activate: fn(&mut App, Option<SessionId>) -> Task<Message>,

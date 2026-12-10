@@ -4735,6 +4735,7 @@ dependencies = [
  "omgui-models",
  "omgui-p2p",
  "omgui-projects",
+ "omgui-remote",
  "omgui-session",
  "omgui-settings",
  "omgui-surfaces",

@@ -1,9 +1,11 @@
 pub mod button_bars;
 pub mod chat_first;
 pub mod commands;
+mod focus_scope;
 #[cfg(target_os = "linux")]
 pub mod instance;
 pub mod picker;
+mod session_tiles;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;
@@ -58,9 +60,13 @@ pub fn boot(app: &mut App) {
     workspace::remember(app, &cwd);
 }
 
-pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
+pub fn open_tab(app: &mut App, id: &str, focus: bool) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
-        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()));
+        return if focus {
+            windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()))
+        } else {
+            session_tiles::load_tab(app, id)
+        };
     }
     if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
@@ -75,7 +81,12 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
     } else {
         app.shell.tiles.open(id, true);
     }
-    Task::none()
+    let loaded = session_tiles::load_tab(app, id);
+    if focus {
+        loaded.chain(app.shell.tiles.find(id).map_or_else(Task::none, |(pane, _)| tiles::focus_keyboard(app, pane)))
+    } else {
+        loaded
+    }
 }
 
 pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
@@ -93,14 +104,14 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
         app.shell.tiles.open(id, false);
         return Task::none();
     }
-    open_tab(app, id)
+    open_tab(app, id, false)
 }
 
 pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
     if app.profiles().profile.chat_first {
         app.shell.screen = None;
-        return open_tab(app, &id);
+        return open_tab(app, &id, true);
     }
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
@@ -112,7 +123,7 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
         return Task::none();
     }
     app.shell.screen = Some(screen);
-    open_tab(app, "chat")
+    open_tab(app, "chat", true)
 }
 
 pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {
@@ -232,11 +243,24 @@ pub fn key(app: &mut App, event: keyboard::Event) -> Task<Message> {
     if is_escape(&event) {
         return escape(app, &event);
     }
-    if let Some(task) = omgui_ui_jam::key(app, &event) { return task; }
-    match app.shell.keymap.resolve(&event).cloned() {
-        Some(id) if !app.shell.palette.is_open() || id.as_str() == "palette.toggle" => omgui_ui_core::commands::run(app, id.as_str()),
-        _ => Task::none(),
+    let command = app.shell.keymap.resolve(&event).cloned();
+    if app.shell.palette.is_open() {
+        return match command {
+            Some(id) if id.as_str() == "palette.toggle" => omgui_ui_core::commands::run(app, id.as_str()),
+            _ => Task::none(),
+        };
     }
+    if let Some(overlay) = app.shell.windows.overlay {
+        let Some(id) = command else { return Task::none() };
+        match id.as_str() {
+            "focus.next" | "focus.previous" => {}
+            "composer.focus" if overlay == Overlay::Usage => close_overlay(app),
+            _ => return Task::none(),
+        }
+        return omgui_ui_core::commands::run(app, id.as_str());
+    }
+    if let Some(task) = omgui_ui_jam::key(app, &event) { return task; }
+    command.map_or_else(Task::none, |id| omgui_ui_core::commands::run(app, id.as_str()))
 }
 
 fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
@@ -246,6 +270,14 @@ fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
     if app.shell.palette.is_open() {
         return palette_update(app, palette::Message::Close);
     }
+    let windows = &mut app.shell.windows;
+    if windows.docs.full && matches!(windows.overlay, Some(Overlay::Configs(_))) {
+        windows.docs.full = false;
+        return Task::none();
+    }
+    if windows.overlay.take().is_some() {
+        return Task::none();
+    }
     if std::mem::take(&mut app.shell.sidebar.machines_open) {
         return Task::none();
     }
@@ -253,14 +285,6 @@ fn escape(app: &mut App, event: &keyboard::Event) -> Task<Message> {
         return Task::none();
     }
     if app.shell.tiles.menu.take().is_some() {
-        return Task::none();
-    }
-    let windows = &mut app.shell.windows;
-    if windows.docs.full && matches!(windows.overlay, Some(Overlay::Configs(_))) {
-        windows.docs.full = false;
-        return Task::none();
-    }
-    if windows.overlay.take().is_some() {
         return Task::none();
     }
     if app.shell.arranging_tiles {
@@ -321,13 +345,17 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let arrange = app.shell.arranging_tiles.then(|| tiles::arrange_bar(app));
     // Optional rows share one fixed slot so the workbench keeps its widget state.
     let frame = column![column![screens::profiles::import_notice(app), font_notice, notice, arrange], workbench::view(app)].height(Fill);
-    // Overlays and the palette are extra layers of one stack, so the frame keeps its widget state (scroll offsets) while they open and close.
-    let mut layers = stack![frame].width(Fill).height(Fill);
-    if let Some(overlay) = app.shell.windows.overlay {
+    let palette_open = app.shell.palette.is_open();
+    let overlay = app.shell.windows.overlay;
+    // Obscured layers stay mounted, including their scroll and focus state.
+    let mut layers = stack![focus_scope::view(overlay.is_none() && !palette_open, frame)].width(Fill).height(Fill);
+    if let Some(overlay) = overlay {
         let scrim = mouse_area(container(space()).style(style::container(Surface::Scrim)).width(Fill).height(Fill)).on_press(Message::Shell(Msg::Window(omgui_ui_core::shell::windows::Msg::CloseOverlay)));
-        layers = layers.push(scrim).push(windows::overlay_view(app, overlay));
+        layers = layers.push(scrim).push(focus_scope::view(!palette_open, windows::overlay_view(app, overlay)));
     }
-    if app.shell.palette.is_open() { layers = layers.push(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))) }
+    if palette_open {
+        layers = layers.push(focus_scope::palette(app.shell.palette.view().map(|m| Message::Shell(Msg::Palette(m)))));
+    }
     crate::ground::layer(app, layers)
 }
 

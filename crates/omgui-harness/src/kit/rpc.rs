@@ -179,10 +179,28 @@ impl Exit {
 }
 
 #[derive(Default)]
+enum ExitState {
+    #[default]
+    Running,
+    Draining,
+    Exited(Exit),
+}
+
+impl ExitState {
+    fn error(&self) -> RpcError {
+        match self {
+            Self::Exited(exit) => exit.error(),
+            _ => RpcError::Closed,
+        }
+    }
+}
+
+#[derive(Default)]
 struct State {
     pending: HashMap<String, Option<oneshot::Sender<Result<Json>>>>,
-    tasks: HashMap<String, AbortHandle>,
-    exited: Option<Exit>,
+    // Unlike response correlation, inbound ownership must distinguish wire ID types.
+    tasks: HashMap<Json, AbortHandle>,
+    exit: ExitState,
 }
 
 struct Core<F> {
@@ -197,35 +215,50 @@ impl<F: Framing> Core<F> {
     fn send(&self, frame: &Json) -> Result<()> { self.write(frame, true) }
 
     fn write(&self, frame: &Json, trace: bool) -> Result<()> {
+        self.enqueue(self.encode(frame, trace)?, || Err(self.gone()))
+    }
+
+    fn encode(&self, frame: &Json, trace: bool) -> Result<Vec<u8>> {
         if trace && self.framing.trace_frame(frame) {
             tracing::trace!(target: FRAMES, %frame, "to harness");
         }
         let mut line = serde_json::to_vec(frame)?;
         line.push(b'\n');
-        self.enqueue(line, || self.gone())
+        Ok(line)
     }
 
-    fn enqueue(&self, line: Vec<u8>, on_closed: impl FnOnce() -> RpcError) -> Result<()> {
+    fn enqueue(&self, line: Vec<u8>, on_closed: impl FnOnce() -> Result<()>) -> Result<()> {
         // Resolving a failed send can lock state. Drop the output guard first.
         let sent = self.out.locked().as_ref().is_some_and(|out| out.send(line).is_ok());
-        sent.then_some(()).ok_or_else(on_closed)
+        if sent { Ok(()) } else { on_closed() }
     }
 
     fn begin_request_as(self: &Arc<Self>, id: Json, method: &str, params: Json) -> Result<impl Future<Output = Result<Json>> + use<F>> {
         let key = id_key(&id);
         let (tx, rx) = oneshot::channel();
-        {
+        let send = {
             let mut state = self.state.locked();
-            if let Some(exit) = &state.exited {
-                return Err(exit.error());
-            }
+            let send = match &state.exit {
+                ExitState::Running => true,
+                ExitState::Draining => false,
+                ExitState::Exited(exit) => return Err(exit.error()),
+            };
             match state.pending.entry(key.clone()) {
                 std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(Some(tx)); }
                 std::collections::hash_map::Entry::Occupied(_) => return Err(RpcError::Protocol("duplicate outgoing request ID".to_owned())),
             }
-        }
+            send
+        };
         let pending = PendingRequest { core: Arc::downgrade(self), key };
-        self.send(&self.framing.request(&id, method, params))?;
+        if send {
+            let line = self.encode(&self.framing.request(&id, method, params), true)?;
+            self.enqueue(line, || match &self.state.locked().exit {
+                // Status can resolve between registration and enqueue. Keep the
+                // waiter so exit publication supplies the completed diagnostic.
+                ExitState::Draining => Ok(()),
+                exit => Err(exit.error()),
+            })?;
+        }
         Ok(async move {
             let result = rx.await.map_err(|_| pending.core.upgrade().map_or(RpcError::Closed, |core| core.gone()))?;
             drop(pending);
@@ -234,7 +267,7 @@ impl<F: Framing> Core<F> {
     }
 
     fn gone(&self) -> RpcError {
-        self.state.locked().exited.as_ref().map_or(RpcError::Closed, Exit::error)
+        self.state.locked().exit.error()
     }
 
     async fn dispatch(self: &Arc<Self>, line: &[u8], inbound: &Arc<dyn Inbound>) {
@@ -264,7 +297,7 @@ impl<F: Framing> Core<F> {
             }
             Some(Incoming::Request { id, method, params }) => self.serve(id, method, params, inbound.clone()),
             Some(Incoming::Cancel { id }) => {
-                if let Some(task) = self.state.locked().tasks.remove(&id_key(&id)) {
+                if let Some(task) = self.state.locked().tasks.remove(&id) {
                     task.abort();
                 }
             }
@@ -272,26 +305,41 @@ impl<F: Framing> Core<F> {
     }
 
     fn serve(self: &Arc<Self>, id: Json, method: String, params: Json, inbound: Arc<dyn Inbound>) {
-        let core = self.clone();
-        let key = id_key(&id);
+        use std::collections::hash_map::Entry;
+
         let mut state = self.state.locked();
-        let task = tokio::spawn({
-            let key = key.clone();
-            async move {
-                let result = inbound.on_request(&method, params).await;
-                core.state.locked().tasks.remove(&key);
-                if let Err(err) = core.send(&core.framing.response(id, &method, result)) {
-                    tracing::warn!(%err, method, "couldn't answer the harness");
+        let Entry::Vacant(slot) = state.tasks.entry(id.clone()) else {
+            // Both results would have the same ID. Only the original may answer.
+            tracing::warn!(method, "ignoring a duplicate in-flight harness request");
+            return;
+        };
+        let core = self.clone();
+        let task = tokio::spawn(async move {
+            let result = inbound.on_request(&method, params).await;
+            let line = core.encode(&core.framing.response(id.clone(), &method, result), true);
+            let sent = {
+                // Cancel may have let this ID be reused during reply construction.
+                // Commit the reply while the slot still belongs to this task.
+                let mut state = core.state.locked();
+                let Entry::Occupied(slot) = state.tasks.entry(id) else { return };
+                if slot.get().id() != tokio::task::id() {
+                    return;
                 }
+                let sent = line.and_then(|line| core.enqueue(line, || Err(RpcError::Closed)));
+                slot.remove();
+                sent
+            };
+            if let Err(err) = sent {
+                tracing::warn!(%err, method, "couldn't answer the harness");
             }
         });
-        state.tasks.insert(key, task.abort_handle());
+        slot.insert(task.abort_handle());
     }
 
     fn exited(&self, exit: &Exit) {
         {
             let mut state = self.state.locked();
-            state.exited = Some(exit.clone());
+            state.exit = ExitState::Exited(exit.clone());
             for tx in state.pending.drain().filter_map(|(_, tx)| tx) {
                 let _ = tx.send(Err(exit.error()));
             }
@@ -324,23 +372,51 @@ pub struct StdioRpc<F: Framing> {
     kill: Mutex<Option<oneshot::Sender<()>>>,
 }
 
+async fn wait_with_writer<T>(writer: impl Future<Output = ()>, status: impl Future<Output = T>) -> T {
+    tokio::pin!(status);
+    tokio::select! {
+        biased;
+        exit = &mut status => exit,
+        () = writer => status.await,
+    }
+}
+
+async fn finish_transport<F: Framing>(
+    core: &Core<F>,
+    writer: impl Future<Output = ()>,
+    status: impl Future<Output = Option<ExitStatus>>,
+    stderr: impl Future<Output = String>,
+) -> Exit {
+    let status = wait_with_writer(writer, async {
+        let status = status.await;
+        // Mark the drain before dropping the writer's receiver. New requests
+        // can wait for diagnostics without queuing bytes that will never be sent.
+        core.state.locked().exit = ExitState::Draining;
+        status
+    }).await;
+    let stderr = core.framing.exit_stderr(stderr.await);
+    let exit = Exit { status, stderr };
+    core.exited(&exit);
+    exit
+}
+
 impl<F: Framing> StdioRpc<F> {
     pub fn spawn(cmd: Command, framing: F, inbound: Arc<dyn Inbound>) -> Result<Self> {
         let proc::Piped { mut child, mut stdin, stdout, stderr } = proc::spawn_piped(cmd)?;
         let (out, mut lines) = mpsc::unbounded_channel::<Vec<u8>>();
-        tokio::spawn(async move {
+        let writer = async move {
             while let Some(line) = lines.recv().await {
                 if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
                     break;
                 }
             }
-        });
+        };
         let core = Arc::new(Core { framing, out: Mutex::new(Some(out)), state: Mutex::default() });
         let (exit_tx, exit) = watch::channel(None);
         let (kill, kill_rx) = oneshot::channel();
         let reader = core.clone();
         tokio::spawn(async move {
-            let status = tokio::select! {
+            let status = async { tokio::select! {
                 biased;
                 _ = kill_rx => {
                     child.stop();
@@ -372,11 +448,12 @@ impl<F: Framing> StdioRpc<F> {
                         }
                     }
                 } => status,
-            }.ok();
-            let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
-            let stderr = reader.framing.exit_stderr(stderr.joined().trim().to_owned());
-            let exit = Exit { status, stderr };
-            reader.exited(&exit);
+            }.ok() };
+            let stderr = async {
+                let _ = tokio::time::timeout(Duration::from_secs(2), stderr.closed()).await;
+                stderr.joined().trim().to_owned()
+            };
+            let exit = finish_transport(&reader, writer, status, stderr).await;
             exit_tx.send_replace(Some(exit.clone()));
             inbound.on_closed(exit.status, &exit.stderr).await;
         });

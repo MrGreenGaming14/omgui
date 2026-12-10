@@ -222,6 +222,7 @@ pub struct KeyContext {
     pub popup_open: bool,
     pub composing: bool,
     pub busy: bool,
+    pub scoped: bool,
     pub selection: bool,
     pub ghost: bool,
     /// The empty composer offers a predicted prompt.
@@ -244,6 +245,7 @@ pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_
     let m = press.modifiers;
     if m.command() {
         match press.key.to_latin(press.physical_key) {
+            Some('l') if ctx.scoped && !m.shift() && !m.alt() => return Some(Binding::Custom(own(Message::Focus))),
             Some('z') if m.shift() => return Some(Binding::Custom(own(Message::Redo))),
             Some('z') => return Some(Binding::Custom(own(Message::Undo))),
             Some('y') => return Some(Binding::Custom(own(Message::Redo))),
@@ -265,7 +267,7 @@ pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_
         Some(Named::ArrowDown) if ctx.popup_open => Message::PopupStep(1),
         Some(Named::Escape) if ctx.popup_open => Message::PopupClose,
         Some(Named::Escape) if ctx.ghost || ctx.prediction => Message::GhostDismiss,
-        Some(Named::Escape) if ctx.busy => Message::Interrupt,
+        Some(Named::Escape) if (ctx.busy || ctx.scoped) && m.is_empty() => Message::Interrupt,
         Some(Named::Backspace | Named::Delete) if ctx.selection && (m.jump() || m.macos_command()) => {
             return Some(if named == Some(Named::Backspace) { Binding::Backspace } else { Binding::Delete });
         }

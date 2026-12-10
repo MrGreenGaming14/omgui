@@ -173,7 +173,7 @@ pub fn view_composer<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, M
     let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
     let input = sessions::can_send(app, key);
     let tasks = composer_todos(app, key, input.is_ok());
-    composer_opt(app, key, conv, input, &tasks).unwrap_or_else(|| space().into())
+    composer_opt(app, key, conv, input, &tasks, false).unwrap_or_else(|| space().into())
 }
 
 fn composer_todos<'a>(app: &'a App, key: Option<&SessionId>, available: bool) -> Vec<&'a Node> {
@@ -186,11 +186,13 @@ fn compact_composer(app: &App) -> bool {
     profile.composer_style.compact(profile.chat_first)
 }
 
-fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>, tasks: &[&'a Node]) -> Option<Element<'a, Message>> {
+fn composer_opt<'a>(app: &'a App, key: Option<&SessionId>, conv: &'a Conv, input: Result<(), String>, tasks: &[&'a Node], pinned: bool) -> Option<Element<'a, Message>> {
     match input {
         Ok(()) => {
             let panel = todos::view(tasks, conv.todos_open, || Msg::ToggleTodos(key.cloned()).into());
-            let composer = if compact_composer(app) {
+            let composer = if pinned {
+                composer::pinned_view(app, key, &conv.composer)
+            } else if compact_composer(app) {
                 composer::compact_view(app, key, &conv.composer)
             } else {
                 composer::view(app, key, &conv.composer)
@@ -243,7 +245,7 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
     let input = sessions::can_send(app, key);
     let floating = input.is_ok();
     let tasks = composer_todos(app, key, floating);
-    let composer = composer_opt(app, key, conv, input, &tasks);
+    let composer = composer_opt(app, key, conv, input, &tasks, false);
     let Some(id) = key else { return composer.unwrap_or_else(|| space().into()) };
     let Some(session) = app.sessions().get(id.as_str()) else { return composer.unwrap_or_else(|| space().into()) };
     // Until the overlay reports its height, fall back to the theme's estimate.
@@ -262,6 +264,17 @@ pub fn view<'a>(app: &'a App, key: Option<&SessionId>) -> Element<'a, Message> {
             stack![container(transcript).height(Fill), overlay].into()
         }
     }
+}
+
+/// A Chat with its own session, independent of the workspace's session selection.
+pub fn view_pinned<'a>(app: &'a App, session: &SessionId) -> Element<'a, Message> {
+    let key = Some(session);
+    let Some(conv) = app.chat().convs.get(&key.cloned()) else { return space().into() };
+    let input = sessions::can_send(app, key);
+    let tasks = composer_todos(app, key, input.is_ok());
+    let transcript = view_transcript_with_composer(app, key, 0.0, input.is_ok());
+    let composer = composer_opt(app, key, conv, input, &tasks, true);
+    column![container(transcript).height(Fill), composer].height(Fill).into()
 }
 
 fn ensure(app: &mut App, key: &Key) {
@@ -409,7 +422,7 @@ pub fn recovered_editor(app: &App, id: &SessionId) -> Option<(String, omgui_sess
 pub fn rewind_draft(app: &mut App, id: &SessionId, text: &str, files: omgui_session::rewind::DraftAttachments, submitted: &str) -> Task<Message> {
     let key = Some(id.clone());
     ensure(app, &key);
-    let workspace_files = (omgui_ui_session::hooks::workbench(app).files_paths)(app);
+    let workspace_files = composer::workspace_files(app, &key);
     let focus = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |conv| {
         conv.composer.restore_draft(text, files, submitted, &workspace_files)
     });
@@ -434,7 +447,7 @@ pub fn unsent(app: &mut App, key: Option<&SessionId>, text: &str) -> Task<Messag
 
 pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> Task<Message> {
     let key = key.cloned().filter(|k| app.chat().convs.contains_key(&Some(k.clone())));
-    let files = (omgui_ui_session::hooks::workbench(app).files_paths)(app);
+    let files = composer::workspace_files(app, &key);
     ensure(app, &key);
     let task = app.chat_mut().convs.get_mut(&key).map_or_else(Task::none, |c| {
         c.composer.unqueue();
@@ -447,7 +460,7 @@ pub fn unsent_prompt(app: &mut App, key: Option<&SessionId>, prompt: Prompt) -> 
 pub fn release(app: &mut App, id: &SessionId) -> Task<Message> { composer::release(app, &Some(id.clone())) }
 
 pub fn interrupt(app: &mut App) -> Task<Message> {
-    let key = app.sessions().active.clone();
+    let key = sessions::focused_chat(app).map(SessionId::from).or_else(|| app.sessions().active.clone());
     composer::stop(app, &key)
 }
 
@@ -483,19 +496,31 @@ pub fn set_prompt_predictions(app: &mut App, on: bool, alternatives: bool) {
     if !on { app.chat_mut().convs.values_mut().for_each(|conv| conv.composer.prediction = None) }
 }
 
+/// The actual text editor for a visible session. A pane without an editable
+/// composer falls back to its tab rather than stealing focus into another pane.
+pub fn focus_editor(app: &App, key: Option<&SessionId>) -> Option<Task<Message>> {
+    sessions::can_send(app, key).ok()?;
+    let editor = &app.chat().convs.get(&key.cloned())?.composer.editor;
+    Some(operation::focus(editor.clone()))
+}
+
 pub const COMMANDS: &[Command] = &[
     Command::new("session.interrupt", "Interrupt session", "Commands", |app, _| interrupt(app)).keys(&[(N(Named::Escape), iced::keyboard::Modifiers::empty())]),
     Command::new("composer.steer.", "", "", composer::steer_active).slash_only()
         .when(composer::can_steer_active).slash(composer::STEER, composer::STEER_ABOUT),
     Command::new("composer.focus", "Focus the composer", "Commands", |app, _| {
-        app.shell.screen = None;
-        let Some(conv) = app.sessions().active.clone().and_then(|id| app.chat().convs.get(&Some(id))) else {
+        let pinned = sessions::focused_chat(app).map(SessionId::from);
+        if pinned.is_none() { app.shell.screen = None }
+        let target = pinned.or_else(|| app.sessions().active.clone());
+        let Some(conv) = target.and_then(|id| app.chat().convs.get(&Some(id))) else {
             app.notify("Start or open a session to type a prompt");
             return Task::none();
         };
         operation::focus(conv.composer.editor.clone())
     })
     .keys(&[(C('l'), PRIMARY)]),
-    Command::new("composer.more", "Open composer More actions", "Commands", |app, _| composer::toggle_more(app))
+    Command::new("composer.more", "Open composer More actions", "Commands", |app, _| {
+        if sessions::focused_chat(app).is_some() { Task::none() } else { composer::toggle_more(app) }
+    })
         .keys(&[(C('m'), PRIMARY.union(iced::keyboard::Modifiers::SHIFT))]),
 ];

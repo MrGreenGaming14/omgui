@@ -29,6 +29,10 @@ pub struct Tiles {
     pub revision: u64,
 }
 
+fn eligible_tabs(tabs: &[String]) -> bool {
+    !tabs.iter().any(|tab| tab == CHAT || tab == SIDEBAR || super::chat_session(tab).is_some())
+}
+
 struct Placement {
     split: pane_grid::Split,
     axis: GridAxis,
@@ -192,6 +196,11 @@ impl Tiles {
     /// The tabs of the current dock, empty when there is no dock.
     pub fn dock_tabs(&self) -> &[String] {
         self.dock().and_then(|p| self.grid.get(p)).map_or(&[], |s| &s.tabs)
+    }
+
+    /// The most recently hidden eligible dock, in its saved tab order.
+    pub fn hidden_dock_tabs(&self) -> &[String] {
+        self.hidden.iter().rfind(|stack| eligible_tabs(&stack.tabs)).map_or(&[], |stack| &stack.tabs)
     }
 
     /// The dock: the most recently focused eligible stack.
@@ -446,9 +455,7 @@ impl Tiles {
     }
 
     fn eligible(&self, pane: Pane) -> bool {
-        self.grid.get(pane).is_some_and(|stack| {
-            !stack.tabs.iter().any(|t| t == CHAT || t == SIDEBAR)
-        })
+        self.grid.get(pane).is_some_and(|stack| eligible_tabs(&stack.tabs))
     }
     fn clear_pane_state(&mut self, pane: Pane) {
         self.dock_mru.retain(|p| *p != pane);

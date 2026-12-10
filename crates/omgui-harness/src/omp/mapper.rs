@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
+pub(super) const X_API: &str = "x-omgui-host-omp-api";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
 /// outputs are never parsed as run envelopes.
@@ -1299,6 +1300,7 @@ pub(crate) fn usage(message: &Json) -> Option<Vec<(&'static str, Value)>> {
     let mut attrs: Vec<(&str, Value)> = counts.into_iter().filter_map(|(name, key)| Some((name, usage.get(key)?.as_i64()?.into()))).collect();
     attrs.extend(usage.get("cost").and_then(|cost| cost.get("total")).and_then(Json::as_f64).map(|cost| (attr::COST, cost.into())));
     attrs.extend(message_model(message).map(|model| (attr::MODEL, model.into())));
+    attrs.extend(message["api"].as_str().map(|api| (X_API, api.into())));
     Some(attrs)
 }
 

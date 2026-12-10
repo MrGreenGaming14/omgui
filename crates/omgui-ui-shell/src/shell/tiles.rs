@@ -14,11 +14,11 @@ use std::borrow::Cow;
 
 use iced::advanced::layout::{self, Layout as WidgetLayout};
 use iced::advanced::renderer::{self, Renderer as _};
-use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::widget::{Operation, Tree, Widget, operation::{Outcome, Scrollable, scrollable as scroll_op}};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::pane_grid::{self, Axis, Direction, Pane};
-use iced::widget::{button, column, container, mouse_area, row, space, stack, text};
-use iced::{Alignment, Element, Fill, Length, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
+use iced::widget::{Id, button, column, container, mouse_area, row, sensor, space, stack, text};
+use iced::{Alignment, Element, Fill, Length, Point, Rectangle, Renderer, Size, Task, Theme, Vector, mouse};
 use omgui_settings::app::Layout;
 
 use omgui_ui_core::app::{App, Message};
@@ -26,7 +26,7 @@ use omgui_ui_core::shell::windows::{Detached, Msg as WindowMsg};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, width};
-use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, popover, scrollable, tab_scroll, text_button, tile_tab_strip, width_responsive};
+use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, popover, scrollable, tab_scroll, text_button, tile_tab_group_id, tile_tab_strip, width_responsive};
 use crate::shell::{button_bars, chat_first, windows};
 use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
@@ -103,12 +103,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::EditMenu(pane, edit) => set_menu(app, pane, edit),
         Msg::AddKind(pane, id) => {
             if let Some((_, edit)) = app.shell.tiles.menu.take().filter(|(target, _)| *target == pane) {
-                edit_kind(app, pane, edit, &id);
+                return edit_kind(app, pane, edit, &id);
             }
         }
         Msg::EditKind(pane, edit, id) => {
             app.shell.tiles.menu = None;
-            edit_kind(app, pane, edit, &id);
+            return edit_kind(app, pane, edit, &id);
         }
         Msg::Reset => {
             let layout = if app.profiles().profile.chat_first { Layout::chat_first() } else { Layout::default() };
@@ -131,11 +131,17 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     if tiles.menu.is_some_and(|(target, _)| target != pane) { tiles.menu = None; }
                     tiles.focus_pane(pane);
                 }
-                Msg::Select(pane, index) => tiles.select(pane, index),
+                Msg::Select(pane, index) => return select_tab(app, pane, index),
                 Msg::Close(pane, index) => { tiles.close(pane, index); }
                 Msg::HidePane(pane) => tiles.hide_pane(pane),
-                Msg::RestoreHidden => { tiles.restore_last_hidden(); }
-                Msg::RevealHidden(id) => { tiles.restore_tab(&id); }
+                Msg::RestoreHidden => {
+                    if tiles.restore_last_hidden() && let Some(pane) = tiles.focus {
+                        return super::session_tiles::load_active(app, pane);
+                    }
+                }
+                Msg::RevealHidden(id) => {
+                    if tiles.restore_tab(&id) { return super::session_tiles::load_tab(app, &id) }
+                }
                 Msg::MoveTile(pane, direction) => {
                     if let Some((index, target, insert)) = tiles.grid.get(pane).and_then(|source| {
                         let target = tiles.grid.adjacent(pane, direction)?;
@@ -177,6 +183,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     };
                     return if x == 0.0 { Task::none() } else { operation::scroll_by(strip_id(pane), AbsoluteOffset { x, y: 0.0 }) };
                 }
+                Msg::RevealActive(pane) => {
+                    let Some(stack) = tiles.grid.get(pane) else { return Task::none() };
+                    return iced::advanced::widget::operate(RevealTab {
+                        strip: strip_id(pane).into(),
+                        group: tile_tab_group_id(&pill_id(pane, &stack.tabs[stack.active])),
+                        viewport: None,
+                        delta: 0.0,
+                    });
+                }
                 Msg::Drag(_) | Msg::Menu(..) | Msg::EditMenu(..) | Msg::AddKind(..) | Msg::EditKind(..) | Msg::Reset => unreachable!(),
                 Msg::ToggleLock => {
                     let locked = !app.shell.layout_locked;
@@ -200,14 +215,14 @@ fn set_menu(app: &mut App, pane: Pane, edit: Edit) {
     }
 }
 
-fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) {
-    if title(app, id).is_none() || !available(app, id) { return; }
+fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) -> Task<Message> {
+    if title(app, id).is_none() || !available(app, id) { return Task::none(); }
     if edit == Edit::Replace
         && let Some(old) = app.shell.tiles.grid.get(pane).and_then(|stack| stack.tabs.get(stack.active)).cloned()
         && !app.shell.windows.is_detached(&old)
         && omgui_ui_surfaces::editor::close_blocked(app, &old)
     {
-        return;
+        return Task::none();
     }
     let tiles = &mut app.shell.tiles;
     match edit {
@@ -218,6 +233,10 @@ fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) {
     if matches!(app.shell.screen, Some(s) if Some(s) == id.strip_prefix("screen.")) {
         app.shell.screen = None;
     }
+    if let Some(id) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return super::session_tiles::load(app, id);
+    }
+    Task::none()
 }
 
 pub(super) fn arrange_bar(app: &App) -> Element<'_, Message> {
@@ -333,6 +352,67 @@ pub fn add_tile_id(pane: Pane) -> String { format!("omgui-tiles-add-{pane:?}") }
 
 fn pill_id(pane: Pane, tile: &str) -> String { format!("omgui-tiles-pill-{pane:?}-{tile}") }
 
+fn select_tab(app: &mut App, pane: Pane, index: usize) -> Task<Message> {
+    app.shell.tiles.select(pane, index);
+    super::session_tiles::load_active(app, pane).chain(focus_keyboard(app, pane))
+}
+
+pub(super) fn focus_keyboard(app: &App, pane: Pane) -> Task<Message> {
+    let Some(stack) = app.shell.tiles.grid.get(pane) else { return Task::none() };
+    let tab = &stack.tabs[stack.active];
+    if !app.shell.windows.is_detached(tab) {
+        use omgui_ui_core::shell::tiles::chat_session;
+        let focus = match tab.as_str() {
+            "chat" if app.shell.screen.is_none() && !app.shell.tiles.contains("composer")
+                && !app.shell.windows.is_detached("composer") => chat::focus_editor(app, app.sessions().active.as_ref()),
+            "composer" => chat::focus_editor(app, app.sessions().active.as_ref()),
+            other => chat_session(other).filter(|id| !super::session_tiles::primary_owns(app, id))
+                .and_then(|id| chat::focus_editor(app, Some(&omgui_bus::SessionId::from(id)))),
+        };
+        if let Some(focus) = focus { return focus; }
+    }
+    // Focusing an absent pill (e.g. a hidden single-tab header) unfocuses the old editor.
+    operation::focus(pill_id(pane, tab))
+}
+
+struct RevealTab {
+    strip: Id,
+    group: Id,
+    viewport: Option<(Rectangle, f32)>,
+    delta: f32,
+}
+
+impl Operation<Message> for RevealTab {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) { operate(self); }
+
+    fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, content: Rectangle, translation: Vector, _: &mut dyn Scrollable) {
+        if id == Some(&self.strip) && content.width > bounds.width {
+            self.viewport = Some((bounds, translation.x));
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.group) && let Some((viewport, offset)) = self.viewport {
+            let left = bounds.x - offset - viewport.x;
+            let right = left + bounds.width - viewport.width;
+            self.delta = if left < 0.0 || bounds.width > viewport.width { left } else { right.max(0.0) };
+        }
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        if self.delta == 0.0 { return Outcome::None; }
+        Outcome::Chain(Box::new(scroll_op::scroll_by(self.strip.clone(), AbsoluteOffset { x: self.delta, y: 0.0 })))
+    }
+}
+
+fn pane_tab_scroll<'a>(pane: Pane, selected: &'a str, strip: Element<'a, Message>) -> Element<'a, Message> {
+    let scroll = mouse_area(tab_scroll(strip).id(strip_id(pane)))
+        .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+    sensor(scroll).key_ref(selected)
+        .on_show(move |_| msg(Msg::RevealActive(pane)))
+        .on_resize(move |_| msg(Msg::RevealActive(pane))).into()
+}
+
 pub fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
     app.state::<Catalog>().0.iter().map(|kind| (Cow::Borrowed(kind.id), kind.title, kind.icon)).chain(
         button_bars::tile_bars(app).map(|bar| (Cow::Owned(format!("{}{}", button_bars::TILE_PREFIX, bar.id)), bar.id.as_str(), Some(Icon::Play))),
@@ -359,6 +439,9 @@ pub fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
+    if let Some(session) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return Some((app.sessions().summary(session).map_or("Pinned Chat", |s| s.title.as_str()), Some(Icon::Chat)));
+    }
     app.state::<Catalog>().0.iter().find(|kind| kind.id == id).map(|kind| (kind.title, kind.icon))
         .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
         .or_else(|| profile_tile(app, id).map(|def| (def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
@@ -367,6 +450,9 @@ pub(crate) fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<
 
 /// Renders a tile by catalog id; unknown ids draw a removable placeholder.
 pub fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
+    if let Some(session) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return super::session_tiles::view(app, session);
+    }
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     if let Some(editor) = omgui_ui_surfaces::editor::view(app, id) { return editor }
     if profile_tile(app, id).is_some() && let Some(tile) = omgui_ui_profiles::tiles::view(app, id) { return tile }
@@ -511,8 +597,7 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack, full_controls: bool
             }
         });
         let strip = drag::tab_strip(app, pane, tabs);
-        let strip = mouse_area(tab_scroll(strip).id(strip_id(pane)))
-            .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+        let strip = pane_tab_scroll(pane, &stack.tabs[stack.active], strip);
         let (window, full) = if full_controls {
             let full = icon_button(if maximized { Icon::Minimize } else { Icon::Maximize }, if maximized { "Restore pane" } else { "Maximize pane" }, Some(msg(Msg::Maximize(pane))));
             let window = stack.tabs.get(stack.active).map(|id| {
@@ -566,8 +651,7 @@ fn locked_title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack, split: bool)
             trailing: None,
         }
     });
-    let strip = mouse_area(tab_scroll(tile_tab_strip(tabs)).id(strip_id(pane)))
-        .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+    let strip = pane_tab_scroll(pane, &stack.tabs[stack.active], tile_tab_strip(tabs));
     let controls: Element<'a, Message> = container(row![space().width(0).height(width(LayoutRole::TileBarHeight)), strip].align_y(Alignment::Center))
         .width(Fill).padding(pad_x(Sp::S)).into();
     pane_grid::TitleBar::new(space())
@@ -614,9 +698,14 @@ fn menu_view<'a>(app: &'a App, pane: Pane) -> Element<'a, Message> {
     });
     let hide = (app.shell.tiles.grid.len() > 1).then(|| menu_row(None, "Hide pane", false, msg(Msg::HidePane(pane))));
     let heading = label(edit_label(edit), T::Caption, Tone::Muted);
-    let mut rows = kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
+    let chats = super::session_tiles::choices(app).into_iter().filter_map(|session| {
+        let id = format!("{}{}", omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX, session.id);
+        available(app, &id).then(|| menu_row(Some(Icon::Chat), format!("Chat: {}", super::session_tiles::name(session)),
+            false, msg(Msg::AddKind(pane, id))))
+    }).take(5);
+    let mut rows = chats.chain(kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
         menu_row(icon, title, false, msg(Msg::AddKind(pane, id.into_owned())))
-    }).peekable();
+    })).peekable();
     let mut list = column![].extend(choices).push(hide).push(heading).spacing(sp(Sp::Xs));
     if rows.peek().is_none() {
         list = list.push(label("No more tiles", T::Caption, Tone::Faint));
@@ -635,8 +724,7 @@ pub(super) fn cancel_drag(app: &mut App) -> bool {
 /// window when it lives there. Tabs in neither place are ignored.
 pub fn focus_tab(app: &mut App, id: &str) -> Task<Message> {
     if let Some((pane, index)) = app.shell.tiles.find(id) {
-        app.shell.tiles.select(pane, index);
-        Task::none()
+        select_tab(app, pane, index)
     } else if app.shell.windows.is_detached(id) {
         windows::update(app, WindowMsg::Show(id.to_owned()))
     } else {

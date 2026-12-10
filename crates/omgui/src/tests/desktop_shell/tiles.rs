@@ -70,6 +70,28 @@ fn locked_selection_and_focus_still_work() {
 }
 
 #[test]
+fn dock_shortcut_restores_the_selected_tab_in_its_saved_pane() {
+    use iced::keyboard::{Key, Modifiers};
+    let before = split(LayoutAxis::Row, 0.69, stack(&["chat"], 0), stack(&["diff", "files", "terminal"], 0));
+    let mut test = fixture(before);
+    let primary = test.app.shell.keymap.platform().primary();
+    let dock_key = primary | Modifiers::ALT;
+    test.key(Key::Character("b".into()), primary);
+    let hidden = test.app.shell.tiles.to_layout(is_editor_tab);
+    assert!(test.app.shell.tiles.find("files").is_none());
+    test.key(Key::Character("4".into()), dock_key);
+    assert_eq!(test.app.shell.tiles.to_layout(is_editor_tab), hidden, "invalid index leaves the dock hidden");
+    test.app.shell.set_layout_locked(true);
+    test.key(Key::Character("2".into()), dock_key);
+    assert_eq!(test.app.shell.tiles.to_layout(is_editor_tab), hidden, "locked dock stays hidden");
+    test.app.shell.set_layout_locked(false);
+    test.key(Key::Character("2".into()), dock_key);
+    let after = test.app.shell.tiles.to_layout(is_editor_tab);
+    assert_eq!(after.main, split(LayoutAxis::Row, 0.69, stack(&["chat"], 0), stack(&["diff", "files", "terminal"], 1)));
+    assert!(after.hidden.is_empty());
+}
+
+#[test]
 fn locking_hides_single_tile_headers_but_keeps_multi_tab_navigation() {
     let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
     fn render(app: &App) -> iced_test::Simulator<'_, Message> {
@@ -88,6 +110,59 @@ fn locking_hides_single_tile_headers_but_keeps_multi_tab_navigation() {
     };
     for message in messages { test.send(message); }
     assert!(test.app.shell.tiles.rendered("diff"));
+}
+
+#[test]
+fn selecting_a_saved_pinned_chat_loads_only_that_journal() {
+    use omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX;
+    use omgui_ui_session::sessions::{self, StateAccess as _};
+    let mut test = fixture(stack(&["chat"], 0));
+    let orchard = test.session("Reopen my orchard conversation.");
+    let harbor = test.session("Leave my harbor conversation closed.");
+    let active = test.session("Keep my primary conversation.");
+    for id in [&orchard, &harbor] {
+        let task = sessions::close(&mut test.app, id, false);
+        test.run(task);
+        test.until("the local journal is unloaded", |app| app.sessions().get(id).is_none());
+    }
+    let orchard_tab = format!("{SESSION_CHAT_PREFIX}{orchard}");
+    let harbor_tab = format!("{SESSION_CHAT_PREFIX}{harbor}");
+    let layout = Layout { main: stack(&["chat", &orchard_tab, &harbor_tab], 0), hidden: vec![], windows: vec![] };
+    for locked in [false, true] {
+        let task = shell::windows::apply_layout(&mut test.app, &layout);
+        test.run(task);
+        test.app.shell.set_layout_locked(locked);
+        assert!(test.app.sessions().get(&orchard).is_none() && test.app.sessions().get(&harbor).is_none());
+        fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+            iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280., 800.), view(app))
+        }
+        let pane = test.app.shell.tiles.find(&orchard_tab).unwrap().0;
+        let pill = iced::widget::Id::from(format!("omgui-tiles-pill-{pane:?}-{orchard_tab}"));
+        let mut ui = render(&test.app);
+        if locked {
+            ui.click(pill).unwrap();
+            for message in ui.into_messages() { test.send(message); }
+        } else {
+            // The first frame starts drag tracking. Deliver the release after
+            // updating the app, just as the iced event loop does.
+            let point = ui.find(pill).unwrap().visible_bounds().unwrap().center();
+            ui.point_at(point);
+            ui.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))]);
+            for message in ui.into_messages() { test.send(message); }
+            let mut ui = render(&test.app);
+            ui.point_at(point);
+            ui.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]);
+            for message in ui.into_messages() { test.send(message); }
+        }
+        assert!(test.app.shell.tiles.rendered(&orchard_tab));
+        assert!(test.app.sessions().get(&orchard).is_some_and(|s| s.live_harness().is_none()),
+            "selection loads the transcript but does not start a harness (locked={locked})");
+        assert!(test.app.sessions().get(&harbor).is_none(), "inactive sibling stays unloaded");
+        assert!(test.app.sessions().is_active(&active));
+        let task = sessions::close(&mut test.app, &orchard, false);
+        test.run(task);
+        test.until("the reopened session is unloaded", |app| app.sessions().get(&orchard).is_none());
+    }
 }
 
 fn chat_first(layout: &Layout) -> TestApp {

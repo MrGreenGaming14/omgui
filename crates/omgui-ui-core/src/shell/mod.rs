@@ -164,8 +164,11 @@ pub fn confirming_script(app: &App) -> bool {
     matches!(app.shell.windows.overlay, Some(windows::Overlay::ConfirmScript { .. }))
 }
 
-/// Opens a tab (root-implemented, see [`crate::hooks::Hooks::open_tab`]).
-pub fn open_tab(app: &mut App, id: &str) -> Task<Message> { let open = hooks(app).open_tab; open(app, id) }
+/// Opens a tab and transfers keyboard focus to it.
+pub fn open_tab(app: &mut App, id: &str) -> Task<Message> { let open = hooks(app).open_tab; open(app, id, true) }
+
+/// Opens a tab for a background event without transferring keyboard focus.
+pub fn open_tab_in_background(app: &mut App, id: &str) -> Task<Message> { let open = hooks(app).open_tab; open(app, id, false) }
 
 /// Shows a tab without stealing focus (root-implemented, see [`crate::hooks::Hooks::reveal_tab`]).
 pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> { let reveal = hooks(app).reveal_tab; reveal(app, id) }

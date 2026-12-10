@@ -106,5 +106,6 @@ pub fn reveal(app: &mut App, id: &str) -> Task<Message> {
         // On the canonical narrow layout the sidebar is presented by this picker.
         app.shell.picker = Some(chat_first::SESSION_PICKER);
     }
-    Task::none()
+    let loaded = super::super::session_tiles::load_tab(app, id);
+    loaded.chain(app.shell.tiles.find(id).map_or_else(Task::none, |(pane, _)| super::focus_keyboard(app, pane)))
 }
