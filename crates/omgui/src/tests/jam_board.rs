@@ -2,7 +2,7 @@ use iced::Size;
 use iced_test::Simulator;
 use omgui_bus::SessionWriter;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, HarnessSession, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, HarnessSession, Prompt, SessionConfig};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, NodeId, Patch, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
@@ -89,6 +89,7 @@ struct RejectedLaunch;
 #[async_trait::async_trait]
 impl Adapter for RejectedLaunch {
     fn harness(&self) -> &'static str { "omp" }
+    async fn availability(&self) -> Availability { Availability::ready(None, None) }
     fn capabilities(&self) -> Capabilities { Capabilities::builder().host_tools().build() }
     fn delegation_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
     async fn start(&self, _: SessionConfig, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {

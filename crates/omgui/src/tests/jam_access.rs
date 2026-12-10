@@ -25,6 +25,8 @@ fn lead(test: &mut TestApp, approval: Option<&str>, board: &str) -> String {
 }
 
 fn apply(test: &mut TestApp, root: &str, source: &str) {
+    // Application launch failures reach the shell through its event subscription.
+    test.pump_feeds();
     let task = {
         let _entered = test.runtime.enter();
         (hooks::jam(&test.app).graph_apply)(&mut test.app, root, None, source, false, None).unwrap()
@@ -45,14 +47,20 @@ fn child(test: &mut TestApp, root: &str, name: &str) -> String {
     record(&test.app, root).nodes.into_iter().find(|node| node.path == name).unwrap().session.unwrap()
 }
 
-fn assert_denied(test: &TestApp, root: &str) {
+fn assert_denied(test: &mut TestApp, root: &str) {
+    test.until("the jam worker is assigned or denied", |app| {
+        let run = record(app, root);
+        run.nodes[0].session.is_some() || run.nodes[0].state == NodeState::Failed
+    });
     let run = record(&test.app, root);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert!(run.nodes[0].session.is_none());
     assert!(test.app.services.boards.load(root).unwrap().by_label("worker").is_none());
     let lead = test.app.services.library.load(root).unwrap();
     assert!(delegations(&lead).all(|job| job.str_attr(attr::TITLE) != Some("worker")));
-    assert!(test.app.shell.notice.as_deref().is_some_and(|notice| notice.contains("access_escalation_denied")));
+    test.until("the shell reports access_escalation_denied", |app| {
+        app.shell.notice.as_deref().is_some_and(|notice| notice.contains("access_escalation_denied"))
+    });
 }
 
 const FULL: &str = "[[node]]\nid = 'worker'\nprompt = 'Run the check.'\noutcomes = ['ok']\naccess = 'full'\n";
@@ -89,7 +97,7 @@ fn board_and_lead_both_cap_access_before_enrollment_or_launch() {
             writer.commit(Draft::set(node, name, value)).unwrap();
         }
         apply(&mut test, &root, &FULL.replace("access = 'full'", &format!("access = '{requested}'")));
-        assert_denied(&test, &root);
+        assert_denied(&mut test, &root);
         assert!(test.harness.seen().configs.iter().all(|config| config.session_id == root));
     }
 }
@@ -102,7 +110,7 @@ fn configured_upgrade_does_not_elevate_the_live_lead() {
         omgui_settings::app::ApprovalPreference { mode: "yolo".into(), selection: "new-selection".into() })).unwrap();
     crate::app::sync_config(&mut test.app);
     apply(&mut test, &root, FULL);
-    assert_denied(&test, &root);
+    assert_denied(&mut test, &root);
 }
 
 #[test]
@@ -139,6 +147,11 @@ fn disk_only_restart_rechecks_board_and_configured_lead_authority() {
             assert_eq!(seen.configs.iter().find(|config| config.session_id == new).unwrap().delegated_access, Some(AccessLevel::Full));
         } else {
             test.until("restart is denied by current authority", |app| record(app, &root).nodes[0].state == NodeState::Failed);
+            assert!(record(&test.app, &root).nodes[0].session.is_none());
+            let board = test.app.services.boards.load(&root).unwrap();
+            assert!(board.members.iter().all(|member| member.id == old || member.id == root || member.id == omgui_jam::board::USER));
+            let lead = test.app.services.library.load(&root).unwrap();
+            assert!(delegations(&lead).all(|job| job.str_attr(attr::SESSION) == Some(old.as_str())));
             assert!(!test.harness.seen().configs.iter().any(|config| config.session_id != root && config.session_id != old));
         }
     }

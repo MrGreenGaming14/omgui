@@ -273,7 +273,6 @@ fn delegate_without_starting(test: &mut crate::app::tests::TestApp, parent: &str
     let adapter = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
         .with_delegation_access(&[AccessLevel::ReadOnly]).with_launch_review(files);
     add_omp(&mut test.app, adapter);
-    omgui_ui_tools::tools::sync_delegation_targets(&test.app);
     let (reply, mut recv) = oneshot::channel();
     let request = Request {
         session: parent.to_owned(),
@@ -360,10 +359,12 @@ fn task_wait_times_out_as_working_and_leaves_the_wake_owed() {
     assert_eq!(*delivery.locked(), Delivery::Wake, "a timed-out wait leaves an owed wake owed");
 
     finish_parent_turn(&mut test, &writer, &parent, call);
-    let before = test.harness.seen().prompts.len();
+    let harness = test.harness.clone();
+    let before = harness.seen().prompts.len();
     let completion = finish(&mut test.app, &child, JobStatus::Done, "answer".into());
     test.run(completion);
-    let prompts = test.harness.seen().prompts;
+    test.until("the completion notice reaches the parent", |_| harness.seen().prompts.len() > before);
+    let prompts = harness.seen().prompts;
     assert_eq!(prompts.len(), before + 1, "the later completion still wakes the parent once");
     assert!(prompts.last().unwrap().contains(&child));
     assert!(prompts.last().unwrap().contains("\"text\":\"answer\""));
@@ -534,6 +535,7 @@ fn stopping_parent_routes_attached_workers_and_supported_native_jobs_to_their_ow
         let ask = test.app.shell.ask.take().expect("attached workers can be stopped");
         assert_eq!(ask.text, if native { "2 agents are still running. Stop them too?" } else { "1 agent is still running. Stop them too?" });
         test.send(ask.yes);
+        test.until("the attached worker closes", |app| app.sessions().get(&stop).is_none());
         assert!(test.app.sessions().get(&stop).is_none());
         assert!(test.app.sessions().get(&keep).is_some());
         assert_eq!(adapter.seen().interrupts, 1);
@@ -584,6 +586,9 @@ fn delegated_tab_renders_streamed_output_and_stops_the_child() {
         ui.into_messages()
     };
     for message in messages { test.send(message); }
+    test.until("the child closes and its transcript reports cancellation", |app| {
+        status.borrow()["status"] == "cancelled" && app.sessions().get(&child).is_none()
+    });
     assert_eq!(status.borrow()["status"], "cancelled");
     assert!(test.app.sessions().get(&child).is_none());
     assert_eq!(adapter.seen().interrupts, 1);
@@ -692,9 +697,10 @@ fn child_decisions_notify_the_user_and_only_relay_opted_in_questions() {
 
         let parent_turn = writer.with_dom(|dom| dom.get(call).unwrap().parent);
         let done = writer.commit(Draft::set(parent_turn, attr::STATUS, TurnStatus::Done)).unwrap().seq;
-        test.until("the parent is ready for its queued notice", |app| {
+        let parent_harness = test.harness.clone();
+        test.until("the parent processes the turn and receives any opted-in notice", |app| {
             app.sessions().get(&parent).unwrap().dom.seq() >= done
-                && (app.sessions().get(&parent).unwrap().busy() || !parent_answers)
+                && (!parent_answers || parent_harness.seen().prompts.len() > 1)
         });
         if parent_answers {
             let prompts = test.harness.seen().prompts;
@@ -751,7 +757,7 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
     assert!(matches!(reply.try_recv().unwrap(), Reply::Question(Err("question_already_waiting"))));
     test.until("the tool question has a decision card", |app| omgui_ui_decisions::decisions::is_open(app.sessions().get(&child).unwrap(), decision));
 
-    let (message, mut reply) = request(&parent, Operation::Answer(serde_json::from_value(
+    let (message, reply) = request(&parent, Operation::Answer(serde_json::from_value(
         json!({"id":child,"decision":decision,"answer":"JSON"})
     ).unwrap()));
     test.send(message);
@@ -762,9 +768,10 @@ fn child_question_tool_uses_the_same_pending_card_and_answer_path() {
 
     let (message, mut answer) = request(&child, ask());
     test.send(message);
-    let (message, mut reply) = request(&parent, Operation::Cancel(child));
+    let (message, mut reply) = request(&parent, Operation::Cancel(child.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(_))));
+    test.until("cancelling the worker closes its question card", |app| app.sessions().get(&child).is_none());
     assert!(matches!(answer.try_recv().unwrap(), Reply::Question(Err("question_cancelled"))));
 }
 
@@ -882,6 +889,7 @@ fn explicit_ui_detach_keeps_the_child_and_its_subtree_after_parent_close() {
     let send = sessions::send(&mut test.app, SessionId::from(child.as_str()), Prompt { text: "independent follow-up".into(), ..Default::default() });
     test.run(send);
     assert!(adapter.seen().prompts.iter().any(|text| text == "independent follow-up"));
+    test.until("the attached sibling closes without closing the detached subtree", |app| app.sessions().get(&sibling).is_none());
     assert!(test.app.sessions().get(&sibling).is_none());
     let survivor = test.app.sessions().get(&child).unwrap();
     assert!(survivor.harness.is_some());
@@ -955,6 +963,7 @@ fn session_tools_authorize_transitive_descendants_and_scope_mutations() {
     assert!(matches!(session_request(&mut test, &parent, Session::Interrupt(child.clone())), Err("access_escalation_denied")));
     writer.commit(Draft::set(root, attr::DELEGATED_ACCESS, AccessLevel::ReadOnly.as_str())).unwrap();
     session_request(&mut test, &parent, Session::Interrupt(grandchild.clone())).unwrap();
+    test.until("the interrupt reaches the descendant", |_| target.seen().interrupts > 0);
     assert_eq!(target.seen().interrupts, 1);
     assert!(test.app.sessions().get(&grandchild).is_some());
 }
@@ -991,6 +1000,13 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let blocked = sessions::send(&mut test.app, SessionId::from(second.as_str()), Prompt { text: "blocked desktop send".into(), ..Default::default() });
     test.run(blocked);
     assert!(!adapter.seen().prompts.iter().any(|text| text.starts_with("blocked")));
+    test.until("the opening follow-up reaches the adapter and waits for approval", |app| {
+        app.services.application.snapshot(first).is_ok_and(|dom| {
+            sessions::turns(&dom).last().is_some_and(|turn| {
+                turn.is_open_turn() && dom.descendants(turn.id).any(|node| node.is_waiting_approval())
+            })
+        })
+    });
 
     let binding = Arc::downgrade(test.app.sessions().get(first).unwrap().harness.as_ref().unwrap());
     let failed_steer = test.app.services.application.begin_delegated_send(first).unwrap();
@@ -1006,7 +1022,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     test.until("follow-up has a question card", |app| omgui_ui_decisions::decisions::is_open(app.sessions().get(first).unwrap(), decision));
     for (caller, allowed) in [(second, false), (&parent, true)] {
         let args = serde_json::from_value(json!({"id":first,"decision":decision,"answer":"JSON"})).unwrap();
-        let (message, mut reply) = request(caller, Operation::Answer(args));
+        let (message, reply) = request(caller, Operation::Answer(args));
         test.send(message);
         match test.runtime.block_on(reply).unwrap() {
             Reply::Answer(Ok(_)) if allowed => {}
@@ -1018,7 +1034,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
     let (message, mut reply) = request(&parent, Operation::Cancel(first.clone()));
     test.send(message);
     assert!(matches!(reply.try_recv().unwrap(), Reply::Cancel(Ok(value)) if value["status"] == "cancelled"));
-    test.until("cancel closes the first child", |app| app.services.application.binding(first).is_none());
+    test.until("cancel closes the first child", |app| app.sessions().get(first).is_none());
     for text in ["Next turn", "One more turn"] {
         let (message, mut reply) = send(second, text);
         test.send(message);
@@ -1058,7 +1074,7 @@ fn follow_up_turns_share_capacity_and_keep_their_parent() {
 
 #[test]
 fn omp_main_sessions_reach_interop_through_the_loa_mcp_server() {
-    let mut test = crate::app::tests::TestApp::test("claude");
+    let test = crate::app::tests::TestApp::test("claude");
     let store = test.app.services.config.clone();
     test.runtime.block_on(test.app.services.application.ensure_interop_host()).unwrap();
     let capabilities = Capabilities::builder().host_tools().features(&[Feature::McpPluginDirs]).build();
@@ -1463,10 +1479,9 @@ fn delegate_cwd_reviews_and_enforces_edits_in_the_selected_worktree_subfolder() 
     }
 }
 
-fn targets(test: &mut crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
-    let (message, mut recv) = request(parent, Operation::Capabilities);
-    test.send(message);
-    let Reply::Capabilities(capabilities) = recv.try_recv().unwrap() else { panic!("expected capabilities") };
+fn targets(test: &crate::app::tests::TestApp, parent: &str) -> Vec<Json> {
+    let reply = test.runtime.block_on(test.app.services.application.interop(parent, Operation::Capabilities));
+    let Some(Reply::Capabilities(capabilities)) = reply else { panic!("expected capabilities") };
     capabilities["targets"].as_array().cloned().unwrap_or_default()
 }
 
@@ -1478,9 +1493,15 @@ fn capabilities_and_delegate_respect_the_callers_access_and_exact_adapter_suppor
     let target = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
         .with_delegation_access(&[AccessLevel::ReadOnly, AccessLevel::Edits, AccessLevel::Full]);
     add_omp(&mut test.app, target.clone());
-    let available = targets(&mut test, &parent);
+    let available = targets(&test, &parent);
     let omp = available.iter().find(|target| target["harness"] == "omp").unwrap();
     assert_eq!(omp["access"], json!(["read-only", "edits"]));
+    use omgui_contracts_harness::{Availability, AvailabilityStatus};
+    test.app.services.harnesses.set_availability("omp", Availability::unavailable(AvailabilityStatus::Unreachable, "offline"));
+    assert!(!targets(&test, &parent).iter().any(|target| target["harness"] == "omp"));
+    let executable = test.dir.path().join("no-omp");
+    test.app.services.harnesses.set_availability("omp", Availability::ready(Some(executable), None));
+    assert!(targets(&test, &parent).iter().any(|target| target["harness"] == "omp" && target["access"] == json!(["read-only", "edits"])));
 
     let writer = test.app.sessions().get(&parent).unwrap().writer.clone().unwrap();
     let args = json!({"task":"Check the working tree","harness":"omp","access":"edits"});
@@ -1496,6 +1517,7 @@ fn capabilities_and_delegate_respect_the_callers_access_and_exact_adapter_suppor
     let (message, mut recv) = request(&parent, Operation::Delegate(args));
     test.send(message);
     assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Ok(..))));
+    test.until("the granted target receives its launch config", |_| !target.seen().configs.is_empty());
     assert_eq!(target.seen().configs[0].delegated_access, Some(AccessLevel::Edits));
 }
 
@@ -1554,6 +1576,7 @@ fn antigravity_caller_access_bounds_omp_delegation_and_is_reported_consistently(
         let (message, mut recv) = request(&parent, Operation::Delegate(args));
         test.send(message);
         assert!(matches!(recv.try_recv().unwrap(), Reply::Delegate(Ok(..))));
+        test.until("the granted target receives its launch config", |_| !target.seen().configs.is_empty());
         assert_eq!(target.seen().configs[0].delegated_access, Some(expected));
         writer.with_dom(|dom| {
             let job = dom.children_of_kind(job_parent, ElementKind::Job).next().unwrap();

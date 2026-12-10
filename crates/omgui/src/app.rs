@@ -142,7 +142,6 @@ static DELEGATION: session_hooks::Delegation = session_hooks::Delegation {
     forget_session: tools::forget_session,
     cancel: tools::cancel_delegation,
     detach: tools::detach_delegation,
-    close_all: tools::close_delegations,
     reserve_turn: tools::reserve_delegated_turn,
     starting: tools::starting_delegation,
     is_active_child: tools::is_active_child,

@@ -99,10 +99,11 @@ outcomes = ['done']
     assert_ne!(repeated.id, original.id, "Run again must start a new run from the saved graph");
     assert_eq!(repeated.loaded.top().path, omgui_util::fs::canonicalize(source_path).unwrap());
     assert_eq!(repeated.loaded.args, args);
+    test.until("the new sibling worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
+    let repeated = latest(&test.app, &root);
     let check = repeated.nodes.iter().find(|node| node.path == "check").unwrap();
     assert_eq!(check.summary.as_deref(), Some("bundled check: saved target"));
-    test.until("the new sibling worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
-    let (new_worker, _) = waiting_worker(&test.app, &latest(&test.app, &root)).unwrap();
+    let (new_worker, _) = waiting_worker(&test.app, &repeated).unwrap();
     assert_ne!(new_worker, worker);
     assert_eq!(test.harness.seen().prompts.iter().filter(|prompt| {
         prompt.contains("Report on saved target.") && prompt.contains("Bundled reporter instructions.")

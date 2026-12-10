@@ -1,6 +1,7 @@
 use crate::jam;
 use super::sessions;
 use super::{AccessLevel, Runtime, Child, Json, Operation, Reply, Request, SessionId, Effects, Change, caller_access, response, problem, submit, working};
+use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_core::{DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind, Node, NodeId, PatchSink, TurnStatus, Value, attr};
@@ -87,12 +88,17 @@ pub(crate) fn raise(app: &mut Runtime, request: &Request, args: &QuestionArgs) -
 }
 
 pub(crate) fn cancel_question(app: &Runtime, id: &str, question: Option<&(NodeId, Request)>) {
-    if let Some((node, request)) = question {
-        if let Some(session) = app.sessions().get(id) {
-            let _ = session.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
-        }
-        request.reply(Reply::Question(Err("question_cancelled")));
+    if let Some(question) = question {
+        let writer = app.sessions().get(id).and_then(|session| session.writer);
+        cancel_question_in(writer.as_deref(), question);
     }
+}
+
+pub(super) fn cancel_question_in(writer: Option<&SessionWriter>, (node, request): &(NodeId, Request)) {
+    if let Some(writer) = writer {
+        let _ = writer.commit(Draft::set(*node, attr::STATUS, DecisionStatus::Cancelled));
+    }
+    request.reply(Reply::Question(Err("question_cancelled")));
 }
 
 pub(crate) fn answer_card(app: &mut Runtime, id: &SessionId, decision: NodeId, answer: &Answer) -> Option<Result<(), String>> {
@@ -227,7 +233,8 @@ pub(crate) fn release(app: &mut Runtime, parent: &SessionId) -> Option<Effects> 
 }
 
 pub(crate) fn answer(app: &mut Runtime, request: &Request, args: &Args, access: AccessLevel) -> Result<Effects, &'static str> {
-    let child = app.state.interop.live.get(&args.id)
+    let live = app.state.interop.live.get(&args.id);
+    let child = live.or_else(|| app.state.interop.idle.get(&args.id))
         .filter(|child| child.parent == request.session).ok_or("task_not_found")?;
     if child.answer_by != AnswerBy::Parent { return Err("parent_answer_not_enabled"); }
     let session = app.sessions().get(&args.id).filter(|session| session.is_local()
@@ -236,6 +243,7 @@ pub(crate) fn answer(app: &mut Runtime, request: &Request, args: &Args, access: 
     let decision_id = NodeId(args.decision);
     let decision = session.with_journal(|dom| {
         if !parent_may_answer(child, &args.id, dom, access) { return Err("access_escalation_denied"); }
+        if live.is_none() { return Err("decision_not_waiting"); }
         let node = waiting(dom).find(|node| node.id == decision_id).ok_or("decision_not_waiting")?;
         question(dom, node).ok_or("decision_requires_user")
     })?;

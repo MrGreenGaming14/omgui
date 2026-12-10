@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use omgui_bus::SessionId;
+use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::ToolSpec;
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
@@ -26,14 +26,18 @@ pub enum OrchestrationEvent {
     Detached(String),
 }
 
-#[derive(Clone)]
-pub struct TargetInfo {
-    pub id: String,
-    pub label: String,
-    pub available: bool,
-    pub executable: Option<PathBuf>,
-    pub models: Vec<String>,
-    pub adapter: Arc<dyn Adapter>,
+struct TargetInfo {
+    label: String,
+    available: bool,
+    executable: Option<PathBuf>,
+    models: Vec<String>,
+    adapter: std::sync::Weak<dyn Adapter>,
+}
+
+impl TargetInfo {
+    fn is_current(&self, adapter: &Arc<dyn Adapter>) -> bool {
+        self.adapter.ptr_eq(&Arc::downgrade(adapter))
+    }
 }
 
 pub(crate) struct Orchestration {
@@ -63,7 +67,7 @@ pub(crate) struct Services {
 pub(crate) struct State {
     pub interop: Interop,
     pub jam: jam::State,
-    pub targets: BTreeMap<String, TargetInfo>,
+    targets: BTreeMap<String, TargetInfo>,
     pub sent: HashMap<String, Option<NodeId>>,
     pub waiting_notice: HashSet<String>,
     pub probe_for_jam: bool,
@@ -91,24 +95,36 @@ pub(crate) struct Runtime<'a> {
 
 impl Runtime<'_> {
     pub(crate) fn sessions(&self) -> Sessions<'_> { Sessions { handle: self.handle, sent: &self.state.sent } }
+    fn target(&self, id: &str) -> Option<(&TargetInfo, Arc<dyn Adapter>)> {
+        let target = self.state.targets.get(id)?;
+        let adapter = self.handle.adapter(id)?;
+        target.is_current(&adapter).then_some((target, adapter))
+    }
     pub(super) fn target_adapter(&self, id: &str) -> Option<Arc<dyn Adapter>> {
-        self.state.targets.get(id).filter(|target| target.available).map(|target| target.adapter.clone())
+        self.target(id).and_then(|(target, adapter)| target.available.then_some(adapter))
+    }
+    pub(super) fn target_label(&self, id: &str) -> Option<&str> {
+        self.target(id).map(|(target, _)| target.label.as_str())
     }
     pub(super) fn target_executable(&self, id: &str) -> Option<PathBuf> {
-        self.state.targets.get(id).and_then(|target| target.executable.clone())
+        self.target(id).and_then(|(target, _)| target.executable.clone())
             .or_else(|| self.services.config.load().ok()?.harness.executables.remove(id))
     }
-    pub(super) fn available_targets(&self) -> Vec<TargetInfo> {
-        self.state.targets.values().filter(|target| target.available).cloned().collect()
+    pub(super) fn available_targets(&self) -> impl Iterator<Item = (&str, &[String], Arc<dyn Adapter>)> + '_ {
+        self.state.targets.iter().filter(|(_, target)| target.available).filter_map(|(id, target)| {
+            let adapter = self.handle.adapter(id)?;
+            target.is_current(&adapter).then_some((id.as_str(), target.models.as_slice(), adapter))
+        })
     }
 
     pub fn needs_target_probe(&self, id: &str) -> bool {
-        !self.state.targets.contains_key(id) && self.handle.adapter(id).is_some()
+        self.handle.adapter(id).is_some_and(|adapter|
+            self.state.targets.get(id).is_none_or(|target| !target.is_current(&adapter)))
     }
 
     pub(super) fn has_unprobed_targets(&self) -> bool {
-        self.handle.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner).keys()
-            .any(|id| !self.state.targets.contains_key(*id))
+        self.handle.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter()
+            .any(|(&id, row)| self.state.targets.get(id).is_none_or(|target| !target.is_current(&row.adapter)))
     }
     pub(super) fn configured_access(&self, id: &str) -> Option<String> {
         self.services.config.load().ok()?.harness.approval_modes.get(id).map(|preference| preference.mode.clone())
@@ -177,8 +193,27 @@ impl Application {
         if let Err(error) = self.try_orchestration(run) { self.orchestration_notice(error); }
     }
 
-    pub fn set_delegation_targets(&self, targets: Vec<TargetInfo>) {
-        self.0.orchestration.state.locked().targets = targets.into_iter().map(|target| (target.id.clone(), target)).collect();
+    /// Publish desktop discovery for this exact registration. Headless registrations are probed on demand.
+    pub fn set_delegation_target(&self, adapter: &Arc<dyn Adapter>, label: &str, available: bool, executable: Option<PathBuf>) {
+        let id = adapter.harness();
+        let mut state = self.0.orchestration.state.locked();
+        if self.adapter(id).is_none_or(|current| !Arc::ptr_eq(&current, adapter)) { return; }
+        if let Some(target) = state.targets.get_mut(id).filter(|target| target.is_current(adapter)) {
+            label.clone_into(&mut target.label);
+            target.available = available;
+            target.executable = executable;
+        } else {
+            state.targets.insert(id.to_owned(), TargetInfo {
+                label: label.to_owned(), available, executable, models: Vec::new(), adapter: Arc::downgrade(adapter),
+            });
+        }
+    }
+
+    pub fn set_delegation_models<'a>(&self, models: impl IntoIterator<Item = (&'a str, Vec<String>)>) {
+        let mut state = self.0.orchestration.state.locked();
+        for (id, models) in models {
+            if let Some(target) = state.targets.get_mut(id) { target.models = models; }
+        }
     }
 
     pub fn subscribe_orchestration(&self) -> broadcast::Receiver<OrchestrationEvent> { self.0.orchestration.events.subscribe() }
@@ -362,13 +397,13 @@ impl Application {
     pub fn is_active_child(&self, parent: &str, child: &str) -> bool { self.try_orchestration(|runtime| super::is_active_child(runtime, parent, child)).unwrap_or(false) }
     pub fn detach_delegation(&self, parent: &str, child: &str) { self.with_orchestration(|runtime| { let effects = super::detach(runtime, parent, child); runtime.launch(effects); }); }
     pub fn cancel_delegation(&self, parent: &str, child: &str) { self.with_orchestration(|runtime| { let effects = super::cancel(runtime, parent, child); runtime.launch(effects); }); }
-    pub fn close_delegations(&self, id: &str) {
+    pub(crate) fn close_delegations(&self, id: &str, writer: Option<&SessionWriter>) {
         self.with_orchestration(|runtime| {
             runtime.state.sent.remove(id);
             runtime.state.observed.remove(id);
             runtime.state.waiting_notice.remove(id);
             runtime.state.interop.forget(id);
-            let effects = super::closing(runtime, id);
+            let effects = super::closing(runtime, id, writer);
             runtime.launch(effects);
         });
     }
@@ -491,7 +526,8 @@ impl Application {
         let candidates = {
             let state = self.0.orchestration.state.locked();
             let adapters = self.0.adapters.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            adapters.iter().filter(|(id, _)| target.is_none_or(|target| target == **id) && !state.targets.contains_key(**id))
+            adapters.iter().filter(|(id, row)| target.is_none_or(|target| target == **id)
+                && state.targets.get(**id).is_none_or(|target| !target.is_current(&row.adapter)))
                 .map(|(&id, row)| (id, row.adapter.clone())).collect::<Vec<_>>()
         };
         let availability = futures::future::join_all(candidates.into_iter().map(|(id, adapter)| async move {
@@ -501,9 +537,11 @@ impl Application {
         let mut state = self.0.orchestration.state.locked();
         for (id, adapter, availability) in availability {
             if self.adapter(id).is_none_or(|current| !Arc::ptr_eq(&current, &adapter)) { continue; }
-            state.targets.entry(id.to_owned()).or_insert_with(|| TargetInfo {
-                id: id.to_owned(), label: id.to_owned(), available: availability.is_ready(),
-                executable: availability.executable, models: Vec::new(), adapter,
+            if state.targets.get(id).is_some_and(|target| target.is_current(&adapter)) { continue; }
+            state.targets.insert(id.to_owned(), TargetInfo {
+                label: id.to_owned(),
+                available: availability.is_ready(), executable: availability.executable,
+                models: Vec::new(), adapter: Arc::downgrade(&adapter),
             });
         }
     }

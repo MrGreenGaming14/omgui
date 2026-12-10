@@ -7,6 +7,7 @@ use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::{DecisionKind, DecisionStatus, ElementKind, NodeId, SessionMode, TurnStatus, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use tempfile::TempDir;
+use omgui_util::error::Errc;
 
 fn application() -> (TempDir, Application) {
     let data = tempfile::tempdir().unwrap();
@@ -53,6 +54,21 @@ async fn approval_survives_close_and_resume_with_the_same_history() {
     let snapshot = app.snapshot("session").unwrap();
     assert_eq!(snapshot.iter().filter(|node| node.kind == ElementKind::Turn && node.str_attr(attr::STATUS) == Some(TurnStatus::Done.as_str())).count(), 2);
     assert!(snapshot.iter().any(|node| node.is_user_message() && node.text == "continue after reconnect"));
+}
+
+#[tokio::test]
+async fn a_dropped_close_request_releases_the_journal_reservation() {
+    let (data, app) = application();
+    app.start("scripted", SessionConfig { session_id: "session".into(), cwd: data.path().to_owned(), ..SessionConfig::default() }).await.unwrap();
+    let close = app.request_close("session").unwrap();
+    assert_eq!(app.library().open("session").err().expect("the pending close reserves the journal").code, Errc::Busy);
+    drop(close);
+
+    app.open_session("session").unwrap();
+    app.send("session", prompt("continue after cancelling close")).await.unwrap();
+    app.close("session", false).await.unwrap();
+    let saved = app.snapshot("session").unwrap();
+    assert!(saved.iter().any(|node| node.is_user_message() && node.text == "continue after cancelling close"));
 }
 
 #[tokio::test]

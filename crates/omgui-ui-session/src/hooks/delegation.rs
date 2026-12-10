@@ -16,7 +16,6 @@ pub struct Delegation {
     pub forget_session: fn(&App, &str),
     pub cancel: fn(&mut App, &str, &str) -> Task<Message>,
     pub detach: fn(&mut App, &str, &str) -> Task<Message>,
-    pub close_all: fn(&mut App, &str) -> Task<Message>,
     pub reserve_turn: fn(&mut App, &str) -> Result<(), &'static str>,
     pub starting: fn(&App, &str) -> bool,
     pub is_active_child: fn(&App, &str, &str) -> bool,

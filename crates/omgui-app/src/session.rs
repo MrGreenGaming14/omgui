@@ -8,7 +8,7 @@ use omgui_bus::{Event, Policy, SessionWriter};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Feature, HarnessSession, Prompt, SessionConfig, SessionState};
 use omgui_core::{DecisionStatus, Dom, DomWriter, Draft, ElementKind, NodeId, Op, PatchSink, SessionMode, TurnStatus, answer, attr};
-use omgui_session::{library::Live, plan, rewind};
+use omgui_session::{library::{Closing, Live}, plan, rewind};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
 use tokio::sync::{Mutex as AsyncMutex, RwLock};
@@ -79,12 +79,14 @@ pub struct CloseSession {
     app: Application,
     id: String,
     slot: Arc<Slot>,
+    journal: Option<Closing>,
 }
 
 impl Drop for CloseSession {
     fn drop(&mut self) {
         let mut sessions = self.app.0.sessions.locked();
         let mut state = self.slot.state.locked();
+        drop(self.journal.take());
         state.closing = false;
         if Arc::strong_count(&self.slot) == 2 && state.bound.is_none() && state.retiring.is_none() {
             sessions.slots.remove(&self.id);
@@ -93,11 +95,12 @@ impl Drop for CloseSession {
 }
 
 impl CloseSession {
-    pub async fn finish(self, delete: bool, interrupt: bool) -> Result<()> {
+    pub async fn finish(mut self, delete: bool, interrupt: bool) -> Result<()> {
         let _lane = self.slot.lane.write().await;
-        self.app.close_delegations(&self.id);
+        // A launch already holding the lane may have opened a journal since the request.
+        if self.journal.is_none() { self.journal = self.app.reserve_journal_close(&self.id)?; }
+        self.app.close_delegations(&self.id, self.journal.as_ref().map(Closing::writer));
         self.app.forget_host_prompts(&self.id);
-        let journal = self.app.library().live(&self.id).map(|live| self.app.library().defer_close(&live.writer)).transpose()?;
         let (bound, retiring) = {
             let mut state = self.slot.state.locked();
             (state.bound.take(), state.retiring.take())
@@ -111,7 +114,7 @@ impl CloseSession {
         } else {
             Ok(())
         };
-        let result = match journal {
+        let result = match &self.journal {
             Some(journal) => journal.finish(delete).map(|closed| closed || delete),
             None if delete => self.app.library().delete(&self.id).map(|()| true),
             None => Ok(false),
@@ -144,9 +147,13 @@ impl Application {
 
     pub fn open_session(&self, id: &str) -> Result<OpenSession> {
         let slot = self.slot(id)?;
-        if slot.state.locked().closing { return fail(Errc::Busy, "the session is closing"); }
-        let fresh = self.library().live(id).is_none();
-        let live = match self.library().open(id) {
+        let (fresh, live) = {
+            let state = slot.state.locked();
+            if state.closing { return fail(Errc::Busy, "the session is closing"); }
+            let fresh = self.library().live(id).is_none();
+            (fresh, self.library().open(id))
+        };
+        let live = match live {
             Ok(live) => live,
             Err(error) => { self.prune_slot(id, &slot); return Err(error); }
         };
@@ -559,12 +566,18 @@ impl Application {
     }
 
     fn begin_close(&self, id: &str, slot: Arc<Slot>) -> Result<CloseSession> {
-        {
+        let journal = {
             let mut state = slot.state.locked();
             if state.closing { return fail(Errc::Busy, "the session is already closing"); }
+            let journal = self.reserve_journal_close(id)?;
             state.closing = true;
-        }
-        Ok(CloseSession { app: self.clone(), id: id.to_owned(), slot })
+            journal
+        };
+        Ok(CloseSession { app: self.clone(), id: id.to_owned(), slot, journal })
+    }
+
+    fn reserve_journal_close(&self, id: &str) -> Result<Option<Closing>> {
+        self.library().live(id).map(|live| self.library().defer_close(&live.writer)).transpose()
     }
 
     pub fn request_close(&self, id: &str) -> Result<CloseSession> { self.begin_close(id, self.slot(id)?) }

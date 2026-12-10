@@ -1,6 +1,6 @@
 use super::*;
 
-use omgui_contracts_harness::SessionState;
+use omgui_contracts_harness::HarnessSession;
 
 pub const READ: &str = "session_read";
 pub const MAX_WAIT_MS: u64 = 45_000;
@@ -174,10 +174,13 @@ impl Descendant {
         Ok(())
     }
 
+    fn binding(&self, app: &Runtime) -> Option<Arc<dyn HarnessSession>> {
+        let harness = app.sessions().get(&self.id).filter(|session| session.is_local())?.live_harness()?;
+        self.with_transcript(app, |_| ()).map(|()| harness)
+    }
+
     fn active(&self, app: &Runtime) -> bool {
-        app.sessions().get(&self.id).is_some_and(|session| session.is_local()
-            && session.harness.as_ref().is_some_and(|harness| harness.state() != SessionState::Closed))
-            && self.with_transcript(app, |_| ()).is_some()
+        self.binding(app).is_some()
     }
 
     fn status(&self, app: &Runtime) -> &'static str {
@@ -267,12 +270,12 @@ pub(crate) fn handle(app: &mut Runtime, caller: &str, operation: &Operation, acc
         }
         Operation::Interrupt(id) => {
             let child = find(id)?;
-            if !child.active(app) { return Err("session_not_active"); }
+            let harness = child.binding(app).ok_or("session_not_active")?;
             for target in std::iter::once(child).chain(descendants(app, id).iter()) {
                 target.check_access(app, access)?;
             }
             app.state.interop.session_tools.queues.remove(id);
-            let task = sessions::interrupt(app, &SessionId::from(id.as_str()));
+            let task = sessions::interrupt(app, &SessionId::from(id.as_str()), harness);
             Ok((Answer::Output(response(json!({"id":id,"status":"interrupt_requested"}))), task))
         }
     }
@@ -284,7 +287,7 @@ pub(crate) fn busy(app: &Runtime, id: &str) -> bool {
 
 pub(crate) fn send_prompt(app: &mut Runtime, caller: &str, child: &Descendant, args: &SendArgs, access: AccessLevel) -> Result<(Answer, Effects), &'static str> {
     child.check_access(app, access)?;
-    if !child.active(app) { return Err("session_not_active"); }
+    let harness = child.binding(app).ok_or("session_not_active")?;
     if args.text.trim().is_empty() || args.text.len() > 128 * 1024 { return Err("invalid_text"); }
     let id = SessionId::from(child.id.as_str());
     let (status, task) = match args.mode {
@@ -299,7 +302,7 @@ pub(crate) fn send_prompt(app: &mut Runtime, caller: &str, child: &Descendant, a
         }
         _ => {
             super::reserve_turn(app, id.as_str())?;
-            ("sent", sessions::send(app, id, prompt(args.text.clone())))
+            ("sent", sessions::send(app, id, prompt(args.text.clone()), harness))
         }
     };
     Ok((Answer::Output(response(json!({"id":child.id,"status":status}))), task))
@@ -314,15 +317,15 @@ pub(crate) fn release(app: &mut Runtime, id: &SessionId) -> Effects {
         let config = app.services.config.load().ok();
         let Ok(access) = super::caller_access(app, &caller, config.as_ref()) else { continue };
         let children = descendants(app, &caller);
-        let allowed = children.iter().any(|child| child.id == id.as_str() && child.active(app) && child.check_access(app, access).is_ok());
-        if !allowed { continue; }
+        let Some(harness) = children.iter().find(|child| child.id == id.as_str() && child.check_access(app, access).is_ok())
+            .and_then(|child| child.binding(app)) else { continue };
         if super::reserve_turn(app, id.as_str()).is_err() {
             queue.push_front(QueuedPrompt { caller, text });
             app.state.interop.session_tools.queues.insert(id.as_str().to_owned(), queue);
             return Effects::none();
         }
         if !queue.is_empty() { app.state.interop.session_tools.queues.insert(id.as_str().to_owned(), queue); }
-        return sessions::send(app, id.clone(), prompt(text));
+        return sessions::send(app, id.clone(), prompt(text), harness);
     }
     Effects::none()
 }

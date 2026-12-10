@@ -126,8 +126,8 @@ fn antigravity_hooks_gate_outgoing_rules_and_advisor_notes_independently() {
     let reviewed = Arc::clone(&calls);
     let model: omgui_contracts_base::Summarize = Arc::new(move |_, prompt| {
         assert!(!prompt.contains("Use four spaces."), "rules are off in the Advisor-only session");
-        reviewed.fetch_add(1, Relaxed);
-        Box::pin(async { Ok("Review the assertions.".into()) })
+        let review = reviewed.fetch_add(1, Relaxed);
+        Box::pin(async move { Ok(String::from(if review == 0 { "Review the assertions." } else { "Check the follow-up." })) })
     });
     test.app.services.application.configure_session_services(test.app.services.home.clone(), Arc::new(move |_| (Arc::clone(&model), None)));
 
@@ -144,8 +144,10 @@ fn antigravity_hooks_gate_outgoing_rules_and_advisor_notes_independently() {
     test.until("the advisor note is in the session", |app| app.sessions().active().is_some_and(|session| session.dom.iter().any(|node| node.text == "Review the assertions.")));
     test.prompt("Follow up");
     assert_eq!(test.harness.seen().prompts.last().unwrap(), "[Advisor note on your last turn]\nReview the assertions.\n\nFollow up");
-    test.until("the second review", |_| calls.load(Relaxed) == 2);
-    set(Advisor, false);
+    test.until("the second review is in the idle session", |app| app.sessions().active().is_some_and(|session| {
+        !session.busy() && session.dom.iter().any(|node| node.text == "Check the follow-up.")
+    }));
+    test.send(window(windows::Msg::InteropHook { harness: "antigravity".into(), hook: Advisor, enabled: false }));
     test.prompt("No more review");
     assert_eq!(test.harness.seen().prompts.last().unwrap(), "No more review");
     test.pump_feeds();
@@ -165,13 +167,26 @@ fn failing_advisor_shows_one_notice_per_session_without_disabling_reviews() {
         Box::pin(async { omgui_util::error::fail(omgui_util::error::Errc::Io, "usage_limit_reached") })
     });
     test.app.services.application.configure_session_services(test.app.services.home.clone(), Arc::new(move |_| (Arc::clone(&model), None)));
-    test.session("First");
+    let mut events = test.app.services.application.subscribe();
+    test.prompt("First");
+    // Let the application produce the notice before the desktop polls its subscription.
+    test.runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let omgui_app::AppEvent::Problem { .. } = events.recv().await.unwrap() { break; }
+            }
+        }).await.expect("the first advisor failure was published");
+    });
     let expected = Some("The advisor failed: usage_limit_reached");
     test.until("the advisor reports its error", |app| app.shell.notice.as_deref() == expected);
     assert_eq!(test.app.shell.notice.as_deref(), expected);
     test.app.shell.notice = None;
     test.prompt("Again");
     test.until("the second failed review completed", |_| calls.load(Relaxed) == 2);
+    // The ready model error is handled on the test runtime before the desktop polls its feed.
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, omgui_app::AppEvent::Problem { .. }), "another notice was published: {event:?}");
+    }
     assert!(test.app.shell.notice.is_none());
     test.session("Separate session");
     test.until("the new session reports its own advisor error", |app| app.shell.notice.as_deref() == expected);

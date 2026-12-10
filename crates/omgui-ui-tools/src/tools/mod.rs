@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::{Element, Subscription, Task};
-use omgui_app::delegation::{OrchestrationEvent, Request, TargetInfo};
+use omgui_app::delegation::{OrchestrationEvent, Request};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Feature, SessionConfig};
 use omgui_contracts_account::{McpServerSpec, McpTransport};
@@ -436,7 +436,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
         host_prompts.start_host_prompts();
         RemoteHttp::start(tools).await.map(Arc::new).map_err(|e| e.to_string())
     }, |result| Message::from(Msg::RemoteServing(result)));
-    sync_delegation_targets(app);
+    sync_delegation_models(app);
     let application = app.services.application.clone();
     let bind = Task::perform(async move {
         application.ensure_interop_host().await.map_err(|error| error.to_string())
@@ -447,10 +447,7 @@ pub fn boot(app: &mut App) -> Task<Message> {
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let tools = app.tools_mut();
     match msg {
-        Msg::Interop(request) => {
-            sync_delegation_targets(app);
-            app.services.application.handle_interop(request);
-        }
+        Msg::Interop(request) => app.services.application.handle_interop(request),
         Msg::Orchestration(OrchestrationEvent::Notice(text)) => app.notify(text),
         Msg::Orchestration(OrchestrationEvent::Detached(id)) => {
             return omgui_ui_session::sessions::open(app, SessionId::from(id));
@@ -655,7 +652,7 @@ pub fn forget_session(app: &App, id: &str) {
 
 pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     match change {
-        Change::Loaded(_) => sync_delegation_targets(app),
+        Change::Loaded(_) => sync_delegation_models(app),
         Change::Closed(id) => forget_session(app, id.as_str()),
         _ => {}
     }
@@ -665,12 +662,10 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
     }
 }
 
-pub fn sync_delegation_targets(app: &App) {
-    app.services.application.set_delegation_targets(app.services.harnesses.list.iter().map(|target| TargetInfo {
-        id: target.id.clone(), label: target.label.clone(), available: target.available,
-        executable: target.executable.clone(), adapter: target.adapter.clone(),
-        models: (omgui_ui_session::hooks::delegation(app).models)(app, &target.id),
-    }).collect());
+fn sync_delegation_models(app: &App) {
+    let models = omgui_ui_session::hooks::delegation(app).models;
+    let targets: Vec<_> = app.services.harnesses.list.iter().map(|target| (target.id.as_str(), models(app, &target.id))).collect();
+    app.services.application.set_delegation_models(targets);
 }
 
 fn session_settings(app: &App, config: &SessionConfig) -> ProjectTools {
@@ -738,11 +733,6 @@ pub fn starting_delegation(app: &App, id: &str) -> bool { app.services.applicati
 
 pub fn detach_delegation(app: &mut App, parent: &str, id: &str) -> Task<Message> {
     app.services.application.detach_delegation(parent, id);
-    Task::none()
-}
-
-pub fn close_delegations(app: &mut App, id: &str) -> Task<Message> {
-    app.services.application.close_delegations(id);
     Task::none()
 }
 

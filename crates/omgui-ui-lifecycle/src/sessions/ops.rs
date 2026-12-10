@@ -568,7 +568,7 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if app.sessions_mut().starting.take_if(|starting| *starting == id).is_some() {
         (omgui_ui_session::hooks::script(app).session_cancelled)(app);
     }
-    let mut tasks = vec![(omgui_ui_session::hooks::delegation(app).close_all)(app, id.as_str())];
+    let mut tasks = Vec::new();
     if app.sessions().is_active(id.as_str()) { tasks.push(activate(app, None)); }
     let session = app.sessions_mut().open.remove(id.as_str());
     let writer = session.as_ref().and_then(|session| session.writer.clone());

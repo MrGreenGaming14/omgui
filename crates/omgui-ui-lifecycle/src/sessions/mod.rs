@@ -215,7 +215,10 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
     config
 }
 
-pub fn boot(app: &mut App) -> Task<Message> { Task::batch([roles::locate(app), ops::read_stored(app)]) }
+pub fn boot(app: &mut App) -> Task<Message> {
+    feed::boot(app);
+    Task::batch([roles::locate(app), ops::read_stored(app)])
+}
 
 fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {

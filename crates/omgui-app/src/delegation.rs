@@ -10,7 +10,7 @@ use crate::jam;
 mod runtime;
 pub(crate) mod sessions;
 pub(crate) use runtime::Orchestration;
-pub use runtime::{OrchestrationEvent, TargetInfo};
+pub use runtime::OrchestrationEvent;
 pub(crate) use runtime::{Runtime, Effects};
 use sessions::{Change, Spawn, SpawnStart};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -452,11 +452,11 @@ pub(crate) fn handle(app: &mut Runtime, request: Request) -> Effects {
                 }))), Effects::none()))
             }
             Operation::Capabilities => {
-                let targets: Vec<_> = app.available_targets().into_iter().filter(|target| policy.target(&target.id)).filter_map(|target| {
-                    let levels: Vec<_> = target.adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
+                let targets: Vec<_> = app.available_targets().filter(|(id, _, _)| policy.target(id)).filter_map(|(id, models, adapter)| {
+                    let levels: Vec<_> = adapter.delegation_access().iter().copied().filter(|level| *level <= access).map(AccessLevel::as_str).collect();
                     (!levels.is_empty()).then(|| json!({
-                        "harness": target.id, "access": levels,
-                        "models": target.models,
+                        "harness": id, "access": levels,
+                        "models": models,
                     }))
                 }).collect();
                 Ok((Reply::Capabilities(json!({"caller_access":access.as_str(),"targets":targets})), Effects::none()))
@@ -664,8 +664,9 @@ fn start_job(
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
     app.state.interop.live.insert(id.clone(), Child { parent: parent_id.to_owned(), job, writer, status, delivery: delivery.clone(), answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
     let Some(decision) = decision else {
+        let capabilities = adapter.capabilities();
         let start = start_child(app, &args.isolation, checkout, parent_id, call.unwrap_or(job), title, adapter, Vec::new());
-        let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), start, prompt: Some(prompt), delegated: Some((config, parent_id.to_owned())) });
+        let task = sessions::spawn(app, Spawn { id: SessionId::from(id.as_str()), harness: args.harness.clone(), capabilities, start, prompt, config, parent: parent_id.to_owned() });
         return Ok(((id, updates, delivery), task));
     };
     let pending = launch_review::Pending {
@@ -1220,22 +1221,29 @@ pub(crate) fn detach(app: &mut Runtime, parent: &str, id: &str) -> Effects {
     sessions::open(app, SessionId::from(id))
 }
 
-pub(crate) fn closing(app: &mut Runtime, id: &str) -> Effects {
+pub(crate) fn closing(app: &mut Runtime, id: &str, writer: Option<&SessionWriter>) -> Effects {
     app.state.interop.pending.remove(id);
     app.state.interop.session_tools.close(id);
-    let children = active_children(app, id);
+    let children = writer.map_or_else(Vec::new, |writer| active_children_in(app, id, writer));
+    if let Some(question) = app.state.interop.live.get_mut(id).and_then(|child| child.question.take()) {
+        child_decisions::cancel_question_in(writer, &question);
+    }
     let mut tasks = vec![finish(app, id, JobStatus::Cancelled, String::new())];
     app.state.interop.idle.remove(id);
     for child in children {
         if let Some(child) = app.state.interop.live.get(&child) { *child.delivery.locked() = Delivery::Acknowledged; }
-        tasks.push(cancel(app, id, &child));
+        tasks.push(cancel_child(app, id, &child, writer));
     }
     Effects::batch(tasks)
 }
 
 pub(crate) fn cancel(app: &mut Runtime, parent: &str, id: &str) -> Effects {
     if !is_active_child(app, parent, id) || runner_child(app, parent, id) { return Effects::none(); }
-    if launch_review::cancel(app, parent, id) { return finish(app, id, JobStatus::Cancelled, String::new()); }
+    cancel_child(app, parent, id, None)
+}
+
+fn cancel_child(app: &mut Runtime, parent: &str, id: &str, writer: Option<&SessionWriter>) -> Effects {
+    if launch_review::cancel_in(app, parent, id, writer) { return finish(app, id, JobStatus::Cancelled, String::new()); }
     if app.state.interop.starting.as_deref() == Some(id) {
         app.state.interop.cancelled_start.insert(id.to_owned());
         app.state.interop.forget(id);
@@ -1256,11 +1264,16 @@ pub(crate) fn is_active_child(app: &Runtime, parent: &str, id: &str) -> bool {
 }
 
 pub(crate) fn active_children(app: &Runtime, parent: &str) -> Vec<String> {
-    app.sessions().get(parent).map_or_else(Vec::new, |session| {
-        let ids = session.with_journal(|dom| delegations(dom).filter(|job| !runner_job(dom, job))
-            .filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
-        ids.into_iter().filter(|id| is_active_child(app, parent, id)).collect()
-    })
+    let Some(writer) = app.sessions().get(parent).and_then(|session| session.writer) else { return Vec::new() };
+    active_children_in(app, parent, &writer)
+}
+
+fn active_children_in(app: &Runtime, parent: &str, writer: &SessionWriter) -> Vec<String> {
+    let mut ids = writer.with_dom(|dom| delegations(dom)
+        .filter(|job| !runner_job(dom, job) && job.bool_attr(attr::DELEGATION_DETACHED) != Some(true))
+        .filter_map(|job| job.str_attr(attr::SESSION).map(str::to_owned)).collect::<Vec<_>>());
+    ids.retain(|id| is_active_child(app, parent, id));
+    ids
 }
 
 #[doc(hidden)]

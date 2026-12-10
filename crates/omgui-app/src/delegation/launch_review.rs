@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use omgui_bus::SessionId;
+use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_harness::{Adapter, Answer, LaunchReviewFile, Prompt, SessionConfig, same_launch_review};
 use omgui_core::{DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind, JobStatus, NodeId, PatchSink, Value, answer, attr};
 use omgui_util::time::now_ms;
@@ -50,7 +50,7 @@ impl Pending {
 /// Shows `files` in the parent session's open turn and returns the approval card's node.
 pub(super) fn raise(app: &Runtime, writer: &ParentJournal, parent: &str, harness: &str, files: &[LaunchReviewFile]) -> Result<NodeId, &'static str> {
     if app.sessions().get(parent).is_none() { return Err("parent_not_active"); }
-    let label = app.state.targets.get(harness).map_or(harness, |target| target.label.as_str());
+    let label = app.target_label(harness).unwrap_or(harness);
     let timeout = i64::try_from(timeout(app).as_millis()).unwrap_or(i64::MAX);
     let owner = writer.with_dom(|dom| sessions::turns(dom).last().filter(|turn| turn.is_open_turn()).map(|turn| turn.id)
         .or_else(|| dom.root().map(|root| root.id))).ok_or("parent_not_active")?;
@@ -136,16 +136,20 @@ fn resolve(app: &mut Runtime, pending: Pending) -> Effects {
     if !config.as_ref().is_some_and(|config| config.interop.target(&pending.harness)) {
         return fail_launch(app, &pending.id, "target_disabled");
     }
+    let Some(adapter) = app.target_adapter(&pending.harness).filter(|adapter| Arc::ptr_eq(adapter, &pending.adapter)) else {
+        return fail_launch(app, &pending.id, "target_unavailable");
+    };
     if pending.recheck_caller {
         let access = caller_access(app, &pending.parent, config.as_ref())
             .and_then(|access| if pending.config.delegated_access.is_some_and(|grant| grant > access) { Err("access_escalation_denied") } else { Ok(access) });
         if let Err(code) = access { return fail_launch(app, &pending.id, code); }
     }
     if app.state.interop.starting.is_some() { return fail_launch(app, &pending.id, "session_starting"); }
-    let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, Arc::clone(&pending.adapter), pending.files);
+    let capabilities = adapter.capabilities();
+    let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, adapter, pending.files);
     sessions::spawn(app, sessions::Spawn {
-        id: SessionId::from(pending.id.as_str()), harness: pending.harness, start,
-        prompt: Some(pending.prompt), delegated: Some((pending.config, pending.parent)),
+        id: SessionId::from(pending.id.as_str()), harness: pending.harness, capabilities, start,
+        prompt: pending.prompt, config: pending.config, parent: pending.parent,
     })
 }
 
@@ -157,9 +161,14 @@ fn fail_launch(app: &mut Runtime, id: &str, code: &str) -> Effects {
 
 /// Drops a waiting launch for a cancelled child and cancels its card.
 pub(crate) fn cancel(app: &mut Runtime, parent: &str, id: &str) -> bool {
+    cancel_in(app, parent, id, None)
+}
+
+pub(super) fn cancel_in(app: &mut Runtime, parent: &str, id: &str, writer: Option<&SessionWriter>) -> bool {
     if !app.state.interop.launches.get(id).is_some_and(|pending| pending.parent == parent) { return false; }
     let Some(pending) = app.state.interop.launches.remove(id) else { return false };
-    if let Some(writer) = app.sessions().get(parent).and_then(|session| session.writer.clone()) {
+    let live = if writer.is_none() { app.sessions().get(parent).and_then(|session| session.writer) } else { None };
+    if let Some(writer) = writer.or(live.as_deref()) {
         let _ = writer.commit(Draft::set(pending.decision, attr::STATUS, DecisionStatus::Cancelled));
     }
     true

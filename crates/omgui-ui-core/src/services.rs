@@ -100,14 +100,14 @@ pub struct Harnesses {
 impl Harnesses {
     fn attach(&mut self, application: &Application) {
         for harness in &self.list {
-            application.register_adapter(harness.adapter.clone(), harness.traits.approval_modes);
+            Self::register_with_app(application, harness);
         }
         self.application = Some(application.clone());
     }
 
     pub fn add(&mut self, harness: Harness) {
         if let Some(application) = &self.application {
-            application.register_adapter(harness.adapter.clone(), harness.traits.approval_modes);
+            Self::register_with_app(application, &harness);
         }
         match self.list.iter_mut().find(|listed| listed.id == harness.id) {
             Some(listed) => *listed = harness,
@@ -115,11 +115,19 @@ impl Harnesses {
         }
     }
 
+    fn register_with_app(application: &Application, harness: &Harness) {
+        application.register_adapter(harness.adapter.clone(), harness.traits.approval_modes);
+        application.set_delegation_target(&harness.adapter, &harness.label, harness.available, harness.executable.clone());
+    }
+
     pub fn set_availability(&mut self, id: &str, availability: Availability) {
         let Some(harness) = self.list.iter_mut().find(|harness| harness.id == id) else { return };
         if availability.status != AvailabilityStatus::Unknown {
             harness.available = availability.is_ready();
             harness.executable.clone_from(&availability.executable);
+            if let Some(application) = &self.application {
+                application.set_delegation_target(&harness.adapter, &harness.label, harness.available, harness.executable.clone());
+            }
         }
         harness.detail.clone_from(&availability.detail);
         harness.availability = Some(availability);

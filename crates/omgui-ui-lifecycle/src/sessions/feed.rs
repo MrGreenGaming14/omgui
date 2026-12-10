@@ -109,9 +109,17 @@ pub fn events(app: &App) -> Subscription<Message> {
     }))
 }
 
+struct ApplicationEvents(Arc<tokio::sync::Mutex<tokio::sync::broadcast::Receiver<AppEvent>>>);
+
+pub(super) fn boot(app: &mut App) {
+    // Startup tasks can publish problems before Iced polls the subscription.
+    let events = app.services.application.subscribe();
+    app.insert_state(ApplicationEvents(Arc::new(tokio::sync::Mutex::new(events))));
+}
+
 struct ApplicationFeed {
     app: Application,
-    events: tokio::sync::broadcast::Receiver<AppEvent>,
+    events: Arc<tokio::sync::Mutex<tokio::sync::broadcast::Receiver<AppEvent>>>,
     bound: std::vec::IntoIter<String>,
 }
 
@@ -119,9 +127,10 @@ impl Source for ApplicationFeed {
     type Item = AppEvent;
 
     async fn next(&mut self) -> Option<AppEvent> {
+        let mut events = self.events.lock().await;
         loop {
             if let Some(session) = self.bound.next() { return Some(AppEvent::Bound { session }); }
-            match self.events.recv().await {
+            match events.recv().await {
                 Ok(AppEvent::Journal { .. }) => continue,
                 Ok(event) => return Some(event),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.bound = self.app.bindings().into_iter(),
@@ -132,9 +141,9 @@ impl Source for ApplicationFeed {
 }
 
 pub fn application(app: &App) -> Subscription<Message> {
+    let events = Arc::clone(&app.state::<ApplicationEvents>().0);
     let app = app.services.application.clone();
     watch("application sessions", move || {
-        let events = app.subscribe();
         let bound = app.bindings().into_iter();
         ApplicationFeed { app, events, bound }
     }, |event| Some(Message::from(Msg::Application(event))))
