@@ -291,7 +291,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                     app.shell.tiles.reattach(&tab);
                     Task::none()
                 }
-                Detached::Transcript(_) => crate::shell::open_tab(app, "agents"),
+                Detached::Transcript(_) => super::open_tab(app, "agents", true),
             };
             Task::batch([task, closed, window::close(id)])
         }

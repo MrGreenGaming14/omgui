@@ -74,7 +74,7 @@ pub fn step(app: &mut App, forward: bool) -> Task<Message> {
 pub fn open_session(app: &mut App, id: String) -> Task<Message> { update(app, Msg::OpenSession(id)) }
 
 fn select_chat(app: &mut App) -> Task<Message> {
-    if app.profiles().profile.chat_first { super::open_tab(app, "chat") } else { Task::none() }
+    if app.profiles().profile.chat_first { super::open_tab(app, "chat", true) } else { Task::none() }
 }
 
 pub fn new_session(app: &mut App) -> Task<Message> {

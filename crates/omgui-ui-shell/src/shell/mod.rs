@@ -60,9 +60,13 @@ pub fn boot(app: &mut App) {
     workspace::remember(app, &cwd);
 }
 
-pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
+pub fn open_tab(app: &mut App, id: &str, focus: bool) -> Task<Message> {
     if app.shell.windows.is_detached(id) {
-        return windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()));
+        return if focus {
+            windows::update(app, omgui_ui_core::shell::windows::Msg::Show(id.to_owned()))
+        } else {
+            session_tiles::load_tab(app, id)
+        };
     }
     if tiles::title(app, id).is_none() && !app.shell.tiles.contains(id) {
         app.notify(format!("There is no {id} tab"));
@@ -78,7 +82,11 @@ pub fn open_tab(app: &mut App, id: &str) -> Task<Message> {
         app.shell.tiles.open(id, true);
     }
     let loaded = session_tiles::load_tab(app, id);
-    loaded.chain(app.shell.tiles.find(id).map_or_else(Task::none, |(pane, _)| tiles::focus_keyboard(app, pane)))
+    if focus {
+        loaded.chain(app.shell.tiles.find(id).map_or_else(Task::none, |(pane, _)| tiles::focus_keyboard(app, pane)))
+    } else {
+        loaded
+    }
 }
 
 pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
@@ -96,14 +104,14 @@ pub fn reveal_tab(app: &mut App, id: &str) -> Task<Message> {
         app.shell.tiles.open(id, false);
         return Task::none();
     }
-    open_tab(app, id)
+    open_tab(app, id, false)
 }
 
 pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
     let id = format!("screen.{screen}");
     if app.profiles().profile.chat_first {
         app.shell.screen = None;
-        return open_tab(app, &id);
+        return open_tab(app, &id, true);
     }
     if app.shell.windows.is_detached(&id) {
         app.shell.screen = None;
@@ -115,7 +123,7 @@ pub fn show_screen(app: &mut App, screen: &'static str) -> Task<Message> {
         return Task::none();
     }
     app.shell.screen = Some(screen);
-    open_tab(app, "chat")
+    open_tab(app, "chat", true)
 }
 
 pub fn close_screen(app: &mut App, screen: &str) -> Task<Message> {

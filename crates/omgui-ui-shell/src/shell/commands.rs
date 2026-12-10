@@ -9,7 +9,8 @@ use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_settings::settings;
 use omgui_ui_tools::tools;
 
-use super::{open_tab, sidebar, tiles, update, windows, workspace};
+use omgui_ui_core::shell::open_tab;
+use super::{sidebar, tiles, update, windows, workspace};
 
 const NONE: Modifiers = Modifiers::empty();
 const SHIFT: Modifiers = Modifiers::SHIFT;
