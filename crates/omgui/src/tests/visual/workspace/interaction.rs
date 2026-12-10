@@ -72,46 +72,107 @@ fn workspace_modal_shortcuts_never_type_behind_settings_or_usage() {
 #[test]
 fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
-    let mut test = workspace();
-    let session = test.session("Keep the typing target after cancelling.");
-    let size = Size::new(1280., 800.);
-    let mut renderer = tiny_skia();
-    let mut cache = Cache::new();
-    let focus_id = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer| {
+    use iced::event::Status;
+    use iced::keyboard::{Key, Modifiers};
+    use iced::{Event, window};
+    use iced_runtime::Action;
+    use iced_test::simulator::{press_key, release_key, typewrite};
+
+    const SIZE: Size = Size::new(1600., 1000.);
+    fn frame(
+        test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
+    ) -> (Cache, Option<Id>, Vec<Status>) {
+        let main = test.app.shell.windows.main.unwrap();
+        let mut ui = UserInterface::build(test.app.view_window(main), SIZE, cache, renderer);
+        let mut messages = Vec::new();
+        let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+        // Match the desktop subscriptions for window events and ignored key presses.
+        messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
+            (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
+            (Event::Window(event @ (window::Event::Focused | window::Event::Resized(_))), _) => Some(Message::Window(main, event.clone())),
+            _ => None,
+        }));
+        let mut stale = matches!(state, iced_runtime::user_interface::State::Outdated);
+        while stale || !messages.is_empty() {
+            stale = false;
+            let cache = ui.into_cache();
+            let task = {
+                let _entered = test.runtime.enter();
+                iced::Task::batch(messages.drain(..).map(|message| test.app.update(message)))
+            };
+            ui = UserInterface::build(test.app.view_window(main), SIZE, cache, renderer);
+            if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+                futures::executor::block_on(async {
+                    while let Some(action) = stream.next().await {
+                        match action {
+                            Action::Output(message) => messages.push(message),
+                            Action::Window(iced_runtime::window::Action::GetSize(id, reply)) if id == main => {
+                                reply.send(SIZE).expect("the window size request is still pending");
+                            }
+                            Action::Widget(mut operation) => loop {
+                                ui.operate(renderer, operation.as_mut());
+                                match operation.finish() {
+                                    Outcome::Chain(next) => operation = next,
+                                    _ => break,
+                                }
+                            },
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        }
         let mut focused = operation::focusable::find_focused();
         ui.operate(renderer, &mut operation::black_box(&mut focused));
-        match focused.finish() {
-            Outcome::Some(id) => Some(id),
-            _ => None,
-        }
-    };
-    for (command, text) in [("sidebar.search", "finder"), ("composer.focus", "draft")] {
-        let focused = test.app.update(Message::Run(command.into()));
-        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
-        widget_actions(focused, &mut ui, &renderer);
-        let before = focus_id(&mut ui, &renderer).unwrap_or_else(|| panic!("{command} must focus a field before the palette opens"));
-        if command == "sidebar.search" { assert_eq!(before, Id::new(shell_state::sidebar::SEARCH_ID)); }
-        cache = ui.into_cache();
-
-        let opened = test.app.update(Message::Run("palette.toggle".into()));
-        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
-        widget_actions(opened, &mut ui, &renderer);
-        assert_ne!(focus_id(&mut ui, &renderer), Some(before.clone()));
-        let mut messages = Vec::new();
-        let escape = iced_test::simulator::tap_key(Named::Escape, None).collect::<Vec<_>>();
-        ui.update(&escape, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
-        cache = ui.into_cache();
-        for msg in messages.drain(..) { test.send(msg); }
-        assert!(!test.app.shell.palette.is_open(), "one Escape closes the palette");
-        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
-        assert_eq!(focus_id(&mut ui, &renderer), Some(before), "{command} should retain focus");
-        let typed = iced_test::simulator::typewrite(text).collect::<Vec<_>>();
-        ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
-        cache = ui.into_cache();
-        for msg in messages { test.send(msg); }
+        let id = if let Outcome::Some(id) = focused.finish() { Some(id) } else { None };
+        (ui.into_cache(), id, statuses)
     }
-    assert_eq!(test.app.shell.sidebar.query, "finder");
-    assert_eq!(chat::draft_text(&test.app, Some(&session.into())), "draft");
+
+    fn chord(key: &str, modifiers: Modifiers) -> [Event; 2] {
+        let key = Key::Character(key.into());
+        let Message::Key(pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
+        [Event::Keyboard(pressed), release_key(key)]
+    }
+
+    let mut test = workspace();
+    let session = test.session("Keep the typing target after cancelling.").into();
+    let main = window::Id::unique();
+    test.app.shell.windows.main = Some(main);
+    let mut renderer = tiny_skia();
+    let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let (mut cache, _, _) = frame(&mut test, &mut renderer, Cache::new(), &[
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(SIZE)), redraw(),
+    ]);
+    let primary = test.app.shell.keymap.platform().primary();
+    for (key, modifiers, seed) in [("f", primary | Modifiers::SHIFT, "station"), ("l", primary, "beforeprobe")] {
+        let (focused, _, _) = frame(&mut test, &mut renderer, cache, &chord(key, modifiers));
+        let events = std::iter::once(redraw()).chain(typewrite(seed)).collect::<Vec<_>>();
+        let (seeded, before, _) = frame(&mut test, &mut renderer, focused, &events);
+        let before = before.expect("the shortcut and typing leave the field focused");
+        if key == "f" {
+            assert_eq!(before, Id::new(shell_state::sidebar::SEARCH_ID));
+            assert_eq!(test.app.shell.sidebar.query, seed);
+        } else {
+            assert_eq!(chat::draft_text(&test.app, Some(&session)), seed);
+        }
+
+        let (opened, palette_focus, _) = frame(&mut test, &mut renderer, seeded, &chord("k", primary));
+        assert!(test.app.shell.palette.is_open());
+        assert_ne!(palette_focus.expect("the palette has its own focus"), before);
+        let (closed, after, statuses) = frame(
+            &mut test, &mut renderer, opened, &[redraw(), press_key(Named::Escape, None), release_key(Named::Escape)],
+        );
+        assert_eq!(statuses[1], Status::Captured, "Escape must not also reach the workspace");
+        assert!(!test.app.shell.palette.is_open(), "one Escape closes the palette");
+        let events = std::iter::once(redraw()).chain(typewrite("focusprobe")).collect::<Vec<_>>();
+        (cache, _, _) = frame(&mut test, &mut renderer, closed, &events);
+        if key == "f" {
+            assert_eq!(test.app.shell.sidebar.query, "stationfocusprobe");
+        } else {
+            assert_eq!(chat::draft_text(&test.app, Some(&session)), "beforeprobefocusprobe");
+        }
+        assert_eq!(after, Some(before), "the focused field should survive one Escape");
+    }
 }
 
 #[test]
