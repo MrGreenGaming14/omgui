@@ -74,7 +74,7 @@ outcomes = ['done']
     let args = BTreeMap::from([("target".into(), "saved target".into())]);
     let task = {
         let _entered = test.runtime.enter();
-        hooks::jam_start_config(&mut test.app, &root, "repeat", args.clone(), false).unwrap()
+        (hooks::jam(&test.app).start_config)(&mut test.app, &root, "repeat", args.clone(), false).unwrap()
     };
     test.run(task);
     test.until("the original worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());

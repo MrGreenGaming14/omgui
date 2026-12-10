@@ -42,7 +42,6 @@ use omgui_ui_core::shell::windows::Overlay;
 pub struct Hooks {
     pub redispatch: fn(&mut App, Message) -> Task<Message>,
     pub quit: fn(&mut App) -> Task<Message>,
-    pub process_manager: for<'a> fn(&'a App) -> Element<'a, Message>,
     #[cfg(windows)]
     pub tray_icon: &'static [u8],
 }

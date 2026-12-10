@@ -118,7 +118,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let Msg::Click(i) = msg;
     let Some(path) = app.files_mut().click(i) else { return Task::none() };
     let os = app.shell.modifiers.command();
-    omgui_ui_session::hooks::open_ref(app, omgui_ui_session::hooks::FileRef { path, line: None, column: None }, os)
+    (omgui_ui_session::hooks::workbench(app).open_ref)(app, omgui_ui_session::hooks::FileRef { path, line: None, column: None }, os)
 }
 
 pub fn view_tab<'a>(app: &'a App, id: &str) -> Option<Element<'a, Message>> {

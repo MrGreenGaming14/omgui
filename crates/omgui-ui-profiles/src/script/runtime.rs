@@ -229,7 +229,7 @@ pub(crate) fn context(app: &App) -> Context {
         profile: app.profiles().slug.clone(),
         theme: app.shell.appearance.theme.0.clone(),
         tiles: tiles::shown_ids(app),
-        draft: omgui_ui_session::hooks::draft_text(app, active),
+        draft: (omgui_ui_session::hooks::chat(app).draft_text)(app, active),
     }
 }
 
@@ -376,12 +376,12 @@ pub(crate) fn dispatch(app: &mut App, action: Action) -> Result<Task<Message>, S
                 sessions::start(app, Some(Prompt { text: text.trim().to_owned(), ..Prompt::default() }))
             } else {
                 sessions::can_send(app, key.as_ref()).map_err(|e| if e.is_empty() { "The active session is read-only".to_owned() } else { e })?;
-                omgui_ui_session::hooks::script_prompt(app, &key, &text)
+                (omgui_ui_session::hooks::chat(app).script_prompt)(app, &key, &text)
             }
         }
         Action::Insert(text) => {
             let key = app.sessions().active.clone();
-            omgui_ui_session::hooks::script_insert(app, &key, &text)
+            (omgui_ui_session::hooks::chat(app).script_insert)(app, &key, &text)
         }
         Action::Open(tile) => return command(app, &format!("tab.{tile}")),
         Action::Close(tile) => shell::close_tab(app, &tile),

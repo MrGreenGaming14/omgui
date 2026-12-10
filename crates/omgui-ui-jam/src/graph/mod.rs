@@ -77,7 +77,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Session(id) => return shell::open_session(app, id),
         Msg::Posts(author) => return super::update(app, super::Msg::ShowPosts { author }),
         Msg::Channel(channel) => return super::update(app, super::Msg::ShowChannel(channel)),
-        Msg::Approve(run, path, approve, reviewed) => return hooks::jam_approve(app, &root, &run, &path, approve, reviewed.as_deref()),
+        Msg::Approve(run, path, approve, reviewed) => return (hooks::jam(app).approve)(app, &root, &run, &path, approve, reviewed.as_deref()),
         Msg::Edit(Edit::Apply) => return apply(app, root),
         Msg::RunPreview(name) => {
             let tile = super::keys::focused_tile(app).unwrap_or(super::Tile::Jam);
@@ -90,7 +90,7 @@ pub(crate) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         update_preview(app, msg);
         return Task::none();
     }
-    let model_roles = matches!(msg, Msg::Edit(Edit::Begin)).then(|| hooks::delegation_model_roles(app, &root));
+    let model_roles = matches!(msg, Msg::Edit(Edit::Begin)).then(|| (hooks::delegation(app).model_roles)(app, &root));
     let refresh_review = matches!(msg, Msg::Edit(Edit::Add(_) | Edit::Delete | Edit::Node(Field::Id, _)
         | Edit::CommandKind(_) | Edit::Program(ProgramField::Argv | ProgramField::Shell, _)));
     let cwd = if refresh_review { app.sessions().get(&root).and_then(|session| session.cwd()) } else { None };
@@ -176,13 +176,13 @@ fn apply(app: &mut App, root: String) -> Task<Message> {
     let id = run.id.clone();
     let ids: std::collections::HashSet<_> = graph.nodes.iter().map(|node| node.id.clone()).collect();
     let source = to_toml(graph);
-    let errors: Vec<LoadError> = hooks::jam_graph_validate(app, &root, run, &source);
+    let errors: Vec<LoadError> = (hooks::jam(app).graph_validate)(app, &root, run, &source);
     if !errors.is_empty() {
         current_mut(app).unwrap().graph.runs.get_mut(&id).unwrap().errors = errors;
         return Task::none();
     }
     let reviewed: Vec<_> = ui.program_review.iter().map(|(key, _)| key.clone()).collect();
-    match hooks::jam_graph_apply(app, &root, Some(&id), &source, false, Some(&reviewed)) {
+    match (hooks::jam(app).graph_apply)(app, &root, Some(&id), &source, false, Some(&reviewed)) {
         Ok(task) => {
             let boards = app.services.boards.clone();
             let jam = current_mut(app).unwrap();
@@ -257,7 +257,7 @@ fn save_about(app: &mut App, root: String) -> Task<Message> {
     let file = graph.path.is_file().then(|| graph.path.clone());
     let saved = file.as_deref().map(|file| omgui_jam::graph::set_description(file, &node, &text));
     let (task, error) = if runs::active(&run.status) {
-        match hooks::jam_graph_apply(app, &root, Some(&id), &to_toml(&graph), false, Some(&[])) {
+        match (hooks::jam(app).graph_apply)(app, &root, Some(&id), &to_toml(&graph), false, Some(&[])) {
             Ok(task) => (task, saved.and_then(Result::err)),
             Err(error) => (Task::none(), Some(error)),
         }

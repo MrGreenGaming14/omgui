@@ -46,7 +46,7 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
     let resume = if running.is_none() {
         if app.services.harnesses.runnable(harness).is_none() { return notify(app, "The session's harness is unavailable") }
         let config = super::config(app, &Target { session: id, harness, capabilities: adapter.capabilities(), resume: true }, Some(&dom));
-        let installation = omgui_ui_session::hooks::installation(app, harness);
+        let installation = (omgui_ui_session::hooks::configuration(app).installation)(app, harness);
         Some((config, installation))
     } else {
         None
@@ -124,7 +124,7 @@ pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>,
             present(app, &id, &live, journal::recover(&live), reason, true)
         }
     };
-    Task::batch([recovery, super::maybe_restart(app, &id), omgui_ui_session::hooks::release_delegation_results(app, &id)])
+    Task::batch([recovery, super::maybe_restart(app, &id), (omgui_ui_session::hooks::delegation(app).release_results)(app, &id)])
 }
 
 pub(super) fn present(app: &mut App, id: &SessionId, live: &Live,
@@ -202,7 +202,7 @@ fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, dra
         Ok(files) => files,
         Err(error) => return notify(app, format!("Can't read the recovered attachments: {error}")),
     };
-    let task = omgui_ui_session::hooks::rewind_draft(app, id, draft, files, submitted);
+    let task = (omgui_ui_session::hooks::chat(app).rewind_draft)(app, id, draft, files, submitted);
     remember_draft(app, id);
     task
 }
@@ -210,8 +210,8 @@ fn show_draft(app: &mut App, id: &SessionId, live: &Live, operation: NodeId, dra
 pub(super) fn remember_draft(app: &mut App, id: &SessionId) {
     let Some(operation) = app.sessions().get(id.as_str()).and_then(|session| session.rewind_draft) else { return };
     let Some(live) = app.services.library.live(id.as_str()) else { return };
-    let Some((draft, files)) = omgui_ui_session::hooks::recovered_editor(app, id) else { return };
-    let keep_empty = draft.is_empty() && omgui_ui_session::hooks::has_editor_history(app, id);
+    let Some((draft, files)) = (omgui_ui_session::hooks::chat(app).recovered_editor)(app, id) else { return };
+    let keep_empty = draft.is_empty() && (omgui_ui_session::hooks::chat(app).has_editor_history)(app, id);
     match journal::save_editor(&live, operation, &draft, Some(files), keep_empty) {
         Ok(true) => {}
         Ok(false) => {
@@ -273,13 +273,13 @@ pub(super) fn finish_delivery(delivery: Delivery, app: &mut App, id: &SessionId,
             if rejected {
                 restore_settled_editor(app, id, &delivery.live, delivery.operation, draft.as_deref());
             }
-            omgui_ui_session::hooks::finish_image_delivery(app, id);
+            (omgui_ui_session::hooks::chat(app).finish_image_delivery)(app, id);
             let settle = if (rejected || shell) && delivery.delegated_send.as_ref().is_some_and(|send| send.opens_current_turn(app, id.as_str())) {
                 let status = if rejected { omgui_core::JobStatus::Error } else { omgui_core::JobStatus::Done };
-                omgui_ui_session::hooks::finish_delegation(app, id.as_str(), status, result.err().unwrap_or_default())
+                (omgui_ui_session::hooks::delegation(app).finish)(app, id.as_str(), status, result.err().unwrap_or_default())
             } else { Task::none() };
             let next = if rejected {
-                Task::batch([super::maybe_restart(app, id), omgui_ui_session::hooks::release_delegation_results(app, id)])
+                Task::batch([super::maybe_restart(app, id), (omgui_ui_session::hooks::delegation(app).release_results)(app, id)])
             } else if shell {
                 super::turn_ended(app, id)
             } else {
@@ -301,7 +301,7 @@ fn restore_settled_editor(app: &mut App, id: &SessionId, live: &Live, operation:
         Ok(files) => files.unwrap_or_default(),
         Err(error) => { app.notify(format!("Can't read the recovered attachments: {error}")); return }
     };
-    omgui_ui_session::hooks::replace_recovered_draft(app, id, text.unwrap_or_default(), files);
+    (omgui_ui_session::hooks::chat(app).replace_recovered_draft)(app, id, text.unwrap_or_default(), files);
 }
 
 pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> Task<Message> {
@@ -317,8 +317,8 @@ pub(super) fn resolve_delivery(app: &mut App, id: &SessionId, restore: bool) -> 
                 open.rewind_draft = text.as_ref().map(|_| operation);
             }
             restore_settled_editor(app, id, &live, operation, text.as_deref());
-            omgui_ui_session::hooks::finish_image_delivery(app, id);
-            omgui_ui_session::hooks::release_delegation_results(app, id)
+            (omgui_ui_session::hooks::chat(app).finish_image_delivery)(app, id);
+            (omgui_ui_session::hooks::delegation(app).release_results)(app, id)
         }
         Err(error) => notify(app, format!("Can't resolve the recovered draft delivery: {error}")),
     }

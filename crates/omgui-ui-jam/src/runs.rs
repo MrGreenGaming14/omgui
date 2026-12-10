@@ -266,7 +266,7 @@ impl Live {
 /// Running nodes' live status: a program's latest status line; an agent's board status, else its latest action.
 pub(crate) fn live(app: &App, board: &Board, run: &Run) -> HashMap<String, Live> {
     run.nodes.iter().filter(|node| node.state == NodeState::Running).filter_map(|node| {
-        let live = if let Some(status) = omgui_ui_session::hooks::jam_program_status(app, &board.root, &run.id, &node.path) {
+        let live = if let Some(status) = (omgui_ui_session::hooks::jam(app).program_status)(app, &board.root, &run.id, &node.path) {
             Live { text: status.text.clone(), progress: status.progress }
         } else {
             let session = node.session.as_deref()?;

@@ -23,7 +23,7 @@ use omgui_session::hooks::SMALL_MODEL;
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
-use omgui_ui_session::hooks::Lifecycle;
+use omgui_ui_session::hooks::{Lifecycle, observers};
 use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_session::sessions::{Change, Events, Feed, How, Msg, Queue, Session, Source, Spawn, Started, State, Stored, Target, TurnRows, allows_cancel, busy, folder, harness_instance, new_session_id, running_jobs, turns};
 use crate::harness;
@@ -70,13 +70,13 @@ fn apply(dom: &mut Dom, event: Event) -> omgui_util::error::Result<Option<Arc<Pa
     }
 }
 
+/// Runs the features that observe a session change, in the order they ran before the split.
 fn react(app: &mut App, change: &Change) -> Task<Message> {
+    let observers = observers(app);
     if let Change::Patch(_, patch) = change
         && matches!(patch.op, Op::Append { .. })
     {
-        let mut tasks = omgui_ui_session::hooks::changed_chat(app, change);
-        tasks.extend(omgui_ui_session::hooks::changed_appended(app, change));
-        return Task::batch(tasks);
+        return Task::batch([(observers.chat)(app, change), (observers.appended)(app, change)]);
     }
     let id = match change {
         Change::Activated(_) => None,
@@ -85,19 +85,16 @@ fn react(app: &mut App, change: &Change) -> Task<Message> {
     };
     if let Change::Loaded(id) | Change::Patch(id, _) | Change::Activated(Some(id)) = change { sync_summary(app, id) }
     if id.and_then(|id| app.sessions().get(id.as_str())).is_some_and(|s| !s.is_local()) {
-        let mut tasks = omgui_ui_session::hooks::changed_chat(app, change);
-        tasks.extend(omgui_ui_session::hooks::changed_decisions(app, change));
-        return Task::batch(tasks);
+        return Task::batch([(observers.chat)(app, change), (observers.decisions)(app, change)]);
     }
     if let Change::Activated(Some(id)) = change {
         app.shell.screen = None;
         app.shell.sidebar.done.remove(id.as_str());
     }
-    let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change)];
-    tasks.extend(omgui_ui_session::hooks::changed_chat(app, change));
-    tasks.extend(omgui_ui_session::hooks::changed_panels(app, change));
-    tasks.extend(omgui_ui_session::hooks::changed_decisions(app, change));
-    tasks.extend(omgui_ui_session::hooks::changed(app, change));
+    let mut tasks = vec![changed(app, change), mcp_auth::changed(app, change), (observers.chat)(app, change)];
+    tasks.extend(observers.panels.iter().map(|observe| observe(app, change)));
+    tasks.push((observers.decisions)(app, change));
+    tasks.extend(observers.features.iter().map(|observe| observe(app, change)));
     tasks.push(harness::changed(app, change));
     Task::batch(tasks)
 }
@@ -153,7 +150,7 @@ fn changed(app: &mut App, change: &Change) -> Task<Message> {
 fn follow_active(app: &mut App) -> Task<Message> {
     let cwd = folder(app, app.sessions().active.as_ref().map(SessionId::as_str));
     sync_project_tabs(app);
-    omgui_ui_session::hooks::follow(app, cwd)
+    (omgui_ui_session::hooks::workbench(app).follow)(app, cwd)
 }
 
 /// Opens a project tab for every newly opened session that names a project.
@@ -173,10 +170,10 @@ fn send(app: &mut App, id: SessionId, prompt: Prompt) -> Task<Message> {
     match app.sessions().get(id.as_str()).map(|s| &s.source) {
         None | Some(Source::Local) => ops::send(app, id, prompt),
         Some(Source::Remote(_)) => remote::send(app, &id, prompt),
-        Some(Source::Child { .. }) => omgui_ui_session::hooks::subagents_send(app, &id, prompt),
+        Some(Source::Child { .. }) => (omgui_ui_session::hooks::workbench(app).subagents_send)(app, &id, prompt),
         Some(Source::Copy { .. }) => {
             app.notify("This transcript is a read-only copy");
-            omgui_ui_session::hooks::unsent(app, Some(&id), &prompt.text)
+            (omgui_ui_session::hooks::chat(app).unsent)(app, Some(&id), &prompt.text)
         }
     }
 }
@@ -228,14 +225,15 @@ pub fn config(app: &App, target: &Target<'_>, dom: Option<&Dom>) -> SessionConfi
             private_dir: Some(app.services.dirs.delegated_harness(target.session.as_str())),
             named: true, usage_parent, ..base
         };
-        omgui_ui_session::hooks::contribute_delegated(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
+        (omgui_ui_session::hooks::delegation(app).contribute)(app, &mut config, target, attr(attr::PARENT_SESSION).map(str::to_owned));
         return config;
     }
     let projected = attr(attr::MODE).and_then(SessionMode::parse);
     let mode = app.services.harnesses.adapter(target.harness).and_then(|adapter| adapter.launch_session_mode(projected));
     let mut c = SessionConfig { mode, ..base.clone() };
-    omgui_ui_session::hooks::contribute(app, &mut c, target);
-    c.host_tools.extend(omgui_ui_session::hooks::host_tools(app, &base, target));
+    let contributions = omgui_ui_session::hooks::contributions(app);
+    for contribute in contributions.config { contribute(app, &mut c, target) }
+    c.host_tools.extend(contributions.host_tools.iter().flat_map(|tools| tools(app, &base, target)));
     c.host_tools.retain(|tool| !c.disabled_tools.contains(&tool.name));
     c
 }
@@ -270,7 +268,7 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
 }
 
 fn before_send(app: &mut App, session: &SessionId, prompt: &mut Prompt) {
-    omgui_ui_session::hooks::before_send(app, session, prompt);
+    for before in omgui_ui_session::hooks::contributions(app).before_send { before(app, session, prompt) }
     roles::before_send(app, session, prompt);
     hooks::before_send(app, session, prompt);
     plan::before_send(app, session, prompt);
@@ -287,7 +285,7 @@ fn cancellable_subagents<'a>(app: &'a App, parent: &'a SessionId) -> impl Iterat
     session.into_iter().flat_map(|session| running_jobs(&session.dom, JobKind::Subagent)).filter(|job| allows_cancel(job)).filter_map(move |job| {
         if job.attr(attr::DELEGATED_ACCESS).is_some() {
             let id = job.str_attr(attr::SESSION)?;
-            omgui_ui_session::hooks::is_active_child(app, parent.as_str(), id).then_some(StopTarget::Delegated(id))
+            (omgui_ui_session::hooks::delegation(app).is_active_child)(app, parent.as_str(), id).then_some(StopTarget::Delegated(id))
         } else {
             let id = job.str_attr(attr::ID).filter(|id| !id.is_empty())?;
             Some(StopTarget::Native(native?, id))
@@ -309,13 +307,13 @@ fn turn_ended(app: &mut App, id: &SessionId) -> Task<Message> {
         return maybe_restart(app, id);
     }
     if app.sessions().is_active(id.as_str()) && roles::hold(app) { return Task::none() }
-    let queued = omgui_ui_session::hooks::release(app, id);
-    Task::batch([queued, omgui_ui_session::hooks::release_delegation_results(app, id)])
+    let queued = (omgui_ui_session::hooks::chat(app).release)(app, id);
+    Task::batch([queued, (omgui_ui_session::hooks::delegation(app).release_results)(app, id)])
 }
 
 fn maybe_restart(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(retire) = ops::retire_for_access(app, id) else { return Task::none() };
-    Task::batch([retire, omgui_ui_session::hooks::release(app, id), omgui_ui_session::hooks::release_delegation_results(app, id)])
+    Task::batch([retire, (omgui_ui_session::hooks::chat(app).release)(app, id), (omgui_ui_session::hooks::delegation(app).release_results)(app, id)])
 }
 
 fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) -> Task<Message> {
@@ -324,7 +322,7 @@ fn undelivered(app: &mut App, id: &SessionId, prompt: Prompt, notice: String) ->
         if let Some(hooks) = &mut session.hooks { hooks.clear_rules(); }
     }
     app.notify(notice);
-    let restored = omgui_ui_session::hooks::unsent_prompt(app, Some(id), prompt);
+    let restored = (omgui_ui_session::hooks::chat(app).unsent_prompt)(app, Some(id), prompt);
     Task::batch([restored, maybe_restart(app, id)])
 }
 
@@ -340,9 +338,9 @@ pub const COMMANDS: &[Command] = &[
             return omgui_ui_core::commands::run(app, "models.model");
         }
         match omgui_settings::models::selector::Selector::parse(model) {
-            Ok(omgui_settings::models::selector::Selector::Model { model, thinking }) => omgui_ui_session::hooks::set_model(app, &model, thinking.as_deref()),
+            Ok(omgui_settings::models::selector::Selector::Model { model, thinking }) => (omgui_ui_session::hooks::configuration(app).set_model)(app, &model, thinking.as_deref()),
             Ok(omgui_settings::models::selector::Selector::Role { role, thinking }) => roles::role_with_effort(app, role, thinking),
-            Err(_) => omgui_ui_session::hooks::set_model(app, model.trim(), None),
+            Err(_) => (omgui_ui_session::hooks::configuration(app).set_model)(app, model.trim(), None),
         }
     })
     .slash_only()
@@ -354,7 +352,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("sessions.role", "", "", |app, name| roles::role(app, name.to_owned())).slash_only().slash("role", "Switch to one of omp's model roles: /role <name>"),
     Command::new("sessions.delete", "Delete session", "Session", |app, _| app.sessions().active.clone().map_or_else(Task::none, |id| delete(app, id.as_str()))).shown(omgui_ui_session::sessions::has_active),
     Command::new("sessions.role.", "", "Model roles", |app, name| roles::role(app, name.to_owned())).each(roles::rows),
-    Command::new("sessions.btw.", "", "", omgui_ui_session::hooks::btw_ask)
+    Command::new("sessions.btw.", "", "", |app, question| (omgui_ui_session::hooks::workbench(app).btw_ask)(app, question))
         .slash_only()
         .when(omgui_ui_session::sessions::btw::available)
         .slash("btw", "Ask a side question about this session: /btw <question>"),
@@ -362,33 +360,31 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 
-/// The session behaviour the root registers in the session hooks row.
-pub fn lifecycle() -> Lifecycle {
-    Lifecycle {
-        update, react, send, rewind, config, start, start_from_center, spawn, open, open_copy, load_child, activate, resume,
-        reserve_notice, send_notice, send_recovered, interrupt, interrupt_and_close, close, replace, delete, release_worker,
-        read_turns, restart_for_access, maybe_restart,
-        locate_roles: roles::locate_if_missing,
-        roles_candidates: roles::candidates,
-        remember_draft: rewind::remember_draft,
-        fork_at: branch::fork_at,
-        plan_chip: plan::chip,
-        goal_chip: goal::chip,
-        answer_plan: plan::answer_plan,
-        transfer_screen: transfer::view_screen,
-        mcp_auth_view: mcp_auth::view,
-        remote_list: remote::list,
-        remote_show: remote::show,
-        remote_opened: remote::opened,
-        remote_close: remote::close,
-        remote_answer: remote::answer,
-        remote_view: remote::view,
-        harness_boot: harness::boot,
-        probe_all: harness::probe_all,
-        set_access: harness::set_access,
-        harness_update: harness::update,
-        access_chip: harness::access_chip,
-        harness_chip: harness::chip,
-        harness_tab: harness::view_tab,
-    }
-}
+/// The session behaviour the root registers as the session's lifecycle.
+pub static LIFECYCLE: Lifecycle = Lifecycle {
+    update, react, send, rewind, config, start, start_from_center, spawn, open, open_copy, load_child, activate, resume,
+    reserve_notice, send_notice, send_recovered, interrupt, interrupt_and_close, close, replace, delete, release_worker,
+    read_turns, restart_for_access, maybe_restart,
+    locate_roles: roles::locate_if_missing,
+    roles_candidates: roles::candidates,
+    remember_draft: rewind::remember_draft,
+    fork_at: branch::fork_at,
+    plan_chip: plan::chip,
+    goal_chip: goal::chip,
+    answer_plan: plan::answer_plan,
+    transfer_screen: transfer::view_screen,
+    mcp_auth_view: mcp_auth::view,
+    remote_list: remote::list,
+    remote_show: remote::show,
+    remote_opened: remote::opened,
+    remote_close: remote::close,
+    remote_answer: remote::answer,
+    remote_view: remote::view,
+    harness_boot: harness::boot,
+    probe_all: harness::probe_all,
+    set_access: harness::set_access,
+    harness_update: harness::update,
+    access_chip: harness::access_chip,
+    harness_chip: harness::chip,
+    harness_tab: harness::view_tab,
+};
