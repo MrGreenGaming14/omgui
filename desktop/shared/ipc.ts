@@ -1,6 +1,6 @@
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type PendingDecision, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type HarnessChoice, type PendingDecision, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
@@ -319,10 +319,13 @@ export function parseSessionRows(json: string): SessionRow[] {
   });
 }
 
-export function parseHarnesses(json: string): string[] {
-  const ids: unknown = JSON.parse(json);
-  if (!Array.isArray(ids) || !ids.every(isHarnessId)) throw new TypeError('Invalid harness list');
-  return ids;
+export function parseHarnesses(json: string): HarnessChoice[] {
+  const choices: unknown = JSON.parse(json);
+  if (!Array.isArray(choices) || !choices.every(row => row && isHarnessId(row.id)
+    && (row.unavailableReason === null || typeof row.unavailableReason === 'string'))) {
+    throw new TypeError('Invalid harness list');
+  }
+  return choices;
 }
 
 function parsePendingDecision(value: unknown, index: number): PendingDecision {

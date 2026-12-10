@@ -154,9 +154,10 @@ test('rejects invalid message text without trimming a valid draft', () => {
   assert.deepEqual(requests.send.parse([row.id, '  code\n    here  ']), [row.id, '  code\n    here  ']);
 });
 
-test('accepts native harness IDs but rejects a path or nonstring item', () => {
-  assert.deepEqual(parseHarnesses('["omp","omp2"]'), ['omp', 'omp2']);
-  for (const json of ['{}', '[null]', '["/usr/bin/omp"]']) {
+test('preserves harness readiness and rejects malformed choices', () => {
+  const choices = [{id: 'omp', unavailableReason: null}, {id: 'codex', unavailableReason: '`codex` not found'}];
+  assert.deepEqual(parseHarnesses(JSON.stringify(choices)), choices);
+  for (const json of ['{}', '[null]', '["omp"]', '[{"id":"omp"}]', '[{"id":"/usr/bin/omp","unavailableReason":null}]']) {
     assert.throws(() => parseHarnesses(json), /Invalid harness list/);
   }
 });

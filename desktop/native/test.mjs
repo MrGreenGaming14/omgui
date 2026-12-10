@@ -11,7 +11,7 @@ import {promisify} from 'node:util';
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
-  answer, grantUserTile, harnesses, interrupt, listSessions, reviewUserTile, runUserTile,
+  answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
   saveUserTile, send, shutdown, startSession, transcript, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
@@ -59,13 +59,16 @@ test('history and transcript read journals added after an empty result', async t
   await assert.rejects(interrupt(dataDir, 's'), /isn't running/);
 });
 
-test('harnesses makes the saved production default the first choice', async t => {
+test('harnesses reports why a configured executable is missing without dropping the saved default', async t => {
   const dataDir = await temporaryDataDir(t);
-  assert.equal(JSON.parse(await harnesses(dataDir))[0], 'omp');
-  await writeFile(join(dataDir, 'config.toml'), 'version = 1\n[harness]\ndefault = "codex"\n');
-  const registered = JSON.parse(await harnesses(dataDir));
-  assert.equal(registered[0], 'codex');
-  assert.ok(registered.includes('omp'));
+  const missing = join(dataDir, 'missing-codex');
+  await writeFile(join(dataDir, 'config.toml'), `version = 1\n[harness]\ndefault = "codex"\n[harness.executables]\ncodex = ${JSON.stringify(missing)}\n`);
+  const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
+    require(process.argv[1]).harnesses(process.argv[2]).then(json => process.stdout.write(json));
+  `, fileURLToPath(addon), dataDir], {env: {...process.env, PATH: dataDir, HOME: dataDir, USERPROFILE: dataDir}});
+  const registered = JSON.parse(stdout);
+  assert.deepEqual(registered[0], {id: 'codex', unavailableReason: `\`${missing}\` not found`});
+  assert.ok(registered.some(row => row.id === 'omp'));
   assert.deepEqual(await readdir(dataDir), ['config.toml']);
 });
 
