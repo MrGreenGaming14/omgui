@@ -1,0 +1,22 @@
+.jam-workspace {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  align-items: stretch;
+  background: var(--color-background-surface);
+}
+.jam-toolbar, .jam-run-banner, .jam-notice {
+  flex: none;
+  padding: var(--spacing-2) var(--spacing-3);
+}
+.jam-toolbar, .jam-run-banner {
+  border-block-end: thin solid var(--color-border);
+}
+.jam-toolbar { background: var(--color-background-card); }
+.jam-actions { margin-inline-start: auto; }
+.jam-progress > :first-child { inline-size: clamp(3rem, 8vw, 9rem); }
+.jam-run-state[data-state="finished"] { color: var(--color-text-success); }
+.jam-run-state[data-state="failed"] { color: var(--color-text-error); }
+.jam-run-banner[data-state="finished"] { background: color-mix(in srgb, var(--color-text-success) 10%, transparent); }
+.jam-run-banner[data-state="failed"] { background: color-mix(in srgb, var(--color-text-error) 10%, transparent); }

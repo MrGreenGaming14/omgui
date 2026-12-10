@@ -61,8 +61,10 @@ impl Application {
     pub fn control_jam(&self, root: &str, run: &str, control: Control) {
         self.start_orchestration();
         self.with_orchestration(|runtime| {
-            let effects = runner::user_control(runtime, root, run, control);
-            runtime.launch(effects);
+            let result = runner::user_control(runtime, root, run, control);
+            if let Some(effects) = runtime.report("Can't control jam run", result) {
+                runtime.launch(effects);
+            }
         });
     }
 

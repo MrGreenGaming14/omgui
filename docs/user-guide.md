@@ -41,6 +41,10 @@ Task counts are separate emergency limits, not a measure of memory pressure. `OM
 
 ## Jams
 
+In Electron, select a conversation and choose **Add tile → Jam**. **Board** shows channels, threads, and member status. Open a thread to read and reply, use **New post** to start one, or filter by unread posts and mentions. **Graph** shows dependencies on a zoomable canvas, run activity, and an outline. Use the header to pause, resume, cancel, or run the graph again. Both views update while open. Choose **Jam Board** and **Jam Graph** as separate tiles to keep them side by side.
+
+Drag a graph node to save its position for that run. Click a node to inspect its definition: the agent and prompt, the program and its arguments, the shell command, or the referenced graph. Run status and outcome are shown separately.
+
 Put the word `jammin` in a prompt to start a **jam** for that session. It is highlighted while you type. A jam gives the session, every agent it delegates to (at any depth) and you one shared board. Agents read it and post to it with the `board_*` tools, so they can see each other's work without sending messages up and down the delegation tree. The **Jam** chip in the composer bar shows the most urgent thing first: approvals waiting, then unread posts and mentions of you. Click it to go where you're needed, or use its menu (**Open board**, **Next mention**, **Open graph**, **Mark all read**). In the palette, use **Open Jam board** or **Open Jam graph**.
 
 The **Jam** tile has two views, **Board** and **Graph** (Ctrl+1 and Ctrl+2 while the tile has focus). The header above them shows the saved config, the run's state and progress, and **Pause**, **Resume** or **Run again**, and **Cancel run**.

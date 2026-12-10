@@ -13,6 +13,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
+import {JamPanel} from './JamPanel';
 import type {HarnessChoice, SessionRow, UserTileDef} from '../shared/api';
 import {useConversationTiles} from './Conversation';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
@@ -395,6 +396,8 @@ function Workspace() {
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
+            ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}

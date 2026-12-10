@@ -60,6 +60,32 @@ async fn list_sessions(data_dir: String) -> Result<String> {
     }).await
 }
 
+#[napi]
+async fn jam_snapshot(data_dir: String, session_id: String, known: Option<String>) -> Result<String> {
+    validate_session_id(&session_id)?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let snapshot = match app {
+            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref())
+                .map_err(|error| operation_error("Read jam", error))?,
+            None => Some(omgui_app::jam::JamSnapshot::default()),
+        };
+        serde_json::to_string(&snapshot).map_err(|error| operation_error("Serialize jam", error))
+    }).await
+}
+
+#[napi]
+async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
+    validate_session_id(&session_id)?;
+    let action = serde_json::from_str::<omgui_app::jam::JamAction>(&action)
+        .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
+    let lease = Lease::acquire(data_dir).await?;
+    lease.load().await?;
+    blocking(move || {
+        lease.app().expect("the workspace application is loaded")
+            .session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
+    }).await
+}
+
 /// The host supplies only a journal ID. Neither a renderer path nor a path
 /// recorded by a harness is authority to inspect the local filesystem.
 #[napi]

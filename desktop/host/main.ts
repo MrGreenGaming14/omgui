@@ -20,8 +20,9 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
+import {registerJam, type JamNative} from './jam';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -195,6 +196,7 @@ async function start(): Promise<void> {
   registerUpdates(handle, native, dataDir);
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  registerJam(handle, native, dataDir);
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
