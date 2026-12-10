@@ -170,7 +170,7 @@ jobs:
     needs: setup
     if: >-
       needs.setup.outputs.channel != '' &&
-      github.repository == 'MrGreenGaming14/omp-gui' &&
+      github.repository == 'MrGreenGaming14/omgui' &&
       github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
