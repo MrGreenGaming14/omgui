@@ -517,6 +517,59 @@ fn btw_runs_immediately_instead_of_queueing_back_a_busy_turn() {
 }
 
 #[test]
+fn btw_follow_up_opens_in_its_card_with_its_own_draft() {
+    use omgui_ui_panels::panels::btw;
+    let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let mut test = TestApp::open(Arc::new(runtime), ScriptedAdapter::new("omp").capabilities(capabilities), "testhost", tempfile::tempdir().expect("a temp dir"), Arc::new(NoBrowser));
+    let id = test.session("hi");
+    let session = test.app.sessions_mut().active_mut().unwrap();
+    session.btw = ["first", "second"].map(|id| omgui_contracts_harness::BtwRecord { id: id.into(), question: format!("{id} question"), status: "complete".into(), ..Default::default() }).into();
+    session.btw_draft = "new topic".into();
+    fn view(app: &App) -> iced_test::Simulator<'_, Message> { iced_test::Simulator::with_size(iced::Settings::default(), Size::new(480.0, 640.0), btw::view(app)) }
+    let field = || iced::widget::Id::from("omgui-btw-follow-up");
+    {
+        let mut ui = view(&test.app);
+        assert!(ui.find(field()).is_err());
+        ui.click("Follow up").unwrap();
+        for msg in ui.into_messages().collect::<Vec<_>>() { test.send(msg); }
+    }
+    assert_eq!(test.app.sessions().active().unwrap().btw_target.as_deref(), Some("first"));
+    {
+        let mut ui = view(&test.app);
+        let inline = ui.find(field()).unwrap().bounds();
+        let (first, second) = (ui.find("first question").unwrap().bounds().y, ui.find("second question").unwrap().bounds().y);
+        assert!(first < inline.y && inline.y < second, "the field replaces the first card's button");
+        assert!(ui.find("Follow up").unwrap().bounds().y > second, "only the second card keeps its button");
+        assert!(ui.find("new topic").is_ok(), "the top field keeps its own draft");
+        ui.click(field()).unwrap();
+        ui.typewrite("why?");
+        for msg in ui.into_messages().collect::<Vec<_>>() { test.send(msg); }
+    }
+    let session = test.app.sessions().active().unwrap();
+    assert_eq!((session.btw_follow_up_draft.as_str(), session.btw_draft.as_str()), ("why?", "new topic"));
+    let asked = |test: &mut TestApp, msg: btw::Msg| -> Message {
+        let mut actions = iced_runtime::task::into_stream(test.app.update(Message::from(msg))).expect("a side question request");
+        test.runtime.block_on(async {
+            while let Some(action) = actions.next().await {
+                if let RuntimeAction::Output(message) = action && matches!(message.feature::<btw::Msg>(), Some(btw::Msg::Asked { .. })) { return message }
+            }
+            panic!("the request must report back");
+        })
+    };
+    let top = asked(&mut test, btw::Msg::Ask);
+    assert!(matches!(top.feature::<btw::Msg>(), Some(btw::Msg::Asked { target: None, question, .. }) if question == "new topic"), "{top:?}");
+    let failed = asked(&mut test, btw::Msg::AskFollowUp);
+    assert!(matches!(failed.feature::<btw::Msg>(), Some(btw::Msg::Asked { target: Some(target), question, clear: true, result: Err(_), .. }) if target == "first" && question == "why?"), "{failed:?}");
+    test.send(failed);
+    let session = test.app.sessions().active().unwrap();
+    assert_eq!((session.btw_follow_up_draft.as_str(), session.btw_target.as_deref()), ("why?", Some("first")), "a failed follow-up keeps its text");
+    test.send(Message::from(btw::Msg::Asked { session: id.as_str().into(), question: "why?".into(), target: Some("first".into()), clear: true, result: Ok(()) }));
+    let session = test.app.sessions().active().unwrap();
+    assert_eq!((session.btw_follow_up_draft.as_str(), session.btw_draft.as_str(), session.btw_target.as_deref()), ("", "new topic", None));
+}
+
+#[test]
 fn prompt_round_trip_renders_the_reply() {
     let mut test = TestApp::test("omp");
     test.session("hi");

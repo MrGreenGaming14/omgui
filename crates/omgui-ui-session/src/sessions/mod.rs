@@ -265,6 +265,7 @@ pub struct Session {
     pub btw: Vec<BtwRecord>,
     pub btw_draft: String,
     pub btw_target: Option<String>,
+    pub btw_follow_up_draft: String,
     pub restart_for_access: bool,
     pub sent: bool,
     pub pending_renames: usize,
@@ -316,7 +317,7 @@ impl Session {
         let summary = SessionSummary::from_dom(&dom);
         Self {
             attached_delegation: attached_delegation(&dom), source, writer, feed_generation, dom, harness: None, retiring: None, events: None, queue: Queue::default(), dictation: None,
-            btw: Vec::new(), btw_draft: String::new(), btw_target: None, restart_for_access: false,
+            btw: Vec::new(), btw_draft: String::new(), btw_target: None, btw_follow_up_draft: String::new(), restart_for_access: false,
             pending_renames: 0, waiting_to_notify: false, sent: false, stop: false, rewinding: false, rewind_recovery: None, rewind_draft: None, draft_delivery: None, summary, scroll: None, cards: Cards::default(),
             role: roles::Role::default(), subagents: subagents::Tabs::default(), turns: None, tabbed: false, surfaces: Vec::new(), model_pick: Default::default(),
             stats: None, mcp_auth: mcp_auth::State::default(),
