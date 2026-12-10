@@ -52,7 +52,7 @@ impl UpdaterConfig {
 pub fn default_products(app_version: Version) -> Vec<Product> {
     use ProductKind::{App, Harness, Omp};
     let catalog = [
-        (crate::APP, "Oh My GUI", App, "gh:MrGreenGaming14/omp-gui", Some("omgui-{platform}.tar.gz"), Some("omgui{exe}")),
+        (crate::APP, "Oh My GUI", App, "gh:MrGreenGaming14/omgui", Some("omgui-{platform}.tar.gz"), Some("omgui{exe}")),
         ("omp", "omp", Omp, "gh:can1357/oh-my-pi", Some("omp-{platform}{exe}"), None),
         ("claude", "Claude Code", Harness("claude-code".into()), "npm:@anthropic-ai/claude-code", None, None),
         ("codex", "Codex", Harness("codex".into()), "npm:@openai/codex", None, None),
@@ -85,7 +85,10 @@ pub fn default_products(app_version: Version) -> Vec<Product> {
         };
         let platformed = |s: &str| s.replace("{platform}", &platform).replace("{exe}", std::env::consts::EXE_SUFFIX);
         let attesters = match kind {
-            App => vec![Attester::github_workflow("MrGreenGaming14/omp-gui", "nightly.yml", "refs/heads/main")],
+            App => vec![
+                Attester::github_workflow("MrGreenGaming14/omgui", "nightly.yml", "refs/heads/main"),
+                Attester::github_workflow("MrGreenGaming14/omp-gui", "nightly.yml", "refs/heads/main"),
+            ],
             _ => Vec::new(),
         };
         let (asset, executable) = (asset.map(platformed), executable.map(platformed));
