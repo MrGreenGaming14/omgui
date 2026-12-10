@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
+use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -78,7 +79,13 @@ impl OmpAdapterConfig {
         }
         let context = session.context.as_deref().filter(|s| digests && !s.trim().is_empty());
         let instructions = session.instructions.as_deref().filter(|s| !s.trim().is_empty());
-        let prompt: Vec<&str> = context.into_iter().chain(instructions).collect();
+        let native_subagents = match session.delegated_access {
+            None | Some(AccessLevel::Full) => session.mcp_servers.iter().any(|server| server.name == "loa")
+                || session.host_tools.iter().any(|tool| tool.name == "delegate"),
+            _ => false,
+        };
+        let prompt: Vec<&str> = context.into_iter().chain(instructions)
+            .chain(native_subagents.then_some(NATIVE_SUBAGENT_ROUTING)).collect();
         if !prompt.is_empty() {
             arg("--append-system-prompt", write_state_file(&self.state_dir, &format!("context-{id}.md"), &prompt.join("\n\n"))?.into());
         }
@@ -170,8 +177,17 @@ const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob"
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+// OMP does not alias built-ins; its native task tool is the only wire spelling.
+const NATIVE_SUBAGENT_ROUTING: &str = "For ordinary subagent work, use OMP's built-in `task` tool when available. \
+    Use LOA `delegate` only for an explicitly requested separate CLI session or another harness, \
+    not as a fallback when native subagents are unavailable.";
+
+fn tool_disabled(disabled: &[String], tool: &str) -> bool {
+    disabled.iter().any(|off| off == tool || tool == "task" && off == "subagent")
+}
+
 fn enabled_builtins(disabled: &[String]) -> Vec<&'static str> {
-    DEFAULT_TOOLS.iter().copied().filter(|tool| !disabled.iter().any(|off| off == tool)).collect()
+    DEFAULT_TOOLS.iter().copied().filter(|tool| !tool_disabled(disabled, tool)).collect()
 }
 
 fn tools_arg(tools: &[&str]) -> OsString {
@@ -314,6 +330,9 @@ fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) 
     // Stock --tools can force-include session-managed tools. Keep explicit
     // exclusions blocked even if OMP adds one of them to the roster.
     approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
+    if tool_disabled(&session.disabled_tools, "task") {
+        approvals.insert("task".into(), json!("deny"));
+    }
     // --no-extensions still allows explicitly configured extension roots.
     // Suppress those roots and project MCP startup, not native tools or
     // operator-installed MCP; these sources can execute before an approval.
@@ -513,11 +532,27 @@ impl OmpAdapter {
             }
         } else { None };
         self.config.add_goal_default(&config, &mut options).await?;
+        #[cfg(unix)]
+        if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) &&
+            config.delegated_access.is_none() && config.disabled_tools.is_empty() {
+            let probe = crate::kit::proc::session_command(&config, &self.config.executable);
+            // The launcher uses the native worker executor of this stock release.
+            // An unknown release must not be trusted to enforce its tool policy.
+            if access_probe(probe, &["--version"]).await.as_deref().is_some_and(super::jam::compatible) {
+                options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
+                    .ok().and_then(|path| std::path::absolute(path).ok());
+            }
+        }
         let session_events = config.session_events.clone();
         let (client, mut events) = loop {
             match RpcClient::start(options.clone()).await {
                 Ok(spawned) => break spawned,
                 Err(StartFailure { error: RpcError::Exited { stderr, .. }, .. }) if drop_unavailable_tools(&mut options, &stderr) => {}
+                #[cfg(unix)]
+                Err(StartFailure { stage: "ready", error: RpcError::Exited { .. } }
+                    | StartFailure { stage: "spawn", error: RpcError::Io(_) }) if options.jam_extension.is_some() => {
+                    options.jam_extension = None;
+                }
                 Err(StartFailure { stage, error }) => return Err(crate::kit::rpc::startup_error(HARNESS, stage, error)),
             }
         };
@@ -1178,6 +1213,25 @@ impl HarnessSession for OmpSession {
     async fn cancel_subagent(&self, id: &str) -> Result<bool> {
         self.open()?;
         Ok(self.request::<CancellationResult>(Command::CancelSubagent { subagent_id: id.into() }).await?.cancelled)
+    }
+
+    fn native_worker_access(&self) -> &'static [AccessLevel] {
+        if self.open().is_err() { &[] } else { self.client.native_worker_access() }
+    }
+
+    async fn start_native_worker(&self, config: NativeWorkerConfig, tools: Vec<ToolSpec>) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.start_native_worker(config, tools).await
+    }
+
+    async fn native_worker_status(&self, attempt_id: &str) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.native_worker_status(attempt_id).await
+    }
+
+    async fn cancel_native_worker(&self, attempt_id: &str) -> Result<NativeWorkerStatus> {
+        self.open()?;
+        self.client.cancel_native_worker(attempt_id).await
     }
 
     async fn promote_queued(&self, message: String) -> Result<bool> {

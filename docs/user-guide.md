@@ -31,7 +31,11 @@ Choose **Open Process Manager tab** in the command palette or **Process Manager*
 
 On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The kernel can kill workload processes at the hard memory limit.
 
-**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. For sustained memory pressure with a clear culprit, the app can request a graceful interrupt of an active session without consulting a model.
+Background delegation and Jam launches observe Linux memory pressure. **Normal** and **Watch** admit work. A sustained shortage or a new workload OOM kill enters **Hold**. The default is shadow mode: the Process Manager shows the state, but launches continue. Start OMGUI with `OMGUI_PRESSURE_MODE=enforce` to queue launches during Hold. Use the `workload_status` agent tool for measurements and thresholds. This does not schedule native workers launched inside a harness.
+
+Task counts are separate emergency limits, not a measure of memory pressure. `OMGUI_INSTANCE_PIDS_MAX` (default 8192) sets the app ceiling, subject to the ancestor budget; `OMGUI_WORKLOAD_PIDS_MAX` (default 1024, at most half the aggregate) limits one workload and its descendants. Set positive integer values before starting the app. Lower ancestor limits still apply.
+
+**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.
 
 **Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
 
@@ -68,6 +72,10 @@ For each agent node, set `model` to an omp model selector such as `provider/id` 
 In **Edit graph**, an agent node's **Access** defaults to `read-only`. Choose `ask` for omp's native tool approvals, `edits` to allow file edits automatically but still ask before shell commands, or `full` to allow file edits and shell commands automatically. In TOML, use `access = "edits"` to request edit access. The lower of the lead session's omp permissions and the board's permissions sets the cap. On the board, **Ask first** caps agent nodes at `ask`, **Auto agents** at `edits`, and **Full access** at `full`. A request above either cap is rejected, not downgraded. To run a `full` node, both the board and the lead omp session must have **Full access** (omp calls the mode `yolo`).
 
 `full` uses the regular omp tool set, including Bash for Git and `gh`; repository credentials and explicit tool restrictions still apply. With `ask` or `edits`, project MCP servers, extensions and language servers do not start automatically: they can execute code before omp asks. If an inherited Bash allow rule or cached approval mode would bypass a required prompt, the node refuses to launch. Local `read-only` omp nodes can research with `read`, `grep`, `glob` and `find` when omp supports an exact read-tool list and the lead's filesystem authority is known; otherwise they have only the app-provided tools.
+
+Agent nodes accept `execution = "auto"` (the default), `"native"`, or `"session"`. On Linux x86-64 and ARM64, OMGUI can run native `read-only` workers under a compatible stock OMP lead (currently 19.4.4), with the same working directory and no worktree isolation. The bundled launcher is loaded for the lead, not installed globally. Auto selects a native worker only after the launcher is ready and the node’s requirements match. Otherwise it uses a separate CLI session and `jam_graph` reports why. `"native"` rejects an incompatible launch instead of falling back.
+
+A native node shares the lead’s process and lifetime, not its board identity or tools. It reports `jam_done` as its own board member. Set `independent = true` or `execution = "session"` for work that must outlive the lead. Lost native attempts are not replayed as new CLI sessions.
 
 Set `isolation = "worktree"` to start an agent node in a separate, detached Git checkout. This separates its changes from the lead session's checkout; it is not a sandbox and does not restrict what the agent's tools can access.
 

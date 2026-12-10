@@ -113,6 +113,20 @@ pub enum NodeKind {
     Graph { graph: String, args: BTreeMap<String, String> },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Execution {
+    #[default]
+    Auto,
+    Native,
+    Session,
+}
+
+impl Execution {
+    // The graph parser defaults new source to Auto. Serde reads the graph snapshot in a run record.
+    pub(crate) fn legacy() -> Self { Self::Session }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentNode {
     /// Agent definition name from `.omp/agents` (project) or the user agent dir. `None` = no definition.
@@ -121,6 +135,12 @@ pub struct AgentNode {
     pub prompt: String,
     /// Only "omp" is accepted today (delegation targets); `None` = omp.
     pub harness: Option<String>,
+    /// Auto chooses native execution only when it can honor this node's requirements.
+    #[serde(default = "Execution::legacy")]
+    pub execution: Execution,
+    /// The worker must not depend on the lifetime of the lead's process.
+    #[serde(default)]
+    pub independent: bool,
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
@@ -600,6 +620,23 @@ impl ReadField for ArgReq {
     }
 }
 
+impl ReadField for Execution {
+    fn read_field(value: &DeValue<'_>) -> Result<Self, &'static str> {
+        match value.as_str() {
+            Some("auto") => Ok(Self::Auto),
+            Some("native") => Ok(Self::Native),
+            Some("session") => Ok(Self::Session),
+            _ => Err("\"auto\", \"native\", or \"session\""),
+        }
+    }
+}
+
+impl ReadField for bool {
+    fn read_field(value: &DeValue<'_>) -> Result<Self, &'static str> {
+        value.as_bool().ok_or("a boolean")
+    }
+}
+
 impl<T: ReadField> ReadField for Vec<T> {
     fn read_field(value: &DeValue<'_>) -> Result<Self, &'static str> {
         value.as_array().ok_or("an array")?.iter().map(|value| T::read_field(value.get_ref())).collect()
@@ -693,7 +730,7 @@ fn parse_node(table: Table<'_, '_>, id: &str, roles: Option<&[String]>, errors: 
 }
 
 fn parse_program(table: Table<'_, '_>, command: &Spanned<DeValue<'_>>, outcomes: &[String], errors: &mut Vec<LoadError>) -> Result<NodeKind, LoadError> {
-    for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation", "cwd"] {
+    for key in ["agent", "prompt", "graph", "args", "harness", "model", "access", "isolation", "cwd", "execution", "independent"] {
         if table.key_offset(key).is_some() { errors.push(table.error(key, format!("{key} cannot be used with run"))); }
     }
     let (argv, shell) = if let Some(shell) = command.get_ref().as_str() {
@@ -759,11 +796,18 @@ fn parse_non_program(table: Table<'_, '_>, roles: Option<&[String]>, errors: &mu
             if let Some(effort) = effort.as_deref().filter(|effort| *effort == "inherit" || !THINKING_LEVELS.contains(effort)) {
                 errors.push(table.error("effort", format!("unknown effort {effort:?}")));
             }
-            NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, model, effort, access, isolation, cwd })
+            let execution = table.read("execution")?.unwrap_or_default();
+            let independent = table.read("independent")?.unwrap_or_default();
+            NodeKind::Agent(AgentNode { agent: table.read("agent")?, prompt, harness, execution, independent, model, effort, access, isolation, cwd })
         }
         (None, Some(graph)) => {
             if !valid_name(&graph) { return Err(table.error("graph", format!("invalid graph name {graph:?}"))); }
             if cwd.is_some() { errors.push(table.error("cwd", "cwd cannot be used with graph; set it on the child graph's agent nodes")); }
+            for key in ["execution", "independent"] {
+                if table.key_offset(key).is_some() {
+                    errors.push(table.error(key, format!("{key} cannot be used with graph; set it on the child graph's agent nodes")));
+                }
+            }
             NodeKind::Graph { graph, args: table.read("args")?.unwrap_or_default() }
         }
         _ => return Err(table.source.error(table.offset, "a node must specify exactly one of prompt or graph (or run for a program)")),

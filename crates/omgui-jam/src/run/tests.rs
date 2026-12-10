@@ -7,6 +7,7 @@ fn agent(id: &str, prompt: &str, outcomes: &[&str]) -> Node {
         id: id.into(), outcomes: strings(outcomes), for_each: None, after: Vec::new(), channel: None, description: None,
         kind: NodeKind::Agent(AgentNode {
             agent: None, prompt: prompt.into(), harness: None, model: None, effort: None, access: None, isolation: None, cwd: None,
+            execution: Execution::Auto, independent: false,
         }),
     }
 }
@@ -57,6 +58,139 @@ fn finish(run: &mut Run, path: &str, outcome: &str, summary: &str, items: &[&str
 
 fn finished(outcome: &str) -> Vec<Action> {
     vec![Action::Finished(RunStatus::Finished { outcome: Some(outcome.into()) })]
+}
+
+#[test]
+fn native_intent_and_ack_round_trip_for_reconciliation_even_while_paused() {
+    let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"])], vec![]), vec![], 2);
+    assert_eq!(paths(&run.start()), ["a", "b"]);
+    assert!(run.native_intent("a", "lead", "attempt-a"));
+    assert!(!run.native_intent("b", "lead", "attempt-a"));
+    assert!(run.native_intent("b", "lead", "attempt-b"));
+    assert!(!run.native_started("a", "attempt-b", "wrong-worker", None, None));
+    assert!(run.native_started("b", "attempt-b", "worker-b", Some("model".into()), None));
+    assert!(!run.session_fallback("b", "unexpected late refusal"));
+    run.control(Control::Pause, "operator");
+
+    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    assert_eq!(recovered.member_id("b"), run.member_id("b"));
+    assert_ne!(recovered.member_id("a"), recovered.member_id("b"));
+    assert_eq!(recovered.path_of("lead"), None);
+    assert_eq!(recovered.path_of("worker-b"), None);
+    let recover = |path: &str, attempt: &str, worker: Option<&str>| Action::RecoverNative {
+        path: path.into(), owner_session: "lead".into(), attempt_id: attempt.into(),
+        worker_id: worker.map(str::to_owned), main: "#main".into(), channel: None,
+    };
+    assert_eq!(recovered.restarted(), [
+        recover("a", "attempt-a", None), recover("b", "attempt-b", Some("worker-b")),
+    ]);
+    assert!(recovered.control(Control::Resume, "operator").is_empty());
+    assert!(recovered.done("b", "ok", "reported", strings(&["keep"])).is_ok());
+    assert!(recovered.done("b", "ok", "duplicate", strings(&["replace"])).is_err());
+    assert!(recovered.ended("b").is_empty());
+    assert_eq!(recovered.nodes[1].items, strings(&["keep"]));
+    assert_eq!(recovered.control(Control::Cancel, "operator"), [
+        Action::StopNative { path: "a".into(), owner_session: "lead".into(),
+            attempt_id: "attempt-a".into(), worker_id: None },
+        Action::Finished(RunStatus::Cancelled),
+    ]);
+}
+
+#[test]
+fn removing_and_readding_a_path_cannot_reauthorize_a_retired_attempt() {
+    let mut run = run(graph("top", vec![agent("step", "", &["ok"])], vec![]), vec![], 1);
+    let original = run.loaded.clone();
+    assert_eq!(paths(&run.start()), ["step"]);
+    assert!(run.native_intent("step", "lead", "old-attempt"));
+    let old_member = run.member_id("step");
+    let mut empty = original.clone();
+    empty.graphs.get_mut(&empty.root).unwrap().nodes.clear();
+    assert!(matches!(run.reconfigure(empty).unwrap().first(), Some(Action::StopNative { attempt_id, .. }) if attempt_id == "old-attempt"));
+    assert_eq!(paths(&run.reconfigure(original).unwrap()), ["step@2"]);
+    assert!(run.native_intent("step@2", "lead", "new-attempt"));
+    assert!(!run.native_attempt_live("step@2", "old-attempt"));
+    assert!(run.native_attempt_live("step@2", "new-attempt"));
+    assert!(!run.native_started("step@2", "old-attempt", "old-worker", None, None));
+    assert_ne!(run.member_id("step@2"), old_member);
+    assert_eq!(run.native_member_id("old-attempt").as_deref(), Some(old_member.as_str()));
+}
+
+#[test]
+fn fallback_binding_survives_restart_without_affecting_later_visits() {
+    let mut retry = edge("step", "retry", "step");
+    retry.max_visits = Some(1);
+    let mut run = run(graph("top", vec![agent("begin", "", &["go"]), agent("step", "", &["retry", "ok"])],
+        vec![edge("begin", "go", "step"), retry]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["begin"]);
+    assert_eq!(paths(&finish(&mut run, "begin", "go", "", &[])), ["step"]);
+    let first_member = run.member_id("step");
+    assert!(run.native_intent("step", "lead", "first"));
+    assert!(run.session_fallback("step", "native execution unsupported"));
+    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    assert!(matches!(&recovered.restarted()[..], [Action::Start(start)] if start.execution == Execution::Session));
+    assert_eq!(recovered.nodes[1].execution, Some(ExecutionBinding::Session {
+        fallback_reason: Some("native execution unsupported".into()),
+    }));
+    recovered.started("step", "standalone", None, None);
+    assert_eq!(recovered.path_of("standalone"), Some("step"));
+
+    let actions = finish(&mut recovered, "step", "retry", "", &[]);
+    assert!(matches!(&actions[..], [Action::Start(start)] if start.path == "step@2" && start.execution == Execution::Auto));
+    assert_ne!(recovered.member_id("step@2"), first_member);
+    assert!(recovered.native_intent("step@2", "lead", "second"));
+    assert!(recovered.native_started("step@2", "second", "worker", None, None));
+    assert_eq!(recovered.ended("step@2"), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(recovered.failure.as_deref(), Some("step@2: Native worker exited without reporting an outcome"));
+}
+
+#[test]
+fn independent_strict_native_is_refused_without_starting_a_session() {
+    let mut step = agent("step", "", &["ok"]);
+    let NodeKind::Agent(options) = &mut step.kind else { unreachable!() };
+    options.execution = Execution::Native;
+    options.independent = true;
+    let mut run = run(graph("top", vec![step], vec![]), vec![], 1);
+    assert!(matches!(&run.start()[..], [Action::Start(start)] if start.execution == Execution::Native && start.independent));
+    assert!(!run.native_intent("step", "lead", "attempt"));
+    assert!(!run.session_fallback("step", "independent lifetime required"));
+    assert_eq!(run.launch_refused("step", "independent lifetime required"), [Action::Finished(RunStatus::Failed)]);
+    let recovered = Run::from_record(&run.to_record()).unwrap();
+    assert_eq!(recovered.nodes[0].execution, Some(ExecutionBinding::Refused { reason: "independent lifetime required".into() }));
+    assert_eq!(recovered.failure.as_deref(), Some("step: independent lifetime required"));
+}
+
+#[test]
+fn legacy_agent_run_restarts_and_launches_queued_visits_as_sessions() {
+    let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"])], vec![]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["a"]);
+    run.started("a", "old-session", None, None);
+    let mut json: serde_json::Value = serde_json::from_str(&run.to_record()).unwrap();
+    for node in json["loaded"]["graphs"]["top"]["nodes"].as_array_mut().unwrap() {
+        let agent = node["kind"]["Agent"].as_object_mut().unwrap();
+        agent.remove("execution");
+        agent.remove("independent");
+    }
+    let start = json["agents"]["0"]["start"].as_object_mut().unwrap();
+    start.remove("execution");
+    start.remove("independent");
+    json["nodes"][0].as_object_mut().unwrap().remove("execution");
+
+    let mut recovered = Run::from_record(&json.to_string()).unwrap();
+    assert_eq!(recovered.path_of("old-session"), Some("a"));
+    assert!(matches!(&recovered.restarted()[..], [Action::Start(start)] if start.path == "a" && start.execution == Execution::Session));
+    recovered.started("a", "new-session", None, None);
+    let actions = finish(&mut recovered, "a", "ok", "", &[]);
+    assert!(matches!(&actions[..], [Action::Start(start)] if start.path == "b" && start.execution == Execution::Session));
+}
+
+#[test]
+fn a_refused_session_fallback_fails_the_visit_instead_of_leaving_it_running() {
+    let mut run = run(graph("top", vec![agent("step", "", &["ok"])], vec![]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["step"]);
+    assert!(run.session_fallback("step", "native worker unavailable"));
+    assert_eq!(run.launch_refused("step", "session launch denied"), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(run.nodes[0].state, NodeState::Failed);
+    assert_eq!(run.failure.as_deref(), Some("step: session launch denied"));
 }
 
 #[test]

@@ -39,6 +39,26 @@ fn parse_error(text: &str, line: usize, message: &str) {
 }
 
 #[test]
+fn agent_execution_modes_round_trip_and_reject_non_agent_uses() {
+    let path = Path::new("example.toml");
+    for (suffix, expected, independent) in [
+        ("", Execution::Auto, false),
+        ("execution = 'auto'\nindependent = true", Execution::Auto, true),
+        ("execution = 'native'", Execution::Native, false),
+        ("execution = 'session'\nindependent = true", Execution::Session, true),
+    ] {
+        let graph = parse(path, &format!("{NODE}{suffix}")).unwrap();
+        let NodeKind::Agent(agent) = &graph.nodes[0].kind else { panic!("expected agent") };
+        assert_eq!((agent.execution, agent.independent), (expected, independent));
+        assert_eq!(parse(path, &to_toml(&graph)).unwrap(), graph);
+    }
+    parse_error(&format!("{NODE}execution = 'unknown'\n"), 5, "execution: expected");
+    parse_error(&format!("{NODE}independent = 'true'\n"), 5, "independent: expected a boolean");
+    parse_error(&format!("{INSTANCE}execution = 'native'\n"), 4, "execution cannot be used with graph");
+    parse_error("[[node]]\nid = 'a'\nrun = 'true'\nindependent = true\n", 4, "independent cannot be used with run");
+}
+
+#[test]
 fn unknown_edge_endpoints() {
     let file = Path::new("example.toml");
     let errors = parse(file, &format!("{NODE}\n[[edge]]\nfrom = 'ghost'\non = 'ok'\nto = 'lost'\n")).unwrap_err();

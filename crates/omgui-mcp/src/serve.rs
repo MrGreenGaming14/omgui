@@ -67,21 +67,34 @@ fn to_result(output: ToolOutput) -> CallToolResult {
     if output.is_error { CallToolResult::error(content.collect()) } else { CallToolResult::success(content.collect()) }
 }
 
+type ToolFilter = dyn Fn(&str, Option<&CallCtx>) -> bool + Send + Sync;
+
 #[derive(Clone)]
 pub struct ToolServer {
     tools: Arc<[ToolSpec]>,
     info: Implementation,
     instructions: Option<String>,
+    filter: Option<Arc<ToolFilter>>,
 }
 
 impl ToolServer {
     pub fn new(tools: Vec<ToolSpec>, name: &str) -> Self {
-        Self { tools: tools.into(), info: Implementation::new(name, env!("CARGO_PKG_VERSION")), instructions: None }
+        Self { tools: tools.into(), info: Implementation::new(name, env!("CARGO_PKG_VERSION")), instructions: None, filter: None }
     }
 
     pub fn with_instructions(mut self, text: &str) -> Self {
         self.instructions = Some(text.to_owned());
         self
+    }
+
+    /// Applies the same tool policy to discovery and direct calls, using the authenticated request context.
+    pub fn with_tool_filter(mut self, filter: impl Fn(&str, Option<&CallCtx>) -> bool + Send + Sync + 'static) -> Self {
+        self.filter = Some(Arc::new(filter));
+        self
+    }
+
+    fn allows(&self, name: &str, ctx: Option<&CallCtx>) -> bool {
+        self.filter.as_ref().is_none_or(|filter| filter(name, ctx))
     }
 
     pub async fn serve<R, W>(self, reader: R, writer: W) -> Result<()>
@@ -109,8 +122,9 @@ impl ServerHandler for ToolServer {
         }
     }
 
-    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-        let tools = self.tools.iter().map(|spec| {
+    async fn list_tools(&self, _: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        let ctx = request_ctx(&context);
+        let tools = self.tools.iter().filter(|spec| self.allows(&spec.name, ctx)).map(|spec| {
             let schema = spec.input_schema.as_object().cloned().unwrap_or_default();
             let tool = Tool::new(spec.name.clone(), spec.description.clone(), schema);
             if spec.read_only || spec.destructive {
@@ -123,11 +137,12 @@ impl ServerHandler for ToolServer {
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-        let Some(tool) = self.tools.iter().find(|tool| tool.name == *request.name) else {
+        let ctx = request_ctx(&context);
+        let Some(tool) = self.tools.iter().find(|tool| tool.name == *request.name && self.allows(&tool.name, ctx)) else {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let ctx = request_ctx(&context).cloned().unwrap_or_default();
+        let ctx = ctx.cloned().unwrap_or_default();
         let output = tokio::select! {
             output = (tool.run)(ctx, args) => output.unwrap_or_else(|e| ToolOutput::error(e.msg)),
             () = context.ct.cancelled() => ToolOutput::error("tool call cancelled"),

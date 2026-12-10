@@ -30,17 +30,20 @@ fn test_app(path: &std::path::Path) -> App {
 }
 
 #[test]
-fn attribution_requires_one_group_to_dominate_the_total_charge() {
-    let group = |id: u64, resident| Group { id, owner: Owner::Session(id.to_string()), usage: Usage { resident, ..Usage::default() }, paused: false };
-    let mut snapshot = Snapshot {
-        protection: Protection::Active(workload::Limits::default()), total: Usage { memory: 300, ..Usage::default() },
-        groups: vec![group(1_u64, 199), group(2, 101)],
-    };
-    assert!(dominant_group(&snapshot).is_none());
-    snapshot.groups[0].usage.resident = 200;
-    assert_eq!(dominant_group(&snapshot).map(|group| group.id), Some(1));
-    snapshot.groups[1].usage.resident = 200;
-    assert!(dominant_group(&snapshot).is_none());
+fn hold_distinguishes_observation_from_enforcement_in_the_rendered_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = test_app(dir.path());
+    for (enforce, message) in [(false, "Hold (shadow mode) · launches would queue; still admitting"), (true, "Hold · queuing new background launches")] {
+        let snapshot = Snapshot { protection: Protection::Active(workload::Limits { tasks: 8192, ..Default::default() }),
+            total: Usage { tasks: 790, ..Default::default() }, groups: Vec::new() };
+        drop(Msg::Sampled(Ok((Instant::now(), snapshot, Some(PressureState::Hold), enforce))).update(&mut app));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(640.0, 450.0), view(&app));
+        assert!(ui.find(message).is_ok());
+        if let Some(dir) = std::env::var_os("OMGUI_PRESSURE_PNG") {
+            let path = std::path::PathBuf::from(dir).join(if enforce { "enforced.png" } else { "shadow.png" });
+            assert!(ui.snapshot(&iced::Theme::Dark).unwrap().matches_image(path).unwrap());
+        }
+    }
 }
 
 #[test]
@@ -49,41 +52,15 @@ fn force_stop_confirmation_cannot_be_replayed_for_another_or_departed_group() {
     let mut app = test_app(dir.path());
     let group = Group { id: 1, owner: Owner::Job("job".into()), usage: Usage { tasks: 1, ..Usage::default() }, paused: false };
     let snapshot = |groups| Snapshot { protection: Protection::Active(workload::Limits::default()), total: Usage::default(), groups };
-    drop(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group])))).update(&mut app));
+    drop(Msg::Sampled(Ok((Instant::now(), snapshot(vec![group]), Some(PressureState::Normal), false))).update(&mut app));
     drop(Msg::AskStop(1).update(&mut app));
     drop(Msg::ConfirmStop(2).update(&mut app));
     assert_eq!(app.process_manager().confirmation, Some(1));
     assert!(app.process_manager().pending.is_none());
-    drop(Msg::Sampled(Ok((Instant::now(), snapshot(Vec::new())))).update(&mut app));
+    drop(Msg::Sampled(Ok((Instant::now(), snapshot(Vec::new()), Some(PressureState::Normal), false))).update(&mut app));
     drop(Msg::ConfirmStop(1).update(&mut app));
     assert_eq!(app.process_manager().confirmation, None);
     assert!(app.process_manager().pending.is_none());
-}
-
-#[test]
-fn pressure_needs_three_over_limit_samples_and_two_rises_from_the_same_offender() {
-    let mut p = Pressure::default();
-    assert!(!p.observe(true, Some(1), false));
-    assert!(!p.observe(true, Some(1), true));
-    assert!(!p.observe(true, Some(2), true));
-    assert!(!p.observe(true, Some(2), true));
-    assert!(!p.observe(true, Some(2), false));
-    assert!(!p.observe(true, Some(2), true));
-    assert!(p.observe(true, Some(2), true));
-}
-
-#[test]
-fn pressure_interrupts_once_until_the_budget_recovers() {
-    let mut p = Pressure::default();
-    assert!(!p.observe(true, Some(1), false));
-    assert!(!p.observe(true, Some(1), true));
-    assert!(p.observe(true, Some(1), true));
-    assert!(!p.observe(true, None, true));
-    for _ in 0..4 { assert!(!p.observe(true, Some(2), true)); }
-    assert!(!p.observe(false, None, false));
-    assert!(!p.observe(true, Some(2), false));
-    assert!(!p.observe(true, Some(2), true));
-    assert!(p.observe(true, Some(2), true));
 }
 
 #[test]

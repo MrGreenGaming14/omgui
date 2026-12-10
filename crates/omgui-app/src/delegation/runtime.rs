@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::{AppEvent, Application, jam};
-use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, child_decisions, launch_review, sessions};
+use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
 use sessions::{Change, Sessions};
 
 #[derive(Clone, Debug)]
@@ -67,6 +67,7 @@ pub(crate) struct Services {
 pub(crate) struct State {
     pub interop: Interop,
     pub jam: jam::State,
+    pub admission: admission::Queue,
     targets: BTreeMap<String, TargetInfo>,
     pub sent: HashMap<String, Option<NodeId>>,
     pub waiting_notice: HashSet<String>,
@@ -83,7 +84,7 @@ struct Cursor {
 
 impl State {
     fn new(send: mpsc::Sender<Request>) -> Self {
-        Self { interop: Interop::new(send), jam: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
+        Self { interop: Interop::new(send), jam: Default::default(), admission: Default::default(), targets: BTreeMap::new(), sent: HashMap::new(), waiting_notice: HashSet::new(), probe_for_jam: false, observed: HashMap::new() }
     }
 }
 
@@ -230,6 +231,8 @@ impl Application {
         };
         let mut inbox_slot = self.0.orchestration.inbox.locked();
         let Some(mut inbox) = inbox_slot.take() else { return; };
+        // Start gathering history before the first non-interactive launch asks for admission.
+        let _ = omgui_util::workload::pressure_status();
         let _ = self.0.orchestration.executor.set(executor.clone());
         let mut journals = self.subscribe();
         let mut board = boards.subscribe();
@@ -277,7 +280,12 @@ impl Application {
     }
 
     pub fn interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.tools() }
-    pub fn interop_server(&self) -> ToolServer { ToolServer::new(self.interop_tools(), "loa") }
+    pub fn session_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.session_tools(harness) }
+    pub fn interop_server(&self) -> ToolServer {
+        ToolServer::new(self.interop_tools(), "loa").with_tool_filter(|name, ctx| {
+            name != "subagent" || ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent)
+        })
+    }
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
     pub fn has_interop_host(&self) -> bool { self.0.orchestration.state.locked().interop.host.is_some() }
 
@@ -292,7 +300,7 @@ impl Application {
         Ok(())
     }
 
-    pub fn delegated_interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools() }
+    pub fn delegated_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools(harness) }
 
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
         self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
@@ -323,8 +331,8 @@ impl Application {
             || !delegated && harness == "omp" && caps.has(omgui_contracts_harness::Feature::McpPluginDirs));
         if caps.host_tools && !use_mcp {
             let tools = if delegated && state.interop.live.contains_key(&config.session_id) {
-                state.interop.delegated_tools()
-            } else { state.interop.tools() };
+                state.interop.delegated_tools(harness)
+            } else { state.interop.session_tools(harness) };
             config.host_tools.extend(tools);
         }
     }
@@ -510,7 +518,12 @@ impl Application {
     }
 
     pub fn shutdown_orchestration(&self) {
-        self.with_orchestration(|runtime| jam::shutdown(runtime));
+        self.with_orchestration(|runtime| {
+            runtime.state.admission.stopped = true;
+            jam::shutdown(runtime);
+            // Parent closure settles delegated jobs and their waiters. Jam's saved runs resume next boot.
+            runtime.state.admission.retain(|entry| matches!(entry, admission::Entry::Delegate { .. } | admission::Entry::Review(_)));
+        });
     }
 
     pub fn delegation_ancestors(&self, session: &str) -> Result<Vec<String>, &'static str> {

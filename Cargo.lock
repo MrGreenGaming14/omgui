@@ -5625,6 +5625,7 @@ name = "omgui-ui-workloads"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "iced_test",
  "omgui-bus",
  "omgui-contracts-harness",
  "omgui-harness",

@@ -1,6 +1,7 @@
 mod api;
 pub mod board;
-mod exec;
+pub(crate) mod exec;
+mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;
 
@@ -38,6 +39,16 @@ pub enum Op {
 }
 
 pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
+    board_specs(&BoardCaller::Session(send.clone()))
+}
+
+#[derive(Clone)]
+enum BoardCaller {
+    Session(mpsc::Sender<Request>),
+    Native { app: std::sync::Weak<crate::Inner>, member: std::sync::Arc<str> },
+}
+
+fn board_specs(send: &BoardCaller) -> Vec<ToolSpec> {
     vec![
         spec(send, "board_titles", "Skim visible posts by title, author, reply count, unread and mention flags, plus all member status lines. Optionally filter posts by channel or since (Unix milliseconds). No post or reply content is returned.", Op::Titles),
         spec(send, "board_read", "Open visible threads by post or reply ID, including full post content and every reply. Marks the returned items read.", Op::Read),
@@ -52,15 +63,24 @@ pub fn specs(send: &mpsc::Sender<Request>) -> Vec<ToolSpec> {
     ]
 }
 
-fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &mpsc::Sender<Request>, name: &'static str, description: &'static str, op: fn(A) -> Op) -> ToolSpec {
+fn spec<A: DeserializeOwned + JsonSchema + Send + 'static>(send: &BoardCaller, name: &'static str, description: &'static str, op: fn(A) -> Op) -> ToolSpec {
     let send = send.clone();
     ToolSpec::typed(name, description, move |ctx, args| {
         let send = send.clone();
-        async move { Ok(match interop::submit(send, ctx.session_id, Operation::Jam(op(args))).await {
-            Some(Reply::Jam(Ok(result))) => ToolOutput::text(result), // lint:allow agent tool output
-            Some(Reply::Jam(Err(error))) => ToolOutput::error(error),
-            _ => interop::problem("interop_busy"),
-        }) }
+        async move {
+            let op = op(args);
+            let result = match send {
+                BoardCaller::Session(send) => match interop::submit(send, ctx.session_id, Operation::Jam(op)).await {
+                    Some(Reply::Jam(result)) => result,
+                    _ => return Ok(interop::problem("interop_busy")),
+                },
+                BoardCaller::Native { app, member } => native_board::dispatch(app, &member, op),
+            };
+            Ok(match result {
+                Ok(result) => ToolOutput::text(result), // lint:allow agent tool output
+                Err(error) => ToolOutput::error(error),
+            })
+        }
     }).read_only()
 }
 
@@ -232,6 +252,10 @@ fn app_approval(dom: &Dom, decision: &Node) -> bool {
         .filter(|call| call.kind == ElementKind::Call && call.parent == decision.parent);
     let Some(tool) = named.or(parent).filter(|call| call.kind == ElementKind::Call)
         .and_then(|call| call.str_attr(attr::TOOL)) else { return false };
+    if interop::interop_tool(tool) == Some("subagent") {
+        return dom.root().and_then(|root| root.str_attr(attr::HARNESS))
+            .is_some_and(omgui_contracts_base::tools::supports_session_subagent);
+    }
     matches!(interop::interop_tool(tool), Some(
         "delegate" | "task_cancel" | "task_answer" | "task_question" | "session_send" | "session_interrupt"
         | "board_post" | "board_edit" | "board_reply" | "board_status" | "board_channel" | "jam_done" | "jam_graph_write"))

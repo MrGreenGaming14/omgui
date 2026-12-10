@@ -66,6 +66,14 @@ pub fn shutdown() { platform::shutdown() }
 
 pub fn snapshot() -> Snapshot { platform::snapshot() }
 
+#[path = "workload/pressure.rs"]
+mod pressure;
+
+pub use pressure::{
+    PressureReadings, PressureReason, PressureScope, PressureSignals, PressureState, PressureStatus, PressureThresholds,
+    PressureTransition, pressure_status,
+};
+
 pub fn control(id: u64, action: Control) -> io::Result<()> { platform::control(id, action) }
 
 pub use platform::Enrollment;

@@ -1,6 +1,6 @@
 //! Pure scheduler for saved agent graphs.
 
-use crate::graph::{AgentNode, Graph, Loaded, NodeKind, ProgramNode};
+use crate::graph::{AgentNode, Execution, Graph, Loaded, NodeKind, ProgramNode};
 use omgui_settings::app::JamSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +36,15 @@ pub struct Visit {
     pub output: Option<String>,
 }
 
+/// The selected transport for a visit, recorded independently of its board identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionBinding {
+    Session { fallback_reason: Option<String> },
+    /// A missing worker ID means the intent is durable but launch has not been acknowledged.
+    Native { owner_session: String, attempt_id: String, worker_id: Option<String> },
+    Refused { reason: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeRun {
     pub path: String,
@@ -48,6 +57,8 @@ pub struct NodeRun {
     pub summary: Option<String>,
     pub items: Vec<String>,
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionBinding>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -77,6 +88,10 @@ pub struct Start {
     pub agent: Option<String>,
     pub prompt: String,
     pub harness: String,
+    #[serde(default = "Execution::legacy")]
+    pub execution: Execution,
+    #[serde(default)]
+    pub independent: bool,
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
@@ -95,6 +110,11 @@ pub enum Action {
     Exec(Exec),
     Ask { path: String, session: String },
     Stop { path: String, session: String },
+    StopNative { path: String, owner_session: String, attempt_id: String, worker_id: Option<String> },
+    RecoverNative {
+        path: String, owner_session: String, attempt_id: String, worker_id: Option<String>,
+        main: String, channel: Option<String>,
+    },
     Kill { path: String },
     Finished(RunStatus),
 }
@@ -309,12 +329,87 @@ impl Run {
     }
 
     pub fn started(&mut self, path: &str, session: &str, model: Option<String>, effort: Option<String>) {
-        if let Some(row) = self.agent_row(path) {
-            self.nodes[row].session = Some(session.into());
-            self.nodes[row].model = model;
-            self.nodes[row].effort = effort;
-            self.nodes[row].launch_settings_recorded = true;
+        let Some(row) = self.agent_row(path) else { return };
+        let node = &mut self.nodes[row];
+        if self.agents[&row].start.execution == Execution::Native ||
+            matches!(node.execution, Some(ExecutionBinding::Native { .. } | ExecutionBinding::Refused { .. })) {
+            return;
         }
+        node.execution.get_or_insert(ExecutionBinding::Session { fallback_reason: None });
+        node.session = Some(session.into());
+        node.record_launch_settings(model, effort);
+    }
+
+    /// Journal and persist this intent before sending the launch RPC. Recovery must reconcile it,
+    /// never issue a new launch or fall back when the RPC result is ambiguous.
+    pub fn native_intent(&mut self, path: &str, owner_session: &str, attempt_id: &str) -> bool {
+        let Some(row) = self.agent_row(path) else { return false };
+        let start = &self.agents[&row].start;
+        if start.execution == Execution::Session || start.independent || self.nodes[row].execution.is_some() ||
+            self.native_attempt_row(attempt_id).is_some() {
+            return false;
+        }
+        self.nodes[row].execution = Some(ExecutionBinding::Native {
+            owner_session: owner_session.into(), attempt_id: attempt_id.into(), worker_id: None,
+        });
+        true
+    }
+
+    /// Acknowledge the matching intent. Replaying the same acknowledgement is harmless.
+    pub fn native_started(&mut self, path: &str, attempt_id: &str, worker_id: &str, model: Option<String>, effort: Option<String>) -> bool {
+        let Some(row) = self.agent_row(path) else { return false };
+        let node = &mut self.nodes[row];
+        let Some(ExecutionBinding::Native { attempt_id: expected, worker_id: worker, .. }) = &mut node.execution else { return false };
+        if expected.as_str() != attempt_id { return false }
+        if let Some(existing) = worker { return existing.as_str() == worker_id }
+        *worker = Some(worker_id.into());
+        node.record_launch_settings(model, effort);
+        true
+    }
+
+    /// Select a standalone session for Auto after a preflight refusal or a definitive negative
+    /// launch response (one guaranteeing that no native worker was started).
+    pub fn session_fallback(&mut self, path: &str, reason: &str) -> bool {
+        let Some(row) = self.agent_row(path) else { return false };
+        if self.agents[&row].start.execution != Execution::Auto || !self.nodes[row].can_refuse_launch() ||
+            matches!(self.nodes[row].execution, Some(ExecutionBinding::Session { .. })) {
+            return false;
+        }
+        self.nodes[row].execution = Some(ExecutionBinding::Session { fallback_reason: Some(reason.into()) });
+        self.log(Some(row), format!("{path} using a standalone session: {reason}"));
+        true
+    }
+
+    /// Record a pre-launch refusal. Use `failed` for a worker that may already have started.
+    pub fn launch_refused(&mut self, path: &str, reason: &str) -> Vec<Action> {
+        let Some(row) = self.agent_row(path) else { return Vec::new() };
+        let node = &mut self.nodes[row];
+        if !node.can_refuse_launch() { return Vec::new() }
+        node.execution = Some(ExecutionBinding::Refused { reason: reason.into() });
+        self.fail_agent(row, Some(reason))
+    }
+
+    /// Derive the board identity of a node visit without using a CLI or native worker ID.
+    pub fn member_id(&self, path: &str) -> String {
+        let row = self.nodes.iter().rposition(|node| node.path == path).expect("member identity requires a run node");
+        self.member_id_for_row(row)
+    }
+
+    /// Find the board identity even after the visit has retired or its path was reused.
+    pub fn native_member_id(&self, attempt_id: &str) -> Option<String> {
+        self.native_attempt_row(attempt_id).map(|row| self.member_id_for_row(row))
+    }
+
+    pub fn native_attempt_live(&self, path: &str, attempt_id: &str) -> bool {
+        self.agent_row(path).is_some_and(|row| self.nodes[row].has_native_attempt(attempt_id))
+    }
+
+    fn native_attempt_row(&self, attempt_id: &str) -> Option<usize> {
+        self.nodes.iter().rposition(|node| node.has_native_attempt(attempt_id))
+    }
+
+    fn member_id_for_row(&self, row: usize) -> String {
+        format!("jam:{}:{row}", self.id)
     }
 
     pub fn outcomes(&self, path: &str) -> Option<&[String]> {
@@ -333,6 +428,9 @@ impl Run {
             return Err(format!("Invalid outcome {outcome:?} for {path}; use one of: {}", allowed.join(", ")));
         }
         let node = &mut self.nodes[row];
+        if matches!(node.execution, Some(ExecutionBinding::Native { .. })) && node.outcome.is_some() {
+            return Err(format!("{path} has already reported an outcome"));
+        }
         node.outcome = Some(outcome.into());
         node.summary = Some(summary.into());
         node.items = items;
@@ -345,24 +443,34 @@ impl Run {
         if node.outcome.is_some() {
             return self.finish_agent(row, NodeState::Done);
         }
+        if matches!(node.execution, Some(ExecutionBinding::Native { .. })) {
+            return self.fail_agent(row, Some("Native worker exited without reporting an outcome"));
+        }
         if node.state == NodeState::Running {
             let Some(session) = node.session.clone() else { return Vec::new() };
             node.state = NodeState::Asked;
             self.log(Some(row), format!("{path} asked for an outcome"));
             return vec![Action::Ask { path: path.into(), session }];
         }
-        self.fail_agent(row)
+        self.fail_agent(row, None)
     }
 
     pub fn failed(&mut self, path: &str) -> Vec<Action> {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
-        self.fail_agent(row)
+        self.fail_agent(row, None)
     }
 
-    fn fail_agent(&mut self, row: usize) -> Vec<Action> {
+    /// Fail an admitted native attempt without discarding its binding.
+    pub fn native_failed(&mut self, path: &str, reason: &str) -> Vec<Action> {
+        let Some(row) = self.agent_row(path) else { return Vec::new() };
+        if !matches!(self.nodes[row].execution, Some(ExecutionBinding::Native { .. })) { return Vec::new() }
+        self.fail_agent(row, Some(reason))
+    }
+
+    fn fail_agent(&mut self, row: usize, reason: Option<&str>) -> Vec<Action> {
         let node = &mut self.nodes[row];
         node.outcome = Some("failed".into());
-        node.summary = None;
+        node.summary = reason.map(str::to_owned);
         node.items.clear();
         self.finish_agent(row, NodeState::Failed)
     }
@@ -405,16 +513,26 @@ impl Run {
     }
 
     pub fn restarted(&mut self) -> Vec<Action> {
-        if !self.active() { return Vec::new() }
+        let mut actions = Vec::new();
+        if !self.active() { return actions }
         for (&row, agent) in &mut self.agents {
-            self.nodes[row].session = None;
-            self.nodes[row].state = NodeState::Running;
+            let node = &mut self.nodes[row];
+            if let Some(ExecutionBinding::Native { owner_session, attempt_id, worker_id }) = &node.execution {
+                actions.push(Action::RecoverNative {
+                    path: node.path.clone(), owner_session: owner_session.clone(), attempt_id: attempt_id.clone(),
+                    worker_id: worker_id.clone(), main: agent.start.main.clone(), channel: agent.start.channel.clone(),
+                });
+                continue;
+            }
+            node.session = None;
+            node.state = NodeState::Running;
             agent.restart = true;
         }
         for (&row, program) in &mut self.programs {
             program.restart = self.nodes[row].state == NodeState::Running;
         }
-        self.start()
+        actions.extend(self.start());
+        actions
     }
 
     pub fn path_of(&self, session: &str) -> Option<&str> {
@@ -613,7 +731,7 @@ impl Run {
         let node = NodeRun {
             path: path.clone(), node: model.id.clone(), instance: context.prefix.clone(), item: job.item.clone(),
             visit: group.visit, state: NodeState::Running, outcome: None, summary: None, items: Vec::new(), session: None,
-            model: None, effort: None, launch_settings_recorded: false,
+            execution: None, model: None, effort: None, launch_settings_recorded: false,
             visits: vec![Visit { n: group.visit, started: self.clock, ended: None, outcome: None, exit: None, output: None }],
             added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
             pending: None, invocation: None, approval: None, approval_at: None,
@@ -623,6 +741,7 @@ impl Run {
                 let start = Start {
                     label: path.clone(), path, agent: agent.agent.clone(), prompt: expand(&agent.prompt),
                     harness: agent.harness.clone().unwrap_or_else(|| "omp".into()), model: agent.model.clone(),
+                    execution: agent.execution, independent: agent.independent,
                     effort: agent.effort.clone(),
                     access: agent.access.clone().unwrap_or_else(|| "read-only".into()),
                     isolation: agent.isolation.clone().unwrap_or_else(|| "shared".into()), cwd: agent.cwd.as_deref().map(expand),
@@ -799,7 +918,12 @@ impl Run {
         self.count_live(self.groups[group].scope, false);
         self.finish_node(row, NodeState::Cancelled);
         let node = &self.nodes[row];
-        if let Some(session) = &node.session {
+        if let Some(ExecutionBinding::Native { owner_session, attempt_id, worker_id }) = &node.execution {
+            actions.push(Action::StopNative {
+                path: node.path.clone(), owner_session: owner_session.clone(), attempt_id: attempt_id.clone(),
+                worker_id: worker_id.clone(),
+            });
+        } else if let Some(session) = &node.session {
             actions.push(Action::Stop { path: node.path.clone(), session: session.clone() });
         }
     }
@@ -816,9 +940,13 @@ impl Run {
         let mut actions = Vec::new();
         if !self.active() || self.scopes.is_empty() { return actions }
         if self.status == RunStatus::Running {
-            for agent in self.agents.values_mut().filter(|agent| agent.restart) {
+            for (&row, agent) in self.agents.iter_mut().filter(|(_, agent)| agent.restart) {
                 agent.restart = false;
-                actions.push(Action::Start(agent.start.clone()));
+                let mut start = agent.start.clone();
+                if matches!(self.nodes[row].execution, Some(ExecutionBinding::Session { .. })) {
+                    start.execution = Execution::Session;
+                }
+                actions.push(Action::Start(start));
             }
             for (&row, program) in self.programs.iter_mut().filter(|(_, program)| program.restart) {
                 if self.nodes[row].pending.is_some() {
@@ -876,7 +1004,9 @@ fn effective_setting<'a>(
         .or_else(|| definition().map(|value| (value, Source::Agent)))
         .or(fallback.map(|value| (value, Source::Jam)));
     match launched {
-        Some((row, value)) if row.launch_settings_recorded && row.session.is_some() && value != configured.map(|(value, _)| value) => {
+        Some((row, value)) if row.launch_settings_recorded &&
+            (row.session.is_some() || matches!(row.execution, Some(ExecutionBinding::Native { worker_id: Some(_), .. }))) &&
+            value != configured.map(|(value, _)| value) => {
             value.map(|value| (value, Source::Launched))
         }
         _ => configured,
@@ -884,6 +1014,21 @@ fn effective_setting<'a>(
 }
 
 impl NodeRun {
+    fn has_native_attempt(&self, attempt: &str) -> bool {
+        matches!(&self.execution, Some(ExecutionBinding::Native { attempt_id, .. }) if attempt_id == attempt)
+    }
+
+    fn can_refuse_launch(&self) -> bool {
+        self.session.is_none() && self.outcome.is_none() &&
+            !matches!(self.execution, Some(ExecutionBinding::Native { worker_id: Some(_), .. } | ExecutionBinding::Refused { .. }))
+    }
+
+    fn record_launch_settings(&mut self, model: Option<String>, effort: Option<String>) {
+        self.model = model;
+        self.effort = effort;
+        self.launch_settings_recorded = true;
+    }
+
     fn current_visit(&mut self) -> &mut Visit {
         if self.visits.is_empty() {
             self.visits.push(Visit { n: self.visit, started: 0, ended: None, outcome: None, exit: None, output: None });
