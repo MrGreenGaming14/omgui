@@ -485,6 +485,13 @@ fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> R
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }
 
+/// System in the profile's Appearance picker supersedes the old app-wide choice.
+pub(crate) fn clear_legacy_color_scheme(data_dir: &Path) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    edit_setting(&store(data_dir)?, Setting::ColorScheme { value: None })?;
+    Ok(())
+}
+
 #[napi]
 pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;

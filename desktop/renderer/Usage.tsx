@@ -94,9 +94,9 @@ async function redeem(ticket: string) {
 }
 
 function Meter({fraction, label}: {fraction: number; label: string}) {
-  return <ProgressBar label={label} isLabelHidden value={Math.min(fraction, 1) * 100}
+  return <ProgressBar label={label} data-omgui-meter="" isLabelHidden value={Math.min(fraction, 1) * 100}
     formatValueLabel={() => percent(fraction)}
-    variant={fraction >= 1 ? 'error' : fraction >= 0.5 ? 'warning' : 'neutral'} />;
+    variant={fraction >= 0.8 ? 'error' : fraction >= 0.5 ? 'warning' : 'neutral'} />;
 }
 
 function CompactMeters({peaks, stale = false}: {peaks: UsagePeaks; stale?: boolean}) {

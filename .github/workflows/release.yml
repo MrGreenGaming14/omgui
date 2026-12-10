@@ -20,6 +20,9 @@ jobs:
     uses: ./.github/workflows/ci.yml
   setup:
     if: github.repository == 'MrGreenGaming14/omgui' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     outputs:
       channel: ${{ steps.release.outputs.channel }}

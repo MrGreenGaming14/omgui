@@ -195,7 +195,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
           containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
           placeholder="No available harness" onChange={chooseHarness} />
       ) : (
-        <Text role="status" type="supporting" color="secondary">{status}</Text>
+        <Text role="status" type="supporting" color="secondary" className={loadFailed ? 'harness-warning' : undefined}>{status}</Text>
       )}
       {(recovery?.size || recoveryOpen) ? (
         <Button label="Harness recovery" tooltip="Harness recovery" variant="ghost" size="sm" isIconOnly={Boolean(harness)}
@@ -409,7 +409,8 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               editor.current?.focus({preventScroll: true});
               interrupt();
             }} />}
-          <Button label={sendLabel} tooltip={working ? `Enter to ${mode}; Ctrl+Enter to ${alternate}` : 'Send'} variant="primary" size="sm" isIconOnly={!working}
+          <Button label={sendLabel} tooltip={working ? `Enter to ${mode}; Ctrl+Enter to ${alternate}` : 'Send'} variant="primary"
+            data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
             isDisabled={!canSend} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
         </HStack>}
       />

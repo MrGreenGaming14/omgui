@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,14 +17,9 @@ use iced::widget::image::Handle;
 use iced::widget::{canvas as canvas_widget, container, space, stack};
 use iced::{Background, Color, Degrees, Element, Fill, Point, Rectangle, Renderer, Size, Theme, mouse};
 
-use crate::theme::contrast::{Rgb, luminance, over, ratio};
+pub use omgui_theme::ground::{Input, MAX_BYTES, MAX_SIDE, Verdict, evaluate};
 use crate::theme::{ColorRole, GroundAlign, GroundAttach, GroundFit, GroundSpec, PatternKind, TokenSet, generation};
 
-/// Longest side kept after decoding; larger images are downscaled once.
-pub const MAX_SIDE: u32 = 3840;
-/// Largest image file read; bigger files are refused.
-pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
-const SAMPLE: u32 = 64;
 const MAX_CELLS: f32 = 200_000.0;
 
 /// A decoded ground image.
@@ -48,100 +44,20 @@ fn decode_limited(path: &Path, max_bytes: u64, max_side: u32) -> Outcome {
     if len > max_bytes {
         return Err(fail(format!("the file is {:.1} MB and images over {} MB are refused", len as f64 / 1_048_576.0, max_bytes / 1_048_576)));
     }
-    let image = ::image::ImageReader::open(path).map_err(|e| fail(e.to_string()))?
-        .with_guessed_format().map_err(|e| fail(e.to_string()))?
-        .decode().map_err(|e| fail(e.to_string()))?;
-    let mut rgba = image.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    if width == 0 || height == 0 {
-        return Err(fail("the image is empty".into()));
-    }
-    let mut notice = None;
-    if width.max(height) > max_side {
-        let scale = max_side as f32 / width.max(height) as f32;
-        let (w, h) = (((width as f32 * scale).round() as u32).max(1), ((height as f32 * scale).round() as u32).max(1));
-        rgba = ::image::imageops::resize(&rgba, w, h, ::image::imageops::FilterType::Triangle);
-        notice = Some(format!("Theme: the ground image {} is {width}×{height}; downscaled to {w}×{h}", path.display()));
-    }
-    let (width, height) = rgba.dimensions();
-    let thumb = ::image::imageops::thumbnail(&rgba, width.min(SAMPLE), height.min(SAMPLE));
-    let samples: Arc<[[u8; 4]]> = thumb.as_raw().chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
-    Ok(Decoded { handle: Handle::from_rgba(width, height, rgba.into_raw()), size: (width, height), samples, notice })
+    let mut bytes = Vec::new();
+    std::io::Read::take(std::fs::File::open(path).map_err(|e| fail(e.to_string()))?, max_bytes + 1)
+        .read_to_end(&mut bytes).map_err(|e| fail(e.to_string()))?;
+    if bytes.len() as u64 > max_bytes { return Err(fail("the image exceeds the size limit".into())); }
+    let decoded = omgui_theme::ground::decode(&bytes, path, max_side)?;
+    let (width, height) = decoded.rgba.dimensions();
+    Ok(Decoded {
+        handle: Handle::from_rgba(width, height, decoded.rgba.into_raw()),
+        size: (width, height),
+        samples: decoded.samples,
+        notice: decoded.notice,
+    })
 }
 
-// ---------------------------------------------------------------- contrast
-
-fn rgba(c: Color) -> [f32; 4] { [c.r, c.g, c.b, c.a] }
-
-/// What the contrast check looks at.
-pub struct Input<'a> {
-    pub ground: Color,
-    /// What shows through a translucent ground: black for dark themes, white for light ones.
-    pub backdrop: Rgb,
-    pub gradient: &'a [Color],
-    /// The image thumbnail and its opacity.
-    pub image: Option<(&'a [[u8; 4]], f32)>,
-    pub pattern: Option<Color>,
-    pub tint: Option<Color>,
-    pub text: Color,
-    pub min: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Verdict {
-    Fine(f32),
-    /// The tint (colour and alpha) that replaces the theme's.
-    Tinted { tint: Color, before: f32, after: f32 },
-    Plain { before: f32 },
-}
-
-/// Worst-case contrast of `text` against backgrounds whose luminance spans `lo..=hi`.
-fn worst(text: f32, lo: f32, hi: f32) -> f32 {
-    if (lo..=hi).contains(&text) { 1.0 } else { ratio(text, lo).min(ratio(text, hi)) }
-}
-
-/// Estimates the contrast of the text colour against the composed ground (darkest and brightest samples),
-/// and finds the smallest light or dark tint that reaches `min` when it falls short.
-pub fn evaluate(input: &Input) -> Verdict {
-    let base = over(rgba(input.ground), input.backdrop);
-    let (mut lo, mut hi) = ([1.0; 3], [0.0; 3]);
-    let (mut lo_l, mut hi_l) = (f32::MAX, f32::MIN);
-    let mut track = |c: Rgb| {
-        let l = luminance(c);
-        if l < lo_l { (lo, lo_l) = (c, l); }
-        if l > hi_l { (hi, hi_l) = (c, l); }
-    };
-    let mut composite = |under| {
-        track(under);
-        if let Some((pixels, opacity)) = input.image {
-            for p in pixels {
-                track(over([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0 * opacity], under));
-            }
-        }
-        if let Some(pattern) = input.pattern { track(over(rgba(pattern), under)); }
-    };
-    if input.gradient.is_empty() {
-        composite(base);
-    } else {
-        for color in input.gradient { composite(over(rgba(*color), base)); }
-    }
-    let text = luminance([input.text.r, input.text.g, input.text.b]);
-    let through = |tint: Option<[f32; 4]>| {
-        let f = |c: Rgb| tint.map_or(c, |t| over(t, c));
-        let (a, b) = (luminance(f(lo)), luminance(f(hi)));
-        worst(text, a.min(b), a.max(b))
-    };
-    let before = through(input.tint.map(rgba));
-    if input.min <= 0.0 || before >= input.min { return Verdict::Fine(before) }
-    let best = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]].into_iter()
-        .map(|c: Rgb| (c, through(Some([c[0], c[1], c[2], 1.0]))))
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("two candidates");
-    if best.1 < input.min { return Verdict::Plain { before } }
-    let alpha = (1..=100).map(|i| i as f32 / 100.0).find(|a| through(Some([best.0[0], best.0[1], best.0[2], *a])) >= input.min).unwrap_or(1.0);
-    let tint = Color::from_rgba(best.0[0], best.0[1], best.0[2], alpha); // lint:allow computed tint, not a theme literal
-    Verdict::Tinted { tint, before, after: through(Some([best.0[0], best.0[1], best.0[2], alpha])) }
-}
 
 // ------------------------------------------------------------------- state
 

@@ -23,8 +23,9 @@ import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
+import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -47,11 +48,12 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
-  userTiles(dataDir: string): Promise<string>;
+  userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
+  userTilePreview(source: string, sessionRead: boolean): Promise<string>;
   saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
   reviewUserTile(dataDir: string, id: string): Promise<string>;
   grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
-  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
+  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
   probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
   readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
@@ -238,6 +240,7 @@ async function start(): Promise<void> {
   });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
@@ -289,10 +292,15 @@ async function start(): Promise<void> {
     return write;
   });
 
-  handle(requests.userTiles, async () => parseUserTiles(await native.userTiles(dataDir)));
+  handle(requests.userTiles, async (_window, revision) => {
+    const catalog = await native.userTiles(dataDir, revision);
+    return catalog == null ? null : parseUserTiles(catalog);
+  });
+  handle(requests.userTilePreview, async (_window, source, sessionRead) =>
+    parseTileNode(await native.userTilePreview(source, sessionRead)));
   handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
-  handle(requests.runUserTile, async (_window, instance, selectedSession, event) =>
-    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event))));
+  handle(requests.runUserTile, async (_window, instance, selectedSession, event, revision) =>
+    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event), revision)));
 
   let reviewingUserTile = false;
   handle(requests.grantUserTile, async (window, id, allow) => {
@@ -393,12 +401,14 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    bindWindowTheme(window, false);
     bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });
     const contents = window.webContents;
     restrictNavigation(contents);
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
+    let detachedUserTiles = 0;
     const authorize = requests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
       let frameName: string | null = null;
@@ -429,11 +439,19 @@ async function start(): Promise<void> {
           // Electron has already created this about:blank WebContents in the
           // opener's partition. Attach controls before returning it to Chromium.
           const child = new BrowserWindow(options);
+          bindWindowTheme(child, true);
           const childContents = child.webContents;
           restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
-          child.on("closed", () => { detached.delete(tile); });
+          const userTile = tile.startsWith("user:");
+          // Detached tile content is a portal owned by the workspace renderer.
+          // Keep live updates running when only a detached window is visible.
+          if (userTile && ++detachedUserTiles === 1) contents.setBackgroundThrottling(false);
+          child.on("closed", () => {
+            detached.delete(tile);
+            if (userTile && --detachedUserTiles === 0 && !contents.isDestroyed()) contents.setBackgroundThrottling(true);
+          });
           return childContents;
         },
       };

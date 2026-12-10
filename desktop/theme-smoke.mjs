@@ -19,13 +19,16 @@ export async function exerciseTheme(window, detached, data, draft, {clickButton,
     mouseClick(main, picker);
     mouseClick(main, await expectPage(main, name, ({point}, label) => point([...document.querySelectorAll('[role="option"]')].find(o => o.textContent.trim() === label)), name));
     await expectPage(main, 'saved theme choice', ({visible}, label) => [...document.querySelectorAll('dialog[open] [role="combobox"]')].some(c => visible(c) && c.innerText.includes(label)), name);
-    if (name === 'Smoke child') await screenshot(main, 'appearance');
+    if (name === 'Smoke child') {
+      await main.executeJavaScript('Promise.all(document.getAnimations().filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a => a.finished.catch(() => {}))).then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
+      await screenshot(main, 'appearance');
+    }
     pressKey(main, 'Escape');
     await expectPage(main, 'dismissed appearance settings', () => !document.querySelector('dialog[open][aria-label="Settings"]'));
   }
   async function colors(side, composer) {
     await expectPage(main, `sidebar ${side}`, (_p, color) => [...document.querySelectorAll('.session-sidebar, .tile-bar')].some(e => getComputedStyle(e).backgroundColor === color), side);
-    await expectPage(child, `detached composer ${composer} with its draft`, ({composer: input}, color, text) => input?.value === text && [...document.querySelectorAll('.astryx-chat-composer')].some(e => getComputedStyle(e).backgroundColor === color), composer, draft);
+    await expectPage(child, `detached composer ${composer} with its draft`, ({composer: input}, color, text) => input?.value === text && [...document.querySelectorAll('.astryx-chat-composer > :has(.composer-keyword-field, .astryx-chat-composer-input, textarea):not(.astryx-chat-composer-drawer)')].some(e => getComputedStyle(e).backgroundColor === color), composer, draft);
   }
   const mainPid = main.getOSProcessId(), childPid = child.getOSProcessId();
   await select('Smoke child');

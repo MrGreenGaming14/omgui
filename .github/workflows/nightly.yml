@@ -117,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$CHANNEL" = nightly ]; then
-            flags=(--prerelease --title "Nightly ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})")
+            flags=(--prerelease --title "Nightly ${VERSION##*-nightly.} (${GITHUB_SHA::7})")
           else
             flags=(--latest --title "v$VERSION")
             if [ "$DRAFT" = true ]; then flags+=(--draft); fi

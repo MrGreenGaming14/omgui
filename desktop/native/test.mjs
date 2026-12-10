@@ -13,7 +13,7 @@ const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
   answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
-  saveUserTile, send, sentImage, shutdown, startSession, transcript, userTiles,
+  saveUserTile, send, sentImage, shutdown, startSession, transcript, userTilePreview, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
 
@@ -551,15 +551,18 @@ async function newProcessView(dataDir, key, session) {
 test('unprivileged counters keep separate durable state and do not lose concurrent events', async t => {
   const dataDir = await temporaryDataDir(t);
   await saveTile(dataDir, 'counter', counter);
-  assert.deepEqual(JSON.parse(await userTiles(dataDir)), [{
+  const catalog = JSON.parse(await userTiles(dataDir));
+  assert.equal(catalog.definitions.length, 1);
+  const {revision: definitionRevision, ...definition} = catalog.definitions[0];
+  assert.deepEqual(definition, {
     id: 'counter', title: 'counter', source: counter, sessionRead: false, multiple: true, granted: false,
-  }]);
+  });
   const first = instance('counter');
   const second = instance('counter', 2);
   const press = JSON.stringify({kind: 'press', id: 'add', value: null});
   const count = node => Number(node.children[0].props.text);
-  await Promise.all(Array.from({length: 6}, () => runUserTile(dataDir, first, null, press)));
-  assert.equal(count(JSON.parse(await runUserTile(dataDir, first, null, null))), 6);
+  await Promise.all(Array.from({length: 6}, () => runUserTile(dataDir, first, null, press, definitionRevision)));
+  assert.equal(count(JSON.parse(await runUserTile(dataDir, first, null, null, definitionRevision))), 6);
   assert.equal(count(JSON.parse(await runUserTile(dataDir, second, null, press))), 1);
   assert.equal(count(await newProcessView(dataDir, first)), 6);
   assert.equal(count(await newProcessView(dataDir, second)), 1);
@@ -572,11 +575,11 @@ test('only approved subscriptions receive the selected transcript, never persist
   const key = instance('reader');
   const text = async session => JSON.parse(await runUserTile(dataDir, key, session, null)).props.text;
   assert.equal(await text('s'), 'No transcript');
-  assert.equal(JSON.parse(await userTiles(dataDir))[0].granted, false);
+  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, false);
   await assert.rejects(grantUserTile(dataDir, 'reader', true), /review|confirm/i);
   const reviewed = await reviewUserTile(dataDir, 'reader');
   await grantUserTile(dataDir, 'reader', true, reviewed);
-  assert.equal(JSON.parse(await userTiles(dataDir))[0].granted, true);
+  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, true);
   assert.match(await text('s'), /tok0-0 tok0-1/);
   await assert.rejects(runUserTile(dataDir, key, 's', JSON.stringify({
     kind: 'press', id: 'copy-from-session', value: null,
@@ -589,7 +592,7 @@ test('only approved subscriptions receive the selected transcript, never persist
   assert.match((await newProcessView(dataDir, key, 's')).props.text, /tok0-0 tok0-1/);
   assert.equal((await newProcessView(dataDir, key)).props.text, 'No transcript');
   await grantUserTile(dataDir, 'reader', false);
-  assert.equal(JSON.parse(await userTiles(dataDir))[0].granted, false);
+  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, false);
   assert.equal(await text('s'), 'No transcript');
   assert.equal((await newProcessView(dataDir, key, 's')).props.text, 'No transcript');
   await saveTile(dataDir, 'reader', `${transcriptReader}\n// Revised source`, true);
@@ -605,6 +608,71 @@ test('invalid Rhai saves cannot replace a working tile', async t => {
   const key = instance('counter');
   const node = JSON.parse(await runUserTile(dataDir, key, null, JSON.stringify({kind: 'press', id: 'add', value: null})));
   assert.equal(node.children[0].props.text, '1');
+});
+
+test('catalog and existing tile instance recover from external profile and script edits', async t => {
+  const dataDir = await temporaryDataDir(t);
+  await saveTile(dataDir, 'counter', counter);
+  await saveTile(dataDir, 'reader', transcriptReader, true);
+  const profileDir = join(dataDir, 'profiles', 'default');
+  const scripts = join(profileDir, 'scripts', 'user-tiles');
+  const script = join(scripts, (await readdir(scripts)).find(file => file.startsWith('counter-')));
+  const profile = join(profileDir, 'profile.toml');
+  const manifest = await readFile(profile, 'utf8');
+  const key = instance('counter');
+  const press = JSON.stringify({kind: 'press', id: 'add', value: null});
+  const text = async (revision, event = null) => JSON.parse(await runUserTile(dataDir, key, null, event, revision)).children[0].props.text;
+  const original = JSON.parse(await userTiles(dataDir));
+  const unchanged = await userTiles(dataDir, original.revision);
+  assert.equal(unchanged ?? null, null);
+  assert.equal(await text(original.definitions[0].revision, press), '1');
+
+  const edited = counter.replace('state.count.to_string()', '"Tally " + state.count.to_string()');
+  await writeFile(script, edited);
+  await writeFile(profile, manifest.replace('title = "counter"', 'title = "Live tally"'));
+  const update = JSON.parse(await userTiles(dataDir, original.revision));
+  assert.equal(update.definitions[0].title, 'Live tally');
+  assert.equal(update.definitions[1].revision, original.definitions[1].revision);
+  await assert.rejects(text(original.definitions[0].revision, press), /definition changed/i);
+  assert.equal(await text(update.definitions[0].revision), 'Tally 1');
+
+  await writeFile(script, 'fn view(state, ctx) {');
+  const broken = JSON.parse(await userTiles(dataDir, update.revision));
+  await assert.rejects(text(broken.definitions[0].revision), /compile user tile/i);
+  await writeFile(profile, `${manifest}\n[[tiles`);
+  const brokenProfile = JSON.parse(await userTiles(dataDir, broken.revision));
+  assert.deepEqual(brokenProfile.definitions, []);
+  assert.match(brokenProfile.notices[0], /could not read the active tile profile/i);
+  await writeFile(script, edited);
+  await writeFile(profile, manifest);
+  const recovered = JSON.parse(await userTiles(dataDir, brokenProfile.revision));
+  assert.equal(await text(recovered.definitions[0].revision), 'Tally 1');
+  assert.equal(await text(recovered.definitions[0].revision, press), 'Tally 2');
+});
+
+test('preview has no session access and a replaced script cannot inherit a grant', async t => {
+  const dataDir = await temporaryDataDir(t);
+  await cp(journals, join(dataDir, 'sessions'), {recursive: true});
+  await saveTile(dataDir, 'reader', transcriptReader, true);
+  const reviewed = await reviewUserTile(dataDir, 'reader');
+  await grantUserTile(dataDir, 'reader', true, reviewed);
+  const key = instance('reader');
+  const run = async () => JSON.parse(await runUserTile(dataDir, key, 's', null)).props.text;
+  assert.match(await run(), /tok0-0/);
+  await saveTile(dataDir, 'other', counter); // An unrelated manifest edit must not revoke the reader's grant.
+
+  const draft = transcriptReader.replace('"No transcript"', '"Preview only"');
+  assert.equal(JSON.parse(await userTilePreview(draft, true)).props.text, 'Preview only');
+  await assert.rejects(userTilePreview('fn view(state, ctx) {', true), /compile user tile preview/i);
+  assert.match(await run(), /tok0-0/);
+
+  const scripts = join(dataDir, 'profiles', 'default', 'scripts', 'user-tiles');
+  const script = join(scripts, (await readdir(scripts)).find(file => file.startsWith('reader-')));
+  await writeFile(script, draft);
+  assert.equal(await run(), 'Preview only');
+  await writeFile(script, transcriptReader);
+  assert.equal(await run(), 'No transcript');
+  assert.equal(JSON.parse(await userTiles(dataDir)).definitions[0].granted, false);
 });
 
 test('runtime-built state cannot exceed tile value nesting limits', async t => {

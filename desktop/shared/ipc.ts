@@ -2,7 +2,7 @@ import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type TranscriptActivity, type UserTileDef, type UserTileInput,
+  type TranscriptActivity, type UserTileCatalog, type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
@@ -162,12 +162,29 @@ function parseUserTileId(value: unknown): string {
   return value;
 }
 
+function isUserTileSource(value: unknown): value is string {
+  return typeof value === 'string' && fitsUtf8(value, MAX_USER_TILE_SOURCE_BYTES) &&
+    /\S/.test(value) && !/[\uD800-\uDFFF]/u.test(value);
+}
+
+function parseUserTilePreview([source, sessionRead]: readonly unknown[]): [string, boolean] {
+  if (!isUserTileSource(source) || typeof sessionRead !== 'boolean') throw new TypeError('Invalid user tile preview');
+  return [source, sessionRead];
+}
+
+function isCatalogRevision(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 20 && !/[^0-9]/.test(value);
+}
+
+function isDefinitionRevision(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/.test(value);
+}
+
 function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
   const { id, title, source, sessionRead } = value;
   if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || !title.trim() ||
       !fitsUtf8(title.trim(), MAX_USER_TILE_TITLE_BYTES) || /[\uD800-\uDFFF]/u.test(title) ||
-      typeof source !== 'string' || !fitsUtf8(source, MAX_USER_TILE_SOURCE_BYTES) ||
-      !/\S/.test(source) || /[\uD800-\uDFFF]/u.test(source) || typeof sessionRead !== 'boolean') {
+      !isUserTileSource(source) || typeof sessionRead !== 'boolean') {
     throw new TypeError('Invalid user tile definition');
   }
   return { id: parseUserTileId(id), title: title.trim(), source, sessionRead };
@@ -214,9 +231,10 @@ function parseTileEvent(event: unknown): TileEvent | null {
   throw new TypeError('Invalid user tile event');
 }
 
-function parseRunUserTile([instance, session, event]: readonly unknown[]): [string, string | null, TileEvent | null] {
+function parseRunUserTile([instance, session, event, revision]: readonly unknown[]): [string, string | null, TileEvent | null, string] {
   if (typeof instance !== 'string' || !parseUserTileInstance(instance)) throw new TypeError('Invalid user tile instance');
-  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event)];
+  if (!isDefinitionRevision(revision)) throw new TypeError('Invalid user tile revision');
+  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event), revision];
 }
 
 function parseSaveProjectNote([project, revision, text, shared]: readonly unknown[]): [string, string, string, boolean] {
@@ -273,10 +291,14 @@ export const requests = {
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
-  userTiles: request<[]>('userTiles', 0, () => []),
+  userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
+    if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
+    return [revision];
+  }),
+  userTilePreview: request('userTilePreview', 2, parseUserTilePreview),
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
-  runUserTile: request('runUserTile', 3, parseRunUserTile),
+  runUserTile: request('runUserTile', 4, parseRunUserTile),
   probeSessionPng: request('probeSessionPng', 2, parseSessionPng),
   readSessionPng: request('readSessionPng', 2, parseSessionPng),
   listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
@@ -330,22 +352,23 @@ function parseUserTileDefinition(value: unknown): UserTileDef {
     throw new TypeError('Invalid native user tile definition');
   }
   const definition = value as Record<string, unknown>;
-  const { multiple, granted } = definition;
-  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean') {
+  const { multiple, granted, revision } = definition;
+  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean' || !isDefinitionRevision(revision)) {
     throw new TypeError('Invalid native user tile definition');
   }
-  return { ...parseUserTileInput(definition), multiple, granted };
+  return { ...parseUserTileInput(definition), multiple, granted, revision };
 }
 
-export function parseUserTiles(json: string): UserTileDef[] {
-  if (json.length > MAX_USER_TILE_DEFINITIONS * MAX_USER_TILE_DEFINITION_JSON) {
-    throw new TypeError('Invalid native user tile list');
-  }
-  const tiles: unknown = JSON.parse(json);
-  if (!Array.isArray(tiles) || tiles.length > MAX_USER_TILE_DEFINITIONS) {
-    throw new TypeError('Invalid native user tile list');
-  }
-  return tiles.map(parseUserTileDefinition);
+export function parseUserTiles(json: string): UserTileCatalog {
+  const invalid = () => new TypeError('Invalid native user tile catalog');
+  if (json.length > MAX_USER_TILE_DEFINITIONS * (MAX_USER_TILE_DEFINITION_JSON + 6_200)) throw invalid();
+  const catalog: unknown = JSON.parse(json);
+  if (!hasExactKeys(catalog, ['revision', 'definitions', 'notices'])) throw invalid();
+  const { revision, definitions, notices } = catalog;
+  if (!isCatalogRevision(revision) || !Array.isArray(definitions) || definitions.length > MAX_USER_TILE_DEFINITIONS ||
+      !Array.isArray(notices) || notices.length > MAX_USER_TILE_DEFINITIONS ||
+      !notices.every(notice => typeof notice === 'string' && fitsUtf8(notice, 1_024))) throw invalid();
+  return {revision, definitions: definitions.map(parseUserTileDefinition), notices};
 }
 
 export function parseUserTileReview(json: string): UserTileDef {

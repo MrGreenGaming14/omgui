@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod chrome;
 mod decisions;
 mod local_png;
 #[cfg(windows)]
@@ -17,6 +19,7 @@ mod project_files;
 mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
+mod theme;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -358,13 +361,18 @@ async fn answer(data_dir: String, id: String, decision: String, values: Vec<Stri
 }
 
 #[napi]
-async fn user_tiles(data_dir: String) -> Result<String> {
-    user_tiles::list(data_dir).await
+async fn user_tiles(data_dir: String, known: Option<String>) -> Result<Option<String>> {
+    user_tiles::list(data_dir, known).await
 }
 
 #[napi]
 async fn save_user_tile(data_dir: String, input: String) -> Result<()> {
     user_tiles::save(data_dir, input).await
+}
+
+#[napi]
+async fn user_tile_preview(source: String, session_read: bool) -> Result<String> {
+    user_tiles::preview(source, session_read).await
 }
 
 // Native host only: bind the confirmation dialog to the exact reviewed profile and source.
@@ -379,8 +387,9 @@ async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Op
 }
 
 #[napi]
-async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
-    user_tiles::run(data_dir, instance, session, event).await
+async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>,
+    expected: Option<String>) -> Result<String> {
+    user_tiles::run(data_dir, instance, session, event, expected).await
 }
 
 #[napi]

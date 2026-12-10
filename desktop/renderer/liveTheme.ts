@@ -24,7 +24,9 @@ export function attachTheme(root: HTMLElement) {
   if (roots.size === 1) {
     wake();
     timer = window.setInterval(() => {
-      if ([...roots].some(element => !element.ownerDocument.hidden)) void store.refresh();
+      for (const root of roots) {
+        if (!root.ownerDocument.hidden) { void store.refresh(); break; }
+      }
     }, 500);
     scheme.addEventListener('change', wake);
     window.addEventListener('focus', wake);

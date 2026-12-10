@@ -84,7 +84,7 @@ fn fonts_scales_and_line_height_apply() {
     let (t, errors) = resolve(&appearance("dark", "scale.text = 9\nline.height = 9"), Variant::Dark);
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(t.text(TextRole::Body), 14.0);
-    assert_eq!((t.text_scale, t.line_height), (1.0, astryx::LINE_HEIGHT));
+    assert_eq!((t.text_scale, t.line_height), (1.0, DEFAULT_LINE_HEIGHT));
 }
 
 fn write_theme(dir: &Path, id: &str, body: &str) {
@@ -331,7 +331,7 @@ terminal = 1.3
 line.prose = 1.9
 "##), Variant::Dark);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (astryx::LINE_HEIGHT, 1.1, 1.9));
+    assert_eq!((t.line_height, t.line(LineRole::Code), t.line(LineRole::Prose)), (DEFAULT_LINE_HEIGHT, 1.1, 1.9));
 }
 
 #[test]

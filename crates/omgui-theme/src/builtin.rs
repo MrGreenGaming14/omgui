@@ -1,6 +1,6 @@
 use super::tokens::{IconSpec, MotionSpec, Paint, StyleKey, StyleSpec, StyleStates, TokenSet, WindowSpec};
 use super::{AlphaRole, ColorRole as C, RadiusRole, StyleState, TextRole, Variant, astryx};
-use crate::fonts::DEFAULT;
+use super::DEFAULT_FONT as DEFAULT;
 use iced::{Font, font::Weight};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};

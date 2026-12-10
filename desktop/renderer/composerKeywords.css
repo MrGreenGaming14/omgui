@@ -55,6 +55,11 @@
   background: none;
 }
 
+.composer-mention {
+  color: var(--omgui-color-mention, var(--color-text-info));
+  background: none;
+}
+
 .composer-image-token {
   color: var(--prompt-image-color);
   background: none;

@@ -8,7 +8,7 @@ Record the candidate SHA, version, tag, channel, workflow run, attempt, and plat
 
 **Stable:** merge the intended `X.Y.Z` workspace version, confirm `vX.Y.Z` does not exist, then run `gh workflow run release.yml --ref main -f publish=stable-draft` (or `stable` to publish immediately). Check the dispatched SHA. The workflow builds that version and publishes only after CI passes. A draft has no tag until published; verify its downloads before choosing **Publish release**. Stable and nightly builds retain the same trusted `nightly.yml` attestation identity. Bump the workspace version before the next stable release; do not relabel nightly bytes. [#630](https://github.com/MrGreenGaming14/omp-gui/issues/630) tracks macOS CI.
 
-Require green `ci` for the **same full SHA**: setup, workspace-hack and theme checks, backend and Electron checks, and both release package jobs. See the [CI entry point](../.github/workflows/ci.yml) and [backend jobs](../.github/workflows/ci-platform.yml). A PR merge-ref run or a green neighbor commit does not substitute. `publish` runs only after every other job of its own run has passed, so a published release had green CI for its SHA in the run that built it; record that run. Treat publication as availability, not acceptance.
+Require a green `release` run for the **same full SHA**, including its [reusable CI checks](../.github/workflows/ci.yml) and both package jobs. A PR merge-ref run or a green neighbor commit does not substitute. `publish` runs only after that run's CI and packaging pass. Record the run that built the bytes. Treat publication as availability, not acceptance.
 
 ## Know which bytes are being checked
 

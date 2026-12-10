@@ -395,7 +395,10 @@ impl TokenSet {
         let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let unknown = || Error::new(Errc::NotFound, format!("unknown theme key `{key}`"));
         let (kind, name) = key.split_once('.').ok_or_else(unknown)?;
-        let num = |v: &TokenValue| match v { TokenValue::Number(n) => Ok(*n), _ => Err(bad("expected a number")) };
+        let num = |v: &TokenValue| match v {
+            TokenValue::Number(n) if n.is_finite() => Ok(*n),
+            _ => Err(bad("expected a finite number")),
+        };
         let target = match kind {
             "color" => {
                 let r = ColorRole::parse(name).ok_or_else(unknown)?;
@@ -430,9 +433,7 @@ impl TokenSet {
         Ok(())
     }
 
-    /// Applies `<component>.<part>.<state>.<field>`, or `<component>.<state>.<field>` when the
-    /// component has a `field` part (or only one part); nothing changes when the path or value is bad.
-    fn apply_style(&mut self, path: &str, v: &TokenValue) -> Option<()> {
+    fn style_path<'a>(&self, path: &'a str) -> Option<(StyleKey, StyleState, &'a str)> {
         let (component, tail) = path.split_once('.')?;
         let (part_or_state, tail) = tail.split_once('.')?;
         let (key, state, field) = if let Some(state) = StyleState::parse(part_or_state) {
@@ -450,6 +451,13 @@ impl TokenSet {
             let key = self.styles.keys().find(|k| k.component == component && k.part == part_or_state)?;
             (*key, StyleState::parse(state)?, field)
         };
+        Some((key, state, field))
+    }
+
+    /// Applies `<component>.<part>.<state>.<field>`, or `<component>.<state>.<field>` when the
+    /// component has a `field` part (or only one part); nothing changes when the path or value is bad.
+    fn apply_style(&mut self, path: &str, v: &TokenValue) -> Option<()> {
+        let (key, state, field) = self.style_path(path)?;
         let number = match v { TokenValue::Number(n) if n.is_finite() => Some(*n), _ => None };
         let size = number.filter(|n| *n >= 0.0);
         let mut spec = self.styles.get(&key)?.0[state as usize].unwrap_or_default();
@@ -490,7 +498,8 @@ impl TokenSet {
             TokenValue::Color(c) => Paint::Literal(*c),
             TokenValue::Ref(r) => Paint::Role(ColorRole::parse(r)?),
             TokenValue::Alpha { base, alpha } => match (ColorRole::parse(base)?, alpha.parse::<f32>()) {
-                (r, Ok(a)) => Paint::Scaled(r, a),
+                (r, Ok(a)) if (0.0..=1.0).contains(&a) => Paint::Scaled(r, a),
+                (_, Ok(_)) => return None,
                 (r, Err(_)) => Paint::Alpha(r, AlphaRole::parse(alpha)?),
             },
             TokenValue::Number(_) => return None,
@@ -504,18 +513,29 @@ impl TokenSet {
     /// `apply_table` plus the folder of the theme layer being applied, which resolves
     /// `window.ground.image` and `icon.set = "custom"` against that layer's folder.
     pub fn apply_table_in(&mut self, t: &toml::Table, folder: Option<&Path>) -> Vec<Error> {
+        self.apply_table_traced(t, folder, |_, _| {})
+    }
+
+    pub(super) fn apply_table_traced(
+        &mut self,
+        t: &toml::Table,
+        folder: Option<&Path>,
+        mut declared: impl FnMut(&Self, &str),
+    ) -> Vec<Error> {
         let mut flat = Vec::new();
         flatten("", t, &mut flat);
         let mut errors = Vec::new();
         let mut fonts: Vec<(&str, FontPatch)> = Vec::new();
+        let mut font_keys = Vec::new();
         let mut scales = Vec::new();
         let mut rest = Vec::new();
         let mut alias = Vec::new();
         let mut canon = Vec::new();
         for (k, v) in &flat {
             if let Some(path) = k.strip_prefix("font.") {
-                if let Err(e) = font_entry(&mut fonts, k, path, v) {
-                    errors.push(e);
+                match font_entry(&mut fonts, k, path, v) {
+                    Ok(()) => font_keys.push(k),
+                    Err(e) => errors.push(e),
                 }
             } else if k.starts_with("scale.") {
                 match v {
@@ -540,7 +560,9 @@ impl TokenSet {
             }
         }
         for (k, v) in merged {
+            let before = errors.len();
             self.apply_new_key(&k, v, folder, &mut errors);
+            if errors.len() == before { declared(self, &k); }
         }
         for (_, patch) in fonts.iter().filter(|(r, _)| *r == "ui") {
             for i in 0..TextRole::COUNT {
@@ -554,6 +576,8 @@ impl TokenSet {
                 self.text[r as usize].1 = patch.apply(self.text[r as usize].1, r == TextRole::Mono);
             }
         }
+        font_keys.sort_by_key(|key| !(key.as_str() == "font.ui" || key.starts_with("font.ui.")));
+        for key in font_keys { declared(self, key); }
         for (k, value) in scales {
             if !(0.5..=3.0).contains(&value) {
                 errors.push(Error::new(Errc::InvalidArgument, format!("`{k}` must be within [0.5, 3.0]")));
@@ -562,8 +586,12 @@ impl TokenSet {
             match k.as_str() {
                 "scale.text" => self.text_scale = value,
                 "scale.space" => self.space_scale = value,
-                _ => errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{k}`"))),
+                _ => {
+                    errors.push(Error::new(Errc::NotFound, format!("unknown theme key `{k}`")));
+                    continue;
+                }
             }
+            declared(self, k);
         }
         let mut values: Vec<_> = rest
             .into_iter()
@@ -579,7 +607,12 @@ impl TokenSet {
             })
             .collect();
         values.sort_by_key(|(_, v)| matches!(v, TokenValue::Ref(_) | TokenValue::Alpha { .. }));
-        errors.extend(values.into_iter().filter_map(|(k, v)| self.apply(&k, v).err()));
+        for (key, value) in values {
+            match self.apply(&key, value) {
+                Ok(()) => declared(self, &key),
+                Err(error) => errors.push(error),
+            }
+        }
         errors
     }
 
@@ -659,7 +692,7 @@ impl TokenSet {
         let bad = |why: &str| Error::new(Errc::InvalidArgument, format!("bad value for `{key}`: {why}"));
         let num = |v: &toml::Value| match v {
             toml::Value::Integer(i) => Some(*i as f32),
-            toml::Value::Float(f) => Some(*f as f32),
+            toml::Value::Float(f) if (*f as f32).is_finite() => Some(*f as f32),
             _ => None,
         };
         fn pat(g: &mut GroundSpec) -> &mut GroundPattern {
@@ -953,16 +986,56 @@ impl TokenSet {
         }
         style
     }
+
+    pub(super) fn canonical_keys(&self, key: &str, mut add: impl FnMut(&str)) {
+        if let Some(path) = key.strip_prefix("style.") {
+            if let Some((key, state, field)) = self.style_path(path) {
+                let prefix = format!("style.{}.{}.{}", key.component, key.part, state.as_str());
+                if field == "padding" {
+                    add(&format!("{prefix}.padding_x"));
+                    add(&format!("{prefix}.padding_y"));
+                } else {
+                    add(&format!("{prefix}.{}", if field == "border.width" { "border_width" } else { field }));
+                }
+            }
+        } else if let Some(key) = key.strip_prefix("line.height.") {
+            add(&format!("line.{key}"));
+        } else if let Some(path) = key.strip_prefix("font.") {
+            let (role, field) = path.split_once('.').unwrap_or((path, "family"));
+            add(&format!("font.{role}.{field}"));
+            if role == "ui" {
+                for role in TextRole::ALL.iter().filter(|&&r| r != TextRole::Mono) {
+                    add(&format!("font.{role}.{field}"));
+                }
+            }
+        } else {
+            add(key);
+        }
+    }
 }
-/// Resolves a `window.ground.image` path inside `folder`: no absolute paths, no `..`, and the
-/// file must exist. Returns the absolute path.
+/// Resolves a regular `window.ground.image` inside the theme folder's `images/`.
 fn resolve_ground_image(rel: &str, folder: Option<&Path>) -> Result<PathBuf, String> {
     let Some(folder) = folder else { return Err("needs a folder theme".into()) };
-    let rel_path = Path::new(rel);
-    if rel_path.is_absolute() { return Err("absolute paths are not allowed".into()) }
-    let joined = omgui_util::fs::confine(folder, rel_path).map_err(|e| e.to_string())?;
-    if !joined.is_file() { return Err(format!("file `{rel}` not found in the theme folder")) }
-    Ok(joined)
+    use std::path::Component;
+    let image = Path::new(rel);
+    let mut components = image.components();
+    if components.next() != Some(Component::Normal("images".as_ref())) {
+        return Err("expected a path under images/".into());
+    }
+    let mut path = folder.join("images");
+    let mut parts = components.peekable();
+    if parts.peek().is_none() || parts.clone().count() > 8 { return Err("invalid image path depth".into()); }
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else { return Err("only normal path components are allowed".into()); };
+        if !super::local_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            return Err(format!("image folder for `{rel}` does not exist or is linked"));
+        }
+        path.push(name);
+    }
+    if !super::local_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("file `{rel}` not found in the theme folder"));
+    }
+    omgui_util::fs::canonicalize(&path).map_err(|e| e.to_string())
 }
 
 fn number(v: f32) -> toml::Value {
@@ -1041,7 +1114,7 @@ impl FontPatch {
         if let Some(fam) = &self.family {
             font.family = match fam.as_str() {
                 "default" if mono => Family::Monospace,
-                "default" => crate::fonts::DEFAULT.family,
+                "default" => super::DEFAULT_FONT.family,
                 name => family(name).family,
             };
         }
@@ -1192,9 +1265,10 @@ pub fn override_value<'a>(t: &'a toml::Table, key: &str) -> Option<&'a toml::Val
 
 pub fn set_override(t: &mut toml::Table, key: &str, value: Option<toml::Value>) {
     t.remove(key);
-    if let Some((head, tail)) = key.split_once('.') {
+    for (i, _) in key.match_indices('.') {
+        let head = &key[..i];
         if let Some(toml::Value::Table(inner)) = t.get_mut(head) {
-            set_override(inner, tail, None);
+            set_override(inner, &key[i + 1..], None);
             if inner.is_empty() { t.remove(head); }
         }
     }

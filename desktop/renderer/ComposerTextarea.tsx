@@ -14,12 +14,11 @@ const keywordColors = {
   jammin: [20, 320],
 } as const;
 const joins = String.raw`\p{Alphabetic}\p{Number}_`;
+const mentionSource = String.raw`(?<!\P{White_Space})(@(?:"[^"\n]*"|(?!")[^\p{White_Space}]+))`;
 const highlightPattern = new RegExp(
-  String.raw`(?<![${joins}./\\-])(?<!::)(?:${Object.keys(keywordColors).join('|')})(?![${joins}/\\(-]|\.[${joins}-])|${imageTokenSource}`, 'gu',
+  String.raw`(?<![${joins}./\\-])(?<!::)(?:${Object.keys(keywordColors).join('|')})(?![${joins}/\\(-]|\.[${joins}-])|${imageTokenSource}|${mentionSource}`, 'gu',
 );
 const commandPattern = /^\/[\p{Alphabetic}\p{Number}_.:-]+/u;
-// Zero-width so a nested @ inside a quoted mention can also take precedence.
-const mentionPattern = /(?<!\P{White_Space})(?=@("[^"\n]*"|(?!")[^\p{White_Space}]+))/gu;
 
 function highlight(text: string) {
   const candidates = text.matchAll(highlightPattern);
@@ -27,9 +26,6 @@ function highlight(text: string) {
   if (candidate.done) return null;
 
   const commandEnd = commandPattern.exec(text)?.[0].length ?? 0;
-  const mentions = text.matchAll(mentionPattern);
-  let mention = mentions.next();
-  let mentionEnd = 0;
   let parts: ReactNode[] | undefined;
   let plainStart = 0;
   for (; !candidate.done; candidate = candidates.next()) {
@@ -45,12 +41,13 @@ function highlight(text: string) {
       plainStart = start + token.length;
       continue;
     }
-    if (start < commandEnd) continue;
-    while (!mention.done && mention.value.index! < start) {
-      mentionEnd = Math.max(mentionEnd, mention.value.index! + 1 + mention.value[1].length);
-      mention = mentions.next();
+    if (candidate.value[2] !== undefined) {
+      const mention = candidate.value[2];
+      (parts ??= []).push(text.slice(plainStart, start), <mark key={start} className="composer-mention">{mention}</mark>);
+      plainStart = start + mention.length;
+      continue;
     }
-    if (start < mentionEnd) continue;
+    if (start < commandEnd) continue;
 
     const word = candidate.value[0] as keyof typeof keywordColors;
     const [hue, hueEnd, light = 62, lightEnd = 62] = keywordColors[word];
@@ -95,8 +92,10 @@ export function ComposerTextarea({ref, value, onScroll, onCompositionStart, onCo
     const mirror = mirrorRef.current;
     if (!input || !mirror) return;
     // Exclude the textarea's native scrollbar gutters, without rounding its layout width.
-    const {offsetWidth, offsetHeight, clientWidth, clientHeight, clientLeft, clientTop} = input;
-    mirror.style.inset = `${clientTop}px ${offsetWidth - clientWidth - clientLeft}px ${offsetHeight - clientHeight - clientTop}px ${clientLeft}px`;
+    const parent = mirror.parentElement!;
+    const top = input.offsetTop + input.clientTop;
+    const left = input.offsetLeft + input.clientLeft;
+    mirror.style.inset = `${top}px ${parent.clientWidth - left - input.clientWidth}px ${parent.clientHeight - top - input.clientHeight}px ${left}px`;
     syncScroll(input, mirror);
   }, [ref]);
   useLayoutEffect(syncViewport, [parts, syncViewport]);

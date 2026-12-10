@@ -64,11 +64,16 @@ impl ConfigStore {
             *self.cache.locked() = None;
             return Ok(Config::default());
         };
-        let text = String::from_utf8(text).map_err(|e| Error::new(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
-        let doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
-        let config = decode(doc)?;
+        let config = Self::decode(&text)?;
         *self.cache.locked() = on_disk.map(|at| (at, config.clone()));
         Ok(config)
+    }
+
+    /// Decodes the same on-disk config from an already captured file.
+    pub fn decode(bytes: &[u8]) -> Result<Config> {
+        let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the config isn't UTF-8: {e}")))?;
+        let doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the config isn't valid TOML: {e}")))?;
+        decode(doc)
     }
 
     pub fn save(&self, config: &Config) -> Result<()> {
