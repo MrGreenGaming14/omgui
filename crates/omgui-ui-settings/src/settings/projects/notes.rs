@@ -1,4 +1,4 @@
-use super::{Answer, StateAccess, call, refresh_context};
+use super::{Answer, StateAccess, call};
 use iced::widget::{Space, column, container, row, text_editor};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_projects::model::Notes;
@@ -112,8 +112,7 @@ impl FeatureMsg for Msg {
             Self::Reload if p.reload() => return load(app),
             Self::Saved(project, shared, result) if p.project == project => {
                 p.saved(shared, result);
-                let context = if shared.is_some() || p.stored_shared { refresh_context(app, project) } else { Task::none() };
-                return Task::batch([load(app), context]);
+                return load(app);
             }
             _ => {}
         }

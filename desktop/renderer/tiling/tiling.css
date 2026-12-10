@@ -1,0 +1,279 @@
+.tile-workbench {
+  --tile-divider: var(--spacing-1);
+  --tile-pane-min: 50px;
+  display: flex;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--color-background-surface);
+}
+
+.tile-workbench > :is(.tile-split, .tile-pane) {
+  flex: 1;
+}
+
+.tile-split {
+  display: grid;
+  min-inline-size: 0;
+  min-block-size: 0;
+  --tile-track-min: min(var(--tile-pane-min), calc((100% - var(--tile-divider)) / 2));
+}
+
+.tile-split[data-axis='row'] {
+  grid-template-columns: minmax(var(--tile-track-min), var(--tile-first)) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.tile-split[data-axis='column'] {
+  grid-template-rows: minmax(var(--tile-track-min), var(--tile-first)) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second));
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tile-separator {
+  position: relative;
+  background: var(--color-background-surface);
+}
+
+.tile-separator[tabindex] {
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.tile-split[data-axis='column'] > .tile-separator[tabindex] {
+  cursor: row-resize;
+}
+
+.tile-separator[tabindex]::before {
+  content: '';
+  position: absolute;
+  inset: 0 calc(var(--tile-divider) / -2);
+}
+
+.tile-split[data-axis='column'] > .tile-separator[tabindex]::before {
+  inset: calc(var(--tile-divider) / -2) 0;
+}
+
+.tile-separator[tabindex]:is(:hover, :focus-visible, [data-resizing='true']) {
+  outline: none;
+  background: var(--color-info);
+}
+
+.tile-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  container: tile-pane / inline-size;
+}
+
+.tile-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-block-size: var(--spacing-12);
+  padding-inline: var(--spacing-1);
+  gap: var(--spacing-1);
+  background: var(--color-background-body);
+  box-shadow: inset 0 -0.0625rem var(--color-border);
+  user-select: none;
+}
+
+.tile-pane[data-focused='true'] > .tile-bar {
+  box-shadow: inset 0 -0.0625rem var(--color-border-emphasized);
+}
+
+.tile-tabs {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  gap: var(--spacing-1);
+  padding-block: var(--spacing-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-emphasized) transparent;
+}
+
+.tile-tab-group,
+.tile-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.tile-tab-group[data-insert-before] {
+  box-shadow: -0.125rem 0 var(--color-info);
+}
+
+.tile-icon,
+.tile-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-block-size: var(--spacing-6);
+  border: 0;
+  border-radius: var(--radius-inner);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tile-icon {
+  justify-content: center;
+  inline-size: var(--spacing-6);
+  padding: 0;
+}
+
+.tile-icon[draggable='true'],
+.tile-tab[draggable='true'] {
+  cursor: grab;
+}
+
+.tile-icon:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.tile-tab {
+  padding: 0 var(--spacing-2);
+  border-radius: var(--radius-element);
+  white-space: nowrap;
+}
+
+.tile-tab-title {
+  max-inline-size: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tile-icon svg,
+.tile-tab svg,
+.tile-menu-item svg {
+  flex: none;
+  inline-size: var(--spacing-4);
+  block-size: var(--spacing-4);
+}
+
+.tile-icon:enabled:hover,
+.tile-tab:hover {
+  color: var(--color-text-primary);
+  background: var(--color-border);
+}
+
+.tile-tab[aria-selected='true'] {
+  color: var(--color-text-primary);
+  background: var(--color-accent-muted);
+}
+
+.tile-icon:focus-visible,
+.tile-tab:focus-visible {
+  outline: thin solid var(--color-info);
+  outline-offset: -0.0625rem;
+}
+
+.tile-viewport,
+.tile-mount,
+.tile-placeholder,
+.detached-tile-body {
+  display: flex;
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.tile-placeholder {
+  text-align: center;
+  overflow: auto;
+}
+
+.tile-popover {
+  position: fixed;
+  inset: auto;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-inline, flip-block, flip-inline flip-block;
+  inline-size: min(15rem, calc(100vw - 2 * var(--spacing-2)));
+  max-block-size: min(26rem, calc(100vh - 2 * var(--spacing-2)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: var(--spacing-1);
+  padding: var(--spacing-1);
+  border: thin solid var(--color-border-emphasized);
+  border-radius: var(--radius-container);
+  background: var(--color-background-popover);
+  color: var(--color-text-primary);
+  box-shadow: 0 var(--spacing-2) var(--spacing-5) color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+}
+
+.tile-popover .tile-menu-item {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.tile-popover .tile-menu-caption {
+  padding: var(--spacing-2) var(--spacing-2) var(--spacing-1);
+  color: var(--color-text-secondary);
+}
+
+.tile-error {
+  padding: var(--spacing-1) var(--spacing-2);
+  color: var(--color-text-error);
+}
+
+.tile-pane[data-drop]::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  border: thin solid var(--color-info);
+  background: color-mix(in srgb, var(--color-info) 20%, transparent);
+}
+
+.tile-pane[data-drop='left']::after { inset-inline-end: 50%; }
+.tile-pane[data-drop='right']::after { inset-inline-start: 50%; }
+.tile-pane[data-drop='top']::after { inset-block-end: 50%; }
+.tile-pane[data-drop='bottom']::after { inset-block-start: 50%; }
+
+.detached-tile {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--color-background-surface);
+  color: var(--color-text-primary);
+}
+
+.detached-tile-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-1) var(--spacing-3);
+  background: var(--color-background-body);
+  border-block-end: thin solid var(--color-border);
+}
+
+.tile-arrange-small {
+  display: none;
+}
+
+@container tile-pane (inline-size < 11rem) {
+  .tile-actions {
+    display: none;
+  }
+
+  .tile-arrange-small {
+    display: flex;
+    flex-direction: column;
+  }
+}

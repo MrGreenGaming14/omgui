@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+
+const native = createRequire(import.meta.url)('./omgui_app.node');
+
+async function fixture(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'omgui-preferences-')));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  return dir;
+}
+
+test('Rules lists ordered global and project instructions, and never scans unrelated files', async t => {
+  const dir = await fixture(t);
+  const home = join(dir, 'home');
+  const project = join(dir, 'project');
+  await mkdir(join(home, '.omp', 'agent', 'rules'), {recursive: true});
+  await mkdir(join(project, '.omp', 'rules'), {recursive: true});
+  for (const file of [
+    join(home, '.omp', 'agent', 'RULES.md'), join(project, 'AGENTS.md'), join(project, 'CLAUDE.md'),
+    join(project, '.omp', 'rules', 'review.md'), join(home, '.omp', 'agent', 'rules', 'style.md'),
+    join(project, 'not-an-instruction.md'), join(project, '.omp', 'rules', 'notes.txt'),
+  ]) await writeFile(file, '# Instructions');
+  // Use a separate process so the behavior doesn't depend on the machine's ~/.omp or mutate this runner's environment.
+  const addon = fileURLToPath(new URL('./omgui_app.node', import.meta.url));
+  const {stdout} = await promisify(execFile)(process.execPath, ['-e', `
+    const [addon, data, project] = process.argv.slice(1);
+    require(addon).preferencesDocuments(data, project, 'rules').then(
+      json => process.stdout.write(json),
+      error => { console.error(error); process.exitCode = 1; }
+    );
+  `, addon, join(dir, 'data'), project], {env: {...process.env, HOME: home, USERPROFILE: home}});
+  const found = JSON.parse(stdout).filter(row => row.exists).map(({key}) => `${key.scope}:${key.name}`);
+  assert.deepEqual(found, ['global:RULES.md', 'project:AGENTS.md', 'project:CLAUDE.md', 'global:style.md', 'project:review.md']);
+});
+
+test('document edits update actual project rules, preserve line endings, and reject stale writes and deletes', async t => {
+  const dir = await fixture(t);
+  const config = join(dir, 'data');
+  const project = join(dir, 'project');
+  const key = {kind: 'rules', scope: 'project', name: 'review.md'};
+  const file = join(project, '.omp', 'rules', key.name);
+  await mkdir(project);
+  const edit = async (revision, text) => JSON.parse(await native.preferencesEditRule(config, project, JSON.stringify({key, revision, text})));
+  const read = async () => JSON.parse(await native.preferencesReadDocument(config, project, JSON.stringify(key)));
+  const created = await edit(null, '# Review\r\n\r\nCheck work.\r\n');
+  assert.equal(await readFile(file, 'utf8'), '# Review\r\n\r\nCheck work.\r\n');
+  const changed = await edit(created.revision, '# Review\n\nCheck tests.\n');
+  assert.equal(await readFile(file, 'utf8'), '# Review\r\n\r\nCheck tests.\r\n');
+  await assert.rejects(edit(created.revision, null), /changed on disk/);
+  await assert.rejects(edit(created.revision, 'Stale'), /changed on disk/);
+  assert.deepEqual(await read(), changed);
+  await edit(changed.revision, null);
+  await assert.rejects(readFile(file), {code: 'ENOENT'});
+  assert.deepEqual(await read(), {text: '', revision: null});
+});
+
+test('project documents never follow directory or leaf symlinks across the approved root', {skip: process.platform === 'win32'}, async t => {
+  const dir = await fixture(t);
+  const project = join(dir, 'project');
+  const outside = join(dir, 'outside');
+  const file = join(outside, 'AGENTS.md');
+  await mkdir(project);
+  await mkdir(outside);
+  await writeFile(file, 'outside');
+  await symlink(file, join(project, 'AGENTS.md'));
+  const data = join(dir, 'data');
+  const read = key => native.preferencesReadDocument(data, project, JSON.stringify({scope: 'project', ...key}));
+  await assert.rejects(read({kind: 'instructions', name: 'AGENTS.md'}), /Unsafe preferences path/);
+  await symlink(outside, join(project, '.omp'), 'dir');
+  await assert.rejects(read({kind: 'rules', name: 'test.md'}), /Unsafe preferences path/);
+  await assert.rejects(native.preferencesEditRule(data, project, JSON.stringify({
+    key: {kind: 'rules', scope: 'project', name: 'test.md'}, revision: null, text: 'Do not write',
+  })), /Unsafe preferences path/);
+  await assert.rejects(read({kind: 'rules', name: '../../../outside/AGENTS.md'}), /Invalid configuration document name/);
+  assert.equal(await readFile(file, 'utf8'), 'outside');
+  await assert.rejects(readFile(join(outside, 'rules', 'test.md')), {code: 'ENOENT'});
+});
+
+test('editing app settings preserves unrelated and unknown TOML, including nested interop fields', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, [
+    'version = 1', '# This comment belongs to the user.', 'chat_line_length = 65', 'future_top = "keep"',
+    '[harness]', 'default = "omp"', 'future_harness = "keep"',
+    '[interop]', 'enabled = false', 'future_interop = "keep"',
+    '[interop.harness.codex]', 'app_rules = false', 'future_codex = "keep"', '',
+  ].join('\n'));
+  const edit = async (kind, value, other) => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify({kind, value, ...other})));
+  assert.equal((await edit('chatLineLength', 90)).chatLineLength, 90);
+  assert.equal((await edit('chatLineLength', null)).chatLineLength, null);
+  assert.equal((await edit('interopEnabled', true)).interopEnabled, true);
+  const changed = await edit('appRules', true, {harness: 'codex'});
+  assert.equal(changed.harnesses.find(h => h.id === 'codex').appRules, true);
+  await edit('defaultHarness', 'codex');
+  assert.equal(JSON.parse(await native.harnesses(dir))[0], 'codex');
+  const onDisk = await readFile(file, 'utf8');
+  for (const key of ['top', 'harness', 'interop', 'codex']) assert.match(onDisk, new RegExp(`future_${key} = "keep"`));
+  assert.match(onDisk, /# This comment belongs to the user\./);
+  assert.doesNotMatch(onDisk, /app_rules|chat_line_length/);
+  await assert.rejects(edit('chatLineLength', 241), /between 20 and 240/);
+  assert.equal(await readFile(file, 'utf8'), onDisk);
+});
+
+test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {
+  const dir = await fixture(t);
+  const data = join(dir, 'new');
+  await native.preferencesEditSetting(data, '{"kind":"reduceMotion","value":true}');
+  assert.equal(JSON.parse(await native.preferencesSettings(data)).reduceMotion, true);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, 'version = 1\ninterop = { future = "keep" }\n');
+  await native.preferencesEditSetting(dir, '{"kind":"appRules","harness":"codex","value":false}');
+  const after = JSON.parse(await native.preferencesSettings(dir));
+  assert.equal(after.harnesses.find(h => h.id === 'codex').appRules, false);
+  assert.match(await readFile(file, 'utf8'), /future = "keep"/);
+});
+
+test('Tools & MCP inventory leaves commands, environment, and connection details in the native store', async t => {
+  const dir = await fixture(t);
+  await writeFile(join(dir, 'config.toml'), [
+    'version = 1',
+    '[mcp_servers.notes]', 'command = \"private-command\"', 'args = [\"secret-arg\"]',
+    'env = { TOKEN = \"secret-token\" }', 'enabled = false',
+    '[remote_hosts.dev]', 'host = \"private.example.org\"', 'allowed_paths = [\"/secret-path\"]', '',
+  ].join('\n'));
+  assert.deepEqual(JSON.parse(await native.preferencesTools(dir)), {
+    servers: [{name: 'notes', enabled: false}],
+    remoteHosts: ['dev'],
+  });
+});

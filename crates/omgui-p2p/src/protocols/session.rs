@@ -43,7 +43,11 @@ pub(crate) async fn serve(node: Node, conn: Connection, mut stream: Stream) -> R
     node.0.grants.challenge(peer, &mut stream).await?;
     match request {
         Some(Body::ListSessions(_)) => send(&mut stream.send, Body::SessionList(SessionList { sessions: visible(&node, peer) })).await,
-        Some(Body::Prompt(prompt)) => send(&mut stream.send, ack(prompted(&node, peer, prompt))).await,
+        Some(Body::Prompt(prompt)) => {
+            let result = node.0.sessions.writer(&prompt.session).ok_or_else(|| refused("no such session"))
+                .and_then(|writer| prompted(&node, peer, &writer, prompt));
+            send(&mut stream.send, ack(result)).await
+        }
         Some(Body::Subscribe(subscribe)) => subscription(&node, peer, subscribe, stream).await,
         _ => send(&mut stream.send, refusal("not a request")).await,
     }
@@ -67,19 +71,18 @@ fn visible(node: &Node, peer: NodeId) -> Vec<SessionEntry> {
     sessions.collect()
 }
 
-fn prompted(node: &Node, peer: NodeId, prompt: Prompt) -> Result<()> {
-    let writer = node.0.sessions.writer(&prompt.session).ok_or_else(|| refused("no such session"))?;
+fn prompted(node: &Node, peer: NodeId, writer: &Arc<SessionWriter>, prompt: Prompt) -> Result<()> {
     if !writer.with_dom(|dom| node.0.grants.access.allows_in(&key(peer), dom, Action::Drive, None)) {
         return Err(refused("the grant does not allow driving this session"));
     }
     if prompt.text.trim().is_empty() {
         return Err(refused("empty prompt"));
     }
-    node.emit(NodeEvent::PromptRequested { peer, session: prompt.session, text: prompt.text });
+    node.emit(NodeEvent::PromptRequested { peer, session: prompt.session, origin: Arc::downgrade(writer), text: prompt.text });
     Ok(())
 }
 
-fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, writer: &SessionWriter, answer: Answer) -> Result<()> {
+fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, writer: &Arc<SessionWriter>, answer: Answer) -> Result<()> {
     let refuse = |text: &str| Err(refused(text));
     if answer.session != session {
         return refuse("an answer on this stream must name its session");
@@ -93,7 +96,7 @@ fn answered(node: &Node, peer: NodeId, session: &str, projection: &Projection, w
         (false, _) => refuse("the grant does not allow answering this decision"),
         (_, false) => refuse("the decision is no longer waiting"),
         _ => {
-            node.emit(NodeEvent::AnswerRequested { peer, session: session.to_owned(), decision, values: answer.values, reason: answer.reason });
+            node.emit(NodeEvent::AnswerRequested { peer, session: session.to_owned(), origin: Arc::downgrade(writer), decision, values: answer.values, reason: answer.reason });
             Ok(())
         }
     }
@@ -142,7 +145,7 @@ async fn subscription(node: &Node, peer: NodeId, subscribe: Subscribe, stream: S
             request = requests.recv() => match request {
                 Some(Body::Drive(drive)) => Body::DriveResult(driven(&writer, &projection, &access, key, drive)),
                 Some(Body::Prompt(prompt)) if prompt.session != subscribe.session => refusal("a prompt on this stream must name its session"),
-                Some(Body::Prompt(prompt)) => ack(prompted(node, peer, prompt)),
+                Some(Body::Prompt(prompt)) => ack(prompted(node, peer, &writer, prompt)),
                 Some(Body::Answer(answer)) => ack(answered(node, peer, &subscribe.session, &projection, &writer, answer)),
                 Some(_) => refusal("not a request on a subscription"),
                 None => break None,

@@ -1,0 +1,260 @@
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+use std::sync::LazyLock;
+
+use napi::{Error, Result, Status};
+use omgui_contracts_harness::SessionState;
+use omgui_core::{Dom, ElementKind, Role, attr};
+use omgui_tile_api::{Capability, Ctx, Effect, Event, Node, Sub, Tile};
+use omgui_util::{error::Errc, text::clip};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{operation_error, runtime::Lease, user_tile_store as store, validate_session_id};
+
+const API: u32 = 1;
+const MAX_EVENT_BYTES: usize = 16 << 10;
+const MAX_VIEW_BYTES: usize = 1 << 20;
+const MAX_INSPECTED_NODES: usize = 4096;
+const MAX_MESSAGES: usize = 32;
+const MAX_MESSAGE_BYTES: usize = 2048;
+
+static PROCESS: LazyLock<String> = LazyLock::new(|| omgui_util::text::unique("tile"));
+
+pub(crate) async fn list(data_dir: String) -> Result<String> {
+    Lease::acquire(data_dir).await?.user_tiles(|lease| {
+        let definitions = store::list(lease.data_dir()).map_err(|error| operation_error("List user tiles", error))?;
+        serde_json::to_string(&definitions).map_err(|error| operation_error("Serialize user tiles", error))
+    }).await
+}
+
+pub(crate) async fn save(data_dir: String, input: String) -> Result<()> {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+        store::save(lease.data_dir(), &input, |source, session_read| {
+            compile(source, session_read).map(drop).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+        }).map_err(|error| operation_error("Save user tile", error))
+    }).await
+}
+
+pub(crate) async fn review(data_dir: String, id: String) -> Result<String> {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+        store::grant_review(lease.data_dir(), &id).map_err(|error| operation_error("Review user tile grant", error))
+    }).await
+}
+
+pub(crate) async fn grant(data_dir: String, id: String, allow: bool, reviewed: Option<String>) -> Result<()> {
+    Lease::acquire(data_dir).await?.user_tiles(move |lease| {
+        store::set_grant(lease.data_dir(), &id, allow, reviewed.as_deref())
+            .map_err(|error| operation_error("Change user tile grant", error))
+    }).await
+}
+
+pub(crate) async fn run(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
+    if let Some(session) = &session {
+        validate_session_id(session)?;
+    }
+    let event = event.as_deref().map(parse_event).transpose()?;
+    let lease = Lease::acquire(data_dir).await?;
+    // A workspace transaction orders instance updates and keeps the grant/profile check current through rendering.
+    lease.user_tiles(move |lease| run_locked(lease, &instance, session.as_deref(), event.as_ref())).await
+}
+
+fn compile(source: &str, session_read: bool) -> std::result::Result<Tile, String> {
+    let mut declared = BTreeSet::new();
+    if session_read {
+        declared.insert(Capability::SessionRead);
+    }
+    Tile::compile(API, source, &declared)
+}
+
+#[derive(Deserialize, Serialize)]
+struct LocalState {
+    revision: String,
+    current: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<Resume>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Resume {
+    process: String,
+    value: Value,
+}
+
+fn run_locked(lease: &Lease, instance: &str, session: Option<&str>, event: Option<&Event>) -> Result<String> {
+    let instance_key = store::parse_instance(instance).map_err(|error| operation_error("Open user tile instance", error))?;
+    let loaded = store::load(lease.data_dir(), instance_key.id).map_err(|error| operation_error("Load user tile", error))?;
+    let def = &loaded.definition;
+    let readable_session = session.filter(|_| def.session_read && def.granted);
+    if event.is_some() && readable_session.is_some() {
+        // Scope-rendered controls could echo selected-session data back into the local branch.
+        return Err(Error::new(Status::InvalidArg, "User tiles with an approved selected session are read-only"));
+    }
+    let tile = compile(&def.source, def.session_read).map_err(|error| operation_error("Compile user tile", error))?;
+    let stored = loaded.read_state(&instance_key).map_err(|error| operation_error("Read user tile state", error))?;
+    let saved = (!stored.is_null()).then(|| serde_json::from_value::<LocalState>(stored))
+        .transpose().map_err(|error| operation_error("Decode user tile state", error))?;
+    let mut dirty = false;
+    let mut local = match saved.filter(|saved| saved.revision == loaded.revision()) {
+        Some(mut saved) => {
+            if let Some(resume) = &mut saved.resume && resume.process != *PROCESS {
+                saved.current = init(&tile, Some(&resume.value))?;
+                resume.process.clone_from(&PROCESS);
+                dirty = true;
+            }
+            saved
+        }
+        None => {
+            dirty = true;
+            LocalState { revision: loaded.revision().to_owned(), current: init(&tile, None)?, resume: None }
+        }
+    };
+
+    // Only the local branch can write state. It sees renderer-originated actions and no session context.
+    let mut ctx = Ctx { instance: instance.to_owned(), ..Ctx::default() };
+    if let Some(event) = event {
+        let update = tile.update(&local.current, event, &ctx).map_err(|error| operation_error("Update user tile", error))?;
+        for effect in update.effects {
+            let Effect::Persist { value } = effect else {
+                return Err(Error::from_reason("Only local state persistence is supported for user tile effects"));
+            };
+            local.resume = Some(Resume { process: PROCESS.clone(), value });
+        }
+        local.current = update.state;
+        dirty = true;
+    }
+
+    // The subscribed branch is rebuilt from the selected session on each render. Its state and
+    // effects are never persisted or passed back into the local branch, even if the script attempts to save them.
+    let scoped = if let Some(session) = readable_session {
+        subscribed_state(lease, &tile, &local.current, session, &mut ctx)?
+    } else {
+        None
+    };
+    let node = tile.view(scoped.as_ref().unwrap_or(&local.current), &ctx).map_err(|error| operation_error("Render user tile", error))?;
+    let output = serialize_view(&node)?;
+    if dirty {
+        let record = serde_json::to_value(local).map_err(|error| operation_error("Encode user tile state", error))?;
+        loaded.write_state(&instance_key, &record).map_err(|error| operation_error("Save user tile state", error))?;
+    }
+    Ok(output)
+}
+
+fn init(tile: &Tile, saved: Option<&Value>) -> Result<Value> {
+    tile.init(&Value::Object(Default::default()), saved).map_err(|error| operation_error("Initialize user tile", error))
+}
+
+fn subscribed_state(lease: &Lease, tile: &Tile, local: &Value, session: &str, ctx: &mut Ctx) -> Result<Option<Value>> {
+    // The selected ID is usable for subscription selection only after approval. View context is
+    // populated below only for an actual subscription and a found session.
+    let subscription_ctx = Ctx { session: Some(session.to_owned()), ..ctx.clone() };
+    let subscriptions = tile.subscriptions(local, &subscription_ctx)
+        .map_err(|error| operation_error("Subscribe user tile", error))?;
+    if subscriptions.is_empty() {
+        return Ok(None);
+    }
+    let snapshot = lease.with_history(|app| {
+        let Some(app) = app else { return Ok(None); };
+        let dom = match app.snapshot(session) {
+            Ok(dom) => dom,
+            Err(error) if error.code == Errc::NotFound => return Ok(None),
+            Err(error) => return Err(operation_error("Read selected session", error)),
+        };
+        let status = app.binding(session).map_or(SessionState::Closed, |binding| binding.state());
+        let (busy, status) = match status {
+            SessionState::Idle => (false, "idle"),
+            SessionState::Running => (true, "running"),
+            SessionState::Waiting => (true, "waiting"),
+            SessionState::Closed => (false, "closed"),
+        };
+        Ok(Some((busy, json!({"session": session, "busy": busy, "status": status, "messages": messages(&dom)}))))
+    })?;
+    let Some((busy, value)) = snapshot else { return Ok(None); };
+    ctx.session = subscription_ctx.session;
+    ctx.busy = busy;
+    let mut scoped = None;
+    let mut input = Event { kind: "session".into(), id: String::new(), value };
+    for subscription in subscriptions {
+        let Sub::SessionEvents { id } = subscription else { continue; };
+        input.id = id;
+        let update = tile.update(scoped.as_ref().unwrap_or(local), &input, ctx)
+            .map_err(|error| operation_error("Update user tile from selected session", error))?;
+        scoped = Some(update.state);
+    }
+    Ok(scoped)
+}
+
+#[derive(Serialize)]
+struct Message<'a> {
+    role: &'a str,
+    text: &'a str,
+}
+
+fn messages(dom: &Dom) -> Vec<Message<'_>> {
+    let mut messages: Vec<_> = dom.root().into_iter().flat_map(|root| root.children.iter().rev())
+        .filter_map(|id| dom.get(*id))
+        .flat_map(|node| {
+            // Text messages are children of the session or its turns, not of tools or decisions.
+            let children = if node.kind == ElementKind::Turn { node.children.as_slice() } else { &[] };
+            std::iter::once(node).chain(children.iter().rev().filter_map(|id| dom.get(*id)))
+        })
+        .take(MAX_INSPECTED_NODES)
+        .filter_map(|node| {
+            if node.kind != ElementKind::Message || node.is_thinking()
+                || matches!(node.str_attr(attr::BY), Some("delegate" | "jam")) {
+                return None;
+            }
+            let role @ (Role::User | Role::Assistant) = node.str_attr(attr::ROLE).and_then(Role::parse)? else { return None; };
+            let text = clip(&node.text, MAX_MESSAGE_BYTES);
+            (!text.trim().is_empty()).then(|| Message { role: role.as_str(), text })
+        })
+        .take(MAX_MESSAGES)
+        .collect();
+    messages.reverse();
+    messages
+}
+
+fn parse_event(input: &str) -> Result<Event> {
+    let invalid = || Error::new(Status::InvalidArg, "Invalid user tile event");
+    if input.len() > MAX_EVENT_BYTES {
+        return Err(invalid());
+    }
+    let mut fields: serde_json::Map<String, Value> = serde_json::from_str(input).map_err(|_| invalid())?;
+    let (Some(Value::String(kind)), Some(Value::String(id)), Some(value)) =
+        (fields.remove("kind"), fields.remove("id"), fields.remove("value"))
+    else { return Err(invalid()); };
+    let pair = |first, second| {
+        value.as_object().is_some_and(|map| map.len() == 2
+            && map.get(first).is_some_and(Value::is_string) && map.get(second).is_some_and(Value::is_boolean))
+    };
+    let valid = match kind.as_str() {
+        "press" => value.is_null(),
+        "toggle" => value.is_boolean(),
+        "change" => value.is_string() || value.is_number(),
+        "submit" | "select" => value.is_string(),
+        "sort" => pair("column", "desc"),
+        "expand" => pair("id", "open"),
+        _ => false,
+    };
+    if valid && fields.is_empty() { Ok(Event { kind, id, value }) } else { Err(invalid()) }
+}
+
+fn serialize_view(node: &Node) -> Result<String> {
+    let mut bytes = ViewBytes(Vec::new());
+    serde_json::to_writer(&mut bytes, node).map_err(|error| operation_error("Serialize user tile view", error))?;
+    String::from_utf8(bytes.0).map_err(|error| operation_error("Encode user tile view", error))
+}
+
+struct ViewBytes(Vec<u8>);
+
+impl Write for ViewBytes {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > MAX_VIEW_BYTES - self.0.len() {
+            return Err(io::Error::other("User tile view exceeds 1 MiB"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}

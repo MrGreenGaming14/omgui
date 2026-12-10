@@ -267,7 +267,7 @@ impl Live {
 pub(crate) fn live(app: &App, board: &Board, run: &Run) -> HashMap<String, Live> {
     run.nodes.iter().filter(|node| node.state == NodeState::Running).filter_map(|node| {
         let live = if let Some(status) = (omgui_ui_session::hooks::jam(app).program_status)(app, &board.root, &run.id, &node.path) {
-            Live { text: status.text.clone(), progress: status.progress }
+            Live { text: status.text, progress: status.progress }
         } else {
             let session = node.session.as_deref()?;
             let status = board.member(session).and_then(|member| member.status.clone()).filter(|text| !text.is_empty());

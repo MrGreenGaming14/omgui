@@ -1,12 +1,11 @@
 //! The session behaviour the lifecycle leaf implements; each function has a same-path wrapper in this crate.
 
-use std::sync::Arc;
+use omgui_app::remote::{RemoteBinding, RemoteSession};
 
 use iced::{Element, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::{Answer, NoticeSender, Prompt, SessionConfig};
 use omgui_core::{Dom, NodeId};
-use omgui_p2p::{RemoteSession, RemoteView};
 use omgui_settings::models::selector::Selector;
 
 use omgui_ui_core::app::{App, Message};
@@ -14,7 +13,7 @@ use crate::sessions::{Change, Msg, Session, Spawn, Target};
 use super::Chip;
 
 type McpAuthView = for<'a, 'b, 'c> fn(&'b App, &'a Session, &'c SessionId) -> Option<Element<'a, Message>>;
-type RemoteOpened = fn(&mut App, Arc<RemoteView>, String) -> Task<Message>;
+type RemoteOpened = fn(&mut App, RemoteBinding, String) -> Task<Message>;
 type OpenCopy = fn(&mut App, &str, Option<String>) -> Result<(SessionId, Task<Message>), String>;
 type RoleCandidates = fn(&App, &str) -> Option<Result<Vec<Selector>, String>>;
 
@@ -57,7 +56,7 @@ pub struct Lifecycle {
     pub remote_show: fn(&mut App, &str) -> Option<Task<Message>>,
     pub remote_opened: RemoteOpened,
     pub remote_close: fn(&mut App) -> Task<Message>,
-    pub remote_answer: fn(&mut App, NodeId, Answer) -> Task<Message>,
+    pub remote_answer: fn(&mut App, &SessionId, NodeId, Answer) -> Task<Message>,
     pub remote_view: Chip,
     pub harness_boot: fn(&mut App) -> Task<Message>,
     pub probe_all: fn(&mut App) -> Task<Message>,

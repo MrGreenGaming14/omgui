@@ -14,7 +14,6 @@ serde_json.workspace = true
 tokio.workspace = true
 futures.workspace = true
 data-encoding = "2"
-omgui-workspace-hack.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }

@@ -9,4 +9,3 @@ publish.workspace = true
 omgui-util.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
-omgui-workspace-hack.workspace = true

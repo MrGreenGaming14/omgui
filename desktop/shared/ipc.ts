@@ -1,0 +1,376 @@
+import {
+  isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
+  type PendingDecision, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type UserTileDef, type UserTileInput,
+} from './api';
+import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
+import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+
+const MAX_MESSAGE_LENGTH = 65_536;
+const MAX_ANSWER_VALUES = 256;
+const MAX_ANSWER_LENGTH = 1_048_576;
+const MAX_DECISION_ID = '18446744073709551615';
+const MAX_USER_TILE_DEFINITIONS = 64;
+const MAX_USER_TILE_DEFINITION_JSON = 6 * (MAX_USER_TILE_SOURCE_BYTES + MAX_USER_TILE_TITLE_BYTES) + 4_096;
+const MAX_TILE_EVENT_BYTES = 16_384;
+const MAX_TILE_NODE_BYTES = 1_048_576;
+const MAX_TILE_NODES = 2_000;
+const MAX_TILE_NODE_DEPTH = 128;
+
+export const MAX_LAYOUT_BYTES = 65_536;
+export const RENDERER_URL_ARG = '--omgui-renderer-url=';
+
+export interface Request<Args extends unknown[]> {
+  channel: string;
+  parse(args: readonly unknown[]): Args;
+}
+
+function request<Args extends unknown[]>(
+  name: string,
+  arity: number,
+  parse: (args: readonly unknown[]) => Args,
+): Request<Args> {
+  return {
+    channel: `omgui:${name}`,
+    parse(args) {
+      if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
+      return parse(args);
+    },
+  };
+}
+
+export function parseSessionId(value: unknown): string {
+  // Match the local journal store's filename-safe session IDs.
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128 ||
+      value.startsWith('.') || /[^A-Za-z0-9_.-]/.test(value)) {
+    throw new TypeError('Invalid session ID');
+  }
+  return value;
+}
+
+function isHarnessId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
+    !/[^A-Za-z0-9_-]/.test(value);
+}
+
+function parseHarnessId(value: unknown): string {
+  if (!isHarnessId(value)) throw new TypeError('Invalid harness ID');
+  return value;
+}
+
+function parseMessage(value: unknown): string {
+  if (typeof value !== 'string' || value.length > MAX_MESSAGE_LENGTH ||
+      !/\S/.test(value) || value.includes('\0')) {
+    throw new TypeError(`Invalid message: expected nonblank text of at most ${MAX_MESSAGE_LENGTH} characters without NUL`);
+  }
+  return value;
+}
+
+function isDecisionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_DECISION_ID.length &&
+    !/[^0-9]/.test(value) && value[0] !== '0' &&
+    (value.length < MAX_DECISION_ID.length || value <= MAX_DECISION_ID);
+}
+
+function parseAnswer([id, decision, values, reason]: readonly unknown[]): [string, string, string[], string] {
+  if (!isDecisionId(decision)) throw new TypeError('Invalid decision ID');
+  if (!Array.isArray(values) || values.length > MAX_ANSWER_VALUES ||
+      typeof reason !== 'string' || reason.length > MAX_ANSWER_LENGTH || reason.includes('\0')) {
+    throw new TypeError('Invalid decision answer');
+  }
+  let totalLength = reason.length;
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length > MAX_ANSWER_LENGTH - totalLength || value.includes('\0')) {
+      throw new TypeError('Invalid decision answer');
+    }
+    totalLength += value.length;
+  }
+  return [parseSessionId(id), decision, values, reason];
+}
+
+function requireLayout(value: unknown): LayoutState {
+  const layout = parseLayout(value);
+  if (!layout) throw new TypeError('Invalid desktop layout');
+  return layout;
+}
+
+export function parseStoredLayout(bytes: Uint8Array): LayoutState | null {
+  if (bytes.length > MAX_LAYOUT_BYTES) return null;
+  try {
+    return parseLayout(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  } catch {
+    return null;
+  }
+}
+
+function parseTile(value: unknown): Tile {
+  if (isTile(value)) return value;
+  throw new TypeError('Invalid desktop tile');
+}
+
+function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) &&
+    Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function fitsUtf8(value: string, maxBytes: number): boolean {
+  return value.length <= maxBytes && (value.length <= maxBytes / 3 ||
+    !/[^\x00-\x7f]/.test(value) || new TextEncoder().encode(value).length <= maxBytes);
+}
+
+function parseUserTileId(value: unknown): string {
+  if (!isUserTileDefinitionId(value)) throw new TypeError('Invalid user tile definition ID');
+  return value;
+}
+
+function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
+  const { id, title, source, sessionRead } = value;
+  if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || !title.trim() ||
+      !fitsUtf8(title.trim(), MAX_USER_TILE_TITLE_BYTES) || /[\uD800-\uDFFF]/u.test(title) ||
+      typeof source !== 'string' || !fitsUtf8(source, MAX_USER_TILE_SOURCE_BYTES) ||
+      !/\S/.test(source) || /[\uD800-\uDFFF]/u.test(source) || typeof sessionRead !== 'boolean') {
+    throw new TypeError('Invalid user tile definition');
+  }
+  return { id: parseUserTileId(id), title: title.trim(), source, sessionRead };
+}
+
+function parseSaveUserTile(value: unknown): UserTileInput {
+  if (!hasExactKeys(value, ['id', 'title', 'source', 'sessionRead'])) {
+    throw new TypeError('Invalid user tile definition');
+  }
+  return parseUserTileInput(value);
+}
+
+function parseGrantUserTile([id, allow]: readonly unknown[]): [string, boolean] {
+  if (typeof allow !== 'boolean') throw new TypeError('Invalid user tile permission');
+  return [parseUserTileId(id), allow];
+}
+
+function isEventText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_TILE_EVENT_BYTES && !/[\uD800-\uDFFF]/u.test(value);
+}
+
+function isTileEventValue(kind: unknown, value: unknown): kind is TileEvent['kind'] {
+  switch (kind) {
+    case 'press': return value === null;
+    case 'toggle': return typeof value === 'boolean';
+    case 'change': return isEventText(value) || (typeof value === 'number' && Number.isFinite(value));
+    case 'submit':
+    case 'select': return isEventText(value);
+    case 'sort': return hasExactKeys(value, ['column', 'desc']) && isEventText(value.column) && typeof value.desc === 'boolean';
+    case 'expand': return hasExactKeys(value, ['id', 'open']) && isEventText(value.id) && typeof value.open === 'boolean';
+    default: return false;
+  }
+}
+
+function parseTileEvent(event: unknown): TileEvent | null {
+  if (event === null) return null;
+  if (hasExactKeys(event, ['kind', 'id', 'value'])) {
+    const { kind, id, value } = event;
+    if (isEventText(id) && isTileEventValue(kind, value)) {
+      const parsed = { kind, id, value };
+      if (fitsUtf8(JSON.stringify(parsed), MAX_TILE_EVENT_BYTES)) return parsed;
+    }
+  }
+  throw new TypeError('Invalid user tile event');
+}
+
+function parseRunUserTile([instance, session, event]: readonly unknown[]): [string, string | null, TileEvent | null] {
+  if (typeof instance !== 'string' || !parseUserTileInstance(instance)) throw new TypeError('Invalid user tile instance');
+  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event)];
+}
+
+export const requests = {
+  listSessions: request<[]>('listSessions', 0, () => []),
+  transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
+  harnesses: request<[]>('harnesses', 0, () => []),
+  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {
+    if (args.length !== 1 && args.length !== 2) throw new TypeError('startSession expects a harness and optional launch choices');
+    const harness = parseHarnessId(args[0]);
+    return args[1] === undefined ? [harness] : [harness, parseSessionLaunchChoices(args[1])];
+  }},
+  send: request<[string, string]>('send', 2, ([id, text]) => [parseSessionId(id), parseMessage(text)]),
+  interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
+  answer: request('answer', 4, parseAnswer),
+  loadLayout: request<[]>('loadLayout', 0, () => []),
+  saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
+  authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  userTiles: request<[]>('userTiles', 0, () => []),
+  saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
+  grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
+  runUserTile: request('runUserTile', 3, parseRunUserTile),
+};
+
+export function assertRendererSender(
+  senderIsMainFrame: boolean,
+  senderURL: string | undefined,
+  expectedURL: string,
+): void {
+  if (!senderIsMainFrame || senderURL !== expectedURL) {
+    throw new Error('Unauthorized desktop IPC sender');
+  }
+}
+
+interface TileWindowRequest {
+  url: string;
+  frameName: string;
+  features: string;
+  disposition: string;
+  postBody?: unknown;
+}
+
+// Electron's public handler has neither the opener frame nor a gesture flag.
+// Require a short-lived, single-use name issued after authenticating both in IPC.
+export function tileWindowPolicy() {
+  let grant: { tile: Tile; frameName: string; until: number } | undefined;
+  return {
+    authorize(tile: Tile, nonce: string, now: number): string {
+      const frameName = `omgui-tile-${tile}-${nonce}`;
+      grant = { tile, frameName, until: now + 1_000 };
+      return frameName;
+    },
+    take({ url, frameName, features, disposition, postBody }: TileWindowRequest, now: number): Tile | null {
+      const pending = grant;
+      grant = undefined;
+      return pending && now < pending.until && frameName === pending.frameName &&
+        url === 'about:blank' && features === '' && postBody == null &&
+        (disposition === 'foreground-tab' || disposition === 'new-window')
+        ? pending.tile
+        : null;
+    },
+  };
+}
+
+function parseUserTileDefinition(value: unknown): UserTileDef {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid native user tile definition');
+  }
+  const definition = value as Record<string, unknown>;
+  const { multiple, granted } = definition;
+  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean') {
+    throw new TypeError('Invalid native user tile definition');
+  }
+  return { ...parseUserTileInput(definition), multiple, granted };
+}
+
+export function parseUserTiles(json: string): UserTileDef[] {
+  if (json.length > MAX_USER_TILE_DEFINITIONS * MAX_USER_TILE_DEFINITION_JSON) {
+    throw new TypeError('Invalid native user tile list');
+  }
+  const tiles: unknown = JSON.parse(json);
+  if (!Array.isArray(tiles) || tiles.length > MAX_USER_TILE_DEFINITIONS) {
+    throw new TypeError('Invalid native user tile list');
+  }
+  return tiles.map(parseUserTileDefinition);
+}
+
+export function parseUserTileReview(json: string): UserTileDef {
+  if (json.length > MAX_USER_TILE_DEFINITION_JSON) throw new TypeError('Invalid native user tile review');
+  return parseUserTileDefinition(JSON.parse(json));
+}
+
+export function parseTileNode(json: string): TileNode {
+  if (!fitsUtf8(json, MAX_TILE_NODE_BYTES)) throw new TypeError('Invalid user tile view');
+  const root: unknown = JSON.parse(json);
+  let count = 0;
+  function check(node: unknown, depth: number): node is TileNode {
+    if (++count > MAX_TILE_NODES || depth > MAX_TILE_NODE_DEPTH ||
+        node === null || typeof node !== 'object' || Array.isArray(node)) return false;
+    const { type, id, props, children } = node as Record<string, unknown>;
+    if (typeof type !== 'string' || !type || (id !== undefined && typeof id !== 'string') ||
+        (props !== undefined && (props === null || typeof props !== 'object' || Array.isArray(props)))) return false;
+    for (const key in node) {
+      if (key !== 'type' && key !== 'id' && key !== 'props' && key !== 'children') return false;
+    }
+    return children === undefined || (Array.isArray(children) &&
+      children.length <= MAX_TILE_NODES - count && children.every(child => check(child, depth + 1)));
+  }
+  if (!check(root, 0)) throw new TypeError('Invalid user tile view');
+  return root;
+}
+
+export function parseSessionRows(json: string): SessionRow[] {
+  const rows: unknown = JSON.parse(json);
+  if (!Array.isArray(rows)) throw new TypeError('Expected a session row array');
+
+  return rows.map((row: unknown, index) => {
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+      throw new TypeError(`Invalid session row at index ${index}`);
+    }
+
+    const { id, title, project, harness, node, waiting, bound, updated, seq } = row as Record<string, unknown>;
+    if (
+      typeof id !== 'string' ||
+      typeof title !== 'string' ||
+      (project !== null && typeof project !== 'string') ||
+      (harness !== null && typeof harness !== 'string') ||
+      typeof node !== 'string' ||
+      typeof waiting !== 'boolean' ||
+      typeof bound !== 'boolean' ||
+      typeof updated !== 'number' || !Number.isInteger(updated) ||
+      typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0
+    ) {
+      throw new TypeError(`Invalid session row at index ${index}`);
+    }
+
+    return { id, title, project, harness, node, waiting, bound, updated };
+  });
+}
+
+export function parseHarnesses(json: string): string[] {
+  const ids: unknown = JSON.parse(json);
+  if (!Array.isArray(ids) || !ids.every(isHarnessId)) throw new TypeError('Invalid harness list');
+  return ids;
+}
+
+function parsePendingDecision(value: unknown, index: number): PendingDecision {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError(`Invalid pending decision at index ${index}`);
+  }
+  const { id, kind, title, body, options, multi, fields } = value as Record<string, unknown>;
+  if (!isDecisionId(id) || typeof kind !== 'string' || typeof title !== 'string' ||
+      typeof body !== 'string' || !Array.isArray(options) || typeof multi !== 'boolean' ||
+      (fields !== null && typeof fields !== 'string')) {
+    throw new TypeError(`Invalid pending decision at index ${index}`);
+  }
+  return {
+    id, kind, title, body, multi, fields,
+    options: options.map((option: unknown) => {
+      if (typeof option !== 'object' || option === null || Array.isArray(option) ||
+          !('value' in option) || typeof option.value !== 'string' ||
+          !('label' in option) || typeof option.label !== 'string') {
+        throw new TypeError(`Invalid option for pending decision at index ${index}`);
+      }
+      return { value: option.value, label: option.label };
+    }),
+  };
+}
+
+export function parseTranscript(json: string): Transcript {
+  const transcript: unknown = JSON.parse(json);
+  if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
+    throw new TypeError('Invalid transcript');
+  }
+  const { messages, status, working, decisions } = transcript as Record<string, unknown>;
+  if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
+    throw new TypeError('Invalid transcript');
+  }
+
+  return {
+    messages: messages.map((message: unknown, index) => {
+      if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+        throw new TypeError(`Invalid transcript message at index ${index}`);
+      }
+      const { id, role, text } = message as Record<string, unknown>;
+      if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
+        throw new TypeError(`Invalid transcript message at index ${index}`);
+      }
+      return { id, role, text };
+    }),
+    status,
+    working,
+    decisions: decisions.map(parsePendingDecision),
+  };
+}

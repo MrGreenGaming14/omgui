@@ -91,6 +91,17 @@ pub fn has_recovery_state(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| root.attr(MARKER).is_some())
 }
 
+/// Inspect admission without settling an editor delivery or applying a rewind receipt.
+pub fn recovery_block(dom: &Dom) -> Result<Option<&'static str>> {
+    Ok(match read(dom)? {
+        Some(Record::Rewind(_)) => Some("Recover this rewind before continuing"),
+        Some(Record::EditorDraft(EditorDraft { submission: Some(Submission { state: DeliveryState::Dispatched, .. }), .. })) => {
+            Some("Resolve the recovered prompt delivery before continuing")
+        }
+        _ => None,
+    })
+}
+
 /// A copied prefix owns its conversation history, while its recovery state
 /// and editor belong to the original journal.
 pub(crate) fn detach_for_fork(dom: &Dom) -> Option<Draft> {

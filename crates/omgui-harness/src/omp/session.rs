@@ -88,9 +88,7 @@ impl OmpAdapterConfig {
         if session.delegated_access == Some(AccessLevel::Full) {
             // The board and lead granted Full. OMP still honors per-tool policies in yolo.
             arg("--approval-mode", "yolo".into());
-        } else if session.delegated_access.is_none()
-            && let Some(mode) = [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
-                .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode)) {
+        } else if let Some(mode) = self.ordinary_approval(session) {
             arg("--approval-mode", mode.into());
         }
         if let Some(model) = &session.model {
@@ -104,10 +102,16 @@ impl OmpAdapterConfig {
         } else if !session.disabled_tools.is_empty() {
             opts.args.push(tools_arg(&enabled_builtins(&session.disabled_tools)));
         }
-        if session.delegated_access.is_some() && let Some(effort) = &session.effort {
+        if let Some(effort) = &session.effort {
             opts.args.push(format!("--thinking={effort}").into());
         }
         Ok(opts)
+    }
+
+    fn ordinary_approval<'a>(&'a self, session: &'a SessionConfig) -> Option<&'a str> {
+        if session.delegated_access.is_some() { return None; }
+        [session.approval_mode.as_deref(), self.approval_mode.as_deref()].into_iter().flatten()
+            .find(|mode| crate::registry::OMP_APPROVAL_MODES.contains(mode))
     }
 
     fn spawn_options_with_mcp(&self, session: &SessionConfig, resume: Option<&str>) -> Result<(SpawnOptions, Option<PluginDir>)> {
@@ -614,7 +618,8 @@ impl OmpAdapter {
             drop(events);
             reader.finish(reason).await
         });
-        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
+        let approval_mode = self.config.ordinary_approval(&config).map(str::to_owned);
+        Ok(OmpSession { client, shared, reader: tokio::sync::Mutex::new(Some(reader)), session_id: config.session_id, changes: tokio::sync::Mutex::new(()), shutdown_grace: self.config.shutdown_grace, transcripts: Mutex::default(), live_voice, approval_mode, _policy_file: policy_file, _mcp_plugin: mcp_plugin })
     }
 }
 
@@ -911,6 +916,7 @@ pub struct OmpSession {
     shutdown_grace: Duration,
     transcripts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ChildTranscript>>>>,
     live_voice: bool,
+    approval_mode: Option<String>,
     _policy_file: Option<tempfile::NamedTempFile>,
     _mcp_plugin: Option<PluginDir>,
 }
@@ -1128,6 +1134,8 @@ impl HarnessSession for OmpSession {
         let model: ModelInfo = self.request(Command::SetModel { provider: provider.into(), model_id: model.into(), role: selection.role.clone() }).await?;
         self.shared.write(|w, session| w.set(session, attr::MODEL, model.selector()))
     }
+
+    fn effective_approval_mode(&self) -> Option<String> { self.approval_mode.clone() }
 
     async fn models(&self) -> Result<Vec<HarnessModel>> {
         self.open()?;

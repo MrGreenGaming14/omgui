@@ -1,5 +1,5 @@
 use super::*;
-use omgui_core::{DomWriter, MemorySink};
+use omgui_core::{DomWriter, ElementKind, MemorySink, attr};
 use omgui_session::rewind::truncate_from;
 
 #[test]

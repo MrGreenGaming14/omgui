@@ -1,0 +1,123 @@
+import {useId, useSyncExternalStore} from 'react';
+import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import {RadioList, RadioListItem} from '@astryxdesign/core/RadioList';
+import {isManagedUpdateProduct, updateCount, type UpdateProduct} from '../shared/updates';
+import {createUpdatesStore} from './updatesState';
+import './updates.css';
+
+const store = createUpdatesStore(() => window.omgui);
+const updatesIcon = (
+  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8 13V3M4 7l4-4 4 4" />
+  </svg>
+);
+
+export function UpdatesButton({onOpen}: {onOpen: () => void}) {
+  const {overview} = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const count = overview ? updateCount(overview.products) : 0;
+  const description = useId();
+  return (
+    <Button label="Updates" aria-label="Updates" aria-describedby={count ? description : undefined}
+      className="updates-button" size="sm" variant="ghost" icon={updatesIcon} onClick={onOpen}>
+      <span className="updates-button-label">
+        Updates
+        {count > 0 && <>
+          <span className="updates-count" aria-hidden="true">{count}</span>
+          <span className="updates-count-description" id={description}>{count} {count === 1 ? 'update' : 'updates'} available</span>
+        </>}
+      </span>
+    </Button>
+  );
+}
+
+function ProductCard({product, busy}: {product: UpdateProduct; busy: boolean}) {
+  const {id, current, offered, newest, label, action, held, gateReport, blocked, error} = product;
+  const available = current && offered;
+  const update = isManagedUpdateProduct(id) && offered && action ? () => {
+    if (action === 'download') {
+      void store.run(`Downloading ${label} ${offered}…`, api => api.updatesDownload(id, offered));
+    } else {
+      void store.run(`Checking and installing ${label} ${offered}…`, api => api.updatesInstall(id, offered));
+    }
+  } : undefined;
+  return (
+    <Card>
+      <article className="updates-product" aria-label={label}>
+        <div className="updates-row">
+          <Heading level={3}>{label}</Heading>
+          {update && <Button size="sm" variant="secondary" isDisabled={busy} onClick={update}
+            label={action === 'download' ? `Download ${offered}` : held ? `Retry checks and install ${offered}` : `Check and install ${offered}`} />}
+        </div>
+        <Text as="p" type="supporting" color="secondary">
+          Current: {current ?? 'Not detected'}{newest !== null && <> · Latest: {newest}</>}
+        </Text>
+        {available && <Text as="p" className="updates-offer">
+          {held === offered ? `Update ${offered} held by compatibility checks` :
+            action === 'install' ? `${offered} downloaded; ready for compatibility checks` : `Update available: ${offered}`}
+        </Text>}
+        {error && <Text as="p" type="supporting" className="updates-error">{error}</Text>}
+        {!error && !available && current && <Text as="p" type="supporting" color="secondary">
+          {product.lastCheckUnix === null ? 'Not checked yet' : 'Up to date'}
+        </Text>}
+        {blocked && <Text as="p" type="supporting" color="secondary">{blocked}</Text>}
+        <details>
+          <summary>Details</summary>
+          <dl className="updates-facts">
+            <dt>Feed</dt><dd>{product.source}</dd>
+            <dt>In use</dt><dd>{product.installed}</dd>
+            {product.lastCheckUnix !== null && <><dt>Last checked</dt><dd>{new Date(product.lastCheckUnix * 1_000).toLocaleString()}</dd></>}
+            {product.staged.length > 0 && <><dt>Downloaded</dt><dd>{product.staged.join(', ')}</dd></>}
+          </dl>
+          {gateReport && <div className="updates-report">
+            <Text weight="semibold" as="p">Compatibility checks: {gateReport.from} → {gateReport.to}</Text>
+            <ul>
+              {gateReport.checks.map(({label, verdict, details}) => <li key={label}>
+                <strong>{label}</strong>: {verdict === 'pass' ? 'Passed' : verdict === 'harmful' ? 'Harmful' : 'Could not run'}
+                {details.length > 0 && <pre>{details.join('\n')}</pre>}
+              </li>)}
+            </ul>
+          </div>}
+          {product.changelog.trim() !== '' && <div className="updates-report">
+            <Text weight="semibold" as="p">Release notes</Text>
+            <pre>{product.changelog}</pre>
+          </div>}
+        </details>
+      </article>
+    </Card>
+  );
+}
+
+export function UpdatesPanel() {
+  const {overview, pending, error} = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return (
+    <section className="updates-panel" aria-label="Software updates">
+      <div className="updates-row">
+        <Heading level={2}>Updates</Heading>
+        <Button label="Check all" size="sm" variant="secondary" isDisabled={pending !== null} onClick={() => void store.check()} />
+      </div>
+      <Text as="p" color="secondary">Harness updates download side by side. Install a downloaded update to run compatibility checks and use it in new sessions.</Text>
+      {pending && <Text as="p" role="status" type="supporting">{pending}</Text>}
+      {error && <Text as="p" role="alert" type="supporting" className="updates-error">{error}</Text>}
+      {overview && <>
+        <RadioList label="App release channel" value={overview.channel} isDisabled={pending !== null}
+          onChange={channel => {
+            if ((channel === 'stable' || channel === 'nightly') && channel !== overview.channel) {
+              void store.run('Changing app release channel…', api => api.updatesSetChannel(channel));
+            }
+          }}>
+          <RadioListItem value="stable" label="Stable" />
+          <RadioListItem value="nightly" label="Nightly" />
+        </RadioList>
+        {overview.warnings.map(warning => <Text key={warning} as="p" type="supporting" className="updates-error">{warning}</Text>)}
+        <section className="updates-products" aria-label="Products">
+          {overview.products.map(product => <ProductCard key={product.id} product={product} busy={pending !== null} />)}
+        </section>
+        {overview.githubRequestsLeft !== null && <Text as="p" type="supporting" color="secondary">
+          GitHub API: {overview.githubRequestsLeft} requests remaining
+        </Text>}
+      </>}
+    </section>
+  );
+}

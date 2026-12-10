@@ -4,13 +4,14 @@ use std::sync::Arc;
 
 use iced::Task;
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{DeliveryError, Feature, RewindBinding, RewindOutcome, RewindReceipt, SessionConfig, SessionState};
-use omgui_core::{Dom, MemorySink, NodeId, PatchSink};
+use omgui_app::session_rewind::RewindFinished;
+use omgui_contracts_harness::{Feature, SessionConfig, SessionState};
+use omgui_core::{Dom, NodeId};
 use omgui_session::{library::Live, rewind as journal};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_session::sessions::{Msg, Spawn, SpawnStart, Target, branch};
-use omgui_ui_session::sessions::rewind::{Delivery, Finished, Fork, Recovery, UncertainDelivery};
+use omgui_ui_session::sessions::rewind::{Delivery, Fork, Recovery, UncertainDelivery};
 use super::ops;
 
 fn notify(app: &mut App, message: impl Into<String>) -> Task<Message> {
@@ -36,80 +37,31 @@ pub(super) fn start(app: &mut App, id: &SessionId, node: NodeId) -> Task<Message
     let Some(adapter) = app.services.harnesses.adapter(harness).filter(|adapter| adapter.capabilities().has(Feature::RewindInPlace)) else {
         return notify(app, "This harness cannot rewind the session in place");
     };
-    let Some(live) = app.services.library.live(id.as_str()).filter(|live| {
-        open.writer.as_ref().is_some_and(|writer| Arc::ptr_eq(writer, &live.writer))
-    }) else { return notify(app, "Rewind requires the local session journal") };
-    let dom = live.writer.with_dom(Dom::clone);
-    let Some(target) = branch::target_user(&dom, node).filter(|target| adapter.can_rewind_message(&dom, target.id)) else { return notify(app, "The selected message cannot be rewound") };
-    let Some((index, text)) = branch::user_msg_pos(&dom, target.id) else { return Task::none() };
-    let target = target.id;
-    let resume = if running.is_none() {
-        if app.services.harnesses.runnable(harness).is_none() { return notify(app, "The session's harness is unavailable") }
+    let Some(writer) = open.writer.as_ref().cloned() else { return notify(app, "Rewind requires the local session journal") };
+    let (config, installation) = if running.is_none() {
+        if app.services.harnesses.runnable(harness).is_none() { return notify(app, "The session's harness is unavailable"); }
+        let dom = writer.with_dom(Dom::clone);
         let config = super::config(app, &Target { session: id, harness, capabilities: adapter.capabilities(), resume: true }, Some(&dom));
         let installation = (omgui_ui_session::hooks::configuration(app).installation)(app, harness);
-        Some((config, installation))
-    } else {
-        None
-    };
-    let operation = match journal::begin(&live, dom.seq(), target, &text) {
-        Ok(operation) => operation,
-        Err(error) => {
-            let ui = present(app, id, &live, journal::recover(&live), None, false);
-            app.notify(format!("Can't prepare rewind: {error}"));
-            return ui;
-        }
-    };
+        (Some(config), installation)
+    } else { (None, None) };
     if let Some(open) = app.sessions_mut().get_mut(id.as_str()) {
         open.rewinding = true;
         open.rewind_recovery = None;
     }
+    let application = app.services.application.clone();
     let session = id.clone();
-    let binding = RewindBinding { session_id: session.to_string(), operation_id: operation.to_string(), target };
-    let writer = Arc::clone(&live.writer);
-    Task::perform(async move {
-        let recording = live.clone();
-        let record = move |receipt: &RewindReceipt| journal::confirm(&recording, operation, receipt);
-        let temporary = running.is_none();
-        let running = match (running, resume) {
-            (Some(running), _) => Ok(running),
-            (None, Some((config, installation))) => {
-                // Startup and shutdown of this temporary process do not change the durable transcript.
-                let sink: Arc<dyn PatchSink> = Arc::new(MemorySink::from_dom(dom.clone()));
-                let source = &dom;
-                ops::launch_session(installation, config, move |config| async move {
-                    adapter.resume_for_rewind(config, source, sink).await.map(Arc::from)
-                }).await
-            }
-            (None, None) => unreachable!("a dormant rewind always prepares its launch"),
-        };
-        let outcome = match &running {
-            Ok(running) => running.rewind_in_place(&binding, &dom, index, &text, &record).await,
-            Err(error) => RewindOutcome::Unchanged(error.clone()),
-        };
-        let retire = matches!(outcome, RewindOutcome::Unknown(_));
-        if (temporary || retire) && let Ok(running) = running {
-            let _ = running.shutdown().await;
-        }
-        match outcome {
-            RewindOutcome::Confirmed(_) => Finished::Recover { retire: false, reason: None },
-            RewindOutcome::Unchanged(error) => {
-                let checkpoint = journal::checkpoint(&live).ok().flatten();
-                match journal::reject(&live, operation) {
-                    Ok(()) => Finished::Rejected { reason: error.msg, checkpoint },
-                    Err(error) => Finished::Recover { retire: false, reason: Some(error.msg) },
-                }
-            }
-            RewindOutcome::Unknown(error) => Finished::Recover { retire, reason: Some(error.msg) },
-        }
-    }, move |result| Message::from(Msg::Rewound { session: session.clone(), writer: Arc::clone(&writer), result }))
+    let key = id.to_string();
+    Task::perform(async move { application.rewind_native(&key, node, config, installation).await },
+        move |result| Message::from(Msg::Rewound { session: session.clone(), writer: Arc::clone(&writer), result }))
 }
 
-pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>, result: Finished) -> Task<Message> {
+pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>, result: omgui_util::error::Result<RewindFinished>) -> Task<Message> {
     let Some(open) = app.sessions_mut().get_mut(id.as_str()).filter(|open| open.rewinding
         && open.writer.as_ref().is_some_and(|current| Arc::ptr_eq(current, &writer))) else { return Task::none() };
     open.rewinding = false;
     let recovery = match result {
-        Finished::Rejected { reason, checkpoint } => {
+        Ok(RewindFinished::Rejected { reason, checkpoint }) => {
             if let Some((seq, draft)) = checkpoint
                 && let Some(live) = app.services.library.live(id.as_str())
                 && let Some(fork) = verified_fork(app, &id, &live, seq)
@@ -118,10 +70,17 @@ pub(super) fn finished(app: &mut App, id: SessionId, writer: Arc<SessionWriter>,
             }
             notify(app, format!("Can't rewind: {reason}"))
         }
-        Finished::Recover { retire, reason } => {
+        Ok(RewindFinished::Recover { retire, reason }) => {
             if retire { ops::detach_harness(open); }
             let Some(live) = app.services.library.live(id.as_str()) else { return Task::none() };
             present(app, &id, &live, journal::recover(&live), reason, true)
+        }
+        Err(error) => {
+            let ui = app.services.library.live(id.as_str()).map_or_else(Task::none, |live| {
+                present(app, &id, &live, journal::recover(&live), None, false)
+            });
+            app.notify(format!("Can't rewind: {error}"));
+            ui
         }
     };
     Task::batch([recovery, super::maybe_restart(app, &id), (omgui_ui_session::hooks::delegation(app).release_results)(app, &id)])
@@ -231,21 +190,6 @@ pub(super) fn prepare_delivery(app: &App, id: &SessionId, text: &str) -> omgui_u
     Ok(Delivery { live, operation, id, delegated_send: None })
 }
 
-pub(super) async fn send_delivery(delivery: &Delivery, send: impl Future<Output = Result<(), DeliveryError>>) -> Result<(), String> {
-    if let Err(error) = journal::dispatch_draft(&delivery.live, delivery.operation, delivery.id) {
-        let _ = journal::record_delivery(&delivery.live, delivery.operation, delivery.id, false);
-        return Err(format!("Can't prepare the recovered draft for delivery: {error}"));
-    }
-    let result = match send.await {
-        Ok(()) => Ok(()),
-        Err(DeliveryError::Rejected(error)) => Err(error),
-        Err(DeliveryError::Uncertain(error)) => return Err(error.msg),
-    };
-    journal::record_delivery(&delivery.live, delivery.operation, delivery.id, result.is_ok())
-        .map_err(|error| format!("Can't save the recovered draft delivery result: {error}"))?;
-    result.map_err(|error| error.msg)
-}
-
 pub(super) fn reject_before_send(delivery: Delivery, app: &mut App, id: &SessionId, reason: String) -> Task<Message> {
     let result = journal::record_delivery(&delivery.live, delivery.operation, delivery.id, false)
         .map_err(|error| format!("Can't restore the recovered draft: {error}"));
@@ -274,7 +218,7 @@ pub(super) fn finish_delivery(delivery: Delivery, app: &mut App, id: &SessionId,
                 restore_settled_editor(app, id, &delivery.live, delivery.operation, draft.as_deref());
             }
             (omgui_ui_session::hooks::chat(app).finish_image_delivery)(app, id);
-            let settle = if (rejected || shell) && delivery.delegated_send.as_ref().is_some_and(|send| send.opens_current_turn(app, id.as_str())) {
+            let settle = if (rejected || shell) && delivery.delegated_send.as_ref().is_some_and(|send| app.services.application.opens_delegated_turn(send, id.as_str())) {
                 let status = if rejected { omgui_core::JobStatus::Error } else { omgui_core::JobStatus::Done };
                 (omgui_ui_session::hooks::delegation(app).finish)(app, id.as_str(), status, result.err().unwrap_or_default())
             } else { Task::none() };
@@ -336,50 +280,26 @@ pub(super) fn recover_to_new(app: &mut App, original: SessionId, fork: bool) -> 
     } else {
         None
     };
-    let harness = open.harness_id().and_then(|id| app.services.harnesses.runnable(id).map(|adapter| (id.to_owned(), adapter)));
-    let (harness, adapter) = match (harness, fork) {
+    let available = open.harness_id().filter(|id| app.services.harnesses.runnable(id).is_some()).map(str::to_owned);
+    let harness = match (available, fork) {
         (Some(available), _) => available,
         (None, true) => return notify(app, "The session's harness is unavailable"),
         (None, false) => {
             let Some(id) = app.harness().default.clone() else { return notify(app, "No harness is available") };
-            let Some(adapter) = app.services.harnesses.runnable(&id) else { return notify(app, "No harness is available") };
-            (id, adapter)
+            if app.services.harnesses.runnable(&id).is_none() { return notify(app, "No harness is available"); }
+            id
         }
     };
     if app.sessions().starting.is_some() { return notify(app, "A session is already starting") }
     let id = SessionId::from(super::new_session_id());
-    let library = Arc::clone(&app.services.library);
+    let application = app.services.application.clone();
     if checkpoint.is_some() { app.sessions_mut().branching = Some((id.clone(), branch::Branching::Tree)); }
+    let target = harness.clone();
     let start: SpawnStart = Arc::new(move |config: SessionConfig| {
-        let (adapter, library, original, checkpoint, draft) = (adapter.clone(), library.clone(), original.clone(), checkpoint.clone(), draft.clone());
+        let (application, original, checkpoint, draft, target) = (application.clone(), original.clone(), checkpoint.clone(), draft.clone(), target.clone());
         Box::pin(async move {
-            let id = config.session_id.clone();
-            if let Some(checkpoint) = checkpoint {
-                let (live, dom, launch) = library.fork_rewind(original.as_str(), checkpoint.seq, &config, &checkpoint.verified, draft)
-                    .map_err(|error| error.msg)?;
-                return match launch(config, dom, live.writer).await {
-                    Ok(running) => Ok(Arc::from(running)),
-                    Err(error) => {
-                        let _ = library.close(&id);
-                        Err(error.msg)
-                    }
-                };
-            }
-            let live = library.create(&id).map_err(|error| error.msg)?;
-            let result = adapter.start(config, live.writer.clone()).await;
-            let running = match result {
-                Ok(running) => running,
-                Err(error) => {
-                    let _ = library.delete(&id);
-                    return Err(error.msg);
-                }
-            };
-            if let Err(error) = journal::stage_draft(&live, draft) {
-                let _ = running.shutdown().await;
-                let _ = library.delete(&id);
-                return Err(error.msg);
-            }
-            Ok(Arc::from(running))
+            application.recover_to_new(original.as_str(), &target, config, draft, checkpoint.map(|checkpoint| (checkpoint.seq, checkpoint.verified)))
+                .await.map_err(|error| error.msg)
         })
     });
     let spawn = Spawn { id, harness, start, prompt: None, delegated: None };

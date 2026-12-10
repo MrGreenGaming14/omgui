@@ -8,4 +8,3 @@ mod peers;
 mod profiles;
 mod projects;
 mod signin;
-mod workflows;

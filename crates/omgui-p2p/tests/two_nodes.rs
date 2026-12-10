@@ -203,7 +203,8 @@ async fn a_shared_session_is_viewed_driven_prompted_forked_and_revoked() {
     view.prompt("Now write a test").await.unwrap();
     let requested = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(NodeEvent::PromptRequested { peer, session, text }) = owner_events.recv().await {
+            if let Ok(NodeEvent::PromptRequested { peer, session, origin, text }) = owner_events.recv().await {
+                assert!(origin.ptr_eq(&Arc::downgrade(&writer)));
                 break (peer, session, text);
             }
         }

@@ -1,12 +1,11 @@
 use iced::alignment::Vertical;
 use iced::widget::{button, column, container, markdown, row, text_editor};
 use iced::{Element, Fill};
-use omgui_contracts_harness::Answer;
 use omgui_core::{DecisionKind as K, DecisionStatus, NodeId, answer};
 
-use omgui_ui_session::decision::form::{FieldType, FieldValue, Form};
-use omgui_ui_session::decision::{APPROVALS, Choice, Decision, PLANS, find};
-use super::{CardMsg, FieldInput, TIMEOUT_BY};
+use omgui_session::decision::form::{FieldType, FieldValue, Form};
+use omgui_session::decision::{APPROVALS, Choice, Decision, PLANS, TIMEOUT_BY, find};
+use super::{CardMsg, FieldInput};
 use omgui_ui_kit::icons::{Icon, colored, icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{ColorRole as C, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens};
@@ -22,8 +21,7 @@ fn reply(value: impl Into<String>, reason: Option<String>) -> Option<Reply> { So
 
 pub struct Card {
     pub decision: Decision, pub pending: bool, pub selected: Option<usize>, pub picked: Vec<bool>, pub text: String, plan: Vec<markdown::Item>,
-    pub editor: Option<text_editor::Content>, form: Option<Result<Form, String>>, diff: Option<usize>, pub show_full: bool, pub since: i64,
-    pub own: Option<(i64, Answer)>, pub fired: bool,
+    pub editor: Option<text_editor::Content>, form: Option<Result<Form, String>>, diff: Option<usize>, pub show_full: bool,
 }
 
 const PREVIEW_LINES: usize = 300;
@@ -31,10 +29,8 @@ const PREVIEW_LINES: usize = 300;
 pub struct Cx { pub focused: bool, pub view_only: bool, pub by: Option<String>, pub markdown: markdown::Settings }
 
 impl Card {
-    pub fn new(decision: Decision, now: i64) -> Self {
-        let since = decision.created.unwrap_or(now);
-        let own = decision.timeout_ms.zip(decision.default_values()).map(|(t, values)| (since.saturating_add(t), Answer { values, reason: None, by: TIMEOUT_BY.to_owned() }));
-        let mut card = Self { decision, pending: false, selected: None, picked: Vec::new(), text: String::new(), plan: Vec::new(), editor: None, form: None, diff: None, show_full: false, since, own, fired: false };
+    pub fn new(decision: Decision) -> Self {
+        let mut card = Self { decision, pending: false, selected: None, picked: Vec::new(), text: String::new(), plan: Vec::new(), editor: None, form: None, diff: None, show_full: false };
         card.parse(true, true, true);
         card
     }

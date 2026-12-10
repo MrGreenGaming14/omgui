@@ -1,0 +1,341 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { mkdir, open, rename, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { LayoutState, Tile } from "../renderer/tiling/model";
+import {
+  assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
+  parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
+  tileWindowPolicy, type Request,
+} from "../shared/ipc";
+import { resolveDataDir } from "./data-dir";
+import {registerSessionControls, type SessionControlsNative} from './sessionControls';
+import {registerVoice, type VoiceNative} from './voice';
+import {registerUpdates, type UpdatesNative} from './updates';
+import {registerUsage, type UsageNative} from './usage';
+import {registerPreferences, type PreferencesNative} from './preferences';
+
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
+  listSessions(dataDir: string): Promise<string>;
+  transcript(dataDir: string, id: string): Promise<string>;
+  harnesses(dataDir: string): Promise<string>;
+  startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
+  send(dataDir: string, id: string, text: string): Promise<void>;
+  interrupt(dataDir: string, id: string): Promise<void>;
+  answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
+  userTiles(dataDir: string): Promise<string>;
+  saveUserTile(dataDir: string, definitionJson: string): Promise<void>;
+  reviewUserTile(dataDir: string, id: string): Promise<string>;
+  grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
+  runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
+  shutdown?(dataDir: string): Promise<void>;
+}
+
+function isRendererAsset(rawURL: string, rendererDir: string): boolean {
+  try {
+    const url = new URL(rawURL);
+    if (url.protocol !== "file:" || url.hostname) return false;
+    const path = relative(rendererDir, fileURLToPath(url));
+    return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  } catch {
+    return false;
+  }
+}
+
+function restrictNavigation(contents: WebContents): void {
+  contents.on("will-frame-navigate", (event) => event.preventDefault());
+  contents.on("will-redirect", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+}
+
+async function loadLayout(path: string): Promise<LayoutState | null> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_LAYOUT_BYTES) return null;
+      const bytes = Buffer.allocUnsafe(stat.size + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const { bytesRead } = await file.read(bytes, length, bytes.length - length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      return length === bytes.length ? null : parseStoredLayout(bytes.subarray(0, length));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn("Unable to read the Electron layout:", error);
+    }
+    return null;
+  }
+}
+
+async function saveLayout(dataDir: string, path: string, layout: LayoutState): Promise<void> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  const file = await open(temp, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(JSON.stringify(layout));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temp, path);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+function failStartup(error: unknown): void {
+  console.error("Unable to start Oh My GUI Desktop:", error);
+  app.exit(1);
+}
+
+async function start(): Promise<void> {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return;
+  }
+  Menu.setApplicationMenu(null);
+  const rendererDir = join(__dirname, "renderer");
+  const entryURL = pathToFileURL(join(rendererDir, "index.html"));
+  if (entryURL.hostname) throw new Error("The desktop package must be on a local filesystem");
+  const expectedURL = entryURL.href;
+  const dataDir = resolveDataDir();
+  const layoutPath = join(dataDir, "electron-layout.json");
+  let saved = Promise.resolve();
+  const requireNative = createRequire(__filename);
+  const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
+  for (const method of ["listSessions", "transcript", "harnesses", "startSession", "send", "interrupt", "answer"] as const) {
+    if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
+  }
+
+  let quitState: "running" | "stopping" | "stopped" = "running";
+  const shutdown = native.shutdown;
+  app.on("before-quit", (event) => {
+    if (quitState === "stopped") return;
+    event.preventDefault();
+    if (quitState === "stopping") return;
+    quitState = "stopping";
+    void (async () => {
+      try {
+        await saved;
+        await shutdown?.(dataDir);
+      } catch (error) {
+        console.error("Unable to shut down Oh My GUI Desktop:", error);
+        app.exit(1);
+        return;
+      }
+      quitState = "stopped";
+      app.quit();
+    })();
+  });
+
+  let mainWindow: BrowserWindow | undefined;
+  const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
+  rendererSession.setPermissionCheckHandler(() => false);
+  rendererSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  rendererSession.setDevicePermissionHandler(() => false);
+  rendererSession.on("will-download", (event) => event.preventDefault());
+  rendererSession.webRequest.onBeforeRequest(({ url, resourceType, webContentsId }, callback) => {
+    const isMainWindow = webContentsId !== undefined && webContentsId === mainWindow?.webContents.id;
+    const allowed = resourceType === "mainFrame"
+      ? url === expectedURL && (webContentsId === undefined || isMainWindow)
+      : (isMainWindow ? resourceType !== "subFrame" : resourceType === "stylesheet" || resourceType === "font") &&
+        isRendererAsset(url, rendererDir);
+    callback({ cancel: !allowed });
+  });
+
+  function requireMainWindow(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): BrowserWindow {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) throw new Error("Unauthorized desktop IPC sender");
+    const contents = window.webContents;
+    const frame = event.senderFrame;
+    assertRendererSender(!contents.isDestroyed() && event.sender === contents && frame === contents.mainFrame,
+      frame?.url, expectedURL);
+    if (quitState !== "running") throw new Error("Oh My GUI Desktop is shutting down");
+    return window;
+  }
+
+  function handle<Args extends unknown[]>(
+    request: Request<Args>,
+    run: (window: BrowserWindow, ...args: Args) => Promise<unknown>,
+  ): void {
+    ipcMain.handle(request.channel, (event, ...args: unknown[]) => {
+      const window = requireMainWindow(event);
+      return run(window, ...request.parse(args));
+    });
+  }
+  registerSessionControls(handle, native, dataDir);
+  registerVoice(handle, native, dataDir);
+  registerUpdates(handle, native, dataDir);
+  registerUsage(handle, native, dataDir);
+  registerPreferences(handle, native, dataDir);
+
+  handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
+  handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
+  handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
+  handle(requests.send, (_window, id, text) => native.send(dataDir, id, text));
+  handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
+  handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
+  handle(requests.loadLayout, async () => {
+    await saved;
+    return loadLayout(layoutPath);
+  });
+  handle(requests.saveLayout, (_window, layout) => {
+    const write = saved.then(() => saveLayout(dataDir, layoutPath, layout));
+    saved = write.catch(() => {}); // A failed write must not stop later saves.
+    return write;
+  });
+
+  handle(requests.userTiles, async () => parseUserTiles(await native.userTiles(dataDir)));
+  handle(requests.saveUserTile, (_window, definition) => native.saveUserTile(dataDir, JSON.stringify(definition)));
+  handle(requests.runUserTile, async (_window, instance, selectedSession, event) =>
+    parseTileNode(await native.runUserTile(dataDir, instance, selectedSession, event === null ? null : JSON.stringify(event))));
+
+  let reviewingUserTile = false;
+  handle(requests.grantUserTile, async (window, id, allow) => {
+    if (!allow) return native.grantUserTile(dataDir, id, false);
+    if (reviewingUserTile) throw new Error("A user tile permission is already being reviewed");
+    reviewingUserTile = true;
+    try {
+      const frame = window.webContents.mainFrame;
+      const reviewed = await native.reviewUserTile(dataDir, id);
+      const definition = parseUserTileReview(reviewed);
+      if (definition.id !== id || !definition.sessionRead) {
+        throw new Error("This user tile does not request session transcript access");
+      }
+      if (definition.granted || quitState !== "running" || window.isDestroyed()) return;
+      requireMainWindow({ sender: window.webContents, senderFrame: frame });
+
+      const title = definition.title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+      const { response } = await dialog.showMessageBox(window, {
+        type: "warning",
+        title: "Allow session transcript access?",
+        message: `Allow “${title}” (${id}) to read the selected session’s transcript?`,
+        detail: "This read-only permission applies to the current script. Changing the script requires a new grant.",
+        buttons: ["Cancel", "Allow"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response !== 1 || quitState !== "running" || window.isDestroyed()) return;
+      requireMainWindow({ sender: window.webContents, senderFrame: frame });
+      // Only the store can match the opaque review to the definition it grants.
+      await native.grantUserTile(dataDir, id, true, reviewed);
+    } finally {
+      reviewingUserTile = false;
+    }
+  });
+
+  let startingSession = false;
+  handle(requests.startSession, async (window, harness, choices = undefined) => {
+    if (startingSession) throw new Error("A new session is already being started");
+    startingSession = true;
+    try {
+      const { canceled, filePaths: [cwd] } = await dialog.showOpenDialog(window, {
+        title: "Choose a project folder",
+        properties: ["openDirectory"],
+      });
+      if (canceled || !cwd || quitState !== "running" || window.isDestroyed()) return "";
+      return parseSessionId(await native.startSession(dataDir, harness, cwd, choices && JSON.stringify(choices)));
+    } finally {
+      startingSession = false;
+    }
+  });
+
+  const rendererWebPreferences = {
+    session: rendererSession,
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    webSecurity: true,
+    webviewTag: false,
+    devTools: false,
+    spellcheck: false,
+  };
+
+  async function openWindow(): Promise<void> {
+    const window = new BrowserWindow({
+      width: 1440,
+      height: 900,
+      minWidth: 360,
+      minHeight: 280,
+      webPreferences: {
+        ...rendererWebPreferences,
+        preload: join(__dirname, "preload.cjs"),
+        additionalArguments: [`${RENDERER_URL_ARG}${expectedURL}`],
+      },
+    });
+    mainWindow = window;
+    window.on("closed", () => { mainWindow = undefined; });
+    const contents = window.webContents;
+    restrictNavigation(contents);
+    const popupPolicy = tileWindowPolicy();
+    const detached = new Set<Tile>();
+    const authorize = requests.authorizeTileWindow;
+    contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
+      let frameName: string | null = null;
+      try {
+        requireMainWindow(event);
+        const [tile] = authorize.parse(args);
+        if (!detached.has(tile)) frameName = popupPolicy.authorize(tile, randomUUID(), performance.now());
+      } catch {
+        // Reject unauthenticated or malformed requests without issuing a name.
+      }
+      event.returnValue = frameName;
+    });
+    contents.setWindowOpenHandler((details) => {
+      const tile = popupPolicy.take(details, performance.now());
+      if (!tile || detached.has(tile) || quitState !== "running" || contents.mainFrame.url !== expectedURL) {
+        return { action: "deny" };
+      }
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 620,
+          height: 600,
+          minWidth: 320,
+          minHeight: 240,
+          webPreferences: rendererWebPreferences,
+        },
+        createWindow: (options) => {
+          // Electron has already created this about:blank WebContents in the
+          // opener's partition. Attach controls before returning it to Chromium.
+          const child = new BrowserWindow(options);
+          const childContents = child.webContents;
+          restrictNavigation(childContents);
+          childContents.setWindowOpenHandler(() => ({ action: "deny" }));
+          detached.add(tile);
+          child.on("closed", () => { detached.delete(tile); });
+          return childContents;
+        },
+      };
+    });
+    await window.loadURL(expectedURL);
+  }
+
+  app.on("second-instance", () => {
+    if (quitState !== "running") return;
+    if (!mainWindow) { void openWindow().catch(failStartup); return; }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+  app.on("activate", () => {
+    if (!mainWindow && quitState === "running") void openWindow().catch(failStartup);
+  });
+  await openWindow();
+}
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+void app.whenReady().then(start).catch(failStartup);

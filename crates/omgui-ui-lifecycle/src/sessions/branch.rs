@@ -2,12 +2,10 @@ use omgui_ui_session::sessions::StateAccess as _;
 use std::sync::Arc;
 
 use iced::Task;
-use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_harness::{Adapter, Feature, GoalOp, HarnessSession, SessionConfig};
+use omgui_bus::SessionId;
+use omgui_contracts_harness::{Feature, GoalOp, SessionConfig};
 use omgui_contracts_base::session::SessionSummary;
-use omgui_core::{Dom, Draft, NodeId, PatchSink, attr};
-use omgui_session::Compaction;
-use omgui_session::library::Library;
+use omgui_core::{Dom, NodeId, attr};
 
 use omgui_ui_core::app::{App, Message, fallible};
 use omgui_ui_core::commands::Command;
@@ -34,7 +32,7 @@ pub const COMMANDS: &[Command] = &[
 
 enum Branch {
     Fork(Dom),
-    Compact { running: Arc<dyn HarnessSession>, source: Dom, writer: Arc<SessionWriter>, small: omgui_projects::Summarizers, instructions: Option<String> },
+    Compact { source: Dom, small: omgui_projects::Summarizers, instructions: Option<String> },
 }
 
 fn title_of(dom: &Dom) -> String { SessionSummary::from_dom(dom).map_or_else(|| "session".to_owned(), |s| s.title) }
@@ -55,19 +53,16 @@ impl Branch {
     }
 
     fn harness(&self) -> Option<String> {
-        match self {
-            Branch::Fork(target) => target.root()?.str_attr(attr::HARNESS).map(str::to_owned),
-            Branch::Compact { running, .. } => Some(running.harness().to_owned()),
-        }
+        let source = match self { Branch::Fork(source) | Branch::Compact { source, .. } => source };
+        source.root()?.str_attr(attr::HARNESS).map(str::to_owned)
     }
 
-    async fn run(&self, adapter: &dyn Adapter, library: &Library, config: SessionConfig) -> Result<Box<dyn HarnessSession>, String> {
+    async fn run(&self, application: &omgui_app::Application, id: &str, config: SessionConfig) -> Result<Arc<dyn omgui_contracts_harness::HarnessSession>, String> {
         let text = |error: omgui_util::error::Error| error.msg;
         match self {
-            Branch::Fork(target) => omgui_session::fork(adapter, library, target, config).await.map_err(text),
-            Branch::Compact { running, source, writer, small, instructions } => {
-                let request = Compaction { running: running.as_ref(), source, source_sink: writer.as_ref() as &dyn PatchSink, next: config, smol_model: super::SMALL_MODEL, instructions: instructions.as_deref() };
-                let compacted = omgui_session::compact(adapter, library, &small(Some(super::SMALL_MODEL)).0, request).await.map_err(text)?;
+            Branch::Fork(target) => application.fork_prepared(target, config).await.map_err(text),
+            Branch::Compact { small, instructions, .. } => {
+                let compacted = application.compact_prepared(id, config, instructions.as_deref(), small(Some(super::SMALL_MODEL)).0).await.map_err(text)?;
                 compacted.ok_or_else(|| "the harness compacted the session itself".to_owned())
             }
         }
@@ -98,10 +93,10 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
         app.notify(format!("Can't {verb} a session that never started"));
         return Task::none();
     };
-    let Some(adapter) = app.services.harnesses.runnable(&harness) else {
+    if app.services.harnesses.runnable(&harness).is_none() {
         app.notify(format!("Can't {verb}: {} is unavailable", app.services.harnesses.label(&harness)));
         return Task::none();
-    };
+    }
     if app.sessions().starting.is_some() {
         app.notify("A session is already starting");
         return Task::none();
@@ -115,24 +110,20 @@ fn spawn(app: &mut App, source: &str, branch: Branch) -> Task<Message> {
         Branching::Tree
     };
     app.sessions_mut().branching = Some((SessionId::from(id.as_str()), branching));
-    let (title, library, branch, new_id) = (branch.title(), Arc::clone(&app.services.library), Arc::new(branch), id.clone());
+    let (title, application, branch, source) = (branch.title(), app.services.application.clone(), Arc::new(branch), source.to_owned());
     let start: SpawnStart = Arc::new(move |config: SessionConfig| {
-        let (adapter, library, branch, title, id) = (Arc::clone(&adapter), Arc::clone(&library), Arc::clone(&branch), title.clone(), new_id.clone());
+        let (application, branch, title, source) = (application.clone(), Arc::clone(&branch), title.clone(), source.clone());
         Box::pin(async move {
-            let running = branch.run(adapter.as_ref(), &library, SessionConfig { named: true, ..config }).await?;
-            name(&library, &id, &title)?;
-            // Naming is best effort. An adapter that never answers must not hold the newly created branch.
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), running.rename(title)).await;
-            Ok(Arc::from(running))
+            let id = config.session_id.clone();
+            let running = branch.run(&application, &source, SessionConfig { named: true, ..config }).await?;
+            if let Err(error) = application.name_branch(&id, running.as_ref(), title).await {
+                let _ = application.close(&id, true).await;
+                return Err(error.msg);
+            }
+            Ok(running)
         })
     });
     super::spawn(app, Spawn { id: SessionId::from(id), harness, start, prompt: None, delegated: None })
-}
-
-fn name(library: &Library, id: &str, title: &str) -> Result<(), String> {
-    let live = library.live(id).ok_or_else(|| format!("session {id} isn't open"))?;
-    let root = live.writer.with_dom(|dom| dom.root().map(|root| root.id)).ok_or_else(|| format!("session {id} has no root"))?;
-    live.writer.commit(Draft::set(root, attr::TITLE, title)).map(drop).map_err(|error| error.to_string())
 }
 
 fn fork_active(app: &mut App) -> Task<Message> {
@@ -234,7 +225,12 @@ fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let instructions = (!arg.is_empty()).then(|| arg.to_owned());
     if app.services.harnesses.has(running.harness(), Feature::Compaction) {
         app.notify("Compacting…");
-        return fallible(async move { running.compact(instructions).await });
+        let application = app.services.application.clone();
+        let summarize = app.services.summarizer.as_ref()(Some(super::SMALL_MODEL)).0;
+        let id = app.sessions().active.as_ref().expect("the session is active").to_string();
+        return fallible(async move {
+            application.compact_prepared(&id, SessionConfig::default(), instructions.as_deref(), summarize).await.map(drop)
+        });
     }
     if !super::small_model_available() {
         return notice(app, "Compaction needs a small model call through omp, and omp isn't installed".to_owned());
@@ -243,7 +239,7 @@ fn compact(app: &mut App, instructions: &str) -> Task<Message> {
     let source = writer.with_dom(Dom::clone);
     let id = app.sessions().active.as_ref().map(ToString::to_string).unwrap_or_default();
     let small = Arc::clone(&app.services.summarizer);
-    spawn(app, &id, Branch::Compact { running, source, writer, small, instructions })
+    spawn(app, &id, Branch::Compact { source, small, instructions })
 }
 
 #[cfg(test)]

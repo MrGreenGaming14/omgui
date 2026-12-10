@@ -9,4 +9,3 @@ publish.workspace = true
 omgui-util.workspace = true
 serde.workspace = true
 base64 = "0.22"
-omgui-workspace-hack.workspace = true

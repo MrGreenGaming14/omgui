@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {approvalTurn, interruptTurn, orchard, seedInterruptTurn, station} from './smoke-codex.mjs';
+
+const counterTitle = 'Orchard tally';
+const transcriptTitle = 'Selected session notes';
+const emptyNotes = 'Session notes are unavailable.';
+const notGranted = 'Session access not granted.';
+const granted = 'Session access granted.';
+const privateText = [orchard, station, interruptTurn, seedInterruptTurn].flatMap(({prompt, reply}) => [prompt, reply]);
+privateText.push(approvalTurn.prompt, approvalTurn.partial, approvalTurn.remainder.trim(), approvalTurn.command);
+
+// The application still authenticates the IPC sender, owns the dialog and
+// persists the permission. Substitute only the native dialog's user response.
+export function interceptSessionConsent(dialog) {
+  const prompts = [];
+  let armed = false;
+  dialog.showMessageBox = (parent, options) => new Promise(resolve => {
+    const respond = response => resolve({response, checkboxChecked: false});
+    prompts.push({parent, options, respond});
+    if (!armed) respond(0);
+    armed = false;
+  });
+  return {
+    prompts,
+    arm() {
+      assert.ok(!armed, 'A native permission response is already armed');
+      armed = true;
+      return prompts.length;
+    },
+  };
+}
+
+function replaceStarter(source, original, replacement) {
+  assert.ok(source.includes(original), `Expected editable starter code containing ${JSON.stringify(original)}`);
+  return source.replace(original, replacement);
+}
+
+function expectCount(contents, expectPage, tile, count) {
+  return expectPage(contents, `${tile} rendering the edited Rhai tally ${count}`, ({button, ready, userTileFor, visible}, key, label) => {
+    const mount = userTileFor(key);
+    return visible(mount) && ready(button('Increment', mount)) &&
+      [...mount.querySelectorAll('*')].some(node => visible(node) && node.textContent.trim() === label);
+  }, tile, `Tally score: ${count}`);
+}
+
+function assertPrivateTextAbsent(text, hide = privateText) {
+  // Inspect only the user tile: the built-in Chat may still display this text.
+  // Use textContent so hidden DOM does not count as a successful redaction.
+  for (const value of hide) assert.ok(!text.includes(value), `User tile exposed private text ${JSON.stringify(value)}`);
+}
+
+async function expectNotes(contents, expectPage, tile, {show = [], hide = privateText, empty = false, allow = true} = {}) {
+  const required = [...show, ...(empty ? [emptyNotes] : []), ...(allow ? [] : [notGranted])];
+  const text = await expectPage(contents, `session note tile containing ${JSON.stringify(required)}`,
+    ({userTileFor, visible}, key, required) => {
+      const mount = userTileFor(key);
+      if (!visible(mount)) return null;
+      const text = mount.textContent;
+      return required.every(value => text.includes(value)) ? text : null;
+    }, tile, required);
+  assertPrivateTextAbsent(text, hide);
+  if (allow) assert.ok(!text.includes(notGranted), 'A granted tile still displays a permission refusal');
+}
+
+async function expectSavedCounters(appData, waitFor, counters) {
+  function active(tree, id) {
+    return tree?.type === 'pane' ? tree.active === id :
+      tree?.type === 'split' && (active(tree.first, id) || active(tree.second, id));
+  }
+  await waitFor(async () => {
+    const layout = JSON.parse(await readFile(join(appData(), 'electron-layout.json'), 'utf8'));
+    return counters.every(id => active(layout.root, id));
+  }, () => 'The layout did not persist both active user counter instances before reload');
+}
+
+const instancePattern = /^user:([\w-]+):[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
+  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, selectSession, typeMessage, waitFor} = ui;
+  const contents = window.webContents;
+  const authorClick = label => clickButton(contents, label, 'author');
+  async function openAuthor(label) {
+    await clickButton(contents, 'Add tile', {pane: 'chat'});
+    await clickButton(contents, label, 'menu');
+  }
+  async function closeAuthor() {
+    await authorClick('Close');
+    await expectPage(contents, 'the user tile editor to close', ({author, visible}) => !visible(author));
+  }
+  async function editField(label, transform) {
+    mouseClick(contents, await expectPage(contents, `a clickable ${label} field`,
+      ({field, point}, label) => point(field(label)), label));
+    await expectPage(contents, `focus in ${label}`,
+      ({field}, label) => document.activeElement === field(label), label);
+    const before = await evaluate(contents, ({field}, label) => field(label).value, label);
+    const value = transform(before);
+    assert.notEqual(value, before, `Smoke must edit ${label}, not simply accept a prefilled starter`);
+    contents.selectAll();
+    await expectPage(contents, `all ${label} text selected`, ({field}, label) => {
+      const input = field(label);
+      return input.selectionStart === 0 && input.selectionEnd === input.value.length;
+    }, label);
+    await contents.insertText(value);
+    await expectPage(contents, `the edited ${label}`, ({field}, label, value) => field(label)?.value === value, label, value);
+  }
+  async function createTile(starter, title, customize) {
+    await openAuthor('Create tile');
+    await authorClick(starter);
+    await editField('Title', () => title);
+    await editField('Rhai source', customize);
+    await authorClick('Save tile');
+    await expectPage(contents, `${title} saved by the editor`,
+      ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+    await closeAuthor();
+  }
+  function selectedUserTile(pane, title) {
+    return expectPage(contents, `${title} opened as a distinct user tile in the ${pane} pane`,
+      ({name, paneFor, visible}, pane, title) => {
+        const tab = paneFor(pane)?.querySelector('[role="tab"][data-tile^="user:"][aria-selected="true"]');
+        return visible(tab) && name(tab) === title ? tab.dataset.tile : null;
+      }, pane, title);
+  }
+  async function addCounter(pane) {
+    await clickButton(contents, 'Add tile', {pane});
+    await clickButton(contents, counterTitle, 'menu');
+    return selectedUserTile(pane, counterTitle);
+  }
+
+  await openAuthor('Manage tiles');
+  await expectPage(contents, 'an empty user tile catalog in the isolated profile',
+    ({author, visible}) => visible(author) && author.innerText.includes('No user tiles yet.'));
+  await closeAuthor();
+
+  await createTile('Counter', counterTitle, source => replaceStarter(
+    replaceStarter(source, 'state.count += 1;', 'state.count += 3;'), 'Count: ${state.count}', 'Tally score: ${state.count}'));
+  const first = await addCounter('chat');
+  const second = await addCounter('composer');
+  const counterDefinition = instancePattern.exec(first)?.[1];
+  assert.ok(counterDefinition, 'The first counter needs a namespaced definition and a generated instance ID');
+  assert.equal(instancePattern.exec(second)?.[1], counterDefinition);
+  assert.notEqual(first, second, 'Opening a definition twice must create distinct instances');
+  await expectCount(contents, expectPage, first, 0);
+  await expectCount(contents, expectPage, second, 0);
+  await clickButton(contents, 'Increment', {userTile: first});
+  await expectCount(contents, expectPage, first, 3);
+  await clickButton(contents, 'Increment', {userTile: first});
+  await expectCount(contents, expectPage, first, 6);
+  await expectCount(contents, expectPage, second, 0);
+
+  await clickButton(contents, 'Open in a window', {pane: second});
+  const detached = await waitFor(() => BrowserWindow.getAllWindows().find(candidate => candidate !== window),
+    () => 'The second user tile did not detach into a native window');
+  await expectCount(detached.webContents, expectPage, second, 0);
+  assert.equal(await detached.webContents.executeJavaScript('typeof window.omgui'), 'undefined',
+    'A detached user tile must not get the trusted bridge');
+  await expectPage(contents, 'no second tile content duplicated in the workspace', ({userTileFor, visible}, key) =>
+    !visible(userTileFor(key)), second);
+  detached.focus();
+  detached.webContents.focus();
+  await clickButton(detached.webContents, 'Increment', {userTile: second});
+  await expectCount(detached.webContents, expectPage, second, 3);
+  await clickButton(detached.webContents, 'Return to workspace');
+  await waitFor(() => detached.isDestroyed(), () => 'Returning the second counter did not close its native window');
+  window.focus();
+  contents.focus();
+  await expectCount(contents, expectPage, first, 6);
+  await expectCount(contents, expectPage, second, 3);
+
+  await expectSavedCounters(appData, waitFor, [first, second]);
+  const url = contents.getURL();
+  const loaded = once(contents, 'did-finish-load');
+  contents.reload();
+  await loaded;
+  assert.equal(contents.getURL(), url);
+  await expectCount(contents, expectPage, first, 6);
+  await expectCount(contents, expectPage, second, 3);
+  await clickTab(contents, 'chat');
+  await clickTab(contents, 'composer');
+  await selectSession(contents, orchard, station);
+
+  await createTile('Read-only transcript', transcriptTitle, source => {
+    // Render any delivered snapshot, so the script itself cannot mask a host
+    // leak by discarding data that did not match the current session context.
+    source = replaceStarter(source, 'ctx.session == () || snapshot == () || snapshot.session != ctx.session', 'snapshot == ()');
+    source = replaceStarter(source, 'ui.text(message.role,', 'ui.text("Note from " + message.role,');
+    return replaceStarter(source, 'No session transcript available.', emptyNotes);
+  });
+  await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+  await clickButton(contents, 'Split horizontally', 'menu');
+  await clickButton(contents, transcriptTitle, 'menu');
+  const transcript = await expectPage(contents, 'the edited transcript definition visible beside Chat',
+    ({name, paneFor, visible}, title) => {
+      const tab = [...document.querySelectorAll('[role="tab"][data-tile^="user:"][aria-selected="true"]')]
+        .find(tab => visible(tab) && name(tab) === title && tab.closest('[data-pane]') !== paneFor('chat'));
+      return tab?.dataset.tile;
+    }, transcriptTitle);
+  const transcriptDefinition = instancePattern.exec(transcript)?.[1];
+  assert.ok(transcriptDefinition && transcriptDefinition !== counterDefinition, 'The transcript needs its own definition ID');
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  assert.equal(consent.prompts.length, 0, 'Creating, editing, and opening a tile must neither prompt nor grant access');
+
+  async function changeAccess(allow) {
+    await openAuthor('Manage tiles');
+    await authorClick(`Edit ${transcriptTitle}`);
+    if (allow === null) {
+      await authorClick('Revoke session access');
+    } else {
+      const index = consent.arm();
+      await authorClick('Grant session access');
+      const {parent, options, respond} = await waitFor(() => consent.prompts[index],
+        () => 'Grant session access did not request confirmation from the native host');
+      assert.equal(parent?.id, window.id, 'Permission confirmation must belong to the trusted workspace window');
+      assert.equal(options.title, 'Allow session transcript access?');
+      assert.ok(options.message.includes(transcriptTitle) && options.message.includes(transcriptDefinition),
+        'The permission prompt must identify the author-edited tile');
+      assert.match(options.message, /selected session/i);
+      assert.match(options.detail, /read-only/i);
+      assert.deepEqual(options.buttons, ['Cancel', 'Allow']);
+      assert.equal(options.cancelId, 0);
+      assert.equal(options.defaultId, 0);
+      const pendingText = await evaluate(contents,
+        ({userTileFor}, key) => userTileFor(key)?.textContent ?? '', transcript);
+      assertPrivateTextAbsent(pendingText);
+      respond(allow ? 1 : 0);
+    }
+    await expectPage(contents, allow ? granted : notGranted, ({author, button, ready, visible}, status, action) =>
+      visible(author) && author.innerText.includes(status) && ready(button(action, author)),
+    allow ? granted : notGranted, allow ? 'Revoke session access' : 'Grant session access');
+    await closeAuthor();
+  }
+
+  await changeAccess(false);
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  assert.equal(consent.prompts.length, 1, 'Refusing access must leave the tile ungranted');
+  await changeAccess(true);
+  await expectNotes(contents, expectPage, transcript, {
+    show: [orchard.prompt, orchard.reply, 'Note from assistant'],
+    hide: [station.prompt, station.reply, seedInterruptTurn.prompt, seedInterruptTurn.reply],
+  });
+
+  mouseClick(contents, await expectPage(contents, 'the clickable Message composer', ({composer, point}) => point(composer)));
+  await typeMessage(contents, seedInterruptTurn.prompt);
+  await clickButton(contents, 'Send', {pane: 'composer'});
+  // Wait for the scripted tile before touching the UI again. Session switching
+  // or a workspace reload must not be necessary for it to receive live data.
+  await expectNotes(contents, expectPage, transcript, {
+    show: [orchard.reply, seedInterruptTurn.prompt, seedInterruptTurn.reply], hide: [station.prompt, station.reply],
+  });
+  await clickButton(contents, 'Interrupt', {pane: 'composer'});
+  await expectPage(contents, 'the live turn stopped', ({button, composer, hasMessage, paneFor, ready}, reply) =>
+    hasMessage(reply) && ready(composer) && !button('Interrupt', paneFor('composer') ?? null), seedInterruptTurn.reply);
+
+  await selectSession(contents, station, orchard);
+  await expectNotes(contents, expectPage, transcript, {show: [station.prompt, station.reply], hide: [orchard.prompt, orchard.reply]});
+  await clickButton(contents, 'New session', 'nav');
+  await expectPage(contents, 'a workspace with no selected session', ({headingIs}) => headingIs('New session'));
+  await expectNotes(contents, expectPage, transcript, {empty: true});
+  await selectSession(contents, orchard, station);
+  await expectNotes(contents, expectPage, transcript, {show: [orchard.reply], hide: [station.prompt, station.reply]});
+
+  await changeAccess(null);
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  assert.equal(consent.prompts.length, 2, 'Revocation must not require native confirmation');
+  return {first, second, transcript};
+}
+
+export async function exerciseUserTileRestart(window, consent, ui, {first, second, transcript}) {
+  const {clickTab, expectPage, selectSession} = ui;
+  const contents = window.webContents;
+  await selectSession(contents, orchard, station);
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  await clickTab(contents, first);
+  await clickTab(contents, second);
+  await expectCount(contents, expectPage, first, 6);
+  await expectCount(contents, expectPage, second, 3);
+  assert.equal(consent.prompts.length, 0, 'Restoring saved instances must not prompt or restore a revoked grant');
+}

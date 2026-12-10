@@ -12,7 +12,7 @@ use omgui_core::{ElementKind, NodeId, TurnStatus, attr};
 use omgui_jam::run::{Run, RunStatus};
 use omgui_ui_core::app::App;
 use omgui_ui_session::{hooks, sessions::{self, StateAccess as _}};
-use omgui_ui_tools::tools::jam::runner::{self, DoneArgs};
+use omgui_app::jam::DoneArgs;
 
 use crate::app::tests::TestApp;
 
@@ -80,7 +80,7 @@ outcomes = ['done']
     test.until("the original worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
     let original = latest(&test.app, &root);
     let (worker, decision) = waiting_worker(&test.app, &original).unwrap();
-    runner::done(&mut test.app, &worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
+    test.app.services.application.report_jam_outcome(&worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
     let harness = test.app.sessions().get(&worker).unwrap().harness.clone().unwrap();
     test.runtime.block_on(harness.answer(decision, Answer { values: vec!["Red".into()], by: "user".into(), reason: None })).unwrap();
     test.until("the original run finishes", |app| matches!(latest(app, &root).status, RunStatus::Finished { .. }));
@@ -99,10 +99,11 @@ outcomes = ['done']
     assert_ne!(repeated.id, original.id, "Run again must start a new run from the saved graph");
     assert_eq!(repeated.loaded.top().path, omgui_util::fs::canonicalize(source_path).unwrap());
     assert_eq!(repeated.loaded.args, args);
+    test.until("the new sibling worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
+    let repeated = latest(&test.app, &root);
     let check = repeated.nodes.iter().find(|node| node.path == "check").unwrap();
     assert_eq!(check.summary.as_deref(), Some("bundled check: saved target"));
-    test.until("the new sibling worker opens its turn", |app| waiting_worker(app, &latest(app, &root)).is_some());
-    let (new_worker, _) = waiting_worker(&test.app, &latest(&test.app, &root)).unwrap();
+    let (new_worker, _) = waiting_worker(&test.app, &repeated).unwrap();
     assert_ne!(new_worker, worker);
     assert_eq!(test.harness.seen().prompts.iter().filter(|prompt| {
         prompt.contains("Report on saved target.") && prompt.contains("Bundled reporter instructions.")

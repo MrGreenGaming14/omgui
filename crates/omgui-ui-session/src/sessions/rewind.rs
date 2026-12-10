@@ -13,12 +13,6 @@ use omgui_ui_kit::theme::{SpaceRole as Sp, TextRole as T, sp};
 use omgui_ui_kit::widgets::{label, text_button};
 use super::Msg;
 
-#[derive(Clone)]
-pub enum Finished {
-    Rejected { reason: String, checkpoint: Option<(u64, journal::RewindDraft)> },
-    Recover { retire: bool, reason: Option<String> },
-}
-
 /// A rewind that needs recovery: why, the draft it left, the fork it offers and an uncertain delivery.
 pub struct Recovery {
     pub blocked: bool,
@@ -44,7 +38,7 @@ pub struct UncertainDelivery {
 /// A recovered draft on its way to the harness.
 #[derive(Clone)]
 pub struct Delivery {
-    pub delegated_send: Option<crate::sessions::delegation::DelegatedSend>,
+    pub delegated_send: Option<omgui_app::delegation::DelegatedSend>,
     pub live: Live,
     pub operation: NodeId,
     pub id: NodeId,

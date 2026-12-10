@@ -1,4 +1,5 @@
 pub mod hooks;
+pub mod decision;
 pub mod library;
 pub mod plan;
 pub mod rewind;

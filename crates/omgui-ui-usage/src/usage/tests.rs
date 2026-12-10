@@ -11,7 +11,7 @@ fn groups_accounts_by_provider_and_reads_limits() {
           "accountsWithoutUsage": [{"provider": "anthropic", "orgName": "Personal", "credentialId": 4}, {"provider": "gemini", "accountId": "unreported-private-id"}],
           "capacity": {"anthropic": [{"window": "7d", "accounts": 2, "usedAccounts": 0.7}, {"window": "5h", "accounts": 2}]}}"#).expect("parse");
     let anthropic = &usage.providers[0];
-    let accounts: Vec<_> = anthropic.accounts.iter().map(|a| (a.label.as_str(), a.reset_target.as_ref().map(|t| t.0.as_str()), a.resets, a.limits.last().and_then(|l| l.fraction))).collect();
+    let accounts: Vec<_> = anthropic.accounts.iter().map(|a| (a.label.as_str(), a.reset_target.as_ref().map(ResetTarget::as_str), a.resets, a.limits.last().and_then(|l| l.fraction))).collect();
     assert_eq!(accounts, [("Personal", Some("anthropic/c1"), (3, 1), Some(0.51)), ("Personal", Some("anthropic/2"), (0, 0), None), ("w•••@e•••.com", None, (0, 0), None), ("Personal", Some("anthropic/4"), (0, 0), None)]);
     assert_eq!(usage.providers[1].accounts[0].label, "Email unavailable");
     assert_eq!((usage.providers[2].name.as_str(), usage.providers[2].accounts[0].label.as_str()), ("Gemini", "Email unavailable"));

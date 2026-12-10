@@ -25,7 +25,7 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 base64 = "0.22"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 rmcp = { version = "3.11", default-features = false, features = ["server"] }
 chromiumoxide = { version = "0.9", default-features = false, features = ["bytes", "rustls", "zip8"] }
@@ -42,10 +42,12 @@ des = "0.9"
 crc32fast = { version = "1.5", optional = true }
 prost = { workspace = true, optional = true }
 rusty_h264 = { version = "0.17.3", default-features = false, features = ["std", "asm"], optional = true }
-omgui-workspace-hack.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["randr"] }
+
+[target.'cfg(windows)'.dependencies]
+image = { version = "0.25.10", default-features = false, features = ["ico"] }
 
 [dev-dependencies]
 omgui-harness = { workspace = true, features = ["omp", "testing"] }

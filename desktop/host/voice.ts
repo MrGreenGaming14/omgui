@@ -1,0 +1,105 @@
+import type {BrowserWindow} from 'electron';
+import {parseVoiceStatus, voiceRequests} from '../shared/voice';
+import type {DesktopHandle} from './feature-host';
+
+export interface VoiceNative {
+  voiceAvailable(dataDir: string, session: string): Promise<boolean>;
+  voiceStart(dataDir: string, session: string, token: string): Promise<void>;
+  voiceStatus(dataDir: string, session: string, token: string): Promise<string | null | undefined>;
+  voiceMute(dataDir: string, session: string, token: string, muted: boolean): Promise<void>;
+  voiceStop(dataDir: string, session: string, token: string): Promise<void>;
+}
+
+interface Owner {
+  window: BrowserWindow;
+  session: string;
+  token: string;
+  admitted: Promise<void>;
+  stopping?: Promise<void>;
+  detach(): void;
+}
+
+export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDir: string): void {
+  let owner: Owner | undefined;
+
+  function find(window: BrowserWindow, session: string, token: string) {
+    return owner?.window === window && owner.session === session && owner.token === token ? owner : undefined;
+  }
+
+  function release(capture: Owner): void {
+    capture.detach();
+    if (owner === capture) owner = undefined;
+  }
+
+  function stop(capture: Owner): Promise<void> {
+    return capture.stopping ??= capture.admitted.then(
+      () => native.voiceStop(dataDir, capture.session, capture.token),
+      () => {}, // Admission failed; the harness never acquired this capture.
+    ).finally(() => release(capture));
+  }
+
+  handle(voiceRequests.voiceAvailable, (_window, session) => native.voiceAvailable(dataDir, session));
+
+  handle(voiceRequests.voiceStart, async (window, session, token) => {
+    // The preload additionally requires an active browser user gesture. We do
+    // not grant Chromium or its child windows any device permissions.
+    if (!window.isFocused()) throw new Error('Focus the main desktop window before starting live voice');
+    if (owner) throw new Error('The microphone is in use by another session');
+    const contents = window.webContents;
+    const cleanup = () => {
+      // No renderer remains to report failure to. The native stop path reaps
+      // the harness if it cannot confirm microphone release.
+      void stop(capture).catch(() => {});
+    };
+    const navigate = ({isMainFrame, isSameDocument}: {isMainFrame: boolean; isSameDocument: boolean}) => {
+      if (isMainFrame && !isSameDocument) cleanup();
+    };
+    const capture: Owner = {
+      window, session, token,
+      admitted: Promise.resolve().then(() => native.voiceStart(dataDir, session, token)),
+      detach() {
+        contents.removeListener('render-process-gone', cleanup);
+        contents.removeListener('destroyed', cleanup);
+        contents.removeListener('did-start-navigation', navigate);
+      },
+    };
+    owner = capture;
+    contents.once('render-process-gone', cleanup);
+    contents.once('destroyed', cleanup);
+    contents.on('did-start-navigation', navigate);
+    try {
+      await capture.admitted;
+    } catch (error) {
+      release(capture);
+      throw error;
+    }
+  });
+
+  handle(voiceRequests.voiceStatus, async (window, session, token) => {
+    const capture = find(window, session, token);
+    if (!capture) return null;
+    await capture.admitted;
+    try {
+      const status = parseVoiceStatus(await native.voiceStatus(dataDir, session, token));
+      if (owner !== capture || capture.stopping) return null;
+      if (!status || status.phase === 'ended') release(capture);
+      return status;
+    } catch (error) {
+      await stop(capture);
+      throw error;
+    }
+  });
+
+  handle(voiceRequests.voiceMute, async (window, session, token, muted) => {
+    const capture = find(window, session, token);
+    if (!capture || capture.stopping) throw new Error('Live voice has ended');
+    await capture.admitted;
+    if (capture.stopping) throw new Error('Live voice is ending');
+    await native.voiceMute(dataDir, session, token, muted);
+  });
+
+  handle(voiceRequests.voiceStop, async (window, session, token) => {
+    const capture = find(window, session, token);
+    if (capture) await stop(capture);
+  });
+}

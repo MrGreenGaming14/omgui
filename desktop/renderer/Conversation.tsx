@@ -1,0 +1,402 @@
+import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject} from 'react';
+import {createPortal} from 'react-dom';
+import {Button} from '@astryxdesign/core/Button';
+import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
+import {Icon} from '@astryxdesign/core/Icon';
+import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
+import {Spinner} from '@astryxdesign/core/Spinner';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import type {Transcript} from '../shared/api';
+import {MessageContent} from './ConversationContent';
+import {DecisionCard} from './DecisionCard';
+import type {Tile} from './tiling/model';
+import {SessionControls} from './SessionControls';
+import {LiveVoice} from './LiveVoice';
+
+interface TranscriptRead {
+  id: string | null;
+  data?: Transcript;
+  error?: boolean;
+  revision?: number;
+}
+
+function sameTranscript(previous: Transcript, next: Transcript) {
+  return previous.working === next.working && previous.status === next.status
+    && previous.messages.length === next.messages.length
+    && previous.messages.every((message, index) => {
+      const other = next.messages[index];
+      return message.id === other.id && message.role === other.role && message.text === other.text;
+    })
+    && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
+}
+
+function useTranscript(id: string | null, revision: number, sending: boolean) {
+  const [read, setRead] = useState<TranscriptRead>(() => ({id}));
+  const current: TranscriptRead = read.id === id ? read : {id};
+  if (current !== read) setRead(current);
+  useEffect(() => {
+    if (!id) return;
+    const session = id;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | undefined;
+    async function refresh() {
+      if (cancelled || inFlight) return;
+      clearTimeout(timer);
+      inFlight = true;
+      let working = sending;
+      try {
+        const data = await window.omgui.transcript(session);
+        working ||= data.working;
+        if (!cancelled) setRead(previous => {
+          if (previous.id !== session) return previous;
+          const changed = !previous.data || !sameTranscript(previous.data, data);
+          return !changed && !previous.error && previous.revision === revision
+            ? previous : {id: session, data: changed ? data : previous.data, revision};
+        });
+      } catch {
+        if (!cancelled) setRead(previous => previous.id !== session || previous.error && previous.revision === revision
+          ? previous : {...previous, error: true, revision});
+      } finally {
+        inFlight = false;
+        if (!cancelled) timer = window.setTimeout(refresh, document.hidden ? 5000 : working ? 400 : 2500);
+      }
+    }
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [id, revision, sending]);
+  return current;
+}
+
+const Message = memo(function Message({role, text}: {role: string; text: string}) {
+  if (role === 'user') {
+    return (
+      <ChatMessage sender="user">
+        <ChatMessageBubble className="user-bubble"><MessageContent role={role} text={text} /></ChatMessageBubble>
+      </ChatMessage>
+    );
+  }
+  if (role === 'assistant') {
+    return <ChatMessage sender="assistant"><MessageContent role={role} text={text} /></ChatMessage>;
+  }
+  return <MessageContent role={role} text={text} />;
+});
+
+interface NewSession {
+  harnesses: string[] | null;
+  harness: string;
+  loadFailed: boolean;
+  starting: boolean;
+  chooseHarness: (harness: string) => void;
+  retryHarnesses: () => void;
+  start: (sendDraft: boolean) => void;
+}
+
+interface ConversationOptions {
+  id: string | null;
+  title: string;
+  project?: string | null;
+  harness?: string | null;
+  waiting: boolean;
+  draft: string;
+  updateDraft: (draft: string) => void;
+  focusRequest: number;
+  revision: number;
+  sending: boolean;
+  interrupting: boolean;
+  error?: string;
+  newSession: NewSession;
+  compactNav?: ReactNode;
+  compactNew?: ReactNode;
+  send: () => void;
+  interrupt: () => void;
+  answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
+  retry: () => void;
+  onSettled: () => void;
+}
+
+type ComposerProps = {
+  options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
+    | 'error' | 'newSession' | 'send' | 'interrupt' | 'interrupting' | 'revision'>;
+  canStart: boolean;
+  canSend: boolean;
+  working: boolean;
+  readRevision?: number;
+  editor: RefObject<HTMLTextAreaElement | null>;
+};
+
+function Composer({options, editor, working, canStart, canSend, readRevision}: ComposerProps) {
+  const {id, harness, draft, updateDraft, error, newSession, send, interrupt, interrupting, revision} = options;
+  const shortcuts = useId();
+
+  function sendDraft() {
+    if (!canSend) return;
+    editor.current?.focus({preventScroll: true});
+    if (id) send();
+    else newSession.start(true);
+  }
+
+  function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+      || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) sendDraft();
+  }
+
+  return (
+    <VStack gap={2} className="composer-area">
+      {!id && (
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <select className="harness-picker" aria-label="Harness" value={newSession.harness}
+            disabled={!newSession.harnesses?.length || newSession.starting || newSession.loadFailed}
+            onChange={event => newSession.chooseHarness(event.target.value)}>
+            {!newSession.harnesses?.length && <option value="">{newSession.loadFailed ? 'Harnesses unavailable' : newSession.harnesses ? 'No harnesses available' : 'Loading harnesses…'}</option>}
+            {newSession.harnesses?.map(option => <option key={option} value={option}>{option}</option>)}
+          </select>
+          {newSession.loadFailed || newSession.harnesses?.length === 0
+            ? <Button label="Retry harnesses" variant="secondary" size="sm" onClick={newSession.retryHarnesses} />
+            : <Button label="Start session" variant="secondary" size="sm" isDisabled={!canStart} onClick={() => newSession.start(false)} />}
+        </HStack>
+      )}
+      <HStack gap={1} vAlign="center" wrap="wrap">
+        <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null} />
+      </HStack>
+      {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
+      <ChatComposer
+        onSubmit={sendDraft}
+        value={draft}
+        elevation="none"
+        className="conversation-composer"
+        input={
+          <textarea
+            ref={editor}
+            aria-label="Message"
+            aria-describedby={shortcuts}
+            className="composer-input"
+            placeholder={working ? 'Draft your next message…' : harness ? `Ask ${harness} anything…` : 'Ask anything…'}
+            enterKeyHint="send"
+            rows={2}
+            value={draft}
+            onChange={event => updateDraft(event.target.value)}
+            onKeyDown={onEditorKey}
+          />
+        }
+        footerActions={
+          <HStack gap={2} vAlign="center" className="composer-meta">
+            {harness && id && <Text type="supporting" color="secondary" maxLines={1}>{harness}</Text>}
+            <Text type="supporting" color="secondary" id={shortcuts} className="composer-shortcuts">Shift+Enter for a new line</Text>
+          </HStack>
+        }
+        sendButton={working ? (
+          <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
+            isDisabled={interrupting || readRevision !== revision} icon={<Icon icon="stop" size="sm" />} onClick={() => {
+              editor.current?.focus({preventScroll: true});
+              interrupt();
+            }} />
+        ) : (
+          <Button label="Send" tooltip="Send" variant="primary" size="sm" isIconOnly
+            isDisabled={!canSend} icon={<Icon icon="arrowUp" size="sm" />} onClick={sendDraft} />
+        )}
+      />
+    </VStack>
+  );
+}
+
+function ReadError({retry}: {retry: () => void}) {
+  return (
+    <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="transcript-error">
+      <Text role="alert" type="supporting">Could not load the conversation.</Text>
+      <Button label="Retry conversation" size="sm" variant="secondary" onClick={retry} />
+    </HStack>
+  );
+}
+
+type ChatProps = {
+  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'>;
+  read: TranscriptRead;
+  needsInput: boolean;
+  status?: string;
+  composer?: ReactNode;
+  decisions?: ReactNode;
+};
+
+function Conversation({options, read, needsInput, status, composer, decisions}: ChatProps) {
+  const {title, project, compactNav, compactNew, retry} = options;
+  const {id, data, error: readFailed} = read;
+  const working = data?.working ?? false;
+  const context = project?.trim() || 'Local workspace';
+  const emptyState = id ? (
+    <VStack gap={2} hAlign="center" className="chat-empty">
+      {data
+        ? <Text color="secondary" role="status">{working ? 'Waiting for the first message…' : 'No messages yet'}</Text>
+        : <Spinner label="Loading conversation…" />}
+    </VStack>
+  ) : (
+    <VStack gap={2} hAlign="center" className="chat-empty">
+      <Heading level={2}>What should we work on?</Heading>
+      <Text color="secondary">Choose a harness and a working folder to start a local session.</Text>
+    </VStack>
+  );
+  const messages = data?.messages;
+  const messageRows = useMemo(() => messages?.map(({id: messageId, role, text}) => (
+    <Message key={messageId} role={role} text={text} />
+  )), [messages]);
+
+  return (
+    <Layout height="fill" role="main" padding={0} className="conversation" header={
+      <LayoutHeader hasDivider padding={0} className="chat-header">
+        <HStack gap={3} vAlign="center" className="chat-header-row">
+          {compactNav}
+          <StackItem size="fill" className="chat-details">
+            <VStack gap={0}>
+              <Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>
+              <Text type="supporting" color="secondary" maxLines={1}>{context}</Text>
+            </VStack>
+          </StackItem>
+          {status && (
+            <Text type="supporting" color="secondary" role="status" className="chat-status"
+              data-tone={needsInput ? 'waiting' : status === 'Error' ? 'error' : undefined}>{status}</Text>
+          )}
+          {compactNew}
+        </HStack>
+      </LayoutHeader>
+    } content={
+      <LayoutContent padding={0} isScrollable={false} className="chat-content">
+        <ChatLayout
+          className="chat-layout"
+          density="balanced"
+          emptyState={emptyState}
+          composer={composer}
+        >
+          {messages?.length || decisions || readFailed ? (
+            <ChatMessageList align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
+              {readFailed && <ReadError retry={retry} />}
+              {messageRows}
+              {decisions}
+            </ChatMessageList>
+          ) : null}
+        </ChatLayout>
+      </LayoutContent>
+    } />
+  );
+}
+
+// The same live controls can move between Chat and separate tiles without
+// remounting the textarea or discarding a decision's form/submission state.
+function usePaneSlot(onAttach?: () => void) {
+  const [host] = useState(() => document.createElement('div'));
+  const attach = useCallback((slot: HTMLDivElement | null) => {
+    if (!slot) return;
+    slot.appendChild(host);
+    onAttach?.();
+    return () => {
+      if (host.parentNode === slot) host.remove();
+    };
+  }, [host, onAttach]);
+  return {host, attach};
+}
+
+export function useConversationTiles(options: ConversationOptions) {
+  const {id, revision, sending, waiting, newSession, draft, focusRequest, answer, onSettled} = options;
+  const read = useTranscript(id, revision, sending);
+  const {data, error: readFailed, revision: readRevision} = read;
+  const working = data?.working ?? false;
+  const lastTurn = useRef<{id: string | null; working: boolean}>(null);
+  useEffect(() => {
+    if (!data) return;
+    if (lastTurn.current?.id === id && lastTurn.current.working && !working) onSettled();
+    lastTurn.current = {id, working};
+  }, [id, data, working, onSettled]);
+
+  const decisions = data?.decisions;
+  const needsInput = Boolean(decisions?.length || (!data && waiting));
+  const starting = !id && newSession.starting;
+  const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const canSend = Boolean(draft.trim() && (id
+    ? data && readRevision === revision && !readFailed && !working && !needsInput && !sending
+    : canStart));
+  const status = starting ? 'Starting…' : needsInput ? 'Needs you'
+    : (working || sending) ? (working && data?.status.trim() || 'Working…') : data?.status.trim();
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const requestedFocus = useRef(0);
+  const focusedRequest = useRef(0);
+  const requestEditorFocus = useCallback(() => {
+    const input = editor.current;
+    const request = requestedFocus.current;
+    if (!input?.isConnected || request === focusedRequest.current) return;
+    input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (!input.isConnected || request !== requestedFocus.current || request === focusedRequest.current) return;
+      focusedRequest.current = request;
+      input.focus({preventScroll: true});
+    });
+  }, []);
+  useLayoutEffect(() => {
+    requestedFocus.current = focusRequest;
+    requestEditorFocus();
+  }, [focusRequest, requestEditorFocus]);
+
+  const composer = usePaneSlot(requestEditorFocus);
+  const decision = usePaneSlot();
+  const decisionSlot = decisions?.length ? <div className="decision-slot" ref={decision.attach} /> : null;
+  const portals = (
+    <>
+      {createPortal(<Composer options={options} working={working} canStart={canStart}
+        canSend={canSend} readRevision={readRevision} editor={editor} />, composer.host)}
+      {decisions?.length ? createPortal(decisions.map(item => (
+        <DecisionCard key={item.id} decision={item} onAnswer={(values, reason) => answer(item.id, values, reason)} />
+      )), decision.host, id) : null}
+    </>
+  );
+
+  function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
+    const composerSlot = <>
+      <section ref={composer.attach} />
+      {!detached && <LiveVoice session={id} />}
+    </>;
+    // A visited tile can be parked in an offscreen grid mount. It should
+    // never take the shared controls away from their visible destination.
+    const shown = visible.has(tile);
+    switch (tile) {
+      case 'chat':
+        return <Conversation key={id} options={options} read={read} needsInput={needsInput} status={status}
+          composer={shown && !visible.has('composer') ? composerSlot : undefined}
+          decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
+      case 'composer':
+        return (
+          <section className="standalone-composer" aria-label="Session composer">
+            <Text type="supporting" color="secondary" maxLines={1} className="pane-session-title">{options.title}</Text>
+            {shown && (
+              <>
+                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError retry={options.retry} />}
+                {composerSlot}
+              </>
+            )}
+          </section>
+        );
+      case 'decisions':
+        return (
+          <section className="standalone-decisions" aria-label="Pending decisions">
+            <VStack gap={3}>
+              <Heading level={2}>Pending decisions</Heading>
+              <Text type="supporting" color="secondary" maxLines={1}>{options.title}</Text>
+              {shown && (
+                <>
+                  {readFailed && !visible.has('chat') && <ReadError retry={options.retry} />}
+                  {decisionSlot ?? (!readFailed && (id && !data
+                    ? <Spinner label="Loading decisions…" />
+                    : <Text color="secondary" role="status">No pending decisions.</Text>))}
+                </>
+              )}
+            </VStack>
+          </section>
+        );
+    }
+  }
+
+  return {renderTile, portals};
+}

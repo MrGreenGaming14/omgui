@@ -1,5 +1,4 @@
 //! Orderly exit: stop child processes before iced drops its tokio runtime, whose shutdown waits for their pipe reads.
-use omgui_ui_session::sessions::StateAccess as _;
 use omgui_ui_core::app::{App, Message};
 use iced::Task;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,11 +22,11 @@ pub(crate) fn quit(app: &mut App) -> Task<Message> {
         relaunch_if_requested();
         std::process::exit(0);
     });
-    let harnesses: Vec<_> = app.sessions().open.values().filter_map(|session| session.harness.clone()).collect();
+    let application = app.services.application.clone();
     let (mcp, netd) = (app.services.node.mcp.clone(), app.services.netd.clone());
     let terminal_grace = omgui_ui_terminal::terminal::close_for_quit(app);
     Task::future(async move {
-        let sessions = futures::future::join_all(harnesses.iter().map(|harness| tokio::time::timeout(GRACE, harness.shutdown())));
+        let sessions = tokio::time::timeout(GRACE, application.shutdown());
         let _ = tokio::join!(sessions, tokio::time::timeout(GRACE, mcp.shutdown()), terminal_grace);
         netd.shutdown().await;
         omgui_util::workload::shutdown();

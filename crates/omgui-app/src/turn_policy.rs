@@ -1,0 +1,140 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use omgui_bus::SessionWriter;
+use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
+use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_projects::Summarizers;
+use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
+use omgui_settings::app::{InteropSettings, SessionHook};
+use omgui_util::LockExt;
+
+use crate::{AppEvent, Application};
+
+#[derive(Default)]
+pub(super) struct TurnPolicy {
+    pub(super) hooks: TurnHooks,
+    epoch: u64,
+    latest_review: Option<NodeId>,
+    reported_failure: bool,
+}
+
+impl Application {
+    /// Override the home folder and one-shot client used by rules, the advisor and compaction.
+    pub fn configure_session_services(&self, home: PathBuf, summarizers: Summarizers) {
+        *self.0.session_services.locked() = Some((home, summarizers));
+    }
+
+    fn rules(&self, cwd: &Path) -> Option<String> {
+        let home = self.0.session_services.locked().as_ref().map(|(home, _)| home.clone());
+        let home = home.or_else(omgui_util::fs::home).unwrap_or_default();
+        hooks::rules_context(&hooks::discover_rules(cwd, &home))
+    }
+
+    fn turn_settings(&self, harness: &str) -> Option<InteropSettings> {
+        if self.adapter(harness)?.capabilities().has(Feature::AdvisorRules) { return None; }
+        self.config().load().ok().map(|config| config.interop)
+    }
+
+    pub(super) fn create_turn_hooks(&self, harness: &str, config: &mut SessionConfig) -> TurnHooks {
+        if config.delegated_access.is_none() && harness != "opencode"
+            && self.adapter(harness).is_some_and(|adapter| adapter.capabilities().context_delivery.contains(&ContextDelivery::SystemPrompt))
+            && self.turn_settings(harness).is_some_and(|settings| settings.hook(harness, SessionHook::Rules))
+            && let Some(rules) = self.rules(&config.cwd)
+        {
+            return TurnHooks::start(config, rules);
+        }
+        TurnHooks::default()
+    }
+
+    pub(super) fn before_turn(&self, running: &dyn HarnessSession, dom: &SessionWriter, policy: &Mutex<TurnPolicy>, prompt: &mut Prompt) {
+        let (delegated, cwd, native) = dom.with_dom(|dom| {
+            let root = dom.root();
+            (root.is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()),
+                root.and_then(|root| root.str_attr(attr::CWD)).map(PathBuf::from), native_command(dom, &prompt.text))
+        });
+        if delegated || native { return; }
+        let harness = running.harness();
+        let settings = self.turn_settings(harness);
+        let inject = settings.as_ref().is_some_and(|settings| settings.hook(harness, SessionHook::Rules));
+        let advisor = settings.as_ref().is_some_and(|settings| settings.hook(harness, SessionHook::Advisor));
+        let rules = inject.then(|| cwd.as_deref().and_then(|cwd| self.rules(cwd)));
+        policy.locked().hooks.before_turn(rules, advisor, &mut prompt.text);
+    }
+
+    pub(super) fn observe_advisor(&self, id: &str, running: &Arc<dyn HarnessSession>, writer: &Arc<SessionWriter>, turn: NodeId) {
+        let harness = running.harness();
+        let Some(settings) = self.turn_settings(harness).filter(|settings| settings.hook(harness, SessionHook::Advisor)) else { return; };
+        let Some(policy) = self.turn_policy(id, running) else { return; };
+        let Some(dom) = writer.with_dom(|dom| {
+            (!dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some()) && dom.get(turn).is_some()).then(|| dom.clone())
+        }) else { return; };
+        let (epoch, rules) = {
+            let mut state = policy.locked();
+            if state.latest_review == Some(turn) { return; }
+            state.latest_review = Some(turn);
+            let rules = if settings.hook(harness, SessionHook::Rules) { state.hooks.rules().map(str::to_owned) } else { None };
+            (state.epoch, rules)
+        };
+        let client = self.0.session_services.locked().as_ref().map(|(_, client)| client.clone());
+        let model = client.map_or_else(|| self.small_model(), |client| client(Some(SMALL_MODEL)).0);
+        let app = Arc::downgrade(&self.0);
+        let writer = Arc::downgrade(writer);
+        let running = Arc::downgrade(running);
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            let result = Advisor::new(model).review(&dom, turn, rules.as_deref()).await;
+            let (Some(app), Some(writer), Some(running)) = (app.upgrade().map(Application), writer.upgrade(), running.upgrade()) else { return; };
+            let Some(current) = app.turn_policy(&id, &running) else { return; };
+            if !Arc::ptr_eq(&current, &policy) || !app.turn_settings(harness).is_some_and(|settings| settings.hook(harness, SessionHook::Advisor)) { return; }
+            let mut state = current.locked();
+            if state.epoch != epoch { return; }
+            let (exists, latest) = writer.with_dom(|dom| {
+                let latest = dom.root().and_then(|root| dom.children_of_kind(root.id, ElementKind::Turn).last()).is_some_and(|last| last.id == turn);
+                (dom.get(turn).is_some(), latest)
+            });
+            if !exists { return; }
+            let message = match result {
+                Ok(Some(note)) => {
+                    let error = hooks::record_note(writer.as_ref(), turn, &note).err();
+                    if latest { state.hooks.advise(note); }
+                    error.map(|error| format!("Can't record the advisor's note: {error}"))
+                }
+                Err(error) if !std::mem::replace(&mut state.reported_failure, true) => Some(format!("The advisor failed: {error}")),
+                _ => None,
+            };
+            if let Some(message) = message { app.publish(AppEvent::Problem { session: id, message }); }
+        });
+    }
+
+    pub fn reset_turn_hooks(&self, harness: &str, hook: SessionHook) {
+        for id in self.bindings() {
+            let Some(running) = self.binding(&id).filter(|running| running.harness() == harness) else { continue; };
+            let Some(policy) = self.turn_policy(&id, &running) else { continue; };
+            let mut state = policy.locked();
+            match hook {
+                SessionHook::Rules => state.hooks.clear_rules(),
+                SessionHook::Advisor => { state.epoch += 1; state.hooks.clear_note(); }
+            }
+        }
+    }
+
+    pub(super) fn clear_rewound_notes(&self, id: &str, running: &Arc<dyn HarnessSession>) {
+        if let Some(policy) = self.turn_policy(id, running) {
+            let mut policy = policy.locked();
+            policy.epoch += 1;
+            policy.hooks.clear_note();
+        }
+    }
+}
+
+fn native_command(dom: &Dom, text: &str) -> bool {
+    let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
+    let Some(listed) = dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some("available_commands_update")).max_by_key(|node| node.id) else { return false; };
+    if listed.str_attr(attr::HARNESS) != Some(omgui_harness::omp::HARNESS) { return false; }
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&listed.text) else { return false; };
+    json.get("commands").or_else(|| json.get("availableCommands")).and_then(serde_json::Value::as_array).is_some_and(|list| {
+        list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)
+            || command.get("aliases").and_then(serde_json::Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name))))
+    })
+}

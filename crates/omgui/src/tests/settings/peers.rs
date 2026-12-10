@@ -66,6 +66,11 @@ fn tailscale_invalid_hostname_leaves_valid_config_and_shows_inline_notice() {
 fn tailscale_auth_key_clears_before_the_async_request_and_stays_out_of_config() {
     let mut test = crate::app::tests::TestApp::test("omp");
     test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
+    let services = &test.app.services;
+    let node = &services.node;
+    let config = omgui_p2p::NodeConfig::new(test.dir.path().join("peer"), node.label.clone(), env!("CARGO_PKG_VERSION"));
+    let stopped = omgui_p2p::Node::open(config, &node.identity, node.key_source.clone(), Arc::clone(&services.library), Arc::clone(&node.grants)).unwrap();
+    services.application.peer_slot().set(Some(stopped));
     let key = "tskey-auth-test-only";
     let edit = Edit::TailscaleAuthKey(key.to_owned().into());
     assert!(!format!("{edit:?}").contains(key));
@@ -75,6 +80,7 @@ fn tailscale_auth_key_clears_before_the_async_request_and_stays_out_of_config() 
     let submit = test.app.update(own(Msg::TailscaleSubmitAuthKey));
     assert!(test.app.peers_mut().panel.tailscale.take_auth_key().is_none());
     test.run(submit);
+    assert_eq!(test.app.peers().panel.tailscale.notice.as_deref(), Some("the peer endpoint is not running"));
     assert_eq!(std::fs::read(test.app.services.config.path()).unwrap(), before);
 }
 
@@ -85,7 +91,7 @@ fn peers_view(app: &App) -> iced_test::Simulator<'_, Message> {
 #[test]
 fn tailscale_browser_button_opens_the_exact_login_url() {
     use omgui_contracts_account::UrlOpener;
-    use omgui_p2p::BuiltinTailscaleState;
+    use omgui_p2p::{Availability, BuiltinTailscaleState, NodeStatus};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -101,9 +107,17 @@ fn tailscale_browser_button_opens_the_exact_login_url() {
     let mut test = crate::app::tests::TestApp::test_with_opener("omp", opened.clone());
     test.send(own(Msg::TailscaleMode(TailscaleMode::Builtin)));
     let url = "https://login.example.com/register/a-b?state=123";
-    let status = test.app.peers_mut().panel.data.status.as_mut().unwrap();
-    status.endpoint = Endpoint::Listening { udp: Vec::new(), tcp: (Ipv4Addr::LOCALHOST, 12345).into() };
-    status.builtin_tailscale = BuiltinTailscaleState::NeedsLogin { auth_url: Some(url.to_owned()) };
+    let node = &test.app.services.node;
+    test.app.peers_mut().panel.data.status = Some(NodeStatus {
+        key: node.identity.public_key(),
+        name: node.label.clone(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        key_source: node.key_source.clone(),
+        endpoint: Endpoint::Listening { udp: Vec::new(), tcp: (Ipv4Addr::LOCALHOST, 12345).into() },
+        mdns: Availability::Off("disabled".into()),
+        tailscale: Availability::Off("not connected".into()),
+        builtin_tailscale: BuiltinTailscaleState::NeedsLogin { auth_url: Some(url.to_owned()) },
+    });
     let mut ui = peers_view(&test.app);
     ui.click("Sign in in browser").unwrap();
     for message in ui.into_messages() { test.send(message); }

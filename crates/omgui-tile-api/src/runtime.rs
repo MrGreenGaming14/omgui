@@ -89,7 +89,8 @@ impl Tile {
         let out: Dynamic = engine
             .call_fn_with_options(options, &mut Scope::new(), ast, name, args)
             .map_err(|mut e| format!("{name}: {}", fmt_eval(&mut e)))?;
-        to_value(&out).map_err(|e| format!("{name}: returned {e}"))
+        // Leave room for the host's enclosing JSON record.
+        to_value(&out, self.limits.expr_depth - 1).map_err(|e| format!("{name}: returned {e}"))
     }
 
     fn check_state(&self, state: Value) -> Result<Value, String> {
@@ -316,32 +317,39 @@ fn to_dynamic(value: &Value) -> Dynamic {
     }
 }
 
-fn to_value(value: &Dynamic) -> Result<Value, String> {
+fn to_value(value: &Dynamic, remaining_depth: usize) -> Result<Value, String> {
+    // Runtime-built collections are not bounded by the parser's expression depth.
+    if remaining_depth == 0 {
+        return Err("value nesting exceeds the API limit".into());
+    }
     if value.is_unit() {
         return Ok(Value::Null);
     }
-    if let Some(b) = value.clone().try_cast::<bool>() {
-        return Ok(b.into());
+    if let Some(b) = value.read_lock::<bool>() {
+        return Ok((*b).into());
     }
-    if let Some(i) = value.clone().try_cast::<rhai::INT>() {
-        return Ok(i.into());
+    if let Some(i) = value.read_lock::<rhai::INT>() {
+        return Ok((*i).into());
     }
-    if let Some(f) = value.clone().try_cast::<rhai::FLOAT>() {
+    if let Some(f) = value.read_lock::<rhai::FLOAT>() {
+        let f = *f;
         return Number::from_f64(f).map(Value::Number).ok_or_else(|| format!("non-finite number {f}"));
     }
-    if let Some(c) = value.clone().try_cast::<char>() {
+    if let Some(c) = value.read_lock::<char>() {
         return Ok(c.to_string().into());
     }
     if let Some(s) = value.read_lock::<ImmutableString>() {
         return Ok(s.as_str().into());
     }
     if let Some(items) = value.read_lock::<Array>() {
-        return items.iter().enumerate().map(|(i, v)| to_value(v).map_err(|e| format!("[{i}]: {e}"))).collect();
+        return items.iter().enumerate()
+            .map(|(i, v)| to_value(v, remaining_depth - 1).map_err(|e| format!("[{i}]: {e}")))
+            .collect();
     }
     if let Some(map) = value.read_lock::<RMap>() {
         return map
             .iter()
-            .map(|(k, v)| Ok((k.to_string(), to_value(v).map_err(|e| format!("{k}: {e}"))?)))
+            .map(|(k, v)| Ok((k.to_string(), to_value(v, remaining_depth - 1).map_err(|e| format!("{k}: {e}"))?)))
             .collect::<Result<Map<_, _>, String>>()
             .map(Value::Object);
     }

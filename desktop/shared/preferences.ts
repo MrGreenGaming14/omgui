@@ -1,0 +1,160 @@
+import type {Request} from './ipc';
+
+export const MAX_RULE_BYTES = 256 * 1024;
+export const CHAT_LINE_LENGTH_MIN = 20;
+export const CHAT_LINE_LENGTH_MAX = 240;
+
+export type DocumentTab = 'rules' | 'agents' | 'skills';
+export type DocumentKind = DocumentTab | 'instructions';
+export interface DocumentKey {kind: DocumentKind; scope: 'global' | 'project'; name: string}
+export interface DocumentRow {key: DocumentKey; path: string; exists: boolean}
+export interface PreferencesDocument {text: string; revision: string | null}
+export interface RuleEdit {key: DocumentKey; revision: string | null; text: string | null}
+export interface PreferencesProject {token: string; label: string}
+export interface Selectors {candidates: string[]; fallbacks: string[]}
+export interface ModelRole extends Selectors {role: string}
+export interface ModelRoleEdit {role: string; before: Selectors; after: Selectors}
+
+export interface PreferencesSettings {
+  defaultHarness: string;
+  reduceMotion: boolean | null;
+  chatLineLength: number | null;
+  interopEnabled: boolean;
+  harnesses: {id: string; label: string; appRules: boolean | null}[];
+}
+export interface ConfiguredTools {
+  servers: {name: string; enabled: boolean}[];
+  remoteHosts: string[];
+}
+export type SettingEdit =
+  | {kind: 'defaultHarness'; value: string}
+  | {kind: 'reduceMotion'; value: boolean | null}
+  | {kind: 'chatLineLength'; value: number | null}
+  | {kind: 'interopEnabled'; value: boolean}
+  | {kind: 'appRules'; harness: string; value: boolean};
+export interface PreferencesApi {
+  preferencesChooseProject(): Promise<PreferencesProject | null>;
+  preferencesDocuments(project: string | null, tab: DocumentTab): Promise<DocumentRow[]>;
+  preferencesReadDocument(project: string | null, key: DocumentKey): Promise<PreferencesDocument>;
+  preferencesEditRule(project: string | null, edit: RuleEdit): Promise<PreferencesDocument | null>;
+  preferencesModelRoles(): Promise<ModelRole[]>;
+  preferencesEditModelRole(edit: ModelRoleEdit): Promise<void>;
+  preferencesTools(): Promise<ConfiguredTools>;
+  preferencesSettings(): Promise<PreferencesSettings>;
+  preferencesEditSetting(edit: SettingEdit): Promise<PreferencesSettings | null>;
+}
+
+const utf8 = new TextEncoder();
+
+function request<Args extends unknown[]>(name: keyof PreferencesApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
+  return {channel: `omgui:${name}`, parse(args) {
+    if (args.length !== arity) throw new TypeError(`${name} expects ${arity} arguments`);
+    return parse(args);
+  }};
+}
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid preferences argument');
+  return value as Record<string, unknown>;
+}
+
+function token(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length !== 36 || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(value)) {
+    throw new TypeError('Invalid project selection');
+  }
+  return value;
+}
+
+function tab(value: unknown): DocumentTab {
+  if (value !== 'rules' && value !== 'agents' && value !== 'skills') throw new TypeError('Invalid configuration tab');
+  return value;
+}
+
+function documentKey(value: unknown): DocumentKey {
+  const {kind: rawKind, scope, name} = record(value);
+  if (scope !== 'global' && scope !== 'project') throw new TypeError('Invalid configuration scope');
+  const kind = rawKind === 'instructions' ? rawKind : tab(rawKind);
+  if (typeof name !== 'string' || !name || name.length > 255 || utf8.encode(name).length > 255 || name.startsWith('.') || /[. ]$/.test(name) ||
+      /[\/\\:<>"|?*\p{Cc}]/u.test(name) || /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *$/i.test(name.split('.')[0])) {
+    throw new TypeError('Invalid configuration document name');
+  }
+  if (kind === 'instructions' && !(name === 'RULES.md' || scope === 'project' && (name === 'AGENTS.md' || name === 'CLAUDE.md')) ||
+      kind === 'rules' && !name.endsWith('.md') ||
+      kind === 'agents' && !name.endsWith('.md') && !name.endsWith('.md.disabled')) {
+    throw new TypeError('Invalid configuration document name');
+  }
+  return {kind, scope, name};
+}
+
+function parseRuleEdit(value: unknown): RuleEdit {
+  const {key, revision, text} = record(value);
+  const parsed = documentKey(key);
+  if (parsed.kind !== 'instructions' && parsed.kind !== 'rules') throw new TypeError('Only rules may be edited');
+  if (revision !== null && (typeof revision !== 'string' || revision.length !== 64 || /[^\da-f]/.test(revision))) {
+    throw new TypeError('Invalid rule revision');
+  }
+  if (text !== null && (typeof text !== 'string' || text.includes('\0') || text.length > MAX_RULE_BYTES || utf8.encode(text).length > MAX_RULE_BYTES)) {
+    throw new TypeError('Rule text must be at most 256 KiB and contain no NUL');
+  }
+  if (text === null && revision === null) throw new TypeError('There is no saved rule to delete');
+  return {key: parsed, revision, text};
+}
+
+function identifier(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 64 || /[^A-Za-z0-9_-]/.test(value)) {
+    throw new TypeError('Invalid role or harness identifier');
+  }
+  return value;
+}
+
+function selectors(value: unknown): Selectors {
+  const {candidates, fallbacks} = record(value);
+  function list(values: unknown): string[] {
+    if (!Array.isArray(values) || values.length > 64) throw new TypeError('Too many model selectors');
+    return values.map(v => {
+      if (typeof v !== 'string' || !v || v.length > 256 || utf8.encode(v).length > 256 || /[\s,\p{Cc}]/u.test(v)) {
+        throw new TypeError('Invalid model selector');
+      }
+      return v;
+    });
+  }
+  return {candidates: list(candidates), fallbacks: list(fallbacks)};
+}
+
+function modelRoleEdit(value: unknown): ModelRoleEdit {
+  const {role, before, after} = record(value);
+  return {role: identifier(role), before: selectors(before), after: selectors(after)};
+}
+
+function settingEdit(raw: unknown): SettingEdit {
+  const {kind, value, harness} = record(raw);
+  switch (kind) {
+    case 'defaultHarness': return {kind, value: identifier(value)};
+    case 'reduceMotion':
+      if (value === null || typeof value === 'boolean') return {kind, value};
+      break;
+    case 'chatLineLength':
+      if (value === null || typeof value === 'number' && Number.isInteger(value) &&
+          value >= CHAT_LINE_LENGTH_MIN && value <= CHAT_LINE_LENGTH_MAX) return {kind, value};
+      break;
+    case 'interopEnabled':
+      if (typeof value === 'boolean') return {kind, value};
+      break;
+    case 'appRules':
+      if (typeof value === 'boolean') return {kind, value, harness: identifier(harness)};
+  }
+  throw new TypeError('Invalid preference change');
+}
+
+export const preferencesRequests = {
+  preferencesChooseProject: request('preferencesChooseProject', 0, (): [] => []),
+  preferencesDocuments: request('preferencesDocuments', 2, ([project, kind]): [string | null, DocumentTab] => [token(project), tab(kind)]),
+  preferencesReadDocument: request('preferencesReadDocument', 2, ([project, key]): [string | null, DocumentKey] => [token(project), documentKey(key)]),
+  preferencesEditRule: request('preferencesEditRule', 2, ([project, edit]): [string | null, RuleEdit] => [token(project), parseRuleEdit(edit)]),
+  preferencesModelRoles: request('preferencesModelRoles', 0, (): [] => []),
+  preferencesEditModelRole: request('preferencesEditModelRole', 1, ([edit]): [ModelRoleEdit] => [modelRoleEdit(edit)]),
+  preferencesTools: request('preferencesTools', 0, (): [] => []),
+  preferencesSettings: request('preferencesSettings', 0, (): [] => []),
+  preferencesEditSetting: request('preferencesEditSetting', 1, ([edit]): [SettingEdit] => [settingEdit(edit)]),
+};

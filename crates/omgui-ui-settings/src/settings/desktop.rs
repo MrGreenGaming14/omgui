@@ -6,7 +6,6 @@ use omgui_ui_core::shell::{self, windows::{InteropLimit, Msg, Overlay, SettingsT
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{confirm, label, scrollable, text_button};
-use omgui_ui_session::sessions::StateAccess as _;
 
 fn own(msg: Msg) -> Message { Message::Shell(shell::Msg::Window(msg)) }
 
@@ -68,17 +67,7 @@ pub fn interop_hook(app: &mut App, harness: String, hook: SessionHook, enabled: 
         if enabled { return Task::none() }
     }
     if app.edit_config("session hook settings", |config| config.set_session_hook(&harness, hook, enabled)).is_some() && !enabled {
-        for session in app.sessions_mut().open.values_mut().filter(|s| s.harness_id() == Some(harness.as_str())) {
-            match hook {
-                SessionHook::Advisor => {
-                    session.advisor_revision += 1;
-                    if let Some(hooks) = &mut session.hooks { hooks.clear_note(); }
-                }
-                SessionHook::Rules => {
-                    if let Some(hooks) = &mut session.hooks { hooks.clear_rules(); }
-                }
-            }
-        }
+        app.services.application.reset_turn_hooks(&harness, hook);
     }
     Task::none()
 }

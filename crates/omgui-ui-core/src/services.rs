@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, Store};
 use omgui_contracts_harness::{Adapter, Availability, AvailabilityStatus, Feature};
 use omgui_contracts_account::HarnessTraits;
@@ -93,14 +94,30 @@ pub struct Harness {
 #[derive(Default)]
 pub struct Harnesses {
     pub list: Vec<Harness>,
+    application: Option<Application>,
 }
 
 impl Harnesses {
+    fn attach(&mut self, application: &Application) {
+        for harness in &self.list {
+            Self::register_with_app(application, harness);
+        }
+        self.application = Some(application.clone());
+    }
+
     pub fn add(&mut self, harness: Harness) {
+        if let Some(application) = &self.application {
+            Self::register_with_app(application, &harness);
+        }
         match self.list.iter_mut().find(|listed| listed.id == harness.id) {
             Some(listed) => *listed = harness,
             None => self.list.push(harness),
         }
+    }
+
+    fn register_with_app(application: &Application, harness: &Harness) {
+        application.register_adapter(harness.adapter.clone(), harness.traits.approval_modes);
+        application.set_delegation_target(&harness.adapter, &harness.label, harness.available, harness.executable.clone());
     }
 
     pub fn set_availability(&mut self, id: &str, availability: Availability) {
@@ -108,6 +125,9 @@ impl Harnesses {
         if availability.status != AvailabilityStatus::Unknown {
             harness.available = availability.is_ready();
             harness.executable.clone_from(&availability.executable);
+            if let Some(application) = &self.application {
+                application.set_delegation_target(&harness.adapter, &harness.label, harness.available, harness.executable.clone());
+            }
         }
         harness.detail.clone_from(&availability.detail);
         harness.availability = Some(availability);
@@ -178,21 +198,10 @@ pub fn models_parts(launch: OmpLaunch, harnesses: &Harnesses) -> omgui_models::s
     omgui_models::service::Parts { rpc, omp_account, validator: Arc::new(OmpSettingsValidator::new(launch.executable.clone())), files: FilesSource::Resolve(Arc::new(launch)), harnesses: accounts }
 }
 
-/// Background calls (digests, compaction, the turn advisor) through a role alias such as
-/// `@smol` run at low thinking: the role's effort is set for chat, and at
-/// `:max` a 24k-character digest outlasts the one-shot timeout. A concrete
-/// model keeps whatever effort its selector names.
-pub fn small_model(oneshot: OneShot) -> Summarizers {
-    Arc::new(move |model| {
-        let model = oneshot.pick(model).to_owned();
-        let name = model.trim_start_matches('@').to_owned();
-        let oneshot = oneshot.clone().with_model(model.clone());
-        let oneshot = if model.starts_with('@') { oneshot.with_thinking("low") } else { oneshot };
-        (oneshot.summarize(), Some(name))
-    })
-}
+pub use omgui_app::small_model_summarizers as small_model;
 
 pub struct Services {
+    pub application: Application,
     pub node: NodeServices,
     pub dirs: Dirs,
     pub config: ConfigStore,
@@ -249,9 +258,13 @@ impl Services {
         let peer = omgui_p2p::NodeSlot::default();
         let netd = omgui_p2p::NetdSlot::default();
         let library = Arc::new(Library::new(store, node.bus_key(), Arc::new(peer.authorizer()) as Arc<dyn Authorize>));
-        let Parts { harnesses, models, omp_program, summarizer, home, opener } = parts;
-        let config = ConfigStore::in_dir(&dirs.data);
-        Ok(Self { node, dirs, config, workspace, library, boards, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
+        let Parts { mut harnesses, models, omp_program, summarizer, home, opener } = parts;
+        let application = Application::with_peer_slot(library.clone(), dirs.data.clone(), node.key.clone(), peer.clone());
+        application.use_orchestration_boards(boards.clone(), home.clone());
+        application.configure_session_services(home.clone(), summarizer.clone());
+        harnesses.attach(&application);
+        let config = application.config().clone();
+        Ok(Self { application, node, dirs, config, workspace, library, boards, harnesses, models: Backend::new(models), omp_program, summarizer, home, opener, peer, netd })
     }
 }
 

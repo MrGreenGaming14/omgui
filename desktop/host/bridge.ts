@@ -1,0 +1,47 @@
+import type { IpcRenderer } from 'electron';
+import type { OmguiApi } from '../shared/api';
+import { features, type FeatureApi } from '../shared/features';
+import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
+
+export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string, argv: readonly string[]): boolean {
+  // A same-origin about:blank window may inherit preload, but must not get its own bridge.
+  if (!isMainFrame) return false;
+  const rendererURL = argv.find(arg => arg.startsWith(RENDERER_URL_ARG))?.slice(RENDERER_URL_ARG.length);
+  return currentURL === rendererURL;
+}
+
+export function createOmguiBridge(
+  ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
+  hasUserActivation: () => boolean,
+): OmguiApi {
+  async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
+    return ipc.invoke(request.channel, ...request.parse(args));
+  }
+
+  return {
+    ...Object.fromEntries(Object.entries(features).map(([name, request]) => [name, (...args: unknown[]) => {
+      if (name === 'voiceStart' && !hasUserActivation()) {
+        return Promise.reject(new Error('Starting live voice requires a user gesture.'));
+      }
+      return invoke(request, args);
+    }])) as unknown as FeatureApi,
+    listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
+    transcript: (...args: unknown[]) => invoke(requests.transcript, args),
+    harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
+    startSession: (...args: unknown[]) => invoke(requests.startSession, args),
+    send: (...args: unknown[]) => invoke(requests.send, args),
+    interrupt: (...args: unknown[]) => invoke(requests.interrupt, args),
+    answer: (...args: unknown[]) => invoke(requests.answer, args),
+    loadLayout: (...args: unknown[]) => invoke(requests.loadLayout, args),
+    saveLayout: (...args: unknown[]) => invoke(requests.saveLayout, args),
+    userTiles: (...args: unknown[]) => invoke(requests.userTiles, args),
+    saveUserTile: (...args: unknown[]) => invoke(requests.saveUserTile, args),
+    grantUserTile: (...args: unknown[]) => invoke(requests.grantUserTile, args),
+    runUserTile: (...args: unknown[]) => invoke(requests.runUserTile, args),
+    authorizeTileWindow: (...args: unknown[]) => {
+      if (!hasUserActivation()) return null;
+      const request = requests.authorizeTileWindow;
+      return ipc.sendSync(request.channel, ...request.parse(args));
+    },
+  };
+}

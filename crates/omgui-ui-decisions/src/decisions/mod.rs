@@ -1,18 +1,18 @@
 mod card;
 
-use omgui_ui_session::decision::{self, Decision};
+use omgui_session::decision::{self, Decision};
 
 use omgui_ui_session::sessions::StateAccess as _;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::time::Duration;
 
 use iced::alignment::Vertical;
 use iced::widget::{column, container, markdown, row, space, text_editor};
-use iced::{Element, Fill, Length, Subscription, Task, keyboard, time};
+use iced::{Element, Fill, Length, Subscription, Task, keyboard};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::Answer;
-use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer, attr};
+use omgui_app::decision::Secs;
+use omgui_core::{DecisionKind, ElementKind, NodeId, Op, answer};
 use omgui_settings::app::{DecisionDefault, UnattendedSettings};
 
 use omgui_ui_core::app::{App, Message};
@@ -23,8 +23,6 @@ use omgui_ui_kit::widgets::{card as panel, input, label, plain, scrollable, sect
 use omgui_ui_session::sessions::{Change, Session};
 use card::{Card, Cx};
 
-pub const TIMEOUT_BY: &str = "timeout";
-const TICK: Duration = Duration::from_millis(500);
 const TIMEOUTS: [u64; 6] = [30, 60, 120, 300, 900, 1800];
 const KINDS: [DecisionKind; 4] = [DecisionKind::Approval, DecisionKind::Question, DecisionKind::Plan, DecisionKind::Form];
 #[doc(hidden)]
@@ -45,7 +43,6 @@ pub enum CardMsg {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Card(String, CardMsg),
-    Tick(i64),
     Notified(Result<(), String>),
     #[cfg(windows)]
     OpenNotification(SessionId),
@@ -112,31 +109,7 @@ fn policy_mut(p: &mut UnattendedSettings, kind: DecisionKind) -> &mut Option<Dec
     }
 }
 
-fn deadline(card: &Card, policy: &UnattendedSettings) -> Option<i64> {
-    if !card.open() || card.fired {
-        return None;
-    }
-    let after = |d: &DecisionDefault| card.since.saturating_add(i64::try_from(d.timeout_secs.saturating_mul(1000)).unwrap_or(i64::MAX));
-    card.own.as_ref().map(|(d, _)| *d).or_else(|| policy.for_kind(card.decision.kind).map(after))
-}
-
-fn policy_answer(policy: &UnattendedSettings, d: &Decision) -> Option<Answer> {
-    let default = policy.for_kind(d.kind)?;
-    let (value, refuses) = d.policy(&default.answer)?;
-    let waited = refuses.then(|| format!("Nobody answered within {}", Secs(default.timeout_secs)));
-    Some(Answer { values: vec![value], reason: default.reason.clone().or(waited), by: TIMEOUT_BY.to_owned() })
-}
-
-fn timeout_answer(card: &Card, policy: &UnattendedSettings, delegated: bool) -> Option<Answer> {
-    let answer = card.own.as_ref().map(|(_, answer)| answer.clone()).or_else(|| policy_answer(policy, &card.decision))?;
-    if delegated && card.decision.kind == DecisionKind::Approval && !matches!(answer.values.as_slice(), [value] if value == answer::DENY) {
-        return None;
-    }
-    Some(answer)
-}
-
 fn sync_cards(session: &mut Session) -> Vec<Decision> {
-    let now = omgui_util::time::now_ms();
     let (dom, cards) = (&session.dom, &mut session.cards.get_mut::<Cards>().cards);
     let decisions: Vec<Decision> = dom.iter().filter_map(|node| Decision::from_node(dom, node)).collect();
     cards.retain(|id, _| decisions.iter().any(|d| d.id == *id));
@@ -146,7 +119,7 @@ fn sync_cards(session: &mut Session) -> Vec<Decision> {
             Some(card) => card.refresh(decision),
             None => {
                 fresh.extend(decision.is_waiting().then(|| decision.clone()));
-                cards.insert(decision.id, Card::new(decision, now));
+                cards.insert(decision.id, Card::new(decision));
             }
         }
     }
@@ -260,42 +233,22 @@ pub fn is_open(session: &Session, decision: NodeId) -> bool {
     cards(session).and_then(|c| c.cards.get(&decision)).is_some_and(Card::open)
 }
 
+/// Route through the owner of the displayed decision. Local decisions are bound
+/// to the harness instance that the frontend displayed, not a later replacement.
 pub fn answer(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
     let key = session.to_string();
     if app.sessions().get(&key).is_some_and(|s| s.remote().is_some()) {
-        return omgui_ui_session::sessions::remote::answer(app, decision, answer);
+        return omgui_ui_session::sessions::remote::answer(app, &session, decision, answer);
     }
+    let Some(running) = app.sessions().get(&key).and_then(|session| session.live_harness()) else {
+        answer_failed(app, &key, decision, Some("the session is no longer running".into()));
+        return Task::none();
+    };
+    let result = app.services.application.answer_bound(&key, running, decision, answer);
     if let Some(card) = app.sessions_mut().get_mut(&key).and_then(|s| s.cards.get_mut::<Cards>().cards.get_mut(&decision)) {
         card.pending = true;
     }
-    let delegation = omgui_ui_session::hooks::delegation(app);
-    if let Some(result) = (delegation.answer_question)(app, &session, decision, &answer) {
-        return Task::done(own(Msg::Answered { session: key, decision, result }));
-    }
-    match (delegation.answer_card)(app, &session, decision, &answer) {
-        Some(Err(_)) => answer_failed(app, &key, decision, None),
-        Some(Ok(())) => {}
-        None => {
-            let Some(open) = app.sessions().get(&key) else {
-                answer_failed(app, &key, decision, None);
-                return Task::none();
-            };
-            if omgui_session::plan::is_app_plan(&open.dom, decision) {
-                return omgui_ui_session::sessions::plan::answer_plan(app, session, decision, answer);
-            }
-            let Some(harness) = open.harness.clone() else {
-                answer_failed(app, &key, decision, None);
-                if answer.by != TIMEOUT_BY {
-                    app.notify("This session's harness isn't running; send a prompt to resume it, then answer");
-                }
-                return Task::none();
-            };
-            return Task::perform(async move { harness.answer(decision, answer).await.map_err(|e| e.msg) }, move |result| {
-                own(Msg::Answered { session: key.clone(), decision, result })
-            });
-        }
-    }
-    Task::none()
+    Task::perform(result, move |result| own(Msg::Answered { session: key.clone(), decision, result: result.map_err(|e| e.msg) }))
 }
 
 fn card_msg(app: &mut App, key: String, msg: CardMsg) -> Task<Message> {
@@ -364,22 +317,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Key(key) if !omgui_ui_core::shell::confirming_script(app) => return shortcut(app, key),
         Msg::Key(_) => return Task::none(),
         Msg::Close => return omgui_ui_core::shell::close_screen(app, "decisions"),
-        Msg::Tick(now) => {
-            let mut due = Vec::new();
-            let (decisions, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
-            let policy = &decisions.policy;
-            for (key, session) in &mut sessions.open {
-                let delegated = session.dom.root().is_some_and(|root| root.attr(attr::DELEGATED_ACCESS).is_some());
-                for card in session.cards.get_mut::<Cards>().cards.values_mut().filter(|c| deadline(c, policy).is_some_and(|d| d <= now)) {
-                    card.fired = true;
-                    if let Some(answer) = timeout_answer(card, policy, delegated) {
-                        card.pending |= card.open();
-                        due.push((SessionId::from(key.as_str()), card.decision.id, answer));
-                    }
-                }
-            }
-            return Task::batch(due.into_iter().map(|(session, decision, a)| answer(app, session, decision, a)).collect::<Vec<_>>());
-        }
         Msg::Notified(Err(error)) if !app.decisions().notify_failed => {
             app.decisions_mut().notify_failed = true;
             app.notify(format!("System notifications are unavailable: {error}"));
@@ -409,6 +346,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     }
     if policy != app.decisions().policy {
         app.decisions_mut().policy = policy.clone();
+        app.services.application.set_unattended(policy.clone());
         app.edit_config(WHAT, |config| config.unattended = policy);
     }
     Task::none()
@@ -437,15 +375,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    let keys = if focused(app) && !omgui_ui_core::shell::confirming_script(app) {
+    if focused(app) && !omgui_ui_core::shell::confirming_script(app) {
         keyboard::listen().filter_map(|e| key_shortcut(&e).map(|k| own(Msg::Key(k))))
     } else {
         Subscription::none()
-    };
-    let policy = &app.decisions().policy;
-    let pending = app.sessions().open.values().flat_map(|s| cards(s).into_iter().flat_map(|c| c.cards.values())).any(|c| deadline(c, policy).is_some());
-    let clock = if pending { time::every(TICK).map(|_| own(Msg::Tick(omgui_util::time::now_ms()))) } else { Subscription::none() };
-    Subscription::batch([keys, clock])
+    }
 }
 
 fn key_shortcut(event: &keyboard::Event) -> Option<Shortcut> {
@@ -458,13 +392,6 @@ fn key_shortcut(event: &keyboard::Event) -> Option<Shortcut> {
         keyboard::Key::Character(c) => c.parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| Shortcut::Pick(n - 1)),
         _ => None,
     }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Secs(pub u64);
-
-impl fmt::Display for Secs {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { if self.0 >= 60 && self.0.is_multiple_of(60) { write!(f, "{} min", self.0 / 60) } else { write!(f, "{} s", self.0) } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -515,6 +442,3 @@ fn kind_row(policy: &UnattendedSettings, kind: DecisionKind) -> Element<'_, Mess
     };
     row![plain(card::settings_label(kind), T::Label).width(Fill), control, timeout].spacing(sp(Sp::M)).align_y(Vertical::Center).into()
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,0 +1,404 @@
+import {useCallback, useEffect, useState, type FormEvent, type ReactNode} from 'react';
+import {Button} from '@astryxdesign/core/Button';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type DocumentKey, type DocumentRow,
+  type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
+  type Selectors, type SettingEdit} from '../shared/preferences';
+import './preferences.css';
+
+const utf8 = new TextEncoder();
+let appearanceRevision = 0;
+let chosenProject: PreferencesProject | null = null;
+
+function applyAppearance({reduceMotion, chatLineLength}: PreferencesSettings) {
+  appearanceRevision++;
+  const root = document.documentElement;
+  if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
+  else root.dataset.omguiReduceMotion = String(reduceMotion);
+  if (chatLineLength === null) root.style.removeProperty('--omgui-chat-width');
+  else root.style.setProperty('--omgui-chat-width', `${chatLineLength}ch`);
+}
+
+export function useDesktopPreferences() {
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      const revision = appearanceRevision;
+      void window.omgui.preferencesSettings().then(settings => {
+        if (active && revision === appearanceRevision) applyAppearance(settings);
+      }, () => {
+        // A failed read leaves the appearance unchanged. The Settings panel shows the error.
+      });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+}
+
+function useResource<T>(load: () => Promise<T>) {
+  const [value, setValue] = useState<T>();
+  const [error, setError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError(undefined);
+    void load().then(data => {
+      if (active) setValue(data);
+    }, cause => {
+      if (active) setError(String(cause));
+    });
+    return () => { active = false; };
+  }, [attempt, load]);
+  return {value, setValue, error, reload: () => setAttempt(n => n + 1)};
+}
+
+function LoadState({error, reload}: {error?: string; reload: () => void}) {
+  if (!error) return <p role="status">Loading…</p>;
+  return <><p className="preferences-error" role="alert">{error}</p><Button label="Retry" size="sm" onClick={reload} /></>;
+}
+
+function Actions({children}: {children: ReactNode}) {
+  return <div className="preferences-actions">{children}</div>;
+}
+
+function Notice({message, error}: {message?: string; error?: string}) {
+  return <>{error && <p className="preferences-error" role="alert">{error}</p>}{message && <p role="status">{message}</p>}</>;
+}
+
+const names: Record<DocumentTab, string> = {rules: 'Rules', agents: 'Agents', skills: 'Skills'};
+const descriptions: Record<DocumentTab, string> = {
+  rules: 'Edit instruction files and rules used by omp and supported harnesses. Which files are loaded depends on the harness.',
+  agents: 'Agent definitions available in omp’s global and project agents folders.',
+  skills: 'Skills available in omp’s global and project skills folders.',
+};
+const scopeName: Record<DocumentKey['scope'], string> = {global: 'All projects', project: 'This project'};
+
+function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
+  document: PreferencesDocument; documentKey: DocumentKey; path: string; project: string | null;
+  onSaved: (document: PreferencesDocument) => void; onBack: () => void;
+}) {
+  // DOM textareas normalize newlines. Compare like with like; native preserves CRLF on disk.
+  const original = document.text.replace(/\r\n?/g, '\n');
+  const [text, setText] = useState(original);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const dirty = text !== original;
+  const tooLarge = text.length > MAX_RULE_BYTES || utf8.encode(text).length > MAX_RULE_BYTES;
+  const canSave = !busy && !tooLarge && dirty && (document.revision !== null || !!text.trim());
+
+  async function edit(next: string | null) {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const saved = await window.omgui.preferencesEditRule(project, {key: documentKey, revision: document.revision, text: next});
+      if (saved) {
+        onSaved(saved);
+        setText(saved.text.replace(/\r\n?/g, '\n'));
+        setNotice(next === null ? 'Rule deleted.' : 'Rule saved.');
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className="preferences-fields" onSubmit={event => {event.preventDefault(); if (canSave) void edit(text);}}>
+    <Text type="supporting" className="preferences-path">{path}</Text>
+    <label>Rule Markdown
+      <textarea autoFocus spellCheck={false} className="preferences-code" value={text} disabled={busy}
+        onChange={event => setText(event.currentTarget.value)} />
+    </label>
+    <Notice error={tooLarge ? 'Rule text must be at most 256 KiB.' : error} message={notice} />
+    <Actions>
+      <Button type="submit" variant="primary" label="Save rule" isDisabled={!canSave} />
+      {document.revision && <Button type="button" variant="secondary" label="Delete rule" isDisabled={busy || dirty} onClick={() => void edit(null)} />}
+      {dirty && <Button type="button" variant="ghost" label="Discard changes" isDisabled={busy} onClick={() => setText(original)} />}
+      <Button type="button" variant="ghost" label="Back to rules" isDisabled={busy || dirty} onClick={onBack} />
+    </Actions>
+  </form>;
+}
+
+function OpenDocument({selection, project, onChanged, onBack}: {
+  selection: DocumentRow; project: string | null; onChanged: () => void; onBack: () => void;
+}) {
+  const {key, path} = selection;
+  const fetch = useCallback(() => window.omgui.preferencesReadDocument(project, key), [project, key]);
+  const {value, setValue, error, reload} = useResource(fetch);
+  const editable = key.kind === 'rules' || key.kind === 'instructions';
+  return <>
+    <Heading level={3}>{key.name}</Heading>
+    {!value ? <><LoadState error={error} reload={reload} /><Button size="sm" label="Back to documents" onClick={onBack} /></>
+      : editable ? <RuleEditor document={value} documentKey={key} path={path} project={project} onBack={onBack}
+          onSaved={saved => {setValue(saved); onChanged();}} />
+      : <>
+        <Text type="supporting" className="preferences-path">{path}</Text>
+        {value.revision === null ? <p>This document no longer exists.</p> : <pre className="preferences-code">{value.text}</pre>}
+        <Button size="sm" label="Back to documents" onClick={onBack} />
+      </>}
+  </>;
+}
+
+function NewRule({project, onSelect, onBack}: {
+  project: PreferencesProject | null; onSelect: (row: DocumentRow) => void; onBack: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [scope, setScope] = useState<DocumentKey['scope']>(project ? 'project' : 'global');
+  const valid = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name);
+  function open(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!valid) return;
+    const filename = `${name}.md`;
+    const prefix = scope === 'global' ? '~/.omp/agent/rules' : '.omp/rules';
+    onSelect({key: {kind: 'rules', scope, name: filename}, path: `${prefix}/${filename}`, exists: false});
+  }
+  return <form onSubmit={open} className="preferences-fields">
+    <label>Rule name<input autoFocus autoComplete="off" value={name} maxLength={64}
+      onChange={event => setName(event.currentTarget.value)} /></label>
+    <label>Scope<select value={scope} onChange={event => setScope(event.currentTarget.value === 'project' ? 'project' : 'global')}>
+      <option value="global">All projects</option>
+      {project && <option value="project">This project</option>}
+    </select></label>
+    <Actions><Button type="submit" variant="primary" label="Edit rule" isDisabled={!valid} />
+      <Button label="Cancel" variant="ghost" onClick={onBack} /></Actions>
+  </form>;
+}
+
+function DocumentConfigs({tab}: {tab: DocumentTab}) {
+  const [project, setProject] = useState(chosenProject);
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState<string>();
+  const [selection, setSelection] = useState<DocumentRow>();
+  const [creating, setCreating] = useState(false);
+  const fetch = useCallback(() => window.omgui.preferencesDocuments(project?.token ?? null, tab), [project, tab]);
+  const {value, setValue, error, reload} = useResource(fetch);
+  async function chooseProject() {
+    setPicking(true);
+    setPickError(undefined);
+    try {
+      const next = await window.omgui.preferencesChooseProject();
+      if (next) {
+        chosenProject = next;
+        setValue(undefined);
+        setProject(next);
+      }
+    } catch (cause) {
+      setPickError(String(cause));
+    } finally {
+      setPicking(false);
+    }
+  }
+  const listing = !selection && !creating;
+  return <>
+    <Heading level={2}>{names[tab]}</Heading>
+    <Text type="supporting">{descriptions[tab]}</Text>
+    {selection ? <OpenDocument selection={selection} project={project?.token ?? null} onChanged={reload} onBack={() => setSelection(undefined)} />
+      : creating ? <NewRule project={project} onSelect={row => {setCreating(false); setSelection(row);}} onBack={() => setCreating(false)} />
+      : null}
+    {listing && <>
+      <Actions>
+        {project && <Button variant="ghost" size="sm" label="Show global files only" isDisabled={picking}
+          onClick={() => {chosenProject = null; setValue(undefined); setProject(null);}} />}
+        <Button variant="secondary" size="sm" label={project ? 'Change project folder…' : 'Choose project folder…'} isDisabled={picking} onClick={() => void chooseProject()} />
+        {tab === 'rules' && <Button variant="secondary" size="sm" label="New rule" isDisabled={picking} onClick={() => setCreating(true)} />}
+        <Button variant="ghost" size="sm" label="Refresh" isDisabled={picking} onClick={reload} />
+      </Actions>
+      <Text type="supporting" className="preferences-path">{project?.label ?? 'Choose a folder to include project files.'}</Text>
+      <Notice error={pickError} />
+      {!value || error ? <LoadState error={error} reload={reload} /> : value.length === 0 ? <p>No {tab} found.</p>
+        : <ul className="preferences-list">{value.map(row => <li key={`${row.key.scope}:${row.key.kind}:${row.key.name}`}>
+          <div><strong>{row.key.name}</strong><p>{scopeName[row.key.scope]} · {row.path}
+            {row.key.name.endsWith('.md.disabled') ? ' · Disabled' : ''}</p></div>
+          <Button size="sm" variant="secondary" label={row.exists ? `Open ${row.key.name}` : `Create ${row.key.name}`}
+            isDisabled={picking} onClick={() => setSelection(row)} />
+        </li>)}</ul>}
+    </>}
+  </>;
+}
+
+const emptySelectors: Selectors = {candidates: [], fallbacks: []};
+
+function ModelRoles() {
+  const fetch = useCallback(() => window.omgui.preferencesModelRoles(), []);
+  const {value, setValue, error, reload} = useResource(fetch);
+  const [role, setRole] = useState('default');
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState<{candidates: string; fallbacks: string}>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const [saveError, setSaveError] = useState<string>();
+  const selected: ModelRole | undefined = value?.find(item => item.role === role);
+  const before = selected ? {candidates: selected.candidates, fallbacks: selected.fallbacks} : emptySelectors;
+  const fields = draft ?? {candidates: before.candidates.join(', '), fallbacks: before.fallbacks.join(', ')};
+
+  function select(next: string, custom: boolean) {
+    setRole(next);
+    setCreating(custom);
+    setDraft(undefined);
+    setNotice(undefined);
+    setSaveError(undefined);
+  }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !draft) return;
+    const parse = (text: string) => text.split(/[\n,]/).map(part => part.trim()).filter(Boolean);
+    setBusy(true);
+    setNotice(undefined);
+    setSaveError(undefined);
+    try {
+      const after = {candidates: parse(fields.candidates), fallbacks: parse(fields.fallbacks)};
+      await window.omgui.preferencesEditModelRole({role, before, after});
+      setValue(current => [...(current ?? []).filter(item => item.role !== role), {role, ...after}]
+        .sort((a, b) => a.role.localeCompare(b.role)));
+      setNotice('Model role saved.');
+      setDraft(undefined);
+      setCreating(false);
+    } catch (cause) {
+      setSaveError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    <Heading level={2}>Model roles</Heading>
+    <Text type="supporting">Configure ordered model selectors and fallback chains in omp’s global config. An empty field removes that override.</Text>
+    {!value || error ? <LoadState error={error} reload={reload} /> : <form className="preferences-fields" onSubmit={save}>
+      <label>Role
+        {creating ? <input value={role} maxLength={64} autoFocus autoComplete="off" disabled={busy} onChange={e => setRole(e.currentTarget.value)} />
+          : <select value={role} disabled={busy} onChange={e => select(e.currentTarget.value, false)}>
+            {!selected && <option value={role}>{role}</option>}
+            {value.map(item => <option key={item.role} value={item.role}>{item.role}</option>)}
+          </select>}
+      </label>
+      <label>Model selectors<textarea value={fields.candidates} placeholder="provider/model:medium, @smol" disabled={busy}
+        onChange={e => setDraft({...fields, candidates: e.currentTarget.value})} /></label>
+      <label>Fallback chain<textarea value={fields.fallbacks} placeholder="provider/fallback, @default" disabled={busy}
+        onChange={e => setDraft({...fields, fallbacks: e.currentTarget.value})} /></label>
+      <Notice error={saveError} message={notice} />
+      <Actions>
+        <Button type="submit" variant="primary" label="Save model role" isDisabled={busy || !draft || !/^[A-Za-z0-9_-]{1,64}$/.test(role)} />
+        <Button type="button" variant="secondary" label={creating ? 'Cancel new role' : 'New role'} isDisabled={busy}
+          onClick={() => select(creating ? 'default' : '', !creating)} />
+        <Button type="button" variant="ghost" label="Refresh" isDisabled={busy} onClick={() => {setDraft(undefined); reload();}} />
+      </Actions>
+    </form>}
+  </>;
+}
+
+function Tools() {
+  const fetch = useCallback(() => window.omgui.preferencesTools(), []);
+  const {value, error, reload} = useResource(fetch);
+  return <>
+    <Heading level={2}>Tools &amp; MCP</Heading>
+    <Text type="supporting">MCP servers and remote hosts in your app config. Credentials and command arguments aren’t shown here.</Text>
+    {!value ? <LoadState error={error} reload={reload} /> : <>
+      <Heading level={3}>MCP servers</Heading>
+      {value.servers.length ? <ul className="preferences-list">{value.servers.map(server =>
+        <li key={server.name}>{server.name} · {server.enabled ? 'Enabled' : 'Disabled'}</li>)}</ul> : <p>No MCP servers configured.</p>}
+      <Heading level={3}>Remote hosts</Heading>
+      {value.remoteHosts.length ? <ul className="preferences-list">{value.remoteHosts.map(host => <li key={host}>{host}</li>)}</ul> : <p>No remote hosts configured.</p>}
+    </>}
+  </>;
+}
+
+const settingsTabs = ['General', 'Appearance', 'Interop'] as const;
+type SettingsTab = typeof settingsTabs[number];
+
+function Settings({tab}: {tab: SettingsTab}) {
+  const fetch = useCallback(() => window.omgui.preferencesSettings(), []);
+  const {value, setValue, error, reload} = useResource(fetch);
+  const [lengthDraft, setLengthDraft] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const [saveError, setSaveError] = useState<string>();
+  async function save(edit: SettingEdit) {
+    if (busy) return;
+    setBusy(true);
+    setNotice(undefined);
+    setSaveError(undefined);
+    try {
+      const saved = await window.omgui.preferencesEditSetting(edit);
+      if (saved) {
+        setValue(saved);
+        applyAppearance(saved);
+        setNotice('Setting saved.');
+        if (edit.kind === 'chatLineLength') setLengthDraft(undefined);
+        if (edit.kind === 'defaultHarness') window.dispatchEvent(new Event('omgui-default-harness-changed'));
+      }
+    } catch (cause) {
+      setSaveError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!value) return <LoadState error={error} reload={reload} />;
+  const length = lengthDraft === undefined ? value.chatLineLength?.toString() ?? '' : lengthDraft;
+  const lengthValue = length === '' ? null : Number(length);
+  const validLength = lengthValue === null || /^\d+$/.test(length) && lengthValue >= CHAT_LINE_LENGTH_MIN && lengthValue <= CHAT_LINE_LENGTH_MAX;
+
+  return <>
+    <Heading level={2}>{tab}</Heading>
+    <div className="preferences-fields" aria-busy={busy}>
+      {tab === 'General' && <>
+        <label>Default harness<select value={value.defaultHarness} disabled={busy}
+          onChange={event => void save({kind: 'defaultHarness', value: event.currentTarget.value})}>
+          {!value.harnesses.some(h => h.id === value.defaultHarness) && <option value={value.defaultHarness}>{value.defaultHarness}</option>}
+          {value.harnesses.map(h => <option key={h.id} value={h.id}>{h.label}</option>)}
+        </select></label>
+        <Text type="supporting">Used when opening the new-session picker if that harness is available.</Text>
+      </>}
+      {tab === 'Appearance' && <>
+        <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}
+          onChange={event => void save({kind: 'reduceMotion', value: event.currentTarget.value === 'system' ? null : event.currentTarget.value === 'true'})}>
+          <option value="system">Follow system</option><option value="true">Always reduce</option><option value="false">Don’t reduce</option>
+        </select></label>
+        <form className="preferences-fields" onSubmit={event => {event.preventDefault(); if (validLength) void save({kind: 'chatLineLength', value: lengthValue});}}>
+          <label>Chat line length<input inputMode="numeric" value={length} placeholder="Theme default" disabled={busy}
+            onChange={event => setLengthDraft(event.currentTarget.value)} aria-invalid={!validLength} /></label>
+          <Text type="supporting">Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Leave empty for the theme default.</Text>
+          <Actions><Button type="submit" size="sm" variant="primary" label="Apply line length" isDisabled={busy || !validLength || lengthValue === value.chatLineLength} />
+            <Button type="button" size="sm" variant="ghost" label="Reset line length" isDisabled={busy || lengthValue === null && value.chatLineLength === null}
+              onClick={() => void save({kind: 'chatLineLength', value: null})} /></Actions>
+        </form>
+      </>}
+      {tab === 'Interop' && <>
+        <label className="preferences-checkbox"><input type="checkbox" checked={value.interopEnabled} disabled={busy}
+          onChange={event => void save({kind: 'interopEnabled', value: event.currentTarget.checked})} />Enable session interop</label>
+        <Text type="supporting">Control app-provided cross-harness delegation and session tools for new sessions.</Text>
+        <Heading level={3}>App rules</Heading>
+        <Text type="supporting">Let the app provide rules to harnesses without native rules integration.</Text>
+        {value.harnesses.map(harness => harness.appRules === null ? null :
+          <label key={harness.id} className="preferences-checkbox"><input type="checkbox" checked={harness.appRules} disabled={busy}
+            onChange={event => void save({kind: 'appRules', harness: harness.id, value: event.currentTarget.checked})} />{harness.label}</label>)}
+      </>}
+    </div>
+    <Notice message={notice} error={saveError} />
+  </>;
+}
+
+const configsTabs = ['Model roles', 'Agents', 'Skills', 'Tools & MCP', 'Rules'] as const;
+type ConfigsTab = typeof configsTabs[number];
+
+export function PreferencesPanel({page}: {page: 'Configs' | 'Settings'}) {
+  const [config, setConfig] = useState<ConfigsTab>('Model roles');
+  const [settings, setSettings] = useState<SettingsTab>('General');
+  return <div className="preferences-panel">
+    <nav className="preferences-actions" aria-label={`${page} sections`}>
+      {page === 'Configs' ? configsTabs.map(tab => <Button key={tab} size="sm" label={tab} aria-pressed={config === tab}
+        variant={config === tab ? 'primary' : 'ghost'} onClick={() => setConfig(tab)} />)
+        : settingsTabs.map(tab => <Button key={tab} size="sm" label={tab} aria-pressed={settings === tab}
+          variant={settings === tab ? 'primary' : 'ghost'} onClick={() => setSettings(tab)} />)}
+    </nav>
+    <section className="preferences-content" aria-label={page === 'Settings' ? settings : config}>
+      {page === 'Settings' ? <Settings tab={settings} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />
+        : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : config === 'Agents' ? 'agents' : 'skills'} />}
+    </section>
+  </div>;
+}

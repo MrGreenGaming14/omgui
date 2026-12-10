@@ -34,7 +34,7 @@ pub struct Jam {
     pub import: fn(&App, &str, &Path) -> Result<String, String>,
     pub graph_validate: fn(&App, &str, &Run, &str) -> Vec<LoadError>,
     /// A running program node's latest status line: root, run, node path.
-    pub program_status: for<'a> fn(&'a App, &str, &str, &str) -> Option<&'a Status>,
+    pub program_status: fn(&App, &str, &str, &str) -> Option<Status>,
 }
 
 pub fn jam(app: &App) -> &'static Jam { super::capability(app) }

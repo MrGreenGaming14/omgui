@@ -249,9 +249,9 @@ fn key_problem(input: &str, own: NodeId) -> Option<&'static str> {
 }
 
 impl Panel {
-    pub fn refresh(&mut self, node: &Node, now: i64) {
+    pub fn refresh(&mut self, node: &Node, remote: Vec<RemoteSession>, now: i64) {
         let status = node.status();
-        self.data = Snapshot { status: Some(status), peers: node.peers(), remote: node.remote_sessions(), nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), now, node: Some(node.clone()) };
+        self.data = Snapshot { status: Some(status), peers: node.peers(), remote, nearby: node.nearby(), grants: node.grants().into_iter().filter(|g| !g.scopes.is_empty()).collect(), resources: node.resources().into_iter().chain(self.extra.iter().cloned()).collect(), folders: node.shared_folders(), now, node: Some(node.clone()) };
         if self.confirm.as_ref().is_some_and(|c| !self.can_confirm(c)) { self.confirm = None; }
         if self.selected.is_some_and(|k| !self.is_peer(k)) { self.selected = None; self.form = GrantForm::default(); }
         if self.form.resource.as_ref().is_some_and(|r| !matches!(r, Resource::Folder { .. }) && !self.data.resources.iter().any(|(k, _)| k == r)) { self.form = GrantForm::default(); }

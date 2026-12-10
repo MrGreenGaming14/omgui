@@ -17,7 +17,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const DEBOUNCE: Duration = Duration::from_secs(10);
-const CONTEXT_BUDGET: usize = 4_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectSummary {
@@ -318,10 +317,6 @@ impl ProjectService {
             self.notify(session);
         }
         Ok(true)
-    }
-
-    pub fn context(&self, project: &str, session: Option<&str>, query: &str) -> Result<Option<String>> {
-        crate::context::render(&self.sessions, &self.settings, project, session, query, CONTEXT_BUDGET)
     }
 
     pub fn tools(&self) -> Vec<ToolSpec> {

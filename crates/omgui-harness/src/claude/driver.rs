@@ -198,7 +198,10 @@ impl ClaudeAdapter {
             {
                 session.notify_permission_fallback(requested, effective, None, &settings)?;
             }
-            session.shared.mapped(|mapper| mapper.finish_permission_startup(&session.shared.config, requested.as_deref()))?;
+            session.shared.mapped(|mapper| {
+                mapper.finish_permission_startup(&session.shared.config, requested.as_deref())?;
+                mapper.record_launch_model(settings["applied"]["model"].as_str(), session.shared.config.model.as_deref())
+            })?;
             session.record_effort(session.shared.config.effort.as_deref(), &settings)
         })();
         if let Err(error) = finished {

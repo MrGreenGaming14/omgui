@@ -258,7 +258,7 @@ version = "0.38.0+1.3.281"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -1254,6 +1254,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "convert_case"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1486,6 +1495,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctor"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea691ed9f36489d087419b8b2ba3ef27d89621380b4178c73e2445a379e4e0f4"
+dependencies = [
+ "link-section",
+]
+
+[[package]]
 name = "ctutils"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1705,7 +1723,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -3610,7 +3628,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
 dependencies = [
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "pkg-config",
 ]
 
@@ -3676,6 +3694,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if 1.0.5",
+ "windows-link",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3730,6 +3758,12 @@ name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
+
+[[package]]
+name = "link-section"
+version = "0.19.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d9aae57673c1a235149777a74d152f3210ebd3e3b13346d2cdb6809e566bd3c"
 
 [[package]]
 name = "linked-hash-map"
@@ -4053,6 +4087,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "napi"
+version = "3.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6590f9ebfdb0a83d95f51418a2553ddc15351f56777059f63ef4f77f7453aa07"
+dependencies = [
+ "bitflags 2.13.2",
+ "ctor 1.0.14",
+ "futures",
+ "libc",
+ "napi-build",
+ "napi-sys",
+ "nohash-hasher",
+ "rustc-hash 2.1.3",
+ "tokio",
+]
+
+[[package]]
+name = "napi-build"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adb4c45ca811160461dba7eccc68b66702ddb5c9f30afb16007caac3c0eb6e2a"
+
+[[package]]
+name = "napi-derive"
+version = "3.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60484ef47346bd235846174aadcafbad82c419d269c77ad61e942bd2eb743897"
+dependencies = [
+ "convert_case",
+ "napi-derive-backend",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "unicode-ident",
+]
+
+[[package]]
+name = "napi-derive-backend"
+version = "9.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5cb00f40ad6d2064ce1c7ea998b17ca082012f2cd7b651f5f187da709516bfb"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "semver",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "napi-sys"
+version = "3.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d153beb7d5c973f4b9395be8a83054a28968b61188f1dd1a2cc2321af22daea2"
+dependencies = [
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4117,6 +4210,12 @@ dependencies = [
  "cfg_aliases 0.2.2",
  "libc",
 ]
+
+[[package]]
+name = "nohash-hasher"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
 name = "nom"
@@ -4624,6 +4723,7 @@ dependencies = [
  "iced_runtime",
  "iced_test",
  "image",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-account",
  "omgui-contracts-base",
@@ -4671,13 +4771,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "omgui-app"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "omgui-bus",
+ "omgui-contracts-account",
+ "omgui-contracts-base",
+ "omgui-contracts-harness",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-jam",
+ "omgui-mcp",
+ "omgui-p2p",
+ "omgui-projects",
+ "omgui-remote",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-trust",
+ "omgui-updater",
+ "omgui-util",
+ "process-wrap",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "omgui-app-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "omgui-app",
+ "omgui-bus",
+ "omgui-contracts-harness",
+ "omgui-core",
+ "omgui-harness",
+ "omgui-models",
+ "omgui-session",
+ "omgui-settings",
+ "omgui-tile-api",
+ "omgui-updater",
+ "omgui-util",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+]
+
+[[package]]
 name = "omgui-bus"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
  "omgui-core",
  "omgui-util",
- "omgui-workspace-hack",
  "prost 0.14.6",
  "tempfile",
  "tokio",
@@ -4689,7 +4845,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "omgui-util",
- "omgui-workspace-hack",
  "tokio",
 ]
 
@@ -4702,7 +4857,6 @@ dependencies = [
  "futures",
  "omgui-core",
  "omgui-util",
- "omgui-workspace-hack",
  "schemars",
  "serde",
  "serde_json",
@@ -4719,7 +4873,6 @@ dependencies = [
  "omgui-contracts-base",
  "omgui-core",
  "omgui-util",
- "omgui-workspace-hack",
  "serde",
  "serde_json",
  "tempfile",
@@ -4732,7 +4885,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "omgui-util",
- "omgui-workspace-hack",
  "serde",
 ]
 
@@ -4755,7 +4907,6 @@ dependencies = [
  "omgui-session",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "process-wrap",
  "quick-xml 0.42.0",
  "regex",
@@ -4782,7 +4933,6 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "serde",
  "serde_json",
  "tempfile",
@@ -4810,7 +4960,6 @@ dependencies = [
  "omgui-harness",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "process-wrap",
  "reqwest",
  "rmcp",
@@ -4835,10 +4984,10 @@ dependencies = [
  "omgui-contracts-account",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "serde_json",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4850,7 +4999,6 @@ dependencies = [
  "libc",
  "omgui-trust",
  "omgui-util",
- "omgui-workspace-hack",
  "process-wrap",
  "serde",
  "serde_json",
@@ -4874,7 +5022,6 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
- "omgui-workspace-hack",
  "prost 0.14.6",
  "rusqlite",
  "serde",
@@ -4894,7 +5041,6 @@ dependencies = [
  "omgui-session",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "schemars",
  "serde",
  "serde_json",
@@ -4917,7 +5063,6 @@ dependencies = [
  "omgui-settings",
  "omgui-trust",
  "omgui-util",
- "omgui-workspace-hack",
  "rusqlite",
  "schemars",
  "serde",
@@ -4937,7 +5082,6 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "postcard",
  "schemars",
  "serde",
@@ -4955,7 +5099,6 @@ dependencies = [
  "libc",
  "omgui-sandbox",
  "omgui-util",
- "omgui-workspace-hack",
  "process-wrap",
 ]
 
@@ -4971,7 +5114,6 @@ dependencies = [
  "omgui-core",
  "omgui-settings",
  "omgui-util",
- "omgui-workspace-hack",
  "serde",
  "serde_json",
  "tempfile",
@@ -4987,7 +5129,6 @@ dependencies = [
  "omgui-contracts-account",
  "omgui-core",
  "omgui-util",
- "omgui-workspace-hack",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -5024,7 +5165,6 @@ dependencies = [
  "omgui-harness",
  "omgui-mcp",
  "omgui-util",
- "omgui-workspace-hack",
  "prost 0.14.6",
  "quick-xml 0.42.0",
  "resvg",
@@ -5046,7 +5186,6 @@ dependencies = [
 name = "omgui-tile-api"
 version = "0.1.0"
 dependencies = [
- "omgui-workspace-hack",
  "rhai",
  "serde",
  "serde_json",
@@ -5065,7 +5204,6 @@ dependencies = [
  "omgui-bus",
  "omgui-core",
  "omgui-util",
- "omgui-workspace-hack",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5113,6 +5251,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "iced_test",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-account",
  "omgui-contracts-harness",
@@ -5138,6 +5277,7 @@ dependencies = [
  "futures",
  "iced",
  "notify-rust",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-harness",
  "omgui-core",
@@ -5146,7 +5286,6 @@ dependencies = [
  "omgui-ui-core",
  "omgui-ui-kit",
  "omgui-ui-session",
- "omgui-util",
  "omgui-workspace-hack",
  "serde_json",
 ]
@@ -5194,12 +5333,12 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "iced",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-base",
  "omgui-contracts-harness",
  "omgui-core",
  "omgui-harness",
- "omgui-p2p",
  "omgui-projects",
  "omgui-remote",
  "omgui-sandbox",
@@ -5291,6 +5430,7 @@ name = "omgui-ui-session"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-base",
  "omgui-contracts-harness",
@@ -5320,6 +5460,7 @@ dependencies = [
  "futures",
  "iced",
  "iced_test",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-account",
  "omgui-contracts-base",
@@ -5428,6 +5569,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "iced",
+ "omgui-app",
  "omgui-bus",
  "omgui-contracts-account",
  "omgui-contracts-base",
@@ -5509,7 +5651,6 @@ dependencies = [
  "omgui-core",
  "omgui-harness",
  "omgui-util",
- "omgui-workspace-hack",
  "reqwest",
  "semver",
  "serde",
@@ -5615,6 +5756,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "serde_spanned",
  "sha2 0.10.9",
  "sha2 0.11.1",
  "simd-adler32",
@@ -8245,8 +8387,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a90a0ca3ee6a69f2ad28fd11621a4c3f03b371f366be500b64df260c4ffbafb4"
 dependencies = [
  "as-raw-xcb-connection",
- "ctor",
- "libloading",
+ "ctor 0.10.1",
+ "libloading 0.8.9",
  "pkg-config",
  "tracing",
 ]
@@ -8382,6 +8524,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
 dependencies = [
  "indexmap",
+ "serde_core",
+ "serde_spanned",
  "toml_datetime",
  "toml_parser",
  "toml_writer",
@@ -9237,7 +9381,7 @@ dependencies = [
  "js-sys",
  "khronos-egl",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "log",
  "metal",
  "naga",
@@ -9749,7 +9893,7 @@ dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",

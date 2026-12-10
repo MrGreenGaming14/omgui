@@ -1,0 +1,137 @@
+.preferences-panel {
+  min-inline-size: 0;
+  display: grid;
+  gap: var(--spacing-3);
+}
+
+.preferences-panel .preferences-content,
+.preferences-panel .preferences-fields {
+  display: grid;
+  gap: var(--spacing-3);
+  min-inline-size: 0;
+  justify-items: start;
+}
+
+.preferences-panel nav {
+  padding-block-end: var(--spacing-2);
+  border-block-end: thin solid var(--color-border);
+}
+
+.preferences-panel .preferences-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.preferences-panel .preferences-fields,
+.preferences-panel .preferences-fields label,
+.preferences-panel .preferences-list,
+.preferences-panel .preferences-code {
+  inline-size: 100%;
+}
+
+.preferences-panel .preferences-fields label:not(.preferences-checkbox) {
+  display: grid;
+  gap: var(--spacing-1);
+}
+
+.preferences-panel .preferences-fields :is(input:not([type='checkbox']), textarea, select),
+.preferences-panel .preferences-code {
+  padding: var(--spacing-2);
+  min-inline-size: 0;
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-card);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.preferences-panel .preferences-fields :focus-visible {
+  outline: thin solid var(--color-info);
+}
+
+.preferences-panel .preferences-fields textarea {
+  resize: vertical;
+}
+
+.preferences-panel .preferences-fields .preferences-code,
+.preferences-panel pre.preferences-code {
+  font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preferences-panel textarea.preferences-code {
+  min-block-size: 14rem;
+}
+
+.preferences-panel pre.preferences-code {
+  max-block-size: 22rem;
+  overflow: auto;
+}
+
+.preferences-panel .preferences-checkbox {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-2);
+}
+
+.preferences-panel .preferences-list {
+  display: grid;
+  gap: var(--spacing-1);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.preferences-panel .preferences-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+  padding: var(--spacing-2);
+  border-block-end: thin solid var(--color-border);
+}
+
+.preferences-panel .preferences-list li > div {
+  min-inline-size: 0;
+}
+
+.preferences-panel .preferences-list p,
+.preferences-panel .preferences-path {
+  overflow-wrap: anywhere;
+  font-size: .875em;
+  color: var(--color-text-secondary);
+}
+
+.preferences-panel .preferences-error {
+  color: var(--color-text-error);
+  overflow-wrap: anywhere;
+}
+
+/* Shared appearance settings apply to the Electron workspace as well as this panel. */
+:root .chat-layout .astryx-chat-message-list {
+  inline-size: min(calc(100% - 2 * var(--spacing-3)), var(--omgui-chat-width, 43.75rem));
+}
+
+:root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *,
+:root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *::before,
+:root[data-omgui-reduce-motion='true'] :is(#root, .preferences-panel) *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-omgui-reduce-motion]) :is(#root, .preferences-panel) *,
+  :root:not([data-omgui-reduce-motion]) :is(#root, .preferences-panel) *::before,
+  :root:not([data-omgui-reduce-motion]) :is(#root, .preferences-panel) *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

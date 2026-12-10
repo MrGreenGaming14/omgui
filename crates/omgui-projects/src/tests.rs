@@ -314,13 +314,16 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert!(rows.len() == 2 && rows[0] == "docs 1 /u/docs" && rows[1].starts_with("my/proj 0 "), "{rows:?}");
     assert!(LiveSessions::new(env.library.clone()).load("a").unwrap().is_some(), "sessions are kept");
 
+    let sessions = LiveSessions::new(env.library.clone());
+    let settings = FileSettingsStore::in_data_dir(env._dir.path());
+    let context = || project_context(&sessions, &settings, "docs", None, "").unwrap();
     let seen = svc.load_notes("docs").unwrap().1.unwrap().file;
     let stale_settings = svc.overview("docs").unwrap().settings;
     let saved = svc.save_notes("docs", None, Some(("- try iroh relays\r\n".into(), seen.clone()))).unwrap().unwrap().file;
-    assert!(!svc.context("docs", None, "").unwrap().unwrap_or_default().contains("iroh"));
+    assert!(!context().unwrap_or_default().contains("iroh"));
     svc.save_notes("docs", Some(true), None).unwrap();
     svc.save_settings("docs", ProjectSettings { instructions: "Use rustls.".into(), ..stale_settings }).unwrap();
-    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("## Project notes\n\nThe user's own notes for this project.\n\n- try iroh relays\n"));
+    assert!(context().unwrap().contains("## Project notes\n\nThe user's own notes for this project.\n\n- try iroh relays\n"));
     assert_eq!(svc.save_notes("docs", None, Some(("stale".into(), seen))).unwrap_err().code, Errc::Conflict);
     let notes = env._dir.path().join("projects/docs.ideas.md");
     assert_eq!(std::fs::read(&notes).unwrap(), b"- try iroh relays\r\n");
@@ -328,7 +331,7 @@ async fn projects_are_listed_created_moved_and_deleted_with_their_folders_links_
     assert_eq!(svc.save_notes("docs", None, Some(("x".into(), saved))).unwrap_err().code, Errc::Conflict);
     assert!(svc.load_notes("docs").unwrap().1.is_err_and(|e| e.contains("docs.ideas.md")));
     assert_eq!(svc.overview("docs").unwrap().sessions.len(), 1);
-    assert!(svc.context("docs", None, "").unwrap().unwrap().contains("Use rustls."), "unreadable notes are left out");
+    assert!(context().unwrap().contains("Use rustls."), "unreadable notes are left out");
 }
 
 #[tokio::test]

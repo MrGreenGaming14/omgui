@@ -106,7 +106,8 @@ fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
     use omgui_session::rewind as journal;
 
     use omgui_ui_session::harness::set_access;
-    use omgui_ui_session::sessions::{Msg, rewind::Finished, turns};
+    use omgui_app::session_rewind::RewindFinished;
+    use omgui_ui_session::sessions::{Msg, turns};
 
     for confirmed in [true, false] {
         let mut test = crate::app::tests::TestApp::test("omp");
@@ -149,16 +150,16 @@ fn new_access_retires_the_omp_binding_after_confirmed_or_rejected_rewinds() {
                 root_attrs: Vec::new(),
             };
             journal::confirm(&live, operation, &receipt).unwrap();
-            Finished::Recover { retire: false, reason: None }
+            RewindFinished::Recover { retire: false, reason: None }
         } else {
             journal::reject(&live, operation).unwrap();
-            Finished::Rejected { reason: "declined".into(), checkpoint: None }
+            RewindFinished::Rejected { reason: "declined".into(), checkpoint: None }
         };
         if !confirmed {
             let deactivate = omgui_ui_session::sessions::activate(&mut test.app, None);
             test.run(deactivate);
         }
-        test.send(omgui_ui_core::app::Message::from(Msg::Rewound { session: id.clone(), writer: live.writer.clone(), result }));
+        test.send(omgui_ui_core::app::Message::from(Msg::Rewound { session: id.clone(), writer: live.writer.clone(), result: Ok(result) }));
         let session = test.app.sessions().get(id.as_str()).unwrap();
         assert_eq!(session.rewind_block(), None, "confirmed={confirmed}, journal={:?}", journal::recover(&live));
         assert!(!session.busy(), "confirmed={confirmed}");

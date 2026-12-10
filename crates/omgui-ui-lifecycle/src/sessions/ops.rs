@@ -5,13 +5,13 @@ use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use iced::Task;
-use iced::futures::FutureExt as _;
+use omgui_app::{AppEvent, launch_session};
 use omgui_bus::{Listing, SessionId, SessionWriter};
 use omgui_contracts_harness::{CacheWarming, Feature, HarnessSession, InterruptMode, Prompt, QueueMode, SessionConfig, SessionEvent, SessionOption, SessionState};
-use omgui_core::{Dom, DomWriter, Draft, JobStatus, PatchSink, SessionMode, attr};
+use omgui_core::{Dom, Draft, JobStatus, PatchSink, SessionMode, attr};
 use omgui_util::error::{Errc, Error};
 
-use super::{Change, Feed, How, Msg, Session, Source, Spawn, Started, Stored, Target, TurnRows, apply, derive, hooks, new_session_id, react, turns};
+use super::{Change, Feed, How, Msg, Session, Source, Spawn, Started, Stored, Target, TurnRows, apply, derive, new_session_id, react, turns};
 use omgui_ui_core::app::{App, Message, fallible};
 use omgui_ui_core::shell;
 
@@ -26,21 +26,7 @@ fn session_config(app: &mut App, session: &SessionId, harness: &str, resume: boo
         config.session_events = Some(sender);
         super::Events::new(receiver)
     });
-    app.sessions_mut().starting_hooks = hooks::start(app, &mut config, harness);
     (config, events)
-}
-
-pub(super) async fn launch_session<T, F: Future<Output = omgui_util::error::Result<T>>>(
-    installation: Option<(omgui_updater::Updater, String)>,
-    mut config: SessionConfig,
-    start: impl FnOnce(SessionConfig) -> F,
-) -> omgui_util::error::Result<T> {
-    let Some((updater, product)) = installation else { return start(config).await };
-    let lease = updater.launch(&product).await?;
-    if let Some(executable) = lease.executable() {
-        config.executable = Some(executable.to_owned());
-    }
-    start(config).await
 }
 
 fn refuse(app: &mut App, key: Option<&SessionId>, notice: String, prompt: Option<Prompt>) -> Task<Message> {
@@ -59,16 +45,14 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
     }
     if app.sessions().starting.is_some() { return refuse(app, None, "A session is already starting".to_owned(), prompt) }
     let Some(harness) = app.harness().default.clone() else { return refuse(app, None, "No harness is available on this machine".to_owned(), prompt) };
-    let Some(adapter) = app.services.harnesses.runnable(&harness) else {
+    if app.services.harnesses.runnable(&harness).is_none() {
         let label = app.services.harnesses.label(&harness).to_owned();
         return refuse(app, None, format!("{label} is unavailable"), prompt);
-    };
+    }
     let mode = from_center.then(|| launch_mode(app, &harness)).flatten();
     if mode == Some(SessionMode::Plan) && let Some(reason) = super::plan::launch_plan_block(app, &harness) {
         return refuse(app, None, reason.to_owned(), prompt);
     }
-    let native_mode = super::plan::native(app, &harness);
-    let app_plan = !native_mode && mode == Some(SessionMode::Plan);
     let id = new_session_id();
     let writer = match app.services.library.create(&id) {
         Ok(live) => live.writer,
@@ -86,20 +70,11 @@ fn start_session(app: &mut App, prompt: Option<Prompt>, from_center: bool) -> Ta
     let attempt = (omgui_ui_session::hooks::script(app).session_starting)(app);
     app.shell.notice = None;
     let (mut config, events) = session_config(app, &id, &harness, false, None);
-    if native_mode && mode.is_some() { config.mode = mode; }
+    if mode.is_some() { config.mode = mode; }
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = (omgui_ui_session::hooks::configuration(app).installation)(app, &harness);
-    Task::perform(launch_session(updater, config, async move |config| {
-        let binding = adapter.start(config, writer.clone()).await?;
-        if app_plan {
-            let dom = writer.with_dom(Dom::clone);
-            if let Err(error) = omgui_session::plan::begin(&dom, writer.as_ref()) {
-                let _ = binding.shutdown().await;
-                return Err(Error::new(error.code, format!("Can't start in Plan mode: {error}")));
-            }
-        }
-        Ok(Arc::from(binding))
-    }), move |result| {
+    let application = app.services.application.clone();
+    Task::perform(launch_session(updater, config, async move |config| application.start_prepared(&harness, config, writer).await), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::New, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: mode, result })
     })
 }
@@ -133,10 +108,22 @@ fn spawn_with(app: &mut App, spawn: Spawn, how: How) -> Task<Message> {
     };
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = (omgui_ui_session::hooks::configuration(app).installation)(app, &harness);
+    let application = app.services.application.clone();
+    let session_id = id.to_string();
     let renaming = app.shell.sidebar.rename.as_ref().is_some_and(|r| r.saving && matches!(r.target, shell::sidebar::RenameTarget::Project(_)));
     Task::perform(async move {
         if renaming { return Err(Error::new(Errc::Busy, "Wait for the project rename to finish")); }
-        launch_session(updater, config, async move |config| start(config).await.map_err(|e| Error::new(Errc::Io, e))).await
+        launch_session(updater, config, async move |mut config| {
+            if how != How::Delegated { application.add_project_context(&mut config).await; }
+            let running = start(config).await.map_err(|e| Error::new(Errc::Io, e))?;
+            if !application.binding(&session_id).is_some_and(|h| Arc::ptr_eq(&h, &running)) {
+                if let Err(error) = application.bind(&session_id, running.clone()) {
+                    let _ = running.shutdown().await;
+                    return Err(error);
+                }
+            }
+            Ok(running)
+        }).await
     }, move |result| {
         own(Msg::Started { id: id.clone(), attempt, how, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: None, result })
     })
@@ -159,33 +146,15 @@ pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
 
 fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     if app.sessions().get(id.as_str()).is_some_and(Session::is_local) { return Ok(()) }
-    let library = &app.services.library;
-    let (live, recover) = match library.live(id.as_str()) {
-        Some(live) => (live, false),
-        None => (library.open(id.as_str()).map_err(|error| format!("Can't open session {id}: {error}"))?, true),
-    };
-    let rewind = omgui_session::rewind::recover(&live);
-    let mut dom = live.writer.with_dom(Dom::clone);
-    if let Some(adapter) = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).and_then(|id| app.services.harnesses.adapter(id)) {
-        dom = live.restore_fork_lineage(adapter.as_ref()).map_err(|error| {
-            if recover { let _ = library.close(id.as_str()); }
-            format!("Can't restore fork lineage for {id}: {error}")
-        })?;
-    }
-    if recover && matches!(&rewind, Ok(None | Some(omgui_session::rewind::Recovery::Completed { .. } | omgui_session::rewind::Recovery::DeliveryUncertain { .. }))) {
-        if let Err(error) = omgui_harness::kit::ledger::cancel_stale(&dom, &DomWriter::new(&*live.writer)) {
-            let _ = library.close(id.as_str());
-            return Err(format!("Can't repair session {id}: {error}"));
-        }
-        dom = live.writer.with_dom(Dom::clone);
-    }
+    let omgui_app::OpenSession { live, dom, recovery } = app.services.application.open_session(id.as_str())
+        .map_err(|error| format!("Can't open session {id}: {error}"))?;
     app.sessions_mut().open.insert(id.clone(), Session::new(Source::Local, Some(live.writer.clone()), dom));
-    drop(super::rewind::present(app, id, &live, rewind, None, false));
+    drop(super::rewind::present(app, id, &live, recovery, None, false));
     Ok(())
 }
 
 pub fn release_worker(app: &mut App, id: &str) {
-    let closed = if app.sessions().get(id).is_none() { app.services.library.close(id).map(drop) } else { Ok(()) };
+    let closed = if app.sessions().get(id).is_none() && app.services.application.binding(id).is_none() { app.services.library.close(id).map(drop) } else { Ok(()) };
     app.report(&format!("Can't close the worker session {id}"), closed);
 }
 
@@ -385,7 +354,7 @@ pub fn send_notice(app: &mut App, id: SessionId, mut prompt: Prompt, send: omgui
     session.sent = true;
     if !session.is_delegated() { super::before_send(app, &id, &mut prompt); }
     let binding = Arc::downgrade(&harness);
-    let delegated = omgui_ui_session::sessions::delegation::DelegatedSend::begin(app, id.as_str());
+    let delegated = app.services.application.begin_delegated_send(id.as_str());
     Task::future(async move {
         send(prompt).await.err().map(|error| own(Msg::NoticeFailed(id, binding, delegated, error.msg)))
     }).and_then(Task::done)
@@ -437,7 +406,9 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
     let recovered_rename = delivery.is_some() && harness.is_recovered_rename(&prompt);
     if !delegated && !native && shell.is_none() && !recovered_rename { super::before_send(app, &id, &mut prompt); }
     let shell_command = shell.is_some();
-    let delegated_send = omgui_ui_session::sessions::delegation::DelegatedSend::begin(app, id.as_str());
+    let application = app.services.application.clone();
+    let delegated_send = application.begin_delegated_send(id.as_str());
+    let session_id = id.to_string();
     match delivery {
         Some(mut delivery) => {
             delivery.delegated_send = delegated_send;
@@ -450,7 +421,7 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             let attempt = delivery.clone();
             let pending = rename.clone();
             Task::perform(async move {
-                super::rewind::send_delivery(&attempt, harness.deliver_recovered(input)).await?;
+                application.deliver_recovered_bound(&session_id, &harness, attempt.operation, attempt.id, input).await.map_err(|error| error.msg)?;
                 if let Some(operation) = pending { super::title::acknowledge(&operation)?; }
                 Ok(())
             }, move |result| own(Msg::DraftSent {
@@ -458,10 +429,7 @@ fn send_prompt(app: &mut App, id: SessionId, mut prompt: Prompt, delivery: Optio
             }))
         }
         None => Task::perform(async move {
-            match shell {
-                Some((command, exclude)) => harness.shell(command, exclude).await,
-                None => harness.send(prompt).await,
-            }.map_err(|error| error.msg)
+            application.send_bound(&session_id, &harness, prompt, shell).await.map_err(|error| error.msg)
         }, move |result| {
             if shell_command { own(Msg::ShellDone(id.clone(), binding.clone(), original.clone(), result)) }
             else if let (Some(send), Err(error)) = (&delegated_send, &result) {
@@ -493,7 +461,7 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
         return refuse(app, Some(&id), reason, prompt);
     }
     let harness = session.harness_id().map(str::to_owned);
-    let (Some(harness), Some(adapter)) = (harness.clone(), harness.as_deref().and_then(|h| services.harnesses.runnable(h))) else {
+    let Some(harness) = harness.filter(|id| services.harnesses.runnable(id).is_some()) else {
         let delegated = session.is_delegated();
         unsend(app, &id);
         if let Some(delivery) = take_draft_delivery(app, &id) {
@@ -519,7 +487,6 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     // A retired harness may still hold the microphone; release it through the guarded path.
     if dictated && let Some(old) = &retired { (omgui_ui_session::hooks::chat(app).dictation_closing)(app, old) }
     let retire = retired.map_or_else(Task::none, |harness| remember_retirement(app, &id, harness));
-    let retiring = app.sessions().get(id.as_str()).and_then(|session| session.retiring.clone());
     let dom = sink.with_dom(Dom::clone);
     app.harness_mut().default = Some(harness.clone());
     app.sessions_mut().starting = Some(id.clone());
@@ -527,13 +494,9 @@ pub fn resume(app: &mut App, id: SessionId, prompt: Option<Prompt>) -> Task<Mess
     let (config, events) = session_config(app, &id, &harness, true, Some(&dom));
     let access = omgui_ui_session::harness::configured_access(app, &harness).cloned();
     let updater = (omgui_ui_session::hooks::configuration(app).installation)(app, &harness);
-    let resumed = Task::perform(launch_session(updater, config, async move |config| {
-        let dom = if let Some(retiring) = retiring {
-            let _ = retiring.await;
-            if sink.seq() == dom.seq() { dom } else { sink.with_dom(Dom::clone) }
-        } else { dom };
-        adapter.resume(config, &dom, sink as Arc<dyn PatchSink>).await.map(Arc::from)
-    }), move |result| {
+    let application = app.services.application.clone();
+    let session_id = id.to_string();
+    let resumed = Task::perform(launch_session(updater, config, async move |config| application.resume_prepared(&session_id, config).await), move |result| {
         own(Msg::Started { id: id.clone(), attempt, how: How::Resumed, prompt: prompt.clone(), events: events.clone(), access: access.clone(), launch_mode: None, result })
     });
     Task::batch([retire, resumed])
@@ -579,7 +542,9 @@ pub fn interrupt(app: &mut App, id: &SessionId) -> Task<Message> {
     let Some(harness) = app.sessions().get(id.as_str()).filter(|session| session.rewind_block().is_none()).and_then(Session::live_harness).cloned() else { return Task::none() };
     let binding = Arc::downgrade(&harness);
     let id = id.clone();
-    Task::perform(async move { harness.interrupt().await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), binding.clone(), r)))
+    let application = app.services.application.clone();
+    let session = id.clone();
+    Task::perform(async move { application.interrupt_bound(session.as_str(), &harness).await.map_err(|e| e.msg) }, move |r| own(Msg::Interrupted(id.clone(), binding.clone(), r)))
 }
 
 pub fn close(app: &mut App, id: &str, delete: bool) -> Task<Message> { close_for(app, id, delete, None, false) }
@@ -592,36 +557,34 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
     if app.sessions().get(id).is_some_and(|session| session.rewinding) {
         return refuse(app, None, "Wait for the rewind to finish".to_owned(), None);
     }
-    let journal = if let Some(writer) = app.sessions().get(id)
-        .filter(|session| session.is_local() && (session.harness.is_some() || session.retiring.is_some()))
-        .and_then(|session| session.writer.as_ref())
-    {
-        match app.services.library.defer_close(writer) {
+    let local = app.sessions().get(id).is_none_or(Session::is_local);
+    let closing = if local {
+        match app.services.application.request_close(id) {
             Ok(close) => Some(close),
             Err(error) => return refuse(app, None, format!("Can't close session {id}: {error}"), None),
         }
-    } else {
-        None
-    };
+    } else { None };
     let id = SessionId::from(id);
     if app.sessions_mut().starting.take_if(|starting| *starting == id).is_some() {
         (omgui_ui_session::hooks::script(app).session_cancelled)(app);
     }
-    let mut tasks = vec![(omgui_ui_session::hooks::delegation(app).close_all)(app, id.as_str())];
+    let mut tasks = Vec::new();
     if app.sessions().is_active(id.as_str()) { tasks.push(activate(app, None)); }
     let session = app.sessions_mut().open.remove(id.as_str());
-    let local = session.as_ref().is_none_or(Session::is_local);
-    if local && journal.is_none() {
-        let closed = if delete { app.services.library.delete(id.as_str()) } else { app.services.library.close(id.as_str()).map(drop) };
-        if app.report(&format!("Can't close session {id}"), closed).is_some() && delete {
-            app.sessions_mut().stored.remove(&id);
-        }
+    let writer = session.as_ref().and_then(|session| session.writer.clone());
+    let audio = session.as_ref().and_then(|session| session.harness.as_ref()).map(super::harness_instance);
+    if let Some(closing) = closing {
+        let key = id.clone();
+        tasks.push(Task::perform(async move { closing.finish(delete, interrupt).await.map_err(|error| error.msg) }, move |result| {
+            own(Msg::CloseReady { id: key.clone(), writer: writer.clone(), delete, audio, result })
+        }));
     }
     let Some(mut session) = session else {
         (omgui_ui_session::hooks::delegation(app).forget_session)(app, id.as_str());
         shell::sidebar::reorder(app);
         return Task::batch(tasks);
     };
+    if let Some(remote) = session.remote() { app.services.application.close_remote_session(&remote.binding); }
     if let Some(summary) = session.summary.take().filter(|_| local && !delete) {
         app.sessions_mut().stored.insert(id.clone(), session.with_journal(|dom| Stored::of(dom, summary)));
     }
@@ -637,12 +600,6 @@ fn close_for(app: &mut App, id: &str, delete: bool, successor: Option<Option<Ses
         // The dictation capture lives until its harness is torn down.
         (omgui_ui_session::hooks::chat(app).dictation_closing)(app, harness);
     }
-    if let Some(harness) = harness {
-        tasks.push(release_session(app, harness, journal, delete, interrupt));
-    } else if let (Some(journal), Some(retiring)) = (journal, session.retiring.take()) {
-        let close = Arc::new(journal);
-        tasks.push(Task::perform(retiring, move |_| own(Msg::CloseReady { close: close.clone(), delete, released: None })));
-    }
     shell::sidebar::reorder(app);
     Task::batch(tasks)
 }
@@ -656,30 +613,18 @@ pub fn delete(app: &mut App, id: &str) -> Task<Message> {
     Task::batch([task, (omgui_ui_session::hooks::workbench(app).tree_refresh)(app)])
 }
 
-fn release(harness: Arc<dyn HarnessSession>) -> Task<Message> {
-    fallible(async move { harness.shutdown().await })
+fn release(application: omgui_app::Application, id: SessionId, harness: Arc<dyn HarnessSession>, delete: bool) -> Task<Message> {
+    if !application.binding(id.as_str()).is_some_and(|bound| Arc::ptr_eq(&bound, &harness)) { return Task::none(); }
+    match application.request_close(id.as_str()) {
+        Ok(closing) => fallible(async move { closing.finish(delete, false).await }),
+        Err(error) => Task::done(Message::Notice(error.msg)),
+    }
 }
 
 /// Releases a harness whose session is gone and reports the teardown to the microphone guard.
 fn release_closed(released: fn(usize, Option<String>) -> Message, harness: Arc<dyn HarnessSession>) -> Task<Message> {
     let instance = super::harness_instance(&harness);
     Task::perform(async move { harness.shutdown().await }, move |result| released(instance, result.err().map(|error| error.msg)))
-}
-
-fn release_session(app: &App, harness: Arc<dyn HarnessSession>, journal: Option<omgui_session::library::Closing>, delete: bool, interrupt: bool) -> Task<Message> {
-    let released = omgui_ui_session::hooks::chat(app).audio_released;
-    let instance = super::harness_instance(&harness);
-    let journal = journal.map(Arc::new);
-    Task::perform(async move {
-        if interrupt {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), harness.interrupt()).await;
-        }
-        let shutdown_error = harness.shutdown().await.err().map(|error| error.msg);
-        (journal, shutdown_error)
-    }, move |(journal, shutdown_error)| match journal {
-        Some(close) => own(Msg::CloseReady { close, delete, released: Some((instance, shutdown_error)) }),
-        None => released(instance, shutdown_error),
-    })
 }
 
 pub fn restart_for_access(app: &mut App, adapter: &str) -> (bool, Task<Message>) {
@@ -707,7 +652,7 @@ pub(super) fn retire_for_access(app: &mut App, id: &SessionId) -> Option<Task<Me
 fn remember_retirement(app: &mut App, id: &SessionId, harness: Arc<dyn HarnessSession>) -> Task<Message> {
     let released = omgui_ui_session::hooks::chat(app).audio_released;
     let instance = super::harness_instance(&harness);
-    let retiring = async move { harness.shutdown().await }.boxed().shared();
+    let Some(retiring) = app.services.application.retire(id.as_str(), &harness) else { return Task::none() };
     app.sessions_mut().get_mut(id.as_str()).expect("the retiring session is open").retiring = Some(retiring.clone());
     Task::perform(retiring, move |result| released(instance, result.err().map(|error| error.msg)))
 }
@@ -728,8 +673,41 @@ pub(super) fn detach_harness(session: &mut Session) -> Option<Arc<dyn HarnessSes
     session.harness.take()
 }
 
+fn application_event(app: &mut App, event: AppEvent) -> Task<Message> {
+    match event {
+        AppEvent::Bound { session } => {
+            let id = SessionId::from(session);
+            if app.sessions().starting.as_ref() == Some(&id) { return Task::none(); }
+            let Some(running) = app.services.application.binding(id.as_str()) else { return Task::none() };
+            if app.sessions().get(id.as_str()).and_then(Session::live_harness).is_some_and(|h| Arc::ptr_eq(h, &running)) {
+                return Task::none();
+            }
+            if let Err(error) = load(app, &id) { app.notify(error); return Task::none(); }
+            if let Some(session) = app.sessions_mut().get_mut(id.as_str()) {
+                session.harness = Some(running);
+                session.retiring = None;
+                session.dom = session.with_journal(Dom::clone);
+            }
+            react(app, &Change::Loaded(id))
+        }
+        AppEvent::Closed { session } if app.services.library.live(&session).is_none() && app.services.application.binding(&session).is_none() => {
+            let id = SessionId::from(session);
+            let Some(mut closed) = app.sessions_mut().open.remove(id.as_str()) else { return Task::none(); };
+            if !closed.is_local() { app.sessions_mut().open.insert(id, closed); return Task::none(); }
+            if let Some(summary) = closed.summary.take() {
+                app.sessions_mut().stored.insert(id.clone(), closed.with_journal(|dom| Stored::of(dom, summary)));
+            }
+            let active = if app.sessions().is_active(id.as_str()) { activate(app, None) } else { Task::none() };
+            Task::batch([active, react(app, &Change::Closed(id))])
+        }
+        AppEvent::Problem { message, .. } => { app.notify(message); Task::none() }
+        _ => Task::none(),
+    }
+}
+
 pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
+        Msg::Application(event) => application_event(app, event),
         Msg::Feed(id, generation, feed) => feed_batch(app, id, generation, feed),
         Msg::Event(token, id, event) => {
             let Some(session) = app.sessions_mut().get_mut(id.as_str()).filter(|session| session.events_id() == Some(token)) else { return Task::none() };
@@ -808,16 +786,13 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Started { id, attempt, how, prompt, events, access, launch_mode, result } => {
             if !(omgui_ui_session::hooks::script(app).current_session_attempt)(app, attempt) {
-                return result.map_or_else(|_| Task::none(), release);
+                return result.map_or_else(|_| Task::none(), |harness| release(app.services.application.clone(), id, harness, how == How::New));
             }
             let started_id = id.clone();
             (omgui_ui_session::hooks::script(app).session_started)(app, &id, Box::new(move |app: &mut App| started(app, started_id, how, prompt, events, access, launch_mode, result)))
         }
         Msg::DraftSent { session, delivery, shell, rename, result } => {
             let completed_control = rename.is_some_and(|operation| super::title::finish(&operation, app, &session));
-            if result.is_err() && let Some(hooks) = app.sessions_mut().get_mut(session.as_str()).and_then(|s| s.hooks.as_mut()) {
-                hooks.clear_rules();
-            }
             super::rewind::finish_delivery(delivery, app, &session, shell || completed_control, result)
         }
         Msg::Renamed(id, operation, result) => super::title::finished(app, &id, operation, result),
@@ -836,7 +811,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             (omgui_ui_session::hooks::delegation(app).release_results)(app, &id)
         }
         Msg::NoticeFailed(id, binding, send, error) if has_binding(app, &id, &binding) => {
-            let finish = send.is_some_and(|send| send.opens_current_turn(app, id.as_str()));
+            let finish = send.is_some_and(|send| app.services.application.opens_delegated_turn(&send, id.as_str()));
             unsend(app, &id);
             app.notify(error.clone());
             let delegation = if finish { (omgui_ui_session::hooks::delegation(app).finish)(app, id.as_str(), JobStatus::Error, error) } else { Task::none() };
@@ -845,7 +820,7 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Sent(_, _, _, Ok(())) => Task::none(),
         Msg::Sent(id, binding, prompt, Err(error)) if has_binding(app, &id, &binding) => super::undelivered(app, &id, prompt, error),
         Msg::DelegatedSendFailed(id, binding, send, prompt, error) if has_binding(app, &id, &binding) => {
-            if !send.opens_current_turn(app, id.as_str()) {
+            if !app.services.application.opens_delegated_turn(&send, id.as_str()) {
                 app.notify(error);
                 return (omgui_ui_session::hooks::chat(app).unsent_prompt)(app, Some(&id), prompt);
             }
@@ -871,18 +846,22 @@ pub(super) fn update(app: &mut App, msg: Msg) -> Task<Message> {
             unsend(app, &id);
             super::turn_ended(app, &id)
         }
-        Msg::CloseReady { close, delete, released } => {
-            let writer = close.writer();
-            let id = writer.session();
-            if app.report(&format!("Can't close session {id}"), close.finish(delete)) == Some(true) {
-                if delete {
-                    app.sessions_mut().stored.remove(id);
-                } else if let Some(stored) = writer.with_dom(|dom| omgui_contracts_base::session::SessionSummary::from_dom(dom).map(|summary| Stored::of(dom, summary))) {
+        Msg::CloseReady { id, writer, delete, audio, result } => {
+            let error = result.err();
+            if error.is_none() && app.sessions().get(id.as_str()).is_none() {
+                if delete { app.sessions_mut().stored.remove(&id); }
+                else if let Some(stored) = writer.and_then(|writer| writer.with_dom(|dom| omgui_contracts_base::session::SessionSummary::from_dom(dom).map(|summary| Stored::of(dom, summary)))) {
                     app.sessions_mut().stored.insert(id.clone(), stored);
                 }
                 shell::sidebar::reorder(app);
             }
-            let audio = released.map_or_else(Task::none, |(instance, error)| Task::done((omgui_ui_session::hooks::chat(app).audio_released)(instance, error)));
+            let audio = match audio {
+                Some(instance) => Task::done((omgui_ui_session::hooks::chat(app).audio_released)(instance, error)),
+                None => {
+                    if let Some(error) = error { app.notify(format!("Can't close session {id}: {error}")); }
+                    Task::none()
+                }
+            };
             Task::batch([audio, (omgui_ui_session::hooks::workbench(app).tree_refresh)(app)])
         }
         Msg::Stored { rows, problems, empty } => {
@@ -904,12 +883,8 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
     match feed {
         Feed::Synced(dom) => {
             if session.dom.seq() == dom.seq() { return Task::none() }
-            // An instant first reply can finish before the journal subscription attaches.
-            let completed = turns(&dom).last().filter(|turn| session.sent && turn.str_attr(attr::STATUS) == Some("done")
-                && session.dom.get(turn.id).and_then(|old| old.str_attr(attr::STATUS)) != Some("done")).map(|turn| turn.id);
             session.dom = Arc::unwrap_or_clone(dom);
             tasks.push(react(app, &Change::Loaded(id.clone())));
-            if let Some(turn) = completed { tasks.push(hooks::advise(app, &id, turn)); }
         }
         Feed::Events(events) => {
             for event in events {
@@ -929,10 +904,7 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
                 tasks.extend(derived.map(|change| react(app, &change)));
             }
         }
-        Feed::Ended => {
-            super::remote::ended(app, &id);
-            return Task::none();
-        }
+        Feed::Ended => return Task::none(),
     }
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else { return Task::batch(tasks) };
     if was_busy && !session.turn_busy() && !session.running() {
@@ -951,28 +923,16 @@ fn feed_batch(app: &mut App, id: SessionId, generation: u64, feed: Feed) -> Task
 
 fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, events: Option<super::Events>, access: Option<omgui_settings::app::ApprovalPreference>, chosen_mode: Option<SessionMode>, result: Started) -> (Task<Message>, Result<(), String>) {
     app.sessions_mut().starting = None;
-    let hooks = app.sessions_mut().starting_hooks.take();
     if how == How::Delegated && !(omgui_ui_session::hooks::delegation(app).starting)(app, id.as_str()) {
         (omgui_ui_session::hooks::delegation(app).forget_session)(app, id.as_str());
-        let library = &app.services.library;
-        let release = match result {
-            Ok(harness) => {
-                let journal = library.live(id.as_str()).map(|live| library.defer_close(&live.writer));
-                let journal = journal.and_then(|result| app.report(&format!("Can't close session {id}"), result));
-                release_session(app, harness, journal, false, false)
-            }
-            Err(_) => {
-                let _ = library.close(id.as_str());
-                Task::none()
-            }
-        };
+        let release = result.map_or_else(|_| Task::none(), |harness| release(app.services.application.clone(), id, harness, false));
         return (release, Err("parent_not_active".into()));
     }
     let harness = match result {
         Ok(harness) => harness,
         Err(error) => {
             let reason = error.to_string();
-            return (start_failed(app, id, how, prompt, error), Err(reason));
+            return (start_failed(app, id, how, prompt, error, true), Err(reason));
         }
     };
     if matches!(how, How::Delegated | How::Spawned | How::RecoveryFork)
@@ -981,20 +941,22 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
         app.notify(&error);
         (omgui_ui_session::hooks::delegation(app).forget_session)(app, id.as_str());
         let delegation = (omgui_ui_session::hooks::delegation(app).finish)(app, id.as_str(), JobStatus::Error, error.clone());
-        return (Task::batch([release(harness), delegation]), Err(error));
+        return (Task::batch([release(app.services.application.clone(), id, harness, false), delegation]), Err(error));
     }
     // A permission change can arrive after the launch captured its config.
     let stale_access = how != How::Delegated && !app.sessions().get(id.as_str()).is_some_and(Session::is_delegated) && access.as_ref() != omgui_ui_session::harness::configured_access(app, harness.harness());
     if stale_access && chosen_mode.is_some() {
         let reason = "Access changed while starting. Send the draft again to use the new access.".to_owned();
-        let failure = start_failed(app, id, how, prompt, Error::new(Errc::Rejected, reason.clone()));
-        return (Task::batch([release(harness), failure]), Err(reason));
+        let release = release(app.services.application.clone(), id.clone(), harness, how == How::New);
+        let failure = start_failed(app, id, how, prompt, Error::new(Errc::Rejected, reason.clone()), false);
+        return (Task::batch([release, failure]), Err(reason));
     }
     if chosen_mode.is_some() && launch_mode(app, harness.harness()) == chosen_mode {
         clear_launch_mode(app);
     }
     let Some(session) = app.sessions_mut().get_mut(id.as_str()) else {
-        return (release(harness), Err(format!("Session {id} is no longer open")));
+        let reason = format!("Session {id} is no longer open");
+        return (release(app.services.application.clone(), id, harness, false), Err(reason));
     };
     session.pending_renames = 0;
     session.waiting_to_notify = false;
@@ -1005,7 +967,6 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     session.mcp_auth = Default::default();
     session.events = events;
     session.queue = super::Queue::default();
-    session.hooks = hooks;
     session.btw.clear();
     session.btw_draft.clear();
     session.btw_target = None;
@@ -1052,14 +1013,14 @@ fn started(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, event
     (Task::batch(tasks), Ok(()))
 }
 
-fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error) -> Task<Message> {
+fn start_failed(app: &mut App, id: SessionId, how: How, prompt: Option<Prompt>, error: Error, clean_journal: bool) -> Task<Message> {
     (omgui_ui_session::hooks::delegation(app).forget_session)(app, id.as_str());
     app.sessions_mut().branching.take_if(|(pending, _)| pending == &id);
     (omgui_ui_session::hooks::chat(app).audio_start_failed)(app, &id);
     match how {
         How::New => {
             app.sessions_mut().open.remove(id.as_str());
-            let closed = app.services.library.delete(id.as_str()).err().map(|closed| format!("; Can't close session {id}: {closed}"));
+            let closed = clean_journal.then(|| app.services.library.delete(id.as_str()).err()).flatten().map(|closed| format!("; Can't close session {id}: {closed}"));
             app.notify(format!("{}{}", error.msg, closed.unwrap_or_default()));
             app.harness_mut().default = app.sessions().active().and_then(Session::harness_id).map(str::to_owned).or(app.harness_mut().default.take());
             (omgui_ui_session::hooks::chat(app).start_failed)(app);

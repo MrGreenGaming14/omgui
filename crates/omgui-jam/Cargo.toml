@@ -17,5 +17,4 @@ tokio = { workspace = true, features = ["sync"] }
 toml = "1.2"
 toml_edit = "0.25"
 zip = { version = "9.7", default-features = false, features = ["deflate"] }
-omgui-workspace-hack.workspace = true
 tempfile.workspace = true

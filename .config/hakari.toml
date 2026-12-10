@@ -25,5 +25,31 @@ platforms = [
 ]
 
 [final-excludes]
-# Keep standalone utility builds independent of renderer, codec, and networking stacks.
-workspace-members = ["omgui-util"]
+# Keep standalone backend builds independent of the desktop's renderer. Their
+# dependencies still inform the feature set generated for desktop builds.
+workspace-members = [
+    "omgui-app",
+    "omgui-app-node",
+    "omgui-bus",
+    "omgui-contracts-account",
+    "omgui-contracts-base",
+    "omgui-contracts-harness",
+    "omgui-core",
+    "omgui-harness",
+    "omgui-jam",
+    "omgui-mcp",
+    "omgui-models",
+    "omgui-net",
+    "omgui-p2p",
+    "omgui-projects",
+    "omgui-remote",
+    "omgui-sandbox",
+    "omgui-sandbox-stub",
+    "omgui-session",
+    "omgui-settings",
+    "omgui-surfaces",
+    "omgui-tile-api",
+    "omgui-trust",
+    "omgui-updater",
+    "omgui-util",
+]

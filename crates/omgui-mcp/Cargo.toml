@@ -38,8 +38,6 @@ toml = "1"
 tokio-util = "0.7"
 tracing.workspace = true
 url = "2"
-omgui-workspace-hack.workspace = true
-
 
 [dev-dependencies]
 libtest-mimic = "0.8"

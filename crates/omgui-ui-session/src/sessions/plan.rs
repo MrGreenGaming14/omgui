@@ -6,11 +6,8 @@ use omgui_ui_core::app::{App, Message};
 
 #[derive(Clone, Debug)]
 pub enum Msg {
-    Answered { session: SessionId, decision: NodeId, result: Result<(String, Option<NodeId>), String> },
+    Answered { session: SessionId, decision: NodeId, result: Result<(), String> },
 }
-
-/// A session in plan mode: the plan step a revision answers.
-pub struct Plan { pub step: Option<NodeId> }
 
 pub fn chip(app: &App, compact: bool) -> Element<'_, Message> { (crate::hooks::lifecycle(app).plan_chip)(app, compact) }
 pub fn answer_plan(app: &mut App, session: SessionId, decision: NodeId, answer: Answer) -> Task<Message> {
