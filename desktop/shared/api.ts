@@ -1,4 +1,5 @@
 import type {FeatureApi} from './features';
+import type {LocalPngStatus} from './localPng';
 import type {ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
@@ -29,8 +30,13 @@ export interface PendingDecision {
   fields: string | null;
 }
 
+export interface SentImage {
+  key: string | null;
+  label: string;
+}
+
 export interface Transcript {
-  messages: { id: string; role: string; text: string }[];
+  messages: { id: string; role: string; text: string; images?: SentImage[] }[];
   status: string;
   working: boolean;
   decisions: PendingDecision[];
@@ -88,6 +94,7 @@ export interface OmguiApi extends FeatureApi {
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
   transcript(id: string): Promise<Transcript>;
+  sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices): Promise<string>;
   send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
@@ -100,6 +107,8 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null): Promise<TileNode>;
+  probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
+  readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
   listNoteProjects(): Promise<string[]>;
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;

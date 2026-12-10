@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { createSessionHistoryLoader, groupSessions, type HistoryState } from './history';
+import { createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, type HistoryState } from './history';
 import type { SessionRow } from '../shared/api';
 
 const row: SessionRow = {
@@ -25,6 +25,37 @@ test('saved pins appear exactly once and keep history order within each section'
   assert.deepEqual(groupSessions(rows, ['orchard'], pins), {pinned: [orchard], projects: new Map(), recent: []});
   pins.clear();
   assert.deepEqual(groupSessions(rows, [], pins), {pinned: [], projects: new Map([['Garden', [project]]]), recent: [station, orchard]});
+});
+
+test('previous session wraps from the first pin to recents in displayed order', () => {
+  const station = {...row, id: 'station'};
+  const orchard = {...row, id: 'orchard'};
+  const groups = groupSessions([station, orchard], [], new Set([orchard.id]));
+  const expanded = new Map();
+  assert.equal(previousVisibleSession(sessionSections(groups, false, expanded, orchard.id), orchard.id), station.id);
+  assert.equal(previousVisibleSession(sessionSections(groups, false, expanded, station.id), station.id), orchard.id);
+});
+
+test('previous session skips collapsed projects but includes their matches during search', () => {
+  const pin = {...row, id: 'pin', title: 'Orchard plans'};
+  const shown = {...row, id: 'shown', title: 'Orchard estimates', project: 'A'};
+  const hidden = {...row, id: 'hidden', title: 'Orchard expenses', project: 'B'};
+  const recent = {...row, id: 'recent', title: 'Station plans'};
+  const rows = [recent, shown, hidden, pin];
+  const pins = new Set([pin.id]);
+  const expanded = new Map([['A', true], ['B', false]]);
+  const visible = sessionSections(groupSessions(rows, [], pins), false, expanded, recent.id);
+  assert.equal(previousVisibleSession(visible, recent.id), shown.id);
+  assert.equal(previousVisibleSession(visible, shown.id), pin.id);
+
+  const filtered = sessionSections(groupSessions(rows, ['orchard'], pins), true, expanded, pin.id);
+  assert.equal(previousVisibleSession(filtered, pin.id), hidden.id);
+  assert.equal(previousVisibleSession(filtered, recent.id), hidden.id);
+
+  const oneMatch = sessionSections(groupSessions(rows, ['station'], pins), true, expanded, recent.id);
+  assert.equal(previousVisibleSession(oneMatch, recent.id), undefined);
+  const noMatches = sessionSections(groupSessions(rows, ['no match'], pins), true, expanded, recent.id);
+  assert.equal(previousVisibleSession(noMatches, recent.id), undefined);
 });
 
 test('an older response cannot replace the newest session history', async () => {

@@ -1,0 +1,262 @@
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Component, Path};
+
+use napi::Result;
+use napi::bindgen_prelude::Buffer;
+use napi_derive::napi;
+use omgui_core::{Dom, attr};
+
+use crate::{operation_error, runtime::Lease, validate_session_id};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Unavailable { Missing, Disallowed, Unsupported }
+
+fn local_root<'a>(dom: &'a Dom, id: &str, owner: &str) -> Option<&'a Path> {
+    let root = dom.root()?;
+    if root.str_attr(attr::ID) != Some(id) || root.str_attr(attr::NODE) != Some(owner) {
+        return None;
+    }
+    root.str_attr(attr::CWD).map(Path::new).filter(|path| path.is_absolute())
+}
+
+async fn with_local_png<T: Send + 'static>(data_dir: String, id: String, target: String,
+    run: impl FnOnce(Option<&Path>, &Path) -> T + Send + 'static) -> Result<T>
+{
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    // Load the actual host identity (including keychain-backed identities), not the
+    // identity-free read-only store used by listSessions. No harness is started.
+    lease.load().await?;
+    lease.history(move |app| {
+        let app = app.expect("workspace loaded before reading local images");
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Find local image session", error))?;
+        Ok(run(local_root(&dom, &id, app.node()), Path::new(&target)))
+    }).await
+}
+
+// These methods are consumed by the main process. Never return the workspace path.
+#[napi]
+pub(crate) async fn probe_session_png(data_dir: String, id: String, target: String) -> Result<String> {
+    with_local_png(data_dir, id, target, |root, target| {
+        let status = match probe(root, target) {
+            Ok(()) => "ready",
+            Err(Unavailable::Missing) => "missing",
+            Err(Unavailable::Disallowed) => "disallowed",
+            Err(Unavailable::Unsupported) => "unsupported",
+        };
+        status.into()
+    }).await
+}
+
+#[napi]
+pub(crate) async fn read_session_png(data_dir: String, id: String, target: String) -> Result<Option<Buffer>> {
+    with_local_png(data_dir, id, target, |root, target| read(root, target).map(Buffer::from)).await
+}
+
+#[cfg(unix)]
+#[path = "local_png_unix.rs"]
+mod platform;
+#[cfg(windows)]
+use crate::windows_image_file as platform;
+#[cfg(not(any(unix, windows)))]
+mod platform {
+    use super::{File, Path, io};
+    pub(super) fn open(_: &Path, _: &Path) -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+const HEADER_BYTES: usize = 33; // PNG signature and complete IHDR chunk
+type PngResult<T> = std::result::Result<T, Unavailable>;
+
+fn open_png(root: Option<&Path>, target: &Path) -> PngResult<(File, [u8; HEADER_BYTES], usize)> {
+    let root = root.ok_or(Unavailable::Disallowed)?;
+    let name = target.as_os_str().as_encoded_bytes();
+    if name.len() > 4096 || name.starts_with(b"//") || name.iter().any(|&b| b < b' ' || b"\\:?#".contains(&b))
+        || target.components().any(|part| part == Component::ParentDir) {
+        return Err(Unavailable::Disallowed);
+    }
+    if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+        return Err(Unavailable::Unsupported);
+    }
+    let path = if target.is_absolute() {
+        target.strip_prefix(root).map_err(|_| Unavailable::Disallowed)?
+    } else { target };
+    let mut parts = path.components();
+    if parts.clone().next() == Some(Component::CurDir) { parts.next(); }
+    let relative = parts.as_path();
+    if relative.as_os_str().is_empty() || relative.has_root() {
+        return Err(Unavailable::Disallowed);
+    }
+    let mut file = platform::open(root, relative).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound { Unavailable::Missing } else { Unavailable::Disallowed }
+    })?;
+    let meta = file.metadata().map_err(|_| Unavailable::Disallowed)?;
+    if !meta.is_file() { return Err(Unavailable::Disallowed); }
+    if !(57..=MAX_BYTES).contains(&meta.len()) { return Err(Unavailable::Unsupported); }
+
+    let mut header = [0; HEADER_BYTES];
+    file.read_exact(&mut header).map_err(|_| Unavailable::Unsupported)?;
+    if !valid_header(&header) { return Err(Unavailable::Unsupported); }
+    Ok((file, header, meta.len() as usize))
+}
+
+fn u32_at(bytes: &[u8], start: usize) -> u32 {
+    u32::from_be_bytes(bytes[start..start + 4].try_into().expect("four bytes of checked PNG data"))
+}
+
+fn header_crc(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xedb88320 } else { 0 };
+        }
+    }
+    !crc
+}
+
+fn valid_header(header: &[u8; HEADER_BYTES]) -> bool {
+    let width = u32_at(header, 16);
+    let height = u32_at(header, 20);
+    &header[..16] == b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"
+        && (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height)
+        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+        && match header[25] {
+            0 => matches!(header[24], 1 | 2 | 4 | 8 | 16),
+            3 => matches!(header[24], 1 | 2 | 4 | 8),
+            2 | 4 | 6 => matches!(header[24], 8 | 16),
+            _ => false,
+        }
+        && header[26] == 0 && header[27] == 0 && header[28] <= 1
+        && header_crc(&header[12..29]) == u32_at(header, 29)
+}
+
+fn is_still_png(bytes: &[u8]) -> bool {
+    let mut offset = HEADER_BYTES;
+    let mut idat = false;
+    while bytes.len() - offset >= 12 {
+        let len = u32_at(bytes, offset) as usize;
+        if len > bytes.len() - offset - 12 { return false; }
+        let tag = &bytes[offset + 4..offset + 8];
+        offset += 12 + len;
+        match tag {
+            b"IDAT" => idat |= len != 0,
+            b"IEND" => return idat && len == 0 && offset == bytes.len(),
+            b"IHDR" | b"acTL" | b"fcTL" | b"fdAT" => return false,
+            _ => {},
+        }
+    }
+    false
+}
+
+fn probe(root: Option<&Path>, target: &Path) -> PngResult<()> {
+    open_png(root, target).map(|_| ())
+}
+
+fn read(root: Option<&Path>, target: &Path) -> Option<Vec<u8>> {
+    let (mut file, header, len) = open_png(root, target).ok()?;
+    let mut bytes = vec![0; len];
+    bytes[..HEADER_BYTES].copy_from_slice(&header);
+    file.read_exact(&mut bytes[HEADER_BYTES..]).ok()?;
+    if file.read(&mut [0]).ok()? != 0 || !is_still_png(&bytes) { return None; }
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{Draft, ElementKind, NodeId};
+
+    #[test]
+    fn journal_root_requires_local_identity_and_the_requested_session() {
+        let mut dom = Dom::new();
+        let root = dom.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session,
+            [(attr::ID, omgui_core::Value::from("session-a")), (attr::NODE, "owner".into()),
+                (attr::HARNESS, "codex".into()), (attr::CREATED, 1i64.into())], ""), 1).unwrap().node;
+        assert_eq!(local_root(&dom, "session-a", "owner"), None);
+        let folder = if cfg!(windows) { "C:\\workspace" } else { "/workspace" };
+        dom.commit(Draft::set(root, attr::CWD, folder), 2).unwrap();
+        assert_eq!(local_root(&dom, "session-a", "other-owner"), None);
+        assert_eq!(local_root(&dom, "session-b", "owner"), None);
+        assert_eq!(local_root(&dom, "session-a", "owner"), Some(Path::new(folder)));
+        dom.commit(Draft::set(root, attr::CWD, "workspace"), 3).unwrap();
+        assert_eq!(local_root(&dom, "session-a", "owner"), None);
+    }
+
+    #[cfg(unix)]
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\
+        \0\0\0\x0dIDAT\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99\x3d\x1d\0\0\0\0IEND\xae\x42\x60\x82";
+
+    #[cfg(unix)]
+    #[test]
+    fn png_recovery_and_size_checks_are_scoped_to_the_selected_session() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let scope = parent.join("session");
+        let sibling = parent.join("session-other");
+        fs::create_dir(&scope).unwrap();
+        fs::create_dir(&sibling).unwrap();
+        let name = Path::new("orbit.png");
+        let outside = sibling.join(name);
+        fs::write(&outside, PNG).unwrap();
+        assert_eq!(probe(Some(&scope), name), Err(Unavailable::Missing));
+        assert_eq!(probe(Some(&scope), &outside), Err(Unavailable::Disallowed));
+        assert_eq!(probe(Some(&scope), Path::new("../session-other/orbit.png")), Err(Unavailable::Disallowed));
+
+        let absolute = scope.join(name);
+        fs::write(&absolute, PNG).unwrap();
+        assert_eq!(probe(Some(&scope), name), Ok(()));
+        assert_eq!(read(Some(&scope), &absolute).as_deref(), Some(PNG));
+        assert_eq!(read(Some(&scope), Path::new("./orbit.png")).as_deref(), Some(PNG));
+        assert_eq!(read(None, name), None);
+
+        let mut bigger = PNG.to_vec();
+        bigger[16..20].copy_from_slice(&4097u32.to_be_bytes());
+        bigger[20..24].copy_from_slice(&4096u32.to_be_bytes());
+        let crc = header_crc(&bigger[12..29]);
+        bigger[29..33].copy_from_slice(&crc.to_be_bytes());
+        fs::write(&absolute, bigger).unwrap();
+        assert_eq!(probe(Some(&scope), name), Err(Unavailable::Unsupported));
+        assert_eq!(read(Some(&scope), name), None);
+        fs::write(&absolute, PNG).unwrap();
+        fs::OpenOptions::new().write(true).open(&absolute).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(probe(Some(&scope), name), Err(Unavailable::Unsupported));
+        fs::write(&absolute, b"Not a PNG").unwrap();
+        assert_eq!(probe(Some(&scope), name), Err(Unavailable::Unsupported));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_rejects_links_even_if_they_appeared_after_a_successful_probe() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let scope = parent.join("scope");
+        let outside = parent.join("outside");
+        let sub = scope.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let name = Path::new("sub/orbit.png");
+        fs::write(scope.join(name), PNG).unwrap();
+        fs::write(outside.join("orbit.png"), PNG).unwrap();
+        assert_eq!(probe(Some(&scope), name), Ok(()));
+        fs::rename(&sub, scope.join("moved")).unwrap();
+        symlink(&outside, &sub).unwrap();
+        assert_eq!(probe(Some(&scope), name), Err(Unavailable::Disallowed));
+        assert_eq!(read(Some(&scope), name), None);
+        symlink(outside.join("orbit.png"), scope.join("link.png")).unwrap();
+        assert_eq!(read(Some(&scope), Path::new("link.png")), None);
+        fs::hard_link(outside.join("orbit.png"), scope.join("hard.png")).unwrap();
+        assert_eq!(read(Some(&scope), Path::new("hard.png")), None);
+        let alias = parent.join("alias");
+        symlink(&outside, &alias).unwrap();
+        assert_eq!(read(Some(&alias), Path::new("orbit.png")), None);
+    }
+}

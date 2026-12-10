@@ -1,4 +1,4 @@
-import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageReport} from '../shared/usage';
+import {USAGE_REFRESH_MS, type UsageAccount, type UsageLimit, type UsageProvider, type UsageReport} from '../shared/usage';
 
 export const usageWindows = ['5h', '7d'] as const;
 type Peak = {fraction: number; stale: boolean};
@@ -30,7 +30,29 @@ export function* usageAccounts(report: UsageReport | undefined): Iterable<UsageA
 }
 
 export function percent(fraction: number) {
-  return `${Math.round(fraction * 100)}%`;
+  const rounded = Math.round(fraction * 100);
+  return fraction > 0 && rounded === 0 ? '<1%' : `${rounded}%`;
+}
+
+export interface UsageSelection {
+  provider: UsageProvider;
+  account: UsageAccount;
+}
+
+/** History and live reports may reorder rows. Never join masked duplicates by position. */
+export function selectedAccount(selection: UsageSelection, report?: UsageReport): UsageAccount | undefined {
+  const provider = report?.providers.find(row => row.id === selection.provider.id);
+  if (!provider) return;
+  if (provider === selection.provider) return selection.account;
+  const {label} = selection.account;
+  if (selection.provider.accounts.some(row => row !== selection.account && row.label === label)) return;
+  let match: UsageAccount | undefined;
+  for (const row of provider.accounts) {
+    if (row.label !== label) continue;
+    if (match) return;
+    match = row;
+  }
+  return match;
 }
 
 export function resetCaption(at: number, now: number) {

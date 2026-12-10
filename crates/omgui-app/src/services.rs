@@ -8,6 +8,7 @@ use omgui_harness::registry::{HARNESSES, HarnessEnv};
 use omgui_projects::Summarizers;
 use omgui_session::{hooks::SMALL_MODEL, library::Library};
 use omgui_util::error::Result;
+use omgui_util::LockExt;
 
 use crate::Application;
 
@@ -19,17 +20,37 @@ impl Application {
         let (identity, _) = omgui_trust::load_app_identity(&data)?;
         let key = identity.public_key();
         let application = Self::open_local(data, key.into(), key.to_string())?;
-        let settings = application.config().load()?;
-        let env = HarnessEnv {
-            node: application.node().to_owned(),
-            omp_dir: application.data_dir().join("omp"),
-            agy_rate_dir: omgui_harness::antigravity::default_dir(),
-        };
-        for harness in HARNESSES {
-            let executable = settings.harness.executables.get(harness.id).cloned();
-            application.register_adapter((harness.build)(&env, executable), harness.traits.approval_modes);
-        }
+        application.refresh_harnesses()?;
         Ok(application)
+    }
+
+    /// Reload executable overrides for local launches and detection without replacing live bindings.
+    /// Returns the saved default, which is independent of whether its executable is available.
+    pub fn refresh_harnesses(&self) -> Result<String> {
+        let mut registered = self.0.configured_executables.locked();
+        let mut settings = self.config().load()?.harness;
+        // Unlike the single-program defaults, ACP chooses between two programs on PATH.
+        let acp = omgui_harness::acp::HARNESS;
+        if !settings.executables.contains_key(acp)
+            && let Some(program) = omgui_harness::registry::detected_acp_executable()
+        {
+            settings.executables.insert(acp.to_owned(), program);
+        }
+        if registered.as_ref() != Some(&settings.executables) {
+            let env = HarnessEnv {
+                node: self.node().to_owned(),
+                omp_dir: self.data_dir().join("omp"),
+                agy_rate_dir: omgui_harness::antigravity::default_dir(),
+            };
+            for harness in HARNESSES {
+                let executable = settings.executables.get(harness.id);
+                if registered.as_ref().is_none_or(|previous| previous.get(harness.id) != executable) {
+                    self.register_adapter((harness.build)(&env, executable.cloned()), harness.traits.approval_modes);
+                }
+            }
+            *registered = Some(settings.executables);
+        }
+        Ok(settings.default)
     }
 
     /// Desktop clients may load node identity themselves to present recovery warnings.

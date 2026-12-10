@@ -18,12 +18,14 @@ import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 
 interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
+  sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string): Promise<string>;
   listNoteProjects(dataDir: string): Promise<string>;
@@ -38,6 +40,8 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   reviewUserTile(dataDir: string, id: string): Promise<string>;
   grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
   runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null): Promise<string>;
+  probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
+  readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
   shutdown?(dataDir: string): Promise<void>;
 }
 
@@ -124,6 +128,7 @@ async function start(): Promise<void> {
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
     "interrupt", "answer",
+    "probeSessionPng", "readSessionPng",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -190,6 +195,13 @@ async function start(): Promise<void> {
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
 
+  // The IPC parser already checked the destination in both preload and main.
+  // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
+  handle(requests.probeSessionPng, async (_window, id, destination) =>
+    native.probeSessionPng(dataDir, id, localPngPath(destination)).catch(() => 'disallowed'));
+  handle(requests.readSessionPng, async (_window, id, destination) =>
+    (await native.readSessionPng(dataDir, id, localPngPath(destination)).catch(() => null)) ?? null);
+
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
     if (!Array.isArray(projects)) throw new TypeError('Invalid native project list');
@@ -204,6 +216,7 @@ async function start(): Promise<void> {
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
+  handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.send, (_window, id, text, images = undefined) => images === undefined
     ? native.send(dataDir, id, text)
