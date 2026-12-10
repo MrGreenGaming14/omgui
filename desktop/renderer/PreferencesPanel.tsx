@@ -395,8 +395,8 @@ function Settings({tab}: {tab: SettingsTab}) {
 const configsTabs = ['Model roles', 'Agents', 'Skills', 'Tools & MCP', 'Rules'] as const;
 type ConfigsTab = typeof configsTabs[number];
 
-export function PreferencesPanel({page}: {page: 'Configs' | 'Settings'}) {
-  const [config, setConfig] = useState<ConfigsTab>('Model roles');
+export function PreferencesPanel({page, initialConfig = 'Model roles'}: {page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab}) {
+  const [config, setConfig] = useState<ConfigsTab>(initialConfig);
   const [settings, setSettings] = useState<SettingsTab>('General');
   return <div className="preferences-panel">
     <nav className="preferences-actions" aria-label={`${page} sections`}>

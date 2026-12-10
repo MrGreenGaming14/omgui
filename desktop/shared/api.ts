@@ -45,6 +45,9 @@ export interface TranscriptActivity {
 }
 
 export interface Transcript {
+  cwd?: string;
+  branch?: string;
+  mode?: string;
   messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;

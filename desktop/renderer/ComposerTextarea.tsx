@@ -1,5 +1,6 @@
 import {useCallback, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode, type RefObject} from 'react';
 import {VStack} from '@astryxdesign/core/Layout';
+import {Text} from '@astryxdesign/core/Text';
 import {imageColor, imageNumber, imageTokenSource} from './promptDraft';
 import './composerKeywords.css';
 
@@ -108,7 +109,9 @@ export function ComposerTextarea({ref, value, onScroll, onCompositionStart, onCo
   }, [hasHighlights, ref, syncViewport]);
 
   return <VStack gap={0} className="composer-keyword-field" data-highlights={hasHighlights || undefined}>
-    {parts && <p ref={mirrorRef} className="composer-keyword-mirror" aria-hidden="true" inert>{parts}</p>}
+    {parts && <Text as="p" type="inherit" display="block" ref={mirrorRef}
+      className="composer-keyword-mirror" aria-hidden="true" inert>{parts}</Text>}
+    {/* Keep native selection, composition and image insertion/undo in one editor. */}
     <textarea {...props} ref={ref} value={value}
       onScroll={event => {
         syncScroll(event.currentTarget, mirrorRef.current);

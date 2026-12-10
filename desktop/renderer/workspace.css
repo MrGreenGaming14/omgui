@@ -257,7 +257,7 @@ body,
 .composer-area {
   inline-size: min(100%, 43.75rem);
   margin-inline: auto;
-  padding-block-end: var(--spacing-1);
+  padding-block-end: var(--spacing-2);
 }
 
 .composer-images {
@@ -298,26 +298,25 @@ body,
   overflow-wrap: anywhere;
 }
 
-.conversation-composer .composer-input {
-  display: block;
-  inline-size: 100%;
-  min-block-size: 2.55lh;
-  max-block-size: min(9lh, 33dvh);
-  field-sizing: content;
-  resize: none;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--color-text-primary);
-  font: inherit;
-  line-height: var(--text-body-leading);
-  overflow-y: auto;
+.conversation-composer {
+  --composer-frame-inset: var(--spacing-4);
+  --composer-input-lines: 3lh;
 }
 
-/* The composer body owns the border and keyboard focus outline; don't add a
- * second edge with the default hover/focus inset ring. */
-.conversation-composer > :first-child:is(:hover, :focus-within) {
+.conversation-composer > :has(.composer-keyword-field) {
+  padding: calc(var(--composer-frame-inset) - var(--border-width));
+  border-color: var(--color-border);
+  border-radius: var(--radius-page);
+}
+
+.conversation-composer > :has(.composer-keyword-field):is(:hover, :focus-within) {
   box-shadow: none;
+}
+
+.conversation-composer > :has(.composer-input:focus) {
+  border-color: var(--color-border-control);
+  /* Keep Astryx's keyboard focus indicator, but paint it over the same edge. */
+  outline-offset: calc(-1 * var(--focus-outline-width));
 }
 
 .composer-meta {
@@ -351,6 +350,11 @@ body,
 }
 
 @container conversation-pane (width < 28rem) {
+  .conversation-composer {
+    --composer-frame-inset: var(--spacing-3);
+    --composer-input-lines: 2.5lh;
+  }
+
   .chat-header-row {
     gap: var(--spacing-1);
   }

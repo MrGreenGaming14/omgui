@@ -9,6 +9,7 @@ import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
+import {PlusIcon} from './SidebarIcons';
 import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
@@ -39,11 +40,7 @@ interface OperationState {
 }
 type TileCatalog = {status: 'loading' | 'ready' | 'error'; definitions: UserTileDef[]};
 const noRows: SessionRow[] = [];
-const newSessionIcon = (
-  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
+const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
 const manageTilesIcon = (
   <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
     <path d="M6 4 2 8l4 4m4-8 4 4-4 4" />
@@ -78,7 +75,7 @@ function Workspace() {
   const compact = useCompact();
   useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection} | null>(null);
+  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection; rules?: boolean} | null>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
@@ -466,6 +463,7 @@ function Workspace() {
     title: active ? sessionTitle(active) : id ? 'Session' : 'New session',
     project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
+    openRules: () => setPage({name: 'Configs', rules: true}),
     waiting: active?.waiting ?? false,
     draft,
     updateDraft,
@@ -518,7 +516,7 @@ function Workspace() {
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
       {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setPage(null); }}>
-        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} />}
+        {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} />}
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
       </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} initial={tileAuthor.initial}

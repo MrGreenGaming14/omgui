@@ -161,6 +161,8 @@ function inPage(action, args) {
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
   const composer = [...document.querySelectorAll('textarea[aria-label="Message"]')].find(visible);
   const harness = main?.querySelector('.composer-harness [role="combobox"]');
+  const sessionPicker = title => [...(main?.querySelectorAll('[aria-label="Session controls"] label') ?? [])]
+    .find(label => label.textContent.trim() === title)?.control;
   const transcript = main?.querySelector('[role="log"][aria-label="Transcript"]');
   const hasMessage = text => visible(transcript) && transcript.innerText.includes(text);
   const headingIs = title => [...(main?.querySelectorAll('h1, [role="heading"][aria-level="1"]') ?? [])]
@@ -185,7 +187,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -540,7 +542,7 @@ async function exercise(window, BrowserWindow, consent) {
     !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
 
   await expectPage(contents, 'a live model picker populated by Codex',
-    ({main, ready}) => ready(main.querySelector('.session-controls [role="combobox"]')));
+    ({ready, sessionPicker}) => ready(sessionPicker('Model')));
 
   await clickButton(contents, 'New session', 'nav');
   await expectPage(contents, 'the new workspace with Codex available, an enabled Start session, and no old transcript',
@@ -548,6 +550,16 @@ async function exercise(window, BrowserWindow, consent) {
       headingIs('New session') && ready(harness) && harness.innerText.trim() === 'Codex' &&
       ready(button('Start session', main)) && ready(composer) && document.activeElement === composer && !hasMessage(oldReply),
     station.reply);
+  mouseClick(contents, await expectPage(contents, 'a model picker directly in the New composer',
+    ({composer, point, sessionPicker}) => {
+      const picker = sessionPicker('Model');
+      return composer?.closest('.conversation-composer')?.contains(picker) ? point(picker) : null;
+    }));
+  mouseClick(contents, await expectPage(contents, 'the alternate draft model', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.includes('Alternate smoke model')))));
+  mouseClick(contents, await expectPage(contents, 'the message composer after choosing a draft model',
+    ({composer, point}) => point(composer)));
   await typeMessage(contents, 'An unsent draft for a new workspace');
   await selectSession(contents, orchard, station);
   await expectPage(contents, 'a clean saved-session composer after leaving the New draft', ({composer}) => composer.value === '');
@@ -555,11 +567,13 @@ async function exercise(window, BrowserWindow, consent) {
   await expectPage(contents, 'the independent New draft to be restored',
     ({composer}, draft) => document.activeElement === composer && composer.value === draft,
     'An unsent draft for a new workspace');
+  await expectPage(contents, 'the chosen model restored with the New draft',
+    ({sessionPicker}) => sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   await selectSession(contents, orchard, station);
   const beforeModelPick = await protocolFrames();
-  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point}) => {
+  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point, sessionPicker}) => {
     const field = point(main.querySelector('.session-controls input[name="model"]'));
-    const combo = point(main.querySelector('.session-controls [role="combobox"]'));
+    const combo = point(sessionPicker('Model'));
     return field ? {location: field, manual: true} : combo ? {location: combo, manual: false} : null;
   });
   mouseClick(contents, picker.location);

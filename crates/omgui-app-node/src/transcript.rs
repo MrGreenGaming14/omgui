@@ -30,12 +30,20 @@ pub(crate) fn project(dom: &Dom) -> Value {
         _ => root.and_then(|root| root.str_attr(attr::STATUS)).unwrap_or_default().trim(),
     };
     let messages = dom.iter().filter_map(|node| project_node(dom, node)).collect();
-    Value::Object(Map::from_iter([
+    let mut view = Map::from_iter([
         ("messages".into(), Value::Array(messages)),
         ("status".into(), Value::String(status.to_owned())),
         ("working".into(), Value::Bool(working)),
         ("decisions".into(), Value::Array(crate::decisions::pending(dom))),
-    ]))
+    ]);
+    if let Some(root) = root {
+        for (name, attr) in [("cwd", attr::CWD), ("mode", attr::MODE)] {
+            if let Some(value) = root.str_attr(attr) {
+                view.insert(name.into(), Value::String(value.to_owned()));
+            }
+        }
+    }
+    Value::Object(view)
 }
 
 fn project_node(dom: &Dom, node: &Node) -> Option<Value> {

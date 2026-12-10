@@ -5,7 +5,21 @@
 
 .session-controls-fields > * {
   min-inline-size: 0;
-  max-inline-size: 100%;
+}
+
+.session-control-picker {
+  max-inline-size: min(100%, 16rem);
+}
+
+.session-control-value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-control-delegated {
+  padding-inline: var(--spacing-2);
 }
 
 .session-model-id-field {

@@ -20,6 +20,8 @@ import {ImageInspector} from './ImageInspector';
 import {activeImages, changeDraftText, imageColor, imageTokens, pasteImages, removeImage, type Draft} from './promptDraft';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
+import {AttachImages} from './AttachImages';
+import {FolderIcon} from './SidebarIcons';
 import {ComposerStatus} from './ComposerStatus';
 
 interface TranscriptRead {
@@ -31,7 +33,7 @@ interface TranscriptRead {
 }
 
 function sameTranscript(previous: Transcript, next: Transcript) {
-  return previous.working === next.working && previous.status === next.status
+  return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
     && previous.messages.length === next.messages.length
     && previous.messages.every((message, index) => {
       const other = next.messages[index];
@@ -244,6 +246,7 @@ interface ConversationOptions {
   id: string | null;
   title: string;
   project?: string | null;
+  openRules: () => void;
   harness?: string | null;
   waiting: boolean;
   draft: Draft;
@@ -266,7 +269,9 @@ interface ConversationOptions {
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt'>;
+    | 'project' | 'openRules' | 'pasteError' | 'error' | 'newSession' | 'send' | 'interrupt'>;
+  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  voice: ReactNode;
   canStart: boolean;
   canSend: boolean;
   working: boolean;
@@ -276,7 +281,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, editor, working, canStart: cliReady, canSend: sendAllowed, canInterrupt, canEscapeInterrupt, status}: ComposerProps) {
+function Composer({options, context, voice, editor, working, canStart: cliReady, canSend: sendAllowed, canInterrupt, canEscapeInterrupt, status}: ComposerProps) {
   const {id, harness, draft, updateDraft, error, newSession, send, interrupt, pasteError} = options;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -320,13 +325,39 @@ function Composer({options, editor, working, canStart: cliReady, canSend: sendAl
     pasteError(undefined);
   }
 
+  function insertImages(files: File[]) {
+    const input = editor.current;
+    if (!input) return;
+    if (files.some(file => file.type !== 'image/png')) { pasteError('Choose PNG images.'); return; }
+    const paste = pasteImages(draft, files, input.selectionStart, input.selectionEnd);
+    pasteError(paste.warning);
+    if (!paste.draft) return;
+    input.focus({preventScroll: true});
+    if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
+      input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
+    }
+    updateDraft(paste.draft);
+  }
+
   return (
     <VStack gap={2} className="composer-area">
+      <HStack className="composer-context" gap={3} vAlign="center" wrap="wrap" aria-label="Session context">
+        {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
+        {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
+        {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
+        {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
+          isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
+      </HStack>
+      {context?.cwd && <HStack gap={2} vAlign="center" className="composer-directory">
+        <Icon icon={FolderIcon} size="sm" color="secondary" />
+        <Text color="secondary" maxLines={1}>{context.cwd}</Text>
+        {context.branch && <Text color="secondary" maxLines={1}>{context.branch}</Text>}
+      </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       <ChatComposer
         onSubmit={sendDraft}
         value={draft.text}
-        density={id ? 'balanced' : 'compact'}
+        density="balanced"
         elevation="none"
         className="conversation-composer"
         input={
@@ -350,39 +381,22 @@ function Composer({options, editor, working, canStart: cliReady, canSend: sendAl
                 const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
                 if (!files.length) return; // Ordinary clipboard text stays native.
                 event.preventDefault();
-                const input = event.currentTarget;
-                const paste = pasteImages(draft, files, input.selectionStart, input.selectionEnd);
-                pasteError(paste.warning);
-                if (!paste.draft) return;
-                // Chromium can reject a nested editing command during native paste.
-                if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
-                  input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
-                }
-                updateDraft(paste.draft);
+                insertImages(files);
               }}
               onKeyDown={onEditorKey}
             />
+            {voice}
           </VStack>
         }
         footerActions={(
           <>
-            {id ? (
-              <HStack gap={2} wrap="wrap" vAlign="center" className="composer-meta">
-                {harness && <Text type="supporting" color="secondary" maxLines={1}>{harness}</Text>}
-                <SessionControls session={id} harness={harness ?? null} onModelReady={setModelReady} />
-              </HStack>
-            ) : (
-              <>
-                <HarnessPicker {...newSession} />
-                <SessionControls session={null} harness={newSession.harness || null}
-                  onModelReady={setModelReady} chooseProjectModel={cliReady ? () => newSession.start(false) : undefined} />
-              </>
-            )}
+            <AttachImages insert={insertImages} />
+            <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
+            <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line</VisuallyHidden>
           </>
         )}
-        sendActions={!id && <Button label="Start session" tooltip="Start without sending your draft" variant="secondary" size="sm"
-          isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
         sendButton={working ? (
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
@@ -592,11 +606,12 @@ export function useConversationTiles(options: ConversationOptions) {
   }, [focusRequest, requestEditorFocus]);
 
   const composer = usePaneSlot(requestEditorFocus);
+  const voice = usePaneSlot();
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} working={working} canStart={canStart} canSend={canSend}
+      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />} working={working} canStart={canStart} canSend={canSend}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
           canInterrupt={canEscapeInterrupt} />} />, composer.host)}
@@ -609,7 +624,7 @@ export function useConversationTiles(options: ConversationOptions) {
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && <LiveVoice session={id} />}
+      {!detached && createPortal(<LiveVoice session={id} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.

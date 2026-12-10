@@ -9,18 +9,45 @@
   min-inline-size: 0;
 }
 
+/* The mirror is the same text viewport with painted spans instead of a caret. */
+.composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--spacing-1);
+  border: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-body);
+  font-size: var(--text-body-size);
+  font-weight: var(--text-body-weight);
+  line-height: var(--text-body-leading);
+  /* Letter-sized paint spans must not change shaping across highlight boundaries. */
+  font-kerning: none;
+  font-variant-ligatures: none;
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.composer-keyword-field .composer-input {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  min-block-size: var(--composer-input-lines);
+  max-block-size: min(9lh, 33dvh);
+  field-sizing: content;
+  resize: none;
+  outline: none;
+  background: transparent;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
 .composer-keyword-mirror {
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  color: var(--color-text-primary);
-  font: inherit;
-  line-height: var(--text-body-leading);
-  unicode-bidi: plaintext;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
 }
 
 .composer-keyword {
@@ -71,7 +98,6 @@
 
 @media (forced-colors: none) {
   .composer-keyword-field[data-highlights] .composer-input {
-    position: relative;
     color: transparent;
     caret-color: var(--color-text-primary);
   }

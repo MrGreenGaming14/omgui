@@ -465,12 +465,14 @@ export function parseTranscript(json: string): Transcript {
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
 
   return {
+    ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
+    ...(typeof mode === 'string' && mode ? {mode} : {}),
     messages: messages.map((message: unknown, index) => {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);

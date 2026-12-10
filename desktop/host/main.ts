@@ -1,3 +1,4 @@
+import {workspaceBranch} from './workspaceBranch';
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -234,7 +235,11 @@ async function start(): Promise<void> {
   handle(requests.renameSession, (_window, id, title) => native.renameSession(dataDir, id, title));
   handle(requests.moveSession, (_window, id, project) => native.moveSession(dataDir, id, project ?? undefined));
   handle(requests.deleteSession, (_window, id) => native.deleteSession(dataDir, id));
-  handle(requests.transcript, async (_window, id) => parseTranscript(await native.transcript(dataDir, id)));
+  handle(requests.transcript, async (_window, id) => {
+    const view = parseTranscript(await native.transcript(dataDir, id));
+    if (view.cwd) view.branch = await workspaceBranch(view.cwd);
+    return view;
+  });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.send, (_window, id, text, images = undefined) => images === undefined
