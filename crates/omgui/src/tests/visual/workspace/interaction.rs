@@ -11,21 +11,27 @@ fn widget_actions(
     ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>,
     renderer: &Renderer,
 ) {
-    use iced::advanced::widget::operation::Outcome;
     let Some(mut stream) = iced_runtime::task::into_stream(task) else { return; };
     futures::executor::block_on(async {
-        while let Some(action) = stream.next().await {
-            if let iced_runtime::Action::Widget(mut operation) = action {
-                loop {
-                    ui.operate(renderer, operation.as_mut());
-                    match operation.finish() {
-                        Outcome::Chain(next) => operation = next,
-                        _ => break,
-                    }
-                }
+        while let Some(action) = stream.next().await { apply_widget_action(action, ui, renderer); }
+    });
+}
+
+fn apply_widget_action(
+    action: iced_runtime::Action<Message>,
+    ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>,
+    renderer: &Renderer,
+) {
+    use iced::advanced::widget::operation::Outcome;
+    if let iced_runtime::Action::Widget(mut operation) = action {
+        loop {
+            ui.operate(renderer, operation.as_mut());
+            match operation.finish() {
+                Outcome::Chain(next) => operation = next,
+                _ => break,
             }
         }
-    });
+    }
 }
 
 fn shortcut(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Message {
@@ -69,70 +75,213 @@ fn workspace_modal_shortcuts_never_type_behind_settings_or_usage() {
     assert_eq!(chat::draft_text(&test.app, Some(&session)), "resumed draft");
 }
 
-#[test]
-fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
+const WORKSPACE_SIZE: Size = Size::new(1600., 1000.);
+
+fn frame(
+    test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
+) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
     use iced::event::Status;
-    use iced::keyboard::{Key, Modifiers};
-    use iced::{Event, window};
     use iced_runtime::Action;
-    use iced_test::simulator::{press_key, release_key, typewrite};
-
-    const SIZE: Size = Size::new(1600., 1000.);
-    fn frame(
-        test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
-    ) -> (Cache, Option<Id>, Vec<Status>) {
-        let main = test.app.shell.windows.main.unwrap();
-        let mut ui = UserInterface::build(test.app.view_window(main), SIZE, cache, renderer);
-        let mut messages = Vec::new();
-        let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
-        // Match the desktop subscriptions for window events and ignored key presses.
-        messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
-            (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
-            (Event::Window(event @ (window::Event::Focused | window::Event::Resized(_))), _) => Some(Message::Window(main, event.clone())),
-            _ => None,
-        }));
-        let mut stale = matches!(state, iced_runtime::user_interface::State::Outdated);
-        while stale || !messages.is_empty() {
-            stale = false;
-            let cache = ui.into_cache();
-            let task = {
-                let _entered = test.runtime.enter();
-                iced::Task::batch(messages.drain(..).map(|message| test.app.update(message)))
-            };
-            ui = UserInterface::build(test.app.view_window(main), SIZE, cache, renderer);
-            if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-                futures::executor::block_on(async {
-                    while let Some(action) = stream.next().await {
-                        match action {
-                            Action::Output(message) => messages.push(message),
-                            Action::Window(iced_runtime::window::Action::GetSize(id, reply)) if id == main => {
-                                reply.send(SIZE).expect("the window size request is still pending");
-                            }
-                            Action::Widget(mut operation) => loop {
-                                ui.operate(renderer, operation.as_mut());
-                                match operation.finish() {
-                                    Outcome::Chain(next) => operation = next,
-                                    _ => break,
-                                }
-                            },
-                            _ => {}
+    let main = test.app.shell.windows.main.unwrap();
+    let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+    let mut messages = Vec::new();
+    let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+    // Match the desktop subscriptions for window events and ignored key presses.
+    messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
+        (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
+        (Event::Window(event @ (window::Event::Focused | window::Event::Resized(_))), _) => Some(Message::Window(main, event.clone())),
+        _ => None,
+    }));
+    let mut stale = matches!(state, iced_runtime::user_interface::State::Outdated);
+    while stale || !messages.is_empty() {
+        stale = false;
+        let cache = ui.into_cache();
+        let task = {
+            let _entered = test.runtime.enter();
+            iced::Task::batch(messages.drain(..).map(|message| test.app.update(message)))
+        };
+        ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            futures::executor::block_on(async {
+                while let Some(action) = stream.next().await {
+                    match action {
+                        Action::Output(message) => messages.push(message),
+                        Action::Window(iced_runtime::window::Action::GetSize(id, reply)) if id == main => {
+                            reply.send(WORKSPACE_SIZE).expect("the window size request is still pending");
                         }
+                        action => apply_widget_action(action, &mut ui, renderer),
                     }
-                });
+                }
+            });
+        }
+    }
+    let mut focused = operation::focusable::find_focused();
+    ui.operate(renderer, &mut operation::black_box(&mut focused));
+    let id = if let Outcome::Some(id) = focused.finish() { Some(id) } else { None };
+    (ui.into_cache(), id, statuses)
+}
+
+fn chord(key: &str, modifiers: iced::keyboard::Modifiers) -> [Event; 2] {
+    let key = iced::keyboard::Key::Character(key.into());
+    let Message::Key(pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
+    [Event::Keyboard(pressed), iced_test::simulator::release_key(key)]
+}
+
+fn composer_typing(
+    test: &mut TestApp, tab: &str, opened: impl FnOnce(&mut TestApp) -> Message, expected: &str,
+) {
+    use futures::FutureExt as _;
+    use iced_test::simulator::typewrite;
+    let session = test.app.sessions().active.clone().unwrap();
+    let size = WORKSPACE_SIZE;
+    let main = window::Id::unique();
+    test.app.shell.windows.main = Some(main);
+    let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let mut renderer = tiny_skia();
+    let (cache, _, _) = frame(test, &mut renderer, Cache::new(), &[
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(size)), redraw(),
+    ]);
+    let primary = test.app.shell.keymap.platform().primary();
+    let (cache, _, _) = frame(test, &mut renderer, cache, &chord("l", primary));
+    let send = |test: &mut TestApp, cache: Cache, renderer: &mut Renderer, message| {
+        let _entered = test.runtime.enter();
+        let task = test.app.update(message);
+        let mut ui = UserInterface::build(test.app.view_window(main), size, cache, renderer);
+        // Surfaces also start long-lived pixel/input streams. Only the immediate
+        // widget actions affect focus before the next keyboard event.
+        let mut remaining = iced_runtime::task::into_stream(task);
+        let mut messages = Vec::new();
+        if let Some(stream) = &mut remaining {
+            while let Some(Some(action)) = stream.next().now_or_never() {
+                match action {
+                    iced_runtime::Action::Output(message) => messages.push(message),
+                    action => apply_widget_action(action, &mut ui, renderer),
+                }
             }
         }
-        let mut focused = operation::focusable::find_focused();
-        ui.operate(renderer, &mut operation::black_box(&mut focused));
-        let id = if let Outcome::Some(id) = focused.finish() { Some(id) } else { None };
-        (ui.into_cache(), id, statuses)
-    }
+        (ui.into_cache(), remaining, messages)
+    };
+    let type_keys = |test: &mut TestApp, cache: Cache, renderer: &mut Renderer, text: &str| {
+        let events = std::iter::once(redraw()).chain(typewrite(text)).collect::<Vec<_>>();
+        frame(test, renderer, cache, &events).0
+    };
+    let cache = type_keys(test, cache, &mut renderer, "keep");
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "keep");
 
-    fn chord(key: &str, modifiers: Modifiers) -> [Event; 2] {
-        let key = Key::Character(key.into());
-        let Message::Key(pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
-        [Event::Keyboard(pressed), release_key(key)]
+    let message = opened(test);
+    let (cache, mut remaining, mut messages) = send(test, cache, &mut renderer, message);
+    assert!(test.app.shell.tiles.rendered(tab), "{tab} should still open beside Chat");
+    let cache = type_keys(test, cache, &mut renderer, "typing");
+    if let Some(dir) = env::var_os("OMGUI_FOCUS_PROOF") {
+        // Let browser frames arrive for the capture, after measuring typing.
+        if let Some(stream) = &mut remaining {
+            test.runtime.block_on(async {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(350);
+                while let Ok(Some(action)) = tokio::time::timeout_at(deadline, stream.next()).await {
+                    if let iced_runtime::Action::Output(message) = action { messages.push(message); }
+                }
+            });
+        }
+        for message in messages { test.send(message); }
+        let theme = theme::tokens().theme();
+        let base = theme.base();
+        let mut ui = UserInterface::build(test.app.view_window(main), size, cache, &mut renderer);
+        let cursor = mouse::Cursor::Unavailable;
+        ui.update(&[redraw()], cursor, &mut renderer, &mut clipboard::Null, &mut Vec::new());
+        ui.draw(&mut renderer, &theme, &renderer::Style { text_color: base.text_color }, cursor);
+        let rgba = renderer.screenshot(Size::new(1600, 1000), 1., base.background_color);
+        let file = fs::File::create(PathBuf::from(dir).join(format!("{tab}.png"))).unwrap();
+        PngEncoder::new(file).write_image(&rgba, 1600, 1000, ExtendedColorType::Rgba8).unwrap();
     }
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), expected);
+}
+
+#[test]
+fn workspace_agent_surface_open_keeps_composer_typing() {
+    use omgui_surfaces::{HubConfig, HubEvent, Origin, SurfaceHub};
+    use omgui_ui_surfaces::surfaces::{self, StateAccess as _};
+    let mut test = workspace();
+    let owner = test.session("Preview the fixture.");
+    composer_typing(&mut test, surfaces::TAB, |test| {
+        let mut config = HubConfig::discover(&test.app.services.dirs.data.join("surfaces"));
+        config.fonts = omgui_surfaces::docs::Fonts::none();
+        let proof = env::var_os("OMGUI_FOCUS_PROOF").is_some();
+        if !proof { config.browser = None; }
+        let hub = SurfaceHub::new(config);
+        test.app.surfaces_mut().hub = Some(hub.clone());
+        let mut events = hub.events();
+        let event = test.runtime.block_on(async {
+            let origin = if proof {
+                hub.open_browser("data:text/html,<title>Agent preview</title><h1>Agent preview</h1>", Some(owner)).await.unwrap();
+                Origin::Browser
+            } else {
+                let path = test.dir.path().join("agent-preview.png");
+                fs::write(&path, omgui_surfaces::pixels::RgbaImage::filled(4, 4, [1, 2, 3, 255]).to_png().unwrap()).unwrap();
+                hub.open_document(&path, Some(owner)).await.unwrap();
+                Origin::Document
+            };
+            let event = events.recv().await.unwrap();
+            assert!(matches!(&event, HubEvent::Opened { origin: actual, .. } if *actual == origin));
+            event
+        });
+        Message::from(surfaces::Msg::Hub(event))
+    }, "keeptyping");
+}
+
+#[test]
+fn workspace_remote_host_question_keeps_composer_typing() {
+    use omgui_contracts_base::tools::{CallCtx, call};
+    use omgui_remote::{AgentSocket, Endpoint, Host, REMOTE_BASH};
+    use omgui_settings::app::RemoteHost;
+    use omgui_ui_tools::tools::{self, StateAccess as _};
+
+    let mut test = workspace();
+    // An approval owned by another session is shown in Tools, not in the visible Chat.
+    let owner = test.session("Check the fixture host.");
+    test.session("Draft something else.");
+    let service = test.app.tools().remote_service();
+    service.hosts().replace_all([Host {
+        name: "fixture".into(),
+        target: Endpoint { alias: "fixture".into(), hostname: "fixture.invalid".into(), port: 22,
+            user: "test".into(), agent: AgentSocket::Disabled },
+        jumps: Vec::new(),
+        entry: RemoteHost { host: "fixture.invalid".into(), user: None, port: None, proxy_jump: None,
+            allowed_paths: Vec::new(), read_only: false, commands: true, auto_approve: false },
+    }]);
+    let app = test.app.services.application.clone();
+    let mut changes = app.subscribe_host_prompts();
+    let request = test.runtime.spawn(async move {
+        call(&omgui_remote::tools(service), CallCtx { session_id: owner, ..Default::default() },
+            REMOTE_BASH, serde_json::json!({"host": "fixture", "command": "pwd"})).await.unwrap()
+    });
+    composer_typing(&mut test, "tools", |test| {
+        test.runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), changes.changed()).await.unwrap().unwrap();
+        });
+        Message::from(tools::Msg::PromptsChanged)
+    }, "keeptyping");
+    test.runtime.block_on(async {
+        let [prompt] = app.pending_host_prompts().try_into().ok().expect("one host question is pending");
+        app.answer_host_prompt(prompt.id, omgui_core::answer::DENY).await.unwrap();
+        assert!(request.await.unwrap().is_error, "the fixture command must never connect");
+    });
+}
+
+#[test]
+fn workspace_explicit_tab_opens_move_keyboard_focus() {
+    for command in ["panel.agents", "tab.agents", "panel.reveal.agents"] {
+        let mut test = workspace();
+        test.session("Open the Agents panel.");
+        composer_typing(&mut test, "agents", |_| Message::Run(command.into()), "keep");
+    }
+}
+
+#[test]
+fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
+    use iced::event::Status;
+    use iced::keyboard::Modifiers;
+    use iced_test::simulator::{press_key, release_key, typewrite};
 
     let mut test = workspace();
     let session = test.session("Keep the typing target after cancelling.").into();
@@ -141,7 +290,7 @@ fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
     let mut renderer = tiny_skia();
     let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
     let (mut cache, _, _) = frame(&mut test, &mut renderer, Cache::new(), &[
-        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(SIZE)), redraw(),
+        Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(WORKSPACE_SIZE)), redraw(),
     ]);
     let primary = test.app.shell.keymap.platform().primary();
     for (key, modifiers, seed) in [("f", primary | Modifiers::SHIFT, "station"), ("l", primary, "beforeprobe")] {
