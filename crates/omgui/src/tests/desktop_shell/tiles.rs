@@ -70,6 +70,28 @@ fn locked_selection_and_focus_still_work() {
 }
 
 #[test]
+fn dock_shortcut_restores_the_selected_tab_in_its_saved_pane() {
+    use iced::keyboard::{Key, Modifiers};
+    let before = split(LayoutAxis::Row, 0.69, stack(&["chat"], 0), stack(&["diff", "files", "terminal"], 0));
+    let mut test = fixture(before);
+    let primary = test.app.shell.keymap.platform().primary();
+    let dock_key = primary | Modifiers::ALT;
+    test.key(Key::Character("b".into()), primary);
+    let hidden = test.app.shell.tiles.to_layout(is_editor_tab);
+    assert!(test.app.shell.tiles.find("files").is_none());
+    test.key(Key::Character("4".into()), dock_key);
+    assert_eq!(test.app.shell.tiles.to_layout(is_editor_tab), hidden, "invalid index leaves the dock hidden");
+    test.app.shell.set_layout_locked(true);
+    test.key(Key::Character("2".into()), dock_key);
+    assert_eq!(test.app.shell.tiles.to_layout(is_editor_tab), hidden, "locked dock stays hidden");
+    test.app.shell.set_layout_locked(false);
+    test.key(Key::Character("2".into()), dock_key);
+    let after = test.app.shell.tiles.to_layout(is_editor_tab);
+    assert_eq!(after.main, split(LayoutAxis::Row, 0.69, stack(&["chat"], 0), stack(&["diff", "files", "terminal"], 1)));
+    assert!(after.hidden.is_empty());
+}
+
+#[test]
 fn locking_hides_single_tile_headers_but_keeps_multi_tab_navigation() {
     let mut test = fixture(split(LayoutAxis::Row, 0.7, stack(&["chat"], 0), stack(&["files", "diff"], 0)));
     fn render(app: &App) -> iced_test::Simulator<'_, Message> {

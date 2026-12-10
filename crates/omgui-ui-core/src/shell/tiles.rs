@@ -49,6 +49,7 @@ pub enum Msg {
     ToggleDock,
     Resize(pane_grid::Split, f32),
     StripWheel(Pane, mouse::ScrollDelta),
+    RevealActive(Pane),
     ToggleLock,
 }
 

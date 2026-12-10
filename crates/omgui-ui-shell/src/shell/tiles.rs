@@ -14,11 +14,11 @@ use std::borrow::Cow;
 
 use iced::advanced::layout::{self, Layout as WidgetLayout};
 use iced::advanced::renderer::{self, Renderer as _};
-use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::widget::{Operation, Tree, Widget, operation::{Outcome, Scrollable, scrollable as scroll_op}};
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::pane_grid::{self, Axis, Direction, Pane};
-use iced::widget::{button, column, container, mouse_area, row, space, stack, text};
-use iced::{Alignment, Element, Fill, Length, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
+use iced::widget::{Id, button, column, container, mouse_area, row, sensor, space, stack, text};
+use iced::{Alignment, Element, Fill, Length, Point, Rectangle, Renderer, Size, Task, Theme, Vector, mouse};
 use omgui_settings::app::Layout;
 
 use omgui_ui_core::app::{App, Message};
@@ -26,7 +26,7 @@ use omgui_ui_core::shell::windows::{Detached, Msg as WindowMsg};
 use omgui_ui_kit::icons::{Icon, tinted};
 use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, pad_x, sp, width};
-use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, popover, scrollable, tab_scroll, text_button, tile_tab_strip, width_responsive};
+use omgui_ui_kit::widgets::{Tab, icon_button, label, menu_row, popover, scrollable, tab_scroll, text_button, tile_tab_group_id, tile_tab_strip, width_responsive};
 use crate::shell::{button_bars, chat_first, windows};
 use omgui_ui_chat::chat;
 use omgui_ui_panels::panels;
@@ -176,6 +176,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                         mouse::ScrollDelta::Pixels { y, .. } => -y,
                     };
                     return if x == 0.0 { Task::none() } else { operation::scroll_by(strip_id(pane), AbsoluteOffset { x, y: 0.0 }) };
+                }
+                Msg::RevealActive(pane) => {
+                    let Some(stack) = tiles.grid.get(pane) else { return Task::none() };
+                    return iced::advanced::widget::operate(RevealTab {
+                        strip: strip_id(pane).into(),
+                        group: tile_tab_group_id(&pill_id(pane, &stack.tabs[stack.active])),
+                        viewport: None,
+                        delta: 0.0,
+                    });
                 }
                 Msg::Drag(_) | Msg::Menu(..) | Msg::EditMenu(..) | Msg::AddKind(..) | Msg::EditKind(..) | Msg::Reset => unreachable!(),
                 Msg::ToggleLock => {
@@ -332,6 +341,44 @@ fn strip_id(pane: Pane) -> String { format!("omgui-tiles-strip-{pane:?}") }
 pub fn add_tile_id(pane: Pane) -> String { format!("omgui-tiles-add-{pane:?}") }
 
 fn pill_id(pane: Pane, tile: &str) -> String { format!("omgui-tiles-pill-{pane:?}-{tile}") }
+
+struct RevealTab {
+    strip: Id,
+    group: Id,
+    viewport: Option<(Rectangle, f32)>,
+    delta: f32,
+}
+
+impl Operation<Message> for RevealTab {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) { operate(self); }
+
+    fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, content: Rectangle, translation: Vector, _: &mut dyn Scrollable) {
+        if id == Some(&self.strip) && content.width > bounds.width {
+            self.viewport = Some((bounds, translation.x));
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.group) && let Some((viewport, offset)) = self.viewport {
+            let left = bounds.x - offset - viewport.x;
+            let right = left + bounds.width - viewport.width;
+            self.delta = if left < 0.0 || bounds.width > viewport.width { left } else { right.max(0.0) };
+        }
+    }
+
+    fn finish(&self) -> Outcome<Message> {
+        if self.delta == 0.0 { return Outcome::None; }
+        Outcome::Chain(Box::new(scroll_op::scroll_by(self.strip.clone(), AbsoluteOffset { x: self.delta, y: 0.0 })))
+    }
+}
+
+fn pane_tab_scroll<'a>(pane: Pane, selected: &'a str, strip: Element<'a, Message>) -> Element<'a, Message> {
+    let scroll = mouse_area(tab_scroll(strip).id(strip_id(pane)))
+        .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+    sensor(scroll).key_ref(selected)
+        .on_show(move |_| msg(Msg::RevealActive(pane)))
+        .on_resize(move |_| msg(Msg::RevealActive(pane))).into()
+}
 
 pub fn kinds(app: &App) -> impl Iterator<Item = (Cow<'_, str>, &str, Option<Icon>)> + '_ {
     app.state::<Catalog>().0.iter().map(|kind| (Cow::Borrowed(kind.id), kind.title, kind.icon)).chain(
@@ -511,8 +558,7 @@ fn title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack, full_controls: bool
             }
         });
         let strip = drag::tab_strip(app, pane, tabs);
-        let strip = mouse_area(tab_scroll(strip).id(strip_id(pane)))
-            .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+        let strip = pane_tab_scroll(pane, &stack.tabs[stack.active], strip);
         let (window, full) = if full_controls {
             let full = icon_button(if maximized { Icon::Minimize } else { Icon::Maximize }, if maximized { "Restore pane" } else { "Maximize pane" }, Some(msg(Msg::Maximize(pane))));
             let window = stack.tabs.get(stack.active).map(|id| {
@@ -566,8 +612,7 @@ fn locked_title_bar<'a>(app: &'a App, pane: Pane, stack: &'a Stack, split: bool)
             trailing: None,
         }
     });
-    let strip = mouse_area(tab_scroll(tile_tab_strip(tabs)).id(strip_id(pane)))
-        .on_scroll(move |delta| msg(Msg::StripWheel(pane, delta)));
+    let strip = pane_tab_scroll(pane, &stack.tabs[stack.active], tile_tab_strip(tabs));
     let controls: Element<'a, Message> = container(row![space().width(0).height(width(LayoutRole::TileBarHeight)), strip].align_y(Alignment::Center))
         .width(Fill).padding(pad_x(Sp::S)).into();
     pane_grid::TitleBar::new(space())

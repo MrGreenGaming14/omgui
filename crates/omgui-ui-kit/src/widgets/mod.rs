@@ -158,7 +158,11 @@ pub struct Tab<'a, M> {
     pub trailing: Option<Element<'a, M>>,
 }
 
+/// Bounds of the selected tile's label and trailing controls together.
+pub fn tile_tab_group_id(pill_id: &str) -> iced::widget::Id { format!("{pill_id}-group").into() }
+
 fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tile: bool, track: Option<measured_button::Track<M>>) -> Element<'a, M> {
+    let group_id = t.id.as_deref().filter(|_| tile && t.active).map(tile_tab_group_id);
     let kind = if tile { ButtonKind::TileTab { active: t.active } } else { ButtonKind::Tab { active: t.active } };
     let mut r = row![].spacing(sp(SpaceRole::Xs)).align_y(Alignment::Center);
     if let Some(i) = t.icon { r = r.push(button_icon(i, TextRole::Label, if t.active { Tone::Normal } else { Tone::Muted }, kind)) }
@@ -171,7 +175,11 @@ fn tab_pill<'a, M: Clone + 'a>(t: Tab<'a, M>, tile: bool, track: Option<measured
         let pill = button(r).padding(style::button_padding(kind, padding)).style(style::button(kind)).on_press(t.on);
         match t.id { Some(id) => container(pill).id(id), None => container(pill) }.into()
     };
-    row![pill].push(t.trailing).align_y(Alignment::Center).into()
+    let group = row![pill].push(t.trailing).align_y(Alignment::Center);
+    match group_id {
+        Some(id) => container(group).id(id).into(),
+        None => group.into(),
+    }
 }
 
 pub fn tab_strip<'a, M: Clone + 'a>(tabs: impl IntoIterator<Item = Tab<'a, M>>) -> Element<'a, M> {

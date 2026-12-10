@@ -17,7 +17,7 @@ When a decision card has focus, number keys pick an option and Enter confirms. E
 
 ## Agents and Background Jobs
 
-Use **Open Agents tab** (Alt+A) for the current session's subagents. Open **Details** where shown for information the harness reports, such as tool activity or usage; a missing field is not a zero. **Open** switches to a child session when available; **Transcript** opens an available read-only transcript in a separate window. **Detach**, when offered on a child run, keeps that child session open when its parent closes. This is different from moving the tile to another window. A session that delegates work can wait for a child with `task_wait`, which returns the child's result or its waiting question, and gives up after at most 25 minutes if the child is still running.
+Use **Open Live Agents tab** (Alt+A) for the current session's subagents, or **Open Agent Definitions tab** to edit the reusable definitions. In Live Agents, open **Details** where shown for information the harness reports, such as tool activity or usage; a missing field is not a zero. **Open** switches to a child session when available; **Transcript** opens an available read-only transcript in a separate window. **Detach**, when offered on a child run, keeps that child session open when its parent closes. This is different from moving the tile to another window. A session that delegates work can wait for a child with `task_wait`, which returns the child's result or its waiting question, and gives up after at most 25 minutes if the child is still running.
 
 Use **Open Background Jobs tab** for shell jobs reported by the active session. Expand a row to see available output, and check its status and exit code rather than assuming output means success. **Stop** and **Cancel** appear only when the job offers a stop path; cancelling a shell job can interrupt the turn that runs it. Neither tile is a list of every process on your computer.
 
@@ -87,7 +87,7 @@ From a project conversation, open **Files**, **Diff** or **Terminal** in the sam
 
 The project shell and diff viewer currently require Linux. The shell accepts one submitted line at a time (no full-screen terminal programs); the diff viewer needs local Git metadata inside the project, not a linked worktree. Files supports local Windows folders and Linux. Unsupported targets report an error rather than falling back to another folder.
 
-Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcuts** with Ctrl/Cmd+/ for the list in your build.
+In the Iced desktop, look under **Help** in the machine menu for the getting-started guide, user documentation, and keyboard reference, or search for **Help** in the command palette. Ctrl/Cmd means Ctrl on Windows and Linux, Cmd on macOS. Open **Keyboard shortcuts** with Ctrl/Cmd+/ for the list in your build.
 
 | Shortcut | Action |
 | --- | --- |

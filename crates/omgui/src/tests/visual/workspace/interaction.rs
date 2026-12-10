@@ -1,8 +1,145 @@
 use super::*;
+use futures::StreamExt;
 use iced::advanced::input_method;
 use iced::keyboard::key::Named;
 use iced_test::selector::{Candidate, Target};
 use omgui_contracts_harness::DraftAttachments;
+
+fn widget_actions(
+    task: iced::Task<Message>,
+    ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>,
+    renderer: &Renderer,
+) {
+    use iced::advanced::widget::operation::Outcome;
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else { return; };
+    futures::executor::block_on(async {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Widget(mut operation) = action {
+                loop {
+                    ui.operate(renderer, operation.as_mut());
+                    match operation.finish() {
+                        Outcome::Chain(next) => operation = next,
+                        _ => break,
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn shortcut(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Message {
+    use iced::keyboard::{Event, Location, key::{NativeCode, Physical}};
+    Message::Key(Event::KeyPressed {
+        modified_key: key.clone(), key, modifiers, repeat: false, text: None,
+        physical_key: Physical::Unidentified(NativeCode::Unidentified), location: Location::Standard,
+    })
+}
+
+#[test]
+fn workspace_modal_shortcuts_never_type_behind_settings_or_usage() {
+    use iced::keyboard::{Key, Modifiers};
+    use shell_state::windows::{Msg as Window, SettingsTab};
+    let mut test = workspace();
+    let session = omgui_bus::SessionId::from(test.session("Scope the keyboard to the visible screen."));
+    let size = Size::new(1280., 800.);
+    let mut renderer = tiny_skia();
+    test.send(Message::Shell(shell_state::Msg::Window(Window::OpenSettings(SettingsTab::General))));
+    let task = test.app.update(shortcut(Key::Named(Named::Tab), Modifiers::empty()));
+    let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), &mut renderer);
+    widget_actions(task, &mut ui, &renderer);
+    let mut messages = Vec::new();
+    let typed = iced_test::simulator::typewrite("modal-leak").collect::<Vec<_>>();
+    ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    let cache = ui.into_cache();
+    for msg in messages.drain(..) { test.send(msg); }
+    assert!(test.app.shell.sidebar.query.is_empty(), "Tab must not reach session search from Settings");
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "");
+
+    test.send(Message::Shell(shell_state::Msg::Window(Window::OpenUsage)));
+    let primary = test.app.shell.keymap.platform().primary();
+    let task = test.app.update(shortcut(Key::Character("l".into()), primary));
+    assert!(test.app.shell.windows.overlay.is_none(), "Usage must close before focusing the composer");
+    let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+    widget_actions(task, &mut ui, &renderer);
+    let typed = iced_test::simulator::typewrite("resumed draft").collect::<Vec<_>>();
+    ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    drop(ui);
+    for msg in messages { test.send(msg); }
+    assert_eq!(chat::draft_text(&test.app, Some(&session)), "resumed draft");
+}
+
+#[test]
+fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
+    use iced::keyboard::{Key, Modifiers};
+    let mut test = workspace();
+    let session = test.session("Keep the typing target after cancelling.");
+    let size = Size::new(1280., 800.);
+    let mut renderer = tiny_skia();
+    let mut cache = Cache::new();
+    for (command, text) in [("sidebar.search", "finder"), ("composer.focus", "draft")] {
+        let focused = test.app.update(Message::Run(command.into()));
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+        widget_actions(focused, &mut ui, &renderer);
+        cache = ui.into_cache();
+
+        let opened = test.app.update(Message::Run("palette.toggle".into()));
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+        widget_actions(opened, &mut ui, &renderer);
+        cache = ui.into_cache();
+
+        test.send(shortcut(Key::Named(Named::Escape), Modifiers::empty()));
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+        let typed = iced_test::simulator::typewrite(text).collect::<Vec<_>>();
+        let mut messages = Vec::new();
+        ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+        cache = ui.into_cache();
+        for msg in messages { test.send(msg); }
+    }
+    assert_eq!(test.app.shell.sidebar.query, "finder");
+    assert_eq!(chat::draft_text(&test.app, Some(&session.into())), "draft");
+}
+
+#[test]
+fn workspace_opening_agents_reveals_its_tab_label_and_close_control() {
+    use iced::advanced::widget::Operation as _;
+    use iced::advanced::widget::operation::Outcome;
+    use iced_test::Selector as _;
+    use iced_test::selector::Bounded as _;
+    let mut test = workspace();
+    test.app.profiles_mut().profile.chat_first = false;
+    let stack = |tabs: &[&str]| Tile::Stack { tabs: tabs.iter().map(|&tab| tab.to_owned()).collect(), active: 0 };
+    let main = Tile::Split { split: Axis::Row, ratio: 0.76,
+        a: Box::new(stack(&["chat"])), b: Box::new(stack(&["diff", "files", "terminal", "tools"])) };
+    test.app.shell.tiles = Tiles::from_layout(&Layout { main, hidden: Vec::new(), windows: Vec::new() });
+    let size = Size::new(1280., 800.);
+    let mut renderer = tiny_skia();
+    let frame = Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+    let mut messages = Vec::new();
+    let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), &mut renderer);
+    ui.update(&[frame.clone()], mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    let cache = ui.into_cache();
+    for msg in messages.drain(..) { test.send(msg); }
+    test.command("panel.agents");
+    let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+    ui.update(&[frame], mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    let mut label = iced_test::Selector::find("Live Agents");
+    ui.operate(&renderer, &mut operation::black_box(&mut label));
+    let Outcome::Some(Some(label)) = label.finish() else { panic!("selected tab should be in the strip") };
+    assert!(label.visible_bounds().is_none(), "the newly appended Agents label starts clipped");
+    let mut cache = ui.into_cache();
+    for message in messages {
+        let task = test.app.update(message);
+        let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+        widget_actions(task, &mut ui, &renderer);
+        cache = ui.into_cache();
+    }
+    let (pane, _) = test.app.shell.tiles.find("agents").unwrap();
+    let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+    let mut tab_and_close = Id::new(format!("omgui-tiles-pill-{pane:?}-agents-group")).find();
+    ui.operate(&renderer, &mut operation::black_box(&mut tab_and_close));
+    let Outcome::Some(Some(group)) = tab_and_close.finish() else { panic!("selected tab should be in the strip") };
+    assert!(group.visible_bounds().is_some_and(|visible| visible.width >= group.bounds().width - 0.5));
+}
 
 #[test]
 fn compact_editor_commits_ime_and_sends_the_attachment_on_the_original_session() {

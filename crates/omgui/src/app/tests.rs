@@ -1299,9 +1299,16 @@ fn screens_route_to_tiles_or_detached_windows() {
 #[test]
 fn agent_definitions_form_fits_default_dock() {
     let mut test = TestApp::test("omp");
+    let palette = omgui_ui_core::commands::palette(&test.app);
+    for (id, title) in [("panel.agents", "Open Live Agents tab"), ("tab.screen.agents", "Open Agent Definitions tab")] {
+        assert_eq!(palette.iter().find(|item| item.id.as_str() == id).map(|item| item.title.as_str()), Some(title));
+    }
+    test.command("panel.agents");
     test.command("tab.screen.agents");
     let size = Size::new(1600.0, 1000.0);
     let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+    assert!(ui.find("Live Agents").is_ok());
+    assert!(ui.find("Agent Definitions").is_ok());
     let new_agent = ui.find("New agent").unwrap().bounds(); // lint:allow
     let description = ui.find("Description").unwrap().bounds(); // lint:allow
     assert!(description.x + description.width <= size.width, "the field label is inside the dock: {description:?}");

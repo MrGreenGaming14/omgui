@@ -26,6 +26,17 @@ fn tile_focus(app: &mut App, direction: pane_grid::Direction) -> Task<Message> {
     tiles::update(app, TileMsg::Focus(pane))
 }
 
+fn open_help(app: &mut App, page: &str) -> Task<Message> {
+    let url = match page {
+        "start" => "https://github.com/MrGreenGaming14/omp-gui/blob/main/docs/first-run.md",
+        "docs" => "https://github.com/MrGreenGaming14/omp-gui/blob/main/docs/README.md",
+        _ => return unknown(app, "help.", page),
+    };
+    app.shell.sidebar.machines_open = false;
+    app.open_link(url);
+    Task::none()
+}
+
 pub const COMMANDS: &[Command] = &[
     Command::new("activity.pins.open", "Customize activity bar", "Commands", |app, _| windows::update(app, WindowMsg::OpenSettings(SettingsTab::Workspace))),
     Command::new("session.new", "New session", "Commands", |app, _| sidebar::new_session(app)).slash("new", "Start a new session").keys(&[(C('n'), PRIMARY)]),
@@ -56,12 +67,14 @@ pub const COMMANDS: &[Command] = &[
     Command::new("layout.lock.toggle", "", "Commands", |app, _| tiles::update(app, TileMsg::ToggleLock))
         .keys(&[(C('l'), PRIMARY.union(SHIFT))])
         .each(|app| vec![(String::new(), (if app.shell.layout_locked { "Unlock tile layout" } else { "Lock tile layout" }).to_owned())]),
-    Command::new("panel.agents", "Open Agents tab", "Commands", |app, _| open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
+    Command::new("panel.agents", "Open Live Agents tab", "Commands", |app, _| open_tab(app, "agents")).keys(&[(C('a'), Modifiers::ALT)]),
     Command::new(settings::projects::notes::COMMAND, "Open notes", "Commands", |app, _| settings::projects::notes::open_active(app)),
     Command::new("project.tabs.toggle", "", "Commands", |app, _| workspace::toggle_tabs(app))
     .each(|app| vec![(String::new(), (if app.shell.workspace.project_tabs { "Hide project tabs" } else { "Show project tabs" }).to_owned())]),
     Command::new("palette.toggle", "Command palette", "Commands", |app, _| update(app, ShellMsg::Palette(palette::Message::Toggle))).keys(&[(C('k'), PRIMARY)]),
     Command::new("panel.catalog", "Open panel chooser", "Commands", |app, _| tiles::open_catalog(app)).keys(&[(C('p'), PRIMARY.union(SHIFT))]),
+    Command::new("help.", "", "Help", open_help)
+        .each(|_| vec![("start".into(), "Help: Getting started".into()), ("docs".into(), "Help: User documentation".into())]),
     Command::new(tiles::REVEAL_COMMAND, "", "Panels", tiles::reveal).hidden(),
     Command::new(TAB_COMMAND, "", "Commands", open_tab)
         .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
@@ -82,7 +95,10 @@ pub const NAVIGATION_COMMANDS: &[Command] = &[
     Command::new("sidebar.search", "Search sessions", "Commands", |app, _| sidebar::focus_search(app)).keys(&[(C('f'), PRIMARY.union(SHIFT))]),
     Command::new("focus.next", "Focus the next field", "Commands", |app, _| settings::models::focus_next(app)).keys(&[(N(Named::Tab), NONE)]),
     Command::new("focus.previous", "Focus the previous field", "Commands", |_, _| operation::focus_previous()).keys(&[(N(Named::Tab), SHIFT)]),
-    Command::new("keymap.show", "Keyboard shortcuts", "Commands", |app, _| update(app, ShellMsg::Palette(palette::Message::OpenShortcuts))).keys(&[(C('/'), PRIMARY)]),
+    Command::new("keymap.show", "Help: Keyboard shortcuts", "Commands", |app, _| {
+        app.shell.sidebar.machines_open = false;
+        update(app, ShellMsg::Palette(palette::Message::OpenShortcuts))
+    }).keys(&[(C('/'), PRIMARY)]),
     Command::new("sidebar.tools", "Show tools", "Commands", |app, _| tools::open(app)),
     Command::new("sidebar.peers", "Show peers", "Commands", |app, _| settings::peers::open(app)),
     Command::new("session.goto.", "", "Sessions", |app, n| match n.parse::<usize>() {
@@ -110,15 +126,25 @@ pub const NAVIGATION_COMMANDS: &[Command] = &[
         let pinned = app.sessions().active.as_ref().map(|id| app.shell.sidebar.pins.contains(id.as_str()));
         pinned.map(|pinned| (String::new(), (if pinned { "Unpin session" } else { "Pin session" }).to_owned())).into_iter().collect()
     }),
-    Command::new("panel.tab.", "", "Commands", |app, n| match n.parse::<usize>() {
-        Ok(index) => match app.shell.tiles.dock_tabs().get(index.wrapping_sub(1)).cloned() {
-            Some(tab) => open_tab(app, &tab),
-            None => {
-                app.notify(format!("There is no dock tab {n}"));
-                Task::none()
+    Command::new("panel.tab.", "", "Commands", |app, n| {
+        let Ok(index) = n.parse::<usize>() else { return unknown(app, "panel.tab.", n) };
+        let index = index.wrapping_sub(1);
+        let tiles = &mut app.shell.tiles;
+        let visible = tiles.dock_tabs();
+        let hidden = visible.is_empty();
+        let tabs = if hidden { tiles.hidden_dock_tabs() } else { visible };
+        let Some(tab) = tabs.get(index).cloned() else {
+            app.notify(format!("There is no dock tab {n}"));
+            return Task::none();
+        };
+        if hidden {
+            if app.shell.layout_locked {
+                app.notify("Unlock the tile layout to show the dock");
+                return Task::none();
             }
-        },
-        Err(_) => unknown(app, "panel.tab.", n),
+            tiles.restore_tab(&tab);
+        }
+        open_tab(app, &tab)
     })
     .hidden(),
 ];
