@@ -103,12 +103,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::EditMenu(pane, edit) => set_menu(app, pane, edit),
         Msg::AddKind(pane, id) => {
             if let Some((_, edit)) = app.shell.tiles.menu.take().filter(|(target, _)| *target == pane) {
-                edit_kind(app, pane, edit, &id);
+                return edit_kind(app, pane, edit, &id);
             }
         }
         Msg::EditKind(pane, edit, id) => {
             app.shell.tiles.menu = None;
-            edit_kind(app, pane, edit, &id);
+            return edit_kind(app, pane, edit, &id);
         }
         Msg::Reset => {
             let layout = if app.profiles().profile.chat_first { Layout::chat_first() } else { Layout::default() };
@@ -209,14 +209,14 @@ fn set_menu(app: &mut App, pane: Pane, edit: Edit) {
     }
 }
 
-fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) {
-    if title(app, id).is_none() || !available(app, id) { return; }
+fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) -> Task<Message> {
+    if title(app, id).is_none() || !available(app, id) { return Task::none(); }
     if edit == Edit::Replace
         && let Some(old) = app.shell.tiles.grid.get(pane).and_then(|stack| stack.tabs.get(stack.active)).cloned()
         && !app.shell.windows.is_detached(&old)
         && omgui_ui_surfaces::editor::close_blocked(app, &old)
     {
-        return;
+        return Task::none();
     }
     let tiles = &mut app.shell.tiles;
     match edit {
@@ -227,6 +227,10 @@ fn edit_kind(app: &mut App, pane: Pane, edit: Edit, id: &str) {
     if matches!(app.shell.screen, Some(s) if Some(s) == id.strip_prefix("screen.")) {
         app.shell.screen = None;
     }
+    if let Some(id) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return super::session_tiles::load(app, id);
+    }
+    Task::none()
 }
 
 pub(super) fn arrange_bar(app: &App) -> Element<'_, Message> {
@@ -406,6 +410,9 @@ pub fn title<'a>(app: &'a App, id: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<Icon>)> {
+    if let Some(session) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return Some((app.sessions().summary(session).map_or("Pinned Chat", |s| s.title.as_str()), Some(Icon::Chat)));
+    }
     app.state::<Catalog>().0.iter().find(|kind| kind.id == id).map(|kind| (kind.title, kind.icon))
         .or_else(|| button_bars::tile_bar(app, id).map(|bar| (bar.id.as_str(), Some(Icon::Play))))
         .or_else(|| profile_tile(app, id).map(|def| (def.title.as_str(), def.icon.as_deref().and_then(Icon::parse))))
@@ -414,6 +421,9 @@ pub(crate) fn kind_label<'a>(app: &'a App, id: &str) -> Option<(&'a str, Option<
 
 /// Renders a tile by catalog id; unknown ids draw a removable placeholder.
 pub fn view_kind<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
+    if let Some(session) = omgui_ui_core::shell::tiles::chat_session(id) {
+        return super::session_tiles::view(app, session);
+    }
     if let Some(bar) = button_bars::tile_bar(app, id) { return button_bars::tile(app, bar) }
     if let Some(editor) = omgui_ui_surfaces::editor::view(app, id) { return editor }
     if profile_tile(app, id).is_some() && let Some(tile) = omgui_ui_profiles::tiles::view(app, id) { return tile }
@@ -659,9 +669,14 @@ fn menu_view<'a>(app: &'a App, pane: Pane) -> Element<'a, Message> {
     });
     let hide = (app.shell.tiles.grid.len() > 1).then(|| menu_row(None, "Hide pane", false, msg(Msg::HidePane(pane))));
     let heading = label(edit_label(edit), T::Caption, Tone::Muted);
-    let mut rows = kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
+    let chats = super::session_tiles::choices(app).into_iter().filter_map(|session| {
+        let id = format!("{}{}", omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX, session.id);
+        available(app, &id).then(|| menu_row(Some(Icon::Chat), format!("Chat: {}", super::session_tiles::name(session)),
+            false, msg(Msg::AddKind(pane, id))))
+    }).take(5);
+    let mut rows = chats.chain(kinds(app).filter(|(id, ..)| available(app, id)).map(|(id, title, icon)| {
         menu_row(icon, title, false, msg(Msg::AddKind(pane, id.into_owned())))
-    }).peekable();
+    })).peekable();
     let mut list = column![].extend(choices).push(hide).push(heading).spacing(sp(Sp::Xs));
     if rows.peek().is_none() {
         list = list.push(label("No more tiles", T::Caption, Tone::Faint));

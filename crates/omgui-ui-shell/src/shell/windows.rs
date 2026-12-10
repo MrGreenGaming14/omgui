@@ -335,6 +335,8 @@ pub fn event(app: &mut App, id: window::Id, event: window::Event) -> Task<Messag
         window::Event::FileDropped(path) => {
             if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("omgui-profile")) {
                 screens::profiles::import_path(app, path)
+            } else if let Some(session) = omgui_ui_session::sessions::chat_at_window(app, Some(id)).map(SessionId::from) {
+                omgui_ui_chat::chat::composer::file_dropped(app, &Some(session), path)
             } else {
                 omgui_ui_chat::chat::file_dropped(app, path)
             }
@@ -451,6 +453,7 @@ pub fn apply_layout(app: &mut App, layout: &Layout) -> Task<Message> {
             tasks.push(spawn_at(app, Detached::Tab(win.tab.clone()), size));
         }
     }
+    tasks.push(super::session_tiles::restore(app));
     Task::batch(tasks)
 }
 

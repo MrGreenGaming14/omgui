@@ -67,6 +67,7 @@ pub fn showing_child(app: &App) -> bool { app.sessions().active.as_ref().is_some
 
 /// The session whose decisions the chat shows: the active one, or its selected delegated child.
 pub fn decision_session(app: &App) -> Option<&str> {
+    if let Some(session) = super::focused_chat(app) { return Some(session) }
     let parent = app.sessions().active.as_ref()?.as_str();
     match selected(app, parent) {
         Some(child) if child.delegated => Some(&child.id),

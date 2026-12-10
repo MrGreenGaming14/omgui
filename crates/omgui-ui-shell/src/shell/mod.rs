@@ -5,6 +5,7 @@ mod focus_scope;
 #[cfg(target_os = "linux")]
 pub mod instance;
 pub mod picker;
+mod session_tiles;
 pub mod sidebar;
 pub mod tiles;
 pub mod windows;

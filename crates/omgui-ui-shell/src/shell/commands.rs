@@ -78,6 +78,12 @@ pub const COMMANDS: &[Command] = &[
     Command::new(tiles::REVEAL_COMMAND, "", "Panels", tiles::reveal).hidden(),
     Command::new(TAB_COMMAND, "", "Commands", open_tab)
         .each(|app| tiles::kinds(app).filter(|(id, ..)| !matches!(id.as_ref(), "agents" | "jam.board" | "jam.graph" | settings::projects::notes::TAB)).map(|(id, title, ..)| (id.into_owned(), format!("Open {title} tab"))).collect()),
+    Command::new("chat.pin.", "", "Chats", super::session_tiles::open).each(super::session_tiles::commands),
+    Command::new("chat.load.", "", "Chats", |app, id| {
+        let tab = format!("{}{id}", omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX);
+        if !app.shell.tiles.holds(&tab) { return Task::none() }
+        super::session_tiles::load(app, id)
+    }).hidden(),
     Command::new("theme.", "", "Theme", |app, theme| {
         if !omgui_ui_kit::theme::theme_choices().iter().any(|(key, _)| key == theme) {
             return unknown(app, "theme.", theme);

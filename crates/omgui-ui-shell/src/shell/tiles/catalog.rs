@@ -106,5 +106,5 @@ pub fn reveal(app: &mut App, id: &str) -> Task<Message> {
         // On the canonical narrow layout the sidebar is presented by this picker.
         app.shell.picker = Some(chat_first::SESSION_PICKER);
     }
-    Task::none()
+    omgui_ui_core::shell::tiles::chat_session(id).map_or_else(Task::none, |id| super::super::session_tiles::load(app, id))
 }

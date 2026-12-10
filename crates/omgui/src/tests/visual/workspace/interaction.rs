@@ -142,6 +142,60 @@ fn workspace_opening_agents_reveals_its_tab_label_and_close_control() {
 }
 
 #[test]
+fn pinned_chat_compares_two_live_sessions_and_keeps_input_and_decisions_separate() {
+    use iced::keyboard::{Key, Modifiers};
+    use iced_test::selector::Bounded as _;
+    use omgui_ui_core::shell::tiles::SESSION_CHAT_PREFIX;
+    let mut test = workspace();
+    let orchard = test.session("Review the orchard plan.");
+    let harbor = test.session("Review the harbor notes.");
+    let orchard_tile = format!("{SESSION_CHAT_PREFIX}{orchard}");
+    test.command(&format!("chat.pin.{orchard}"));
+    assert!(test.app.sessions().is_active(&harbor));
+    let orchard_pane = test.app.shell.tiles.find(&orchard_tile).unwrap().0;
+    let harbor_pane = test.app.shell.tiles.find("chat").unwrap().0;
+    assert_ne!(orchard_pane, harbor_pane);
+    let size = Size::new(1600., 1000.);
+    {
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+        let orchard = ui.find("Review the orchard plan.").unwrap().visible_bounds().unwrap();
+        let harbor = ui.find("Review the harbor notes.").unwrap().visible_bounds().unwrap();
+        assert!(harbor.x + harbor.width < orchard.x, "the open chats show different sessions side by side");
+    }
+
+    let mut renderer = tiny_skia();
+    let focus = test.app.update(Message::Run("composer.focus".into()));
+    let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), &mut renderer);
+    widget_actions(focus, &mut ui, &renderer);
+    let mut messages = Vec::new();
+    let typed = iced_test::simulator::typewrite("ask").collect::<Vec<_>>();
+    ui.update(&typed, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    let cache = ui.into_cache();
+    for msg in messages.drain(..) { test.send(msg); }
+    assert_eq!(chat::draft_text(&test.app, Some(&orchard.as_str().into())), "ask");
+    assert_eq!(chat::draft_text(&test.app, Some(&harbor.as_str().into())), "");
+
+    let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+    let enter = iced_test::simulator::tap_key(Key::Named(Named::Enter), None).collect::<Vec<_>>();
+    ui.update(&enter, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+    drop(ui);
+    for msg in messages { test.send(msg); }
+    test.prompt("ask");
+    let status = |app: &App, id: &str| app.sessions().get(id).and_then(|s| sessions::turn_status(&s.dom));
+    test.until("both turns are live and waiting", |app| status(app, &orchard) == Some("Waiting") && status(app, &harbor) == Some("Waiting"));
+
+    test.key(Key::Named(Named::Escape), Modifiers::empty());
+    test.until("Escape dismisses the pinned chat's approval", |app| status(app, &orchard) != Some("Waiting"));
+    assert_eq!(status(&test.app, &harbor), Some("Waiting"));
+    assert!(test.app.sessions().is_active(&harbor));
+    let layout = test.app.shell.tiles.to_layout(shell_state::tiles::is_editor_tab);
+    let restored = shell::windows::apply_layout(&mut test.app, &layout);
+    test.run(restored);
+    assert!(test.app.shell.tiles.rendered(&orchard_tile));
+    assert!(test.app.sessions().is_active(&harbor));
+}
+
+#[test]
 fn compact_editor_commits_ime_and_sends_the_attachment_on_the_original_session() {
     let mut test = populated();
     let waiting = test.app.sessions().active.clone().unwrap();

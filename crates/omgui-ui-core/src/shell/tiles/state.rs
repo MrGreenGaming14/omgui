@@ -30,7 +30,7 @@ pub struct Tiles {
 }
 
 fn eligible_tabs(tabs: &[String]) -> bool {
-    !tabs.iter().any(|tab| tab == CHAT || tab == SIDEBAR)
+    !tabs.iter().any(|tab| tab == CHAT || tab == SIDEBAR || super::chat_session(tab).is_some())
 }
 
 struct Placement {

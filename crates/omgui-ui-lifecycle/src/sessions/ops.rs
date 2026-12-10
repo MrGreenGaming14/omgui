@@ -144,6 +144,12 @@ pub fn open(app: &mut App, id: SessionId) -> Task<Message> {
     }
 }
 
+pub(super) fn open_in_tile(app: &mut App, id: SessionId) -> Result<Task<Message>, String> {
+    if app.sessions().get(id.as_str()).is_some() { return Ok(Task::none()) }
+    load(app, &id)?;
+    Ok(react(app, &Change::Loaded(id)))
+}
+
 fn load(app: &mut App, id: &SessionId) -> Result<(), String> {
     if app.sessions().get(id.as_str()).is_some_and(Session::is_local) { return Ok(()) }
     let omgui_app::OpenSession { live, dom, recovery } = app.services.application.open_session(id.as_str())

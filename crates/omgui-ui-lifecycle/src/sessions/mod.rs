@@ -339,6 +339,7 @@ pub const COMMANDS: &[Command] = &[
 /// The session behaviour the root registers as the session's lifecycle.
 pub static LIFECYCLE: Lifecycle = Lifecycle {
     update, react, send, rewind, config, start, start_from_center, spawn, open, open_copy, load_child, activate, resume,
+    open_in_tile: ops::open_in_tile,
     reserve_notice, send_notice, send_recovered, interrupt, interrupt_and_close, close, replace, delete, release_worker,
     read_turns, restart_for_access, maybe_restart,
     locate_roles: roles::locate_if_missing,
