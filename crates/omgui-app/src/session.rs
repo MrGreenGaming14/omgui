@@ -20,6 +20,10 @@ use crate::session_controls;
 use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
 
+mod prompt_queue;
+pub use prompt_queue::{PromptDelivery, PromptMode};
+use prompt_queue::PromptQueue;
+
 pub type Retirement = Shared<BoxFuture<'static, Result<()>>>;
 
 #[derive(Default)]
@@ -32,6 +36,7 @@ pub(super) struct Sessions {
 #[derive(Default)]
 pub(super) struct Slot {
     pub(super) lane: RwLock<()>,
+    send: AsyncMutex<()>,
     state: Mutex<SlotState>,
 }
 
@@ -49,6 +54,7 @@ struct Bound {
     decisions: Arc<DecisionWatch>,
     turn_policy: Arc<Mutex<TurnPolicy>>,
     answer: Arc<AsyncMutex<()>>,
+    prompts: PromptQueue,
     observer: AbortHandle,
 }
 
@@ -384,7 +390,7 @@ impl Application {
         let task = tokio::spawn(observe(Arc::downgrade(&self.0), id.to_owned(), Arc::clone(&running), writer.clone(), decisions.clone(), dom.seq(), subscription, ready));
         let mut policy = TurnPolicy::default();
         if let Some(hooks) = state.starting_hooks.take() { policy.hooks = hooks; }
-        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), answer: Arc::default() });
+        state.bound = Some(Bound { running: running.clone(), writer, decisions, turn_policy: Arc::new(Mutex::new(policy)), observer: task.abort_handle(), answer: Arc::default(), prompts: PromptQueue::default() });
         drop(state);
         self.publish(AppEvent::Bound { session: id.to_owned() });
         let _ = begin.send(());
@@ -442,26 +448,31 @@ impl Application {
     }
 
     pub async fn send_with_delivery(&self, id: &str, prompt: Prompt) -> Result<(), DeliveryError> {
-        self.send_inner(id, None, None, true, prompt, None).await
+        self.send_with_mode(id, prompt, None).await.map(drop)
+    }
+
+    pub async fn send_with_mode(&self, id: &str, prompt: Prompt, mode: Option<PromptMode>) -> Result<PromptDelivery, DeliveryError> {
+        self.send_inner(id, None, None, true, prompt, None, mode).await
     }
 
     pub(super) async fn send_in(&self, id: &str, expected: &Arc<SessionWriter>, prompt: Prompt) -> Result<()> {
-        self.send_inner(id, None, Some(expected), true, prompt, None).await.map_err(DeliveryError::into_error)
+        self.send_inner(id, None, Some(expected), true, prompt, None, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
     pub async fn send_bound(&self, id: &str, binding: &Arc<dyn HarnessSession>, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, Some(binding), None, false, prompt, shell).await.map_err(DeliveryError::into_error)
+        self.send_inner(id, Some(binding), None, false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
     pub async fn send_prepared(&self, id: &str, prompt: Prompt, shell: Option<(String, bool)>) -> Result<()> {
-        self.send_inner(id, None, None, false, prompt, shell).await.map_err(DeliveryError::into_error)
+        self.send_inner(id, None, None, false, prompt, shell, None).await.map(drop).map_err(DeliveryError::into_error)
     }
 
     async fn send_inner(&self, id: &str, expected: Option<&Arc<dyn HarnessSession>>, writer: Option<&Arc<SessionWriter>>,
-        orchestrate: bool, mut prompt: Prompt, shell: Option<(String, bool)>) -> Result<(), DeliveryError>
+        orchestrate: bool, prompt: Prompt, shell: Option<(String, bool)>, mode: Option<PromptMode>) -> Result<PromptDelivery, DeliveryError>
     {
-        use DeliveryError::{Rejected, Uncertain};
+        use DeliveryError::Rejected;
         let slot = self.existing_slot(id).ok_or_else(|| Rejected(missing_binding(id)))?;
+        let _serial = slot.send.lock().await;
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot).map_err(Rejected)?;
         check_binding(&running, expected).map_err(Rejected)?;
@@ -469,20 +480,47 @@ impl Application {
             return Err(Rejected(Error::new(Errc::Conflict, "the selected journal was replaced")));
         }
         let reg = self.require_adapter(running.harness()).map_err(Rejected)?;
-        let plan = live.writer.with_dom(|dom| {
-            if !app_plan_active(&reg, dom) { return Ok(false); }
+        let plan = self.check_send_plan(&reg, &running, &live).map_err(Rejected)?;
+        let prompt = if let Some(mode) = mode {
+            let busy = prompt_queue::busy(running.as_ref(), &live.writer);
+            if busy && mode == PromptMode::Steer {
+                if !reg.adapter.capabilities().queue_mid_turn {
+                    return Err(Rejected(Error::new(Errc::Unsupported,
+                        format!("{} cannot steer a running turn; use Queue instead", running.harness()))));
+                }
+                prompt
+            } else {
+                match self.admit_prompt(id, &slot, &running, busy, prompt)? {
+                    prompt_queue::Admission::Queued(receipt) => return Ok(PromptDelivery::Queued(receipt)),
+                    prompt_queue::Admission::Send(prompt) => prompt,
+                }
+            }
+        } else { prompt };
+        self.dispatch_prompt(id, &running, &live, plan, orchestrate, prompt, shell).await?;
+        Ok(PromptDelivery::Sent)
+    }
+
+    fn check_send_plan(&self, reg: &RegisteredAdapter, running: &Arc<dyn HarnessSession>, live: &Live) -> Result<bool> {
+        live.writer.with_dom(|dom| {
+            if !app_plan_active(reg, dom) { return Ok(false); }
             let pref = session_controls::journal_approval(dom).or_else(|| self.config().load().ok()?.harness.approval_modes.remove(running.harness()));
             let pref = pref.as_ref();
-            check_plan(&reg, Some(running.as_ref()), Some(dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
+            check_plan(reg, Some(running.as_ref()), Some(dom), pref.map(|p| p.mode.as_str()), pref.map(|p| p.selection.as_str()))?;
             if dom.iter().any(|node| waiting(node) && plan::is_app_plan(dom, node.id)) { return fail(Errc::Busy, "Answer the plan review before sending another prompt"); }
             Ok(true)
-        }).map_err(Rejected)?;
+        })
+    }
+
+    async fn dispatch_prompt(&self, id: &str, running: &Arc<dyn HarnessSession>, live: &Live, plan: bool,
+        orchestrate: bool, mut prompt: Prompt, shell: Option<(String, bool)>) -> Result<(), DeliveryError>
+    {
+        use DeliveryError::{Rejected, Uncertain};
         if orchestrate {
             self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)))?;
             self.prepare_orchestrated_prompt(id, &mut prompt);
         }
         if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
-        let turn_policy = self.turn_policy(id, &running);
+        let turn_policy = self.turn_policy(id, running);
         if shell.is_none() && let Some(policy) = &turn_policy {
             self.before_turn(running.as_ref(), &live.writer, policy, &mut prompt);
         }

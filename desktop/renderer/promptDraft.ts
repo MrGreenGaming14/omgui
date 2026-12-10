@@ -1,3 +1,4 @@
+import type {BusySendMode} from '../shared/preferences';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 
 export type DraftImage = {number: number; file: File};
@@ -144,11 +145,11 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
   });
 }
 
-export async function sendDraft(session: string, draft: Draft) {
+export async function sendDraft(session: string, draft: Draft, mode?: BusySendMode) {
   const active = activeImages(draft);
-  if (!active.length) return window.omgui.send(session, draft.text);
+  if (!active.length) return window.omgui.send(session, draft.text, undefined, mode);
   const warning = imageLimit(active);
   if (warning) throw new Error(warning);
   const images = await Promise.all(active.map(async ({file}) => new Uint8Array(await file.arrayBuffer())));
-  return window.omgui.send(session, draft.text, images);
+  return window.omgui.send(session, draft.text, images, mode);
 }

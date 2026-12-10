@@ -122,6 +122,24 @@ test('workspace color scheme survives a fresh read and Follow system removes onl
   assert.match(saved, /reduce_motion = true/);
 });
 
+test('busy messages default to Queue and Settings persist the chosen mode', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
+    JSON.stringify({kind: 'busyMessageMode', value})));
+  assert.equal((await read()).busyMessageMode, 'queue');
+  await writeFile(file, 'version = 1\nbusy_message_mode = "steer"\nreduce_motion = true\n');
+  assert.equal((await read()).busyMessageMode, 'steer');
+  assert.equal((await save('queue')).busyMessageMode, 'queue');
+  assert.equal((await read()).busyMessageMode, 'queue');
+  assert.equal((await save('steer')).busyMessageMode, 'steer');
+  assert.equal((await read()).busyMessageMode, 'steer');
+  const saved = await readFile(file, 'utf8');
+  assert.match(saved, /busy_message_mode = "steer"/);
+  assert.match(saved, /reduce_motion = true/);
+});
+
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {
   const dir = await fixture(t);
   const data = join(dir, 'new');

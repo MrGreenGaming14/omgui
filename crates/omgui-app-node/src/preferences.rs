@@ -10,7 +10,7 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
+    app::{BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -332,6 +332,7 @@ struct Settings<'a> {
     color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
+    busy_message_mode: BusySendMode,
     interop_enabled: bool,
     harnesses: Vec<HarnessSetting>,
 }
@@ -361,6 +362,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
+        busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
         harnesses,
     })
@@ -379,6 +381,7 @@ enum Setting {
     ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
+    BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
     AppRules { harness: String, value: bool },
 }
@@ -433,6 +436,12 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             }
             if config.chat_line_length != length { edit(&["chat_line_length"], length.map(|length| value(i64::from(length))))?; }
             config.chat_line_length = length;
+        }
+        Setting::BusyMessageMode { value: mode } => {
+            if config.busy_message_mode != mode {
+                edit(&["busy_message_mode"], (mode == BusySendMode::Steer).then(|| value("steer")))?;
+            }
+            config.busy_message_mode = mode;
         }
         Setting::InteropEnabled { value: enabled } => {
             if config.interop.enabled != enabled { edit(&["interop", "enabled"], (!enabled).then(|| value(false)))?; }

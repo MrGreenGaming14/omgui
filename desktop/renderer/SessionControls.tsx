@@ -206,11 +206,6 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   }
 
   const isDraft = session === null;
-  const catalogProblem = readError || (missingDefault
-    ? needsModel
-      ? 'omp CLI found, but no default model is selected. Set a provider/model ID here, or configure a model in omp and reload choices.'
-      : 'Using your session model choice instead of the missing omp default.'
-    : state?.modelUnavailable) || state?.rolesUnavailable;
   if (!state) return readError ? (
     <VStack gap={2} hAlign="start" className="session-controls">
       <Text role="status" type="supporting" wordBreak="break-word">{readError}</Text>
@@ -278,13 +273,10 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
           {state.modelPending && state.permissionOnResume
             ? 'Model and permissions apply' : state.modelPending ? 'Model choice applies' : 'Permissions apply'} when this session resumes.
         </Text>}
-        {catalogProblem && <Text type="supporting" color="secondary">{catalogProblem}</Text>}
       </VStack>
-      {(catalogProblem || state.modelPending) && <HStack gap={1} wrap="wrap">
+      {(needsModel || (session && state.modelPending)) && <HStack gap={1} wrap="wrap">
         {session && state.modelPending && <Button label="Cancel pending model change" size="sm" variant="ghost"
           isDisabled={disabled} onClick={() => void applySelection(session, {kind: 'resetModel'})} />}
-        {catalogProblem && <Button label="Reload choices" size="sm" variant="ghost" isDisabled={disabled} isLoading={loading}
-          onClick={() => setRefresh(n => n + 1)} />}
         {needsModel && <Button label="Use a project’s model settings…" variant="ghost" size="sm"
           isDisabled={!chooseProjectModel || loading} onClick={chooseProjectModel} />}
       </HStack>}

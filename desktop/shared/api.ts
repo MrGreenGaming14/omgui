@@ -1,3 +1,4 @@
+import type {BusySendMode} from './preferences';
 import type {FeatureApi} from './features';
 import type {LocalPngStatus} from './localPng';
 import type {ProjectNote} from './notes';
@@ -116,7 +117,7 @@ export interface OmguiApi extends FeatureApi {
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
-  send(id: string, text: string, images?: Uint8Array[]): Promise<void>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   loadLayout(): Promise<unknown>;

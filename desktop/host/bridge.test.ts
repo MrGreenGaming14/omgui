@@ -106,10 +106,15 @@ test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', 
 
   await api.send('local-session', 'Hello');
   await api.send('local-session', '', [png]);
+  await api.send('local-session', 'Next', undefined, 'queue');
+  await api.send('local-session', 'Instead', [png], 'steer');
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, 'interrupt']), /Invalid busy send mode/);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
 
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
     ['omgui:send', 'local-session', 'Hello'],
     ['omgui:send', 'local-session', '', [png]],
+    ['omgui:send', 'local-session', 'Next', undefined, 'queue'],
+    ['omgui:send', 'local-session', 'Instead', [png], 'steer'],
   ]);
 });

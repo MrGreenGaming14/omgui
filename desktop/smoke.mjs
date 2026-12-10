@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 
 const require = createRequire(import.meta.url);
@@ -514,7 +514,7 @@ async function exercise(window, BrowserWindow, consent) {
   await expectPage(contents, 'a live reply and enabled Interrupt', ({button, hasMessage, main, ready}, prompt, reply) =>
     hasMessage(prompt) && hasMessage(reply) && ready(button('Interrupt', main)), interruptTurn.prompt, interruptTurn.reply);
   await expectPage(contents, 'a focused working composer offering Escape to interrupt', ({composer, main, visible}) =>
-    composer === document.activeElement && composer.getAttribute('aria-keyshortcuts') === 'Escape' &&
+    composer === document.activeElement && composer.getAttribute('aria-keyshortcuts')?.split(' ').includes('Escape') &&
     visible(main.querySelector('.conversation-composer .composer-status[data-phase="working"]')));
   pressKey(contents, 'Escape');
   await expectPage(contents, 'the interrupted turn to return to idle', ({button, composer, hasMessage, main, ready, visible}, reply) =>
@@ -531,6 +531,26 @@ async function exercise(window, BrowserWindow, consent) {
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
     hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
+  await typeMessage(contents, activityTurn.prompt);
+  await screenshot(contents, 'busy-queue');
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'unsupported steering restores the draft without interrupting Codex', ({button, composer, main, ready}, text) =>
+    composer.value === text && ready(button('Queue', main)) && ready(button('Interrupt', main)) &&
+    /steer/i.test(main.querySelector('.action-error')?.textContent ?? ''), activityTurn.prompt);
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Enter queues the restored draft without interrupting', ({button, composer, main, ready}) =>
+    composer.value === '' && ready(button('Interrupt', main)));
+  await clickButton(contents, 'Settings', 'nav');
+  mouseClick(contents, await expectPage(contents, 'Steer setting', ({point}) =>
+    point([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Steer'))));
+  await expectPage(contents, 'composer follows saved Steer setting', ({button, main}) => !!button('Steer', main));
+  await screenshot(contents, 'busy-settings');
+  pressKey(contents, 'Escape');
+  mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
+  await typeMessage(contents, station.prompt);
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'Ctrl+Enter queues once and keeps Steer selected', ({button, composer, main}) =>
+    composer.value === '' && !!button('Steer', main));
   await screenshot(contents, 'running');
   await selectSession(contents, orchard, station);
   await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
@@ -538,6 +558,9 @@ async function exercise(window, BrowserWindow, consent) {
     !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
   await screenshot(contents, 'done');
   await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
+  await expectPage(contents, 'the first queued reply in the transcript', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
+  const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
+  assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, activityTurn.prompt, station.prompt]);
   await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
     !button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
 

@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
+use omgui_app::{Application, PromptDelivery, PromptMode};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
@@ -217,9 +218,20 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
 }
 
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>) -> Result<AsyncBlock<()>> {
-    let images = validate_session_id(&id).and_then(|()| prompt_images(&text, images));
-    AsyncBlockBuilder::new(async move { send_prompt(data_dir, id, text, images?).await }).build(&env)
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>) -> Result<AsyncBlock<()>> {
+    let input = validate_session_id(&id).and_then(|()| {
+        let mode = match mode.as_deref() {
+            None => None,
+            Some("steer") => Some(PromptMode::Steer),
+            Some("queue") => Some(PromptMode::Queue),
+            Some(_) => return Err(Error::new(Status::InvalidArg, "Message delivery must be 'steer' or 'queue'")),
+        };
+        Ok((prompt_images(&text, images)?, mode))
+    });
+    AsyncBlockBuilder::new(async move {
+        let (images, mode) = input?;
+        send_prompt(data_dir, id, text, images, mode).await
+    }).build(&env)
 }
 
 fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
@@ -248,7 +260,7 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>) -> Result<()> {
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
     let app = {
         let _projects = lease.lock_projects().await;
@@ -259,18 +271,44 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         app
     };
     let mut prompt = Prompt { text, ..Prompt::default() };
-    if images.is_empty() {
-        return app.send(&id, prompt).await.map_err(|error| operation_error("Send message", error));
+    let staged = if images.is_empty() {
+        None
+    } else {
+        let dir = sent_images::session_dir(lease.data_dir(), &id);
+        let (staged, attachments, keys) = blocking(move || {
+            sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
+        }).await?;
+        (prompt.attachments, prompt.sent_images) = (attachments, keys);
+        Some(staged)
+    };
+    let delivery = app.send_with_mode(&id, prompt, mode).await;
+    match delivery {
+        Ok(PromptDelivery::Queued(receipt)) => {
+            if let Some(staged) = staged {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    // A dropped receipt may mean dispatch was aborted after sending.
+                    let rejected = matches!(receipt.await, Ok(Err(DeliveryError::Rejected(_))));
+                    if let Err(error) = finish_sent_images(app, id, staged, rejected).await {
+                        eprintln!("Finish queued prompt images: {error}");
+                    }
+                });
+            }
+            Ok(())
+        }
+        result => {
+            if let Some(staged) = staged {
+                let rejected = matches!(result, Err(DeliveryError::Rejected(_)));
+                finish_sent_images(app.clone(), id, staged, rejected).await?;
+            }
+            result.map(drop).map_err(|error| operation_error("Send message", error.into_error()))
+        }
     }
-    let dir = sent_images::session_dir(lease.data_dir(), &id);
-    let (staged, attachments, keys) = blocking(move || {
-        sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
-    }).await?;
-    (prompt.attachments, prompt.sent_images) = (attachments, keys);
-    let delivery = app.send_with_delivery(&id, prompt).await;
+}
+
+async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) -> Result<()> {
     // Keep originals if a send may have queued them or a journal already owns them.
-    if matches!(&delivery, Err(DeliveryError::Rejected(_))) {
-        let app = app.clone();
+    if rejected {
         blocking(move || {
             if sent_images::recorded(&app, &id, &sent_images::first_key(&staged)) == Some(false) {
                 if let Err(error) = staged.close() {
@@ -284,7 +322,7 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
     } else {
         let _ = staged.keep();
     }
-    delivery.map_err(|error| operation_error("Send message", error.into_error()))
+    Ok(())
 }
 
 #[napi]

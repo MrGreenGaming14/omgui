@@ -1,6 +1,6 @@
 use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
-use omgui_settings::app::{Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
+use omgui_settings::app::{BusySendMode, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
 use omgui_util::error::Errc;
 use std::fs;
 use std::path::Path;
@@ -222,6 +222,18 @@ fn chat_line_length_accepts_bounds_and_round_trips() {
         assert_eq!(raw(&store)["chat_line_length"].as_integer(), Some(i64::from(length)));
         assert_eq!(load_from_disk(&store), c);
     }
+}
+
+#[test]
+fn busy_message_mode_defaults_to_queue_and_preserves_steering_on_save() {
+    let (_dir, store) = store_with("version = 1\n");
+    assert_eq!(store.load().unwrap().busy_message_mode, BusySendMode::Queue);
+    store.edit(|c| c.busy_message_mode = BusySendMode::Steer).unwrap();
+    assert_eq!(raw(&store)["busy_message_mode"].as_str(), Some("steer"));
+    assert_eq!(load_from_disk(&store).busy_message_mode, BusySendMode::Steer);
+    store.edit(|c| c.busy_message_mode = BusySendMode::Queue).unwrap();
+    assert!(!raw(&store).contains_key("busy_message_mode"));
+    assert_eq!(load_from_disk(&store).busy_message_mode, BusySendMode::Queue);
 }
 
 #[test]
