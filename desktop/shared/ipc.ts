@@ -27,7 +27,7 @@ export interface Request<Args extends unknown[]> {
   parse(args: readonly unknown[]): Args;
 }
 
-function request<Args extends unknown[]>(
+export function request<Args extends unknown[]>(
   name: string,
   arity: number,
   parse: (args: readonly unknown[]) => Args,

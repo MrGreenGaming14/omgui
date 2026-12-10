@@ -11,9 +11,15 @@ import {BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TI
 import type {BuiltinTile, LayoutAction, LayoutState, Pane, Split, Tile, Tree} from './model';
 import './tiling.css';
 
-const titles: Record<BuiltinTile, string> = {sidebar: 'Sidebar', chat: 'Chat', composer: 'Composer', decisions: 'Decisions', notes: 'Notes'};
-type GlyphName = IconName | 'plus' | 'maximize' | 'restore' | 'chat' | 'lock' | 'script' | 'notes';
-const icons: Record<BuiltinTile, GlyphName> = {sidebar: 'viewColumns', chat: 'chat', composer: 'arrowUp', decisions: 'checkDouble', notes: 'notes'};
+const titles: Record<BuiltinTile, string> = {
+  sidebar: 'Sidebar', chat: 'Chat', composer: 'Composer', decisions: 'Decisions', notes: 'Notes',
+  files: 'Files', terminal: 'Terminal', diff: 'Diff',
+};
+type GlyphName = IconName | 'plus' | 'maximize' | 'restore' | 'chat' | 'lock' | 'script' | 'notes' | 'folder';
+const icons: Record<BuiltinTile, GlyphName> = {
+  sidebar: 'viewColumns', chat: 'chat', composer: 'arrowUp', decisions: 'checkDouble', notes: 'notes',
+  files: 'folder', terminal: 'script', diff: 'viewColumns',
+};
 const paneMinPixels = 50;
 
 type Dispatch = (action: LayoutAction) => void;
@@ -95,6 +101,7 @@ function Glyph({name}: {name: GlyphName}) {
     : name === 'restore' ? 'M14 2 9 7m0-5v5h5M2 14l5-5M2 9h5v5'
     : name === 'chat' ? 'm8 2 1.4 4.6L14 8l-4.6 1.4L8 14 6.6 9.4 2 8l4.6-1.4L8 2Z'
     : name === 'lock' ? 'M5 7V5a3 3 0 0 1 6 0v2M3 7h10v7H3z'
+    : name === 'folder' ? 'M2 4h4l1.5 2H14v7H2z'
     : name === 'notes' ? 'M3 2h7l3 3v9H3zM10 2v4h3M5.5 8h5M5.5 11h5'
     : name === 'script' ? 'M6 4 2 8l4 4m4-8 4 4-4 4' : undefined;
   if (path) return <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
@@ -554,6 +561,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
   function closeTile(tile: Tile) {
     closeDetached(tile);
     dispatch({type: 'close', tile});
+    if ((tile === 'files' || tile === 'terminal' || tile === 'diff') && placed.has('chat')
+      && allPanes.some(pane => pane.active === tile)) {
+      restoreTile('chat');
+      requestAnimationFrame(() => workbench.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus());
+      return;
+    }
     refocusTab();
   }
   function finishDrag() {

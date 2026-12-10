@@ -4820,6 +4820,7 @@ dependencies = [
  "omgui-tile-api",
  "omgui-updater",
  "omgui-util",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -4827,6 +4828,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -70,6 +70,23 @@ test('Notes validates workspace requests before passing them to privileged IPC',
   assert.equal(invoke.mock.callCount(), 0);
 });
 
+test('project tools reject paths, extra arguments and implicit shell actions before IPC', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => {});
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail()}, () => active);
+  const handle = '00000000-0000-4000-8000-000000000001';
+  await assert.rejects(api.terminalStart('harbor', handle), /user gesture/);
+  await assert.rejects(api.terminalSubmit('harbor', handle, 'pwd'), /user gesture/);
+  active = true;
+  await assert.rejects(api.terminalStart('harbor', '../bad'));
+  await assert.rejects(api.terminalSubmit('harbor', handle, 'one\ntwo'));
+  await assert.rejects(api.projectDiff('/tmp'));
+  await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', '/tmp']));
+  await assert.rejects(api.readProjectFile('harbor', []));
+  await assert.rejects(api.listProjectFiles('harbor', ['..']));
+  assert.equal(invoke.mock.callCount(), 0);
+});
+
 test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', async () => {
   const invoke = mock.fn(async (..._args: unknown[]) => {});
   const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);

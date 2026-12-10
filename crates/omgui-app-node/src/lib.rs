@@ -9,6 +9,8 @@ mod preferences;
 mod usage;
 mod updates;
 mod notes;
+mod project_files;
+mod project_diff;
 
 use std::fmt::Display;
 use std::io::Write;
@@ -52,6 +54,41 @@ async fn list_sessions(data_dir: String) -> Result<String> {
         let Some(app) = app else { return Ok("[]".into()); };
         let rows = app.list().map_err(|error| operation_error("List sessions", error))?;
         serde_json::to_string(&rows).map_err(|error| operation_error("Serialize sessions", error))
+    }).await
+}
+
+/// The host supplies only a journal ID. Neither a renderer path nor a path
+/// recorded by a harness is authority to inspect the local filesystem.
+#[napi]
+async fn session_project_root(data_dir: String, id: String) -> Result<String> {
+    use omgui_core::attr;
+
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.load().await?.clone();
+    blocking(move || {
+        let unavailable = || Error::from_reason("The local project folder is unavailable");
+        let dom = app.snapshot(&id).map_err(|_| unavailable())?;
+        let root = dom.root().ok_or_else(unavailable)?;
+        if root.str_attr(attr::ID) != Some(id.as_str()) || root.str_attr(attr::NODE) != Some(app.node()) {
+            return Err(unavailable());
+        }
+        let project = root.str_attr(attr::PROJECT).filter(|p| !p.is_empty()).ok_or_else(unavailable)?;
+        let folder = FileSettingsStore::in_data_dir(lease.data_dir()).load(project)
+            .map_err(|_| unavailable())?.folder.ok_or_else(unavailable)?;
+        // Reject UNC/device paths before any metadata lookup can contact a server.
+        #[cfg(windows)]
+        if !matches!(folder.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return Err(unavailable());
+        }
+        if !folder.is_absolute() || !folder.is_dir()
+            || omgui_util::fs::canonicalize(&folder).ok().as_ref() != Some(&folder)
+        {
+            return Err(unavailable());
+        }
+        folder.into_os_string().into_string().map_err(|_| unavailable())
     }).await
 }
 

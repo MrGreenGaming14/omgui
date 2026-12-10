@@ -18,8 +18,9 @@ import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative {
+interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -189,6 +190,7 @@ async function start(): Promise<void> {
   registerUpdates(handle, native, dataDir);
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
@@ -320,6 +322,7 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });
     const contents = window.webContents;
     restrictNavigation(contents);
