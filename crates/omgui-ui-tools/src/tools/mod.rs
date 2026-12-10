@@ -708,7 +708,7 @@ pub fn host_tools(app: &App, base: &SessionConfig, target: &Target<'_>) -> Vec<T
     let mut tools = omgui_mcp::host_tools(&app.services.node.mcp, filter.clone());
     // A main omp session reaches interop through the `loa` MCP server, which its native `task` subagents inherit.
     let omp_mcp = target.harness == OMP && target.capabilities.has(Feature::McpPluginDirs) && app.services.application.has_interop_host();
-    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.services.application.interop_tools()); }
+    if interop_inject(app, target.harness) && !omp_mcp { tools.extend(app.services.application.session_interop_tools(target.harness)); }
     tools.extend(app.tools().remote.tools.iter().filter(|spec| filter(omgui_remote::SERVER_NAME, &spec.name)).cloned());
     tools
 }

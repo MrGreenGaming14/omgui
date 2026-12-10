@@ -26,7 +26,7 @@ fn omp_app() -> TestApp {
 
 fn host_call(test: &mut TestApp, session: &str, name: &str, args: Json) -> ToolOutput {
     let application = &test.app.services.application;
-    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { application.delegated_interop_tools() } else { application.interop_tools() };
+    let tools = if test.app.sessions().get(session).unwrap().is_delegated() { application.delegated_interop_tools("omp") } else { application.session_interop_tools("omp") };
     // ScriptedAdapter records tool metadata but strips the runnable closures.
     let tool = tools.into_iter().find(|tool| tool.name == name).unwrap();
     let ctx = CallCtx { session_id: session.to_owned(), harness: Some("omp".into()), ..Default::default() };

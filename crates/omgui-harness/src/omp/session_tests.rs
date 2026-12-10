@@ -43,6 +43,23 @@ fn delegated_tool_refusals_do_not_restore_default_tools() {
 }
 
 #[test]
+fn both_task_and_subagent_disable_native_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig::new("owner", dir.path());
+    for disabled in ["task", "subagent"] {
+        let session = SessionConfig { disabled_tools: vec![disabled.into()], ..Default::default() };
+        let opts = config.spawn_options(&session, None).unwrap();
+        let tools = opts.args.iter().find_map(|arg| arg.to_str()?.strip_prefix("--tools=")).unwrap();
+        assert!(tools.split(',').any(|tool| tool == "read"), "{tools}");
+        assert!(!tools.split(',').any(|tool| matches!(tool, "task" | "subagent")), "{tools}");
+
+        let settings = json!({"tools.approvalMode":{"value":"write"},"tools.approval":{"value":{}},"bash.patterns":{"value":[]}});
+        let (_, policy) = writable_policy(&settings, AccessLevel::Edits, &session).unwrap();
+        assert_eq!(policy["tools"]["approval"]["task"], "deny");
+    }
+}
+
+#[test]
 fn omp_launch_discards_approval_modes_from_other_adapters() {
     let dir = tempfile::tempdir().unwrap();
     let session = SessionConfig { approval_mode: Some("acceptEdits".into()), ..Default::default() };
@@ -77,6 +94,32 @@ fn omp_allows_read_only_host_tools_and_still_asks_for_the_rest() {
 }
 
 #[test]
+fn omp_routes_host_delegate_to_native_tasks_by_default_only_outside_capped_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = OmpAdapterConfig { memory: MemoryMode::OmpMemory, ..OmpAdapterConfig::new("owner", dir.path()) };
+    let mut session = SessionConfig {
+        instructions: Some("Keep the operator's instructions.".into()),
+        host_tools: vec![ToolSpec {
+            name: "delegate".into(), description: String::new(), input_schema: json!({}), read_only: false, destructive: false,
+            run: Arc::new(|_, _| Box::pin(async { unreachable!() })),
+        }],
+        ..Default::default()
+    };
+    let prompt = |session: &SessionConfig| {
+        let opts = config.spawn_options(session, None).unwrap();
+        let path = &opts.args.windows(2).find(|pair| pair[0] == "--append-system-prompt").unwrap()[1];
+        std::fs::read_to_string(path).unwrap()
+    };
+    let ordinary = prompt(&session);
+    assert!(ordinary.starts_with("Keep the operator's instructions.\n\n"));
+    assert!(ordinary.contains("built-in `task` tool") && ordinary.contains("explicitly requested separate CLI session"));
+    for access in [AccessLevel::ReadOnly, AccessLevel::Ask, AccessLevel::Edits] {
+        session.delegated_access = Some(access);
+        assert_eq!(prompt(&session), "Keep the operator's instructions.");
+    }
+}
+
+#[test]
 fn omp_serves_session_mcp_servers_from_a_plugin_dir() {
     let dir = tempfile::tempdir().unwrap();
     let config = OmpAdapterConfig::new("owner", dir.path());
@@ -99,6 +142,9 @@ fn omp_serves_session_mcp_servers_from_a_plugin_dir() {
     assert_eq!(mcp["mcpServers"]["loa"]["timeout"], 1_560_000);
     let presentation: Json = serde_json::from_str(overlays(&options.args).last().unwrap()).unwrap();
     assert_eq!(presentation, json!({"tools":{"commands":false},"mcp":{"evalNamespaces":false}}));
+    let context_path = &options.args.windows(2).find(|pair| pair[0] == "--append-system-prompt").unwrap()[1];
+    let context = std::fs::read_to_string(context_path).unwrap();
+    assert!(context.contains("built-in `task` tool") && context.contains("not as a fallback"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -114,6 +160,7 @@ fn omp_serves_session_mcp_servers_from_a_plugin_dir() {
     let (options, _plugin) = config.spawn_options_with_mcp(&session, None).unwrap();
     assert_eq!(overlays(&options.args), overlays(&config.spawn_options(&session, None).unwrap().args),
         "a session with only user MCP servers keeps its own tool presentation");
+    assert!(!options.args.iter().any(|arg| arg == "--append-system-prompt"));
 }
 
 #[test]

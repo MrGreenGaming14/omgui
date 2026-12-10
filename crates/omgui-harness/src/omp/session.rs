@@ -78,7 +78,13 @@ impl OmpAdapterConfig {
         }
         let context = session.context.as_deref().filter(|s| digests && !s.trim().is_empty());
         let instructions = session.instructions.as_deref().filter(|s| !s.trim().is_empty());
-        let prompt: Vec<&str> = context.into_iter().chain(instructions).collect();
+        let native_subagents = match session.delegated_access {
+            None | Some(AccessLevel::Full) => session.mcp_servers.iter().any(|server| server.name == "loa")
+                || session.host_tools.iter().any(|tool| tool.name == "delegate"),
+            _ => false,
+        };
+        let prompt: Vec<&str> = context.into_iter().chain(instructions)
+            .chain(native_subagents.then_some(NATIVE_SUBAGENT_ROUTING)).collect();
         if !prompt.is_empty() {
             arg("--append-system-prompt", write_state_file(&self.state_dir, &format!("context-{id}.md"), &prompt.join("\n\n"))?.into());
         }
@@ -170,8 +176,17 @@ const DEFAULT_TOOLS: &[&str] = &["read", "edit", "write", "bash", "grep", "glob"
 const READ_TOOLS: &[&str] = &["read", "grep", "glob", "find"];
 const ACCESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+// OMP does not alias built-ins; its native task tool is the only wire spelling.
+const NATIVE_SUBAGENT_ROUTING: &str = "For ordinary subagent work, use OMP's built-in `task` tool when available. \
+    Use LOA `delegate` only for an explicitly requested separate CLI session or another harness, \
+    not as a fallback when native subagents are unavailable.";
+
+fn tool_disabled(disabled: &[String], tool: &str) -> bool {
+    disabled.iter().any(|off| off == tool || tool == "task" && off == "subagent")
+}
+
 fn enabled_builtins(disabled: &[String]) -> Vec<&'static str> {
-    DEFAULT_TOOLS.iter().copied().filter(|tool| !disabled.iter().any(|off| off == tool)).collect()
+    DEFAULT_TOOLS.iter().copied().filter(|tool| !tool_disabled(disabled, tool)).collect()
 }
 
 fn tools_arg(tools: &[&str]) -> OsString {
@@ -314,6 +329,9 @@ fn writable_policy(config: &Json, access: AccessLevel, session: &SessionConfig) 
     // Stock --tools can force-include session-managed tools. Keep explicit
     // exclusions blocked even if OMP adds one of them to the roster.
     approvals.extend(session.disabled_tools.iter().map(|name| (name.clone(), json!("deny"))));
+    if tool_disabled(&session.disabled_tools, "task") {
+        approvals.insert("task".into(), json!("deny"));
+    }
     // --no-extensions still allows explicitly configured extension roots.
     // Suppress those roots and project MCP startup, not native tools or
     // operator-installed MCP; these sources can execute before an approval.

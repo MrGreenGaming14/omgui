@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use omgui_bus::{SessionId, SessionWriter};
-use omgui_contracts_base::tools::ToolSpec;
+use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
@@ -280,7 +280,12 @@ impl Application {
     }
 
     pub fn interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.tools() }
-    pub fn interop_server(&self) -> ToolServer { ToolServer::new(self.interop_tools(), "loa") }
+    pub fn session_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.session_tools(harness) }
+    pub fn interop_server(&self) -> ToolServer {
+        ToolServer::new(self.interop_tools(), "loa").with_tool_filter(|name, ctx| {
+            name != "subagent" || ctx.and_then(|ctx| ctx.harness.as_deref()).is_some_and(supports_session_subagent)
+        })
+    }
     pub fn set_interop_host(&self, host: Arc<HttpHost>) { self.0.orchestration.state.locked().interop.host = Some(host); }
     pub fn has_interop_host(&self) -> bool { self.0.orchestration.state.locked().interop.host.is_some() }
 
@@ -295,7 +300,7 @@ impl Application {
         Ok(())
     }
 
-    pub fn delegated_interop_tools(&self) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools() }
+    pub fn delegated_interop_tools(&self, harness: &str) -> Vec<ToolSpec> { self.0.orchestration.state.locked().interop.delegated_tools(harness) }
 
     pub fn register_interop_caller(&self, config: &mut SessionConfig, harness: &str, capabilities: &Capabilities, parent: Option<String>) {
         self.0.orchestration.state.locked().interop.register(config, harness, capabilities, parent);
@@ -326,8 +331,8 @@ impl Application {
             || !delegated && harness == "omp" && caps.has(omgui_contracts_harness::Feature::McpPluginDirs));
         if caps.host_tools && !use_mcp {
             let tools = if delegated && state.interop.live.contains_key(&config.session_id) {
-                state.interop.delegated_tools()
-            } else { state.interop.tools() };
+                state.interop.delegated_tools(harness)
+            } else { state.interop.session_tools(harness) };
             config.host_tools.extend(tools);
         }
     }

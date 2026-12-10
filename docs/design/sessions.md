@@ -73,7 +73,9 @@ omp runs as `omp --mode rpc`. The app writes one JSON command per line to omp's 
 
 ### Delegation
 
-A session delegates with the interop `delegate` tool. The child runs as a `<job kind="subagent">` in the parent's journal, so the app, the peer protocol and grants see it like any other session. The caller can follow it with `task_status` (poll), `task_wait` (block) or `task_cancel`, and answer its questions with `task_answer` when the delegation set `answer_by: parent`.
+For ordinary work in the current harness, use a subagent. In omp this uses its native `task` protocol: workers share the parent CLI process and its lifetime. Follow them through omp’s native job events and `wait`, not the interop `task_wait`. On other harnesses that expose interop, call `subagent` without a `harness` argument. OMGUI uses the caller’s harness and the same launch review, permission checks and child-session limits as `delegate`.
+
+Opening a session still starts a separate harness CLI process. Use `delegate` explicitly for a separate child session, including when selecting another harness or when a worker needs a separate permission boundary. Its `<job kind="subagent">` in the parent journal links to that session. Follow the child with `task_status` (poll), `task_wait` (block) or `task_cancel`, and answer its questions with `task_answer` when the delegation set `answer_by: parent`.
 
 Pass `cwd` to run a child in an **existing** checkout. It must be an absolute directory in the caller's Git checkout or in a registered worktree of the same repository, including a subfolder. The app resolves links and `..` before checking the boundary, rejects paths in another repository, and uses the resolved folder for startup review and for workspace-scoped approvals. It rechecks the checkout before launch. `cwd` cannot be combined with `isolation: "worktree"`, which creates a new checkout instead. Omit `cwd` to keep the caller's working folder with shared isolation.
 Explicit checkout selection requires Git 2.36 or newer. On Windows, it accepts local drive paths, not UNC or mapped network shares.
