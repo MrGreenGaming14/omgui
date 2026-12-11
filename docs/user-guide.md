@@ -136,7 +136,7 @@ For assistant Markdown, a PNG image reference and an ordinary link to the same P
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
-In Electron, open **Settings → Appearance → Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
+In Electron, **Settings → Appearance** shows the **Active profile** by name. Use **Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 

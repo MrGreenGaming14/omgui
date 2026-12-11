@@ -3,7 +3,7 @@ import test from 'node:test';
 import {themeRequests, type ThemeSnapshot} from '../shared/theme';
 import {windowTheme} from './themeChrome';
 
-const base: ThemeSnapshot = {revision: '1', active: 'system', variant: 'dark', choices: [], values: {}, sources: {}, overrides: {}, notices: [], assets: []};
+const base: ThemeSnapshot = {revision: '1', active: 'system', profileName: 'Default', variant: 'dark', choices: [], values: {}, sources: {}, overrides: {}, notices: [], assets: []};
 
 test('caption colours use native COLORREF, plain resets backdrop and opacity but not caption colour', () => {
   const snapshot = {...base, values: {'window.caption.bg': '#112244', 'window.backdrop': 'mica-alt', 'window.opacity': '0.75'}};
