@@ -65,13 +65,19 @@ async fn move_session(data_dir: String, id: String, project: Option<String>) -> 
     }).await
 }
 
+#[napi(object)]
+struct ProjectSessionFolder {
+    pub folder: Option<String>,
+    pub available: bool,
+}
+
 #[napi]
-async fn project_session_folder(data_dir: String, project: String) -> Result<Option<String>> {
+async fn project_session_folder(data_dir: String, project: String) -> Result<ProjectSessionFolder> {
     Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
-        crate::notes::require_project(lease, &store, &project)?;
-        let folder = store.load(&project).map_err(|error| operation_error("Read project folder", error))?.folder;
-        Ok(folder.filter(|folder| folder.is_absolute() && folder.is_dir()).and_then(|folder| folder.into_os_string().into_string().ok()))
+        let folder = crate::sidebar_projects::configured_folder(lease, &store, &project)?;
+        let available = folder.as_deref().is_some_and(crate::sidebar_projects::registered_folder_available);
+        Ok(ProjectSessionFolder { folder: folder.map(|path| path.to_string_lossy().into_owned()), available })
     }).await
 }
 

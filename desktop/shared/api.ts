@@ -15,6 +15,11 @@ export interface HarnessChoice {
   unavailableReason: string | null;
 }
 
+export type SessionStartResult =
+  | {status: 'started'; session: string}
+  | {status: 'canceled'}
+  | {status: 'project-repaired'; folder: string};
+
 export interface SessionRow {
   id: string;
   title: string;
@@ -200,7 +205,7 @@ export interface OmguiApi extends FeatureApi {
   copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
-  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
+  startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<SessionStartResult>;
   reconnectSession(id: string): Promise<void>;
   send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[], turn?: string): Promise<SendOutcome>;
   awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;

@@ -16,6 +16,7 @@ function createHarness(chooseFolder: (window: BrowserWindow) => Promise<string |
   const createProject = mock.fn(async (_dataDir: string, name: string, _folder: string, _instructions: string) => name);
   const native: ProjectsNative = {
     listProjects: async () => '[]',
+    projectSessionFolder: async () => ({available: false}),
     projectOverview: async () => '{}',
     createProject,
     setProjectFolder: async (_dataDir, _project, folder) => folder,

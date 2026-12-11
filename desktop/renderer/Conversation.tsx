@@ -13,6 +13,7 @@ import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import type {ProjectWorkspace} from '../shared/projects';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
@@ -224,6 +225,8 @@ interface NewSession {
   chooseHarness: (harness: string) => void;
   retryHarnesses: () => void;
   start: (sendDraft: boolean) => void;
+  openProjects: () => void;
+  workspace?: ProjectWorkspace | null;
 }
 
 const harnessNames: Record<string, string> = {
@@ -344,12 +347,13 @@ type SessionContextProps = {
 };
 
 function SessionContext({id, title, project, harness, context, newSession, canStart, isSummary = false}: SessionContextProps) {
-  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : 'Local workspace');
+  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : id ? 'Local workspace' : 'No project selected');
   const harnessLabel = harness ? (harnessNames[harness] ?? harness) : undefined;
   const modeLabel = context?.mode && context.mode !== 'normal'
     ? (context.mode === 'plan' ? 'Plan mode' : context.mode)
     : undefined;
   const showNewControls = !id && !isSummary;
+  const cwd = id ? context?.cwd : showNewControls ? newSession.workspace?.folder : undefined;
 
   return (
     <VStack gap={1} className="session-context" aria-label="Session context">
@@ -364,6 +368,8 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
             {showNewControls ? (
               <>
                 <HarnessPicker {...newSession} />
+                <Button label="Projects" size="sm" variant="ghost" icon={<Icon icon={FolderIcon} size="sm" />}
+                  isDisabled={newSession.starting} onClick={newSession.openProjects} />
                 <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
                   isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />
               </>
@@ -374,12 +380,22 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
           </HStack>
         )}
       </HStack>
-      {context?.cwd && (
+      {cwd && (
         <HStack gap={2} vAlign="center" className="session-context-directory">
           <Icon icon={FolderIcon} size="sm" color="secondary" />
-          <Text type="supporting" color="secondary" maxLines={1} className="session-context-folder">{context.cwd}</Text>
-          {context.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
+          <Text type="supporting" color="secondary" maxLines={id ? 1 : undefined} wordBreak="break-word"
+            className="session-context-folder">{cwd}</Text>
+          {context?.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
         </HStack>
+      )}
+      {showNewControls && (
+        <Text type="supporting" color="secondary">
+          {!project ? 'Choose a working folder when you start or send your first message. A project saves its folder for future chats.'
+            : newSession.workspace === undefined ? 'Checking the project’s working folder…'
+            : newSession.workspace === null ? 'Could not read the project’s working folder.'
+            : !newSession.workspace.available ? 'The project’s folder is unavailable. Start or send to review repair options.'
+            : 'New chats in this project start in this folder.'}
+        </Text>
       )}
     </VStack>
   );

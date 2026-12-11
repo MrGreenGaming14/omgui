@@ -14,6 +14,14 @@ export const station = {
   prompt: 'Map the station routes',
   reply: 'Use the north entrance as the reference point, then compare the two paths to the platforms.',
 };
+export const standaloneProjectSmoke = {
+  prompt: 'Describe the standalone worksheet',
+  reply: 'The worksheet belongs to this chat, not to a saved project.',
+};
+export const repairedProjectSmoke = {
+  prompt: 'Check the relocated orchard',
+  reply: 'The relocated orchard is ready for the next planting.',
+};
 export const activityTurn = {
   prompt: 'Review the orchard checklist',
   reply: 'The checklist covers irrigation, shade, and soil. The first check is to record the water use in the east beds.',
@@ -67,7 +75,7 @@ async function serve() {
   }
   assert.deepEqual(process.argv.slice(-3), ['app-server', '--listen', 'stdio://']);
   const root = process.env.OMGUI_SMOKE_ROOT;
-  assert.ok(root && [join(root, 'orchard'), join(root, 'station')].includes(process.cwd()));
+  assert.ok(root && ['orchard', 'station', 'standalone', 'orchard-replacement'].some(name => process.cwd() === join(root, name)));
   const log = protocolLog(root);
   const threadFile = join(process.cwd(), '.smoke-codex-thread');
   const emit = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
@@ -242,10 +250,11 @@ async function serve() {
           delta(`\n\n${backgroundTurn.finished}`);
           finish('completed', `${backgroundTurn.reply}\n\n${backgroundTurn.finished}`);
         } else {
-          const entry = [orchard, station, interruptTurn, seedInterruptTurn].find(candidate => candidate.prompt === text);
+          const entry = [orchard, station, standaloneProjectSmoke, repairedProjectSmoke, interruptTurn, seedInterruptTurn]
+            .find(candidate => candidate.prompt === text);
           assert.ok(entry, `Unexpected prompt: ${text}`);
           delta(entry.reply);
-          if (entry === orchard || entry === station) finish('completed', entry.reply);
+          if (entry !== interruptTurn && entry !== seedInterruptTurn) finish('completed', entry.reply);
         }
         break;
       }

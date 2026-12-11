@@ -25,6 +25,7 @@ import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {ConversationTile, ConversationTilesProvider, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
+import type {ProjectWorkspace} from '../shared/projects';
 import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {outgoingMessage, type Outgoing} from './outgoing';
@@ -101,10 +102,15 @@ function useCompact() {
 
 const projectPanels = {files: FilesPanel, terminal: TerminalPanel, diff: DiffPanel};
 
-function ProjectTool({tile, active, detached}: {tile: keyof typeof projectPanels; active?: SessionRow; detached: boolean}) {
-  if (!active?.project) return <Text role="status">Select a conversation with a registered local project folder.</Text>;
+function ProjectTool({tile, active, detached, projectsRevision}: {
+  tile: keyof typeof projectPanels; active?: SessionRow; detached: boolean; projectsRevision: number;
+}) {
+  if (!active?.project || active.id.startsWith('peer:')) {
+    return <Text role="status">These tools require a local chat in its registered project folder.</Text>;
+  }
   const Panel = projectPanels[tile];
-  return <Panel key={`${active.id}:${active.project}:${detached}`} session={active.id} project={active.project} />;
+  const revision = tile === 'terminal' ? '' : projectsRevision;
+  return <Panel key={`${active.id}:${active.project}:${detached}:${revision}`} session={active.id} project={active.project} />;
 }
 
 function explain(message: string, error: unknown) {
@@ -116,6 +122,7 @@ function Workspace() {
   const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const workspacePage = useRef<HTMLDialogElement>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
@@ -177,6 +184,7 @@ function Workspace() {
   const selection = useRef<SessionKey>(null);
   const listedSelection = useRef<SessionKey>(null);
   const [newProject, setNewProject] = useState<string>();
+  const [draftWorkspace, setDraftWorkspace] = useState<{project: string; folder?: ProjectWorkspace}>();
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -201,6 +209,26 @@ function Workspace() {
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [projectsRevision, setProjectsRevision] = useState(0);
+
+  useEffect(() => {
+    if (!newProject) return;
+    let request = 0;
+    const load = async () => {
+      const revision = ++request;
+      try {
+        const folder = await window.omgui.projectWorkspace(newProject);
+        if (revision === request) setDraftWorkspace({project: newProject, folder});
+      } catch {
+        if (revision === request) setDraftWorkspace({project: newProject});
+      }
+    };
+    void load();
+    window.addEventListener('focus', load);
+    return () => {
+      request++;
+      window.removeEventListener('focus', load);
+    };
+  }, [newProject, projectsRevision]);
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
@@ -369,7 +397,7 @@ function Workspace() {
 
   const showPicker = useCallback(() => setPicker(true), []);
 
-  const otherDialogOpen = Boolean(picker || tileAuthor || shortcutsOpen);
+  const otherDialogOpen = Boolean(picker || projectsOpen || tileAuthor || shortcutsOpen);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
@@ -633,16 +661,27 @@ function Workspace() {
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness);
-      const session = await window.omgui.startSession(harness, choices, newProject);
+      const result = await window.omgui.startSession(harness, choices, newProject);
       const stillHere = navigation.current === request;
-      if (!session) {
-        if (submitted) {
-          drafts.restore(null, submitted);
-          patchOperation(null, current => ({...current, sendFeedback: {message: 'Session not started. Your message remains in the draft.'}}));
+      if (result.status !== 'started') {
+        if (submitted) drafts.restore(null, submitted);
+        if (result.status === 'project-repaired') {
+          setProjectsRevision(value => value + 1);
+          void loadProjects();
+          if (stillHere && newProject) {
+            setDraftWorkspace({project: newProject, folder: {folder: result.folder, available: true}});
+          }
         }
-        if (stillHere) focusEditor();
+        if (stillHere) {
+          const message = result.status === 'project-repaired'
+            ? 'Project folder updated. Review the new folder, then start or send again.'
+            : submitted ? 'Session not started. Your message remains in the draft.' : 'Session not started.';
+          patchOperation(null, current => ({...current, sendFeedback: {message}}));
+          focusEditor();
+        }
         return;
       }
+      const {session} = result;
       clearSessionLaunchChoices(harness, choices);
       setCreated({id: session, title: 'New session', project: newProject ?? null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
       drafts.moveNewDraft(session, draft, stillHere);
@@ -664,7 +703,7 @@ function Workspace() {
       patchOperation(null, current => ({...current, outgoing: undefined}));
       setStarting(false);
     }
-  }, [harness, drafts, patchOperation, newProject, focusEditor, select, invalidateHistory, send]);
+  }, [harness, drafts, patchOperation, newProject, focusEditor, select, invalidateHistory, loadProjects, send]);
 
   const pinSession = useCallback((session: string, pinned: boolean) => changePin('session', session, pinned), [changePin]);
   const pinProject = useCallback((project: string, pinned: boolean) => changePin('project', project, pinned), [changePin]);
@@ -847,7 +886,11 @@ function Workspace() {
     interrupting: operation?.interrupt ?? false,
     reconnecting: operation?.reconnect ?? false,
     sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
-    newSession: {harness, harnesses, loadFailed, starting, chooseHarness, retryHarnesses, start},
+    newSession: {
+      harness, harnesses, loadFailed, starting, chooseHarness, retryHarnesses, start,
+      openProjects: () => setProjectsOpen(true),
+      workspace: draftWorkspace && draftWorkspace.project === newProject ? draftWorkspace.folder ?? null : undefined,
+    },
     busyMessageMode,
     send: sendCurrent,
     queued: id ? queued.get(id) : undefined,
@@ -872,6 +915,10 @@ function Workspace() {
     ),
   };
 
+  const projectsProps = {
+    projectPins, revision: projectsRevision, onPinProject: pinProject,
+    onSelectSession: select, onNewInProject: newInProject, onProjectChanged: projectChanged,
+  };
   const workbenchView = (
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
@@ -904,16 +951,7 @@ function Workspace() {
               onRefresh={refreshHistory}
             />
           )
-          : tile === 'screen.projects' ? (
-            <ProjectsScreen
-              projectPins={projectPins}
-              revision={projectsRevision}
-              onPinProject={pinProject}
-              onSelectSession={select}
-              onNewInProject={newInProject}
-              onProjectChanged={projectChanged}
-            />
-          )
+          : tile === 'screen.projects' ? <ProjectsScreen {...projectsProps} />
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'agents'
@@ -972,7 +1010,7 @@ function Workspace() {
           : tile === 'sandbox'
             ? <section className="standalone-sandbox" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
-            ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
+            ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} projectsRevision={projectsRevision} />
           : <ConversationTile tile={tile} visible={visible} detached={detached} />}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
@@ -999,6 +1037,13 @@ function Workspace() {
           <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
         </Dialog>
       ))}
+      {projectsOpen && <Dialog aria-label="Projects" isOpen width="min(92dvw, 56rem)" maxHeight="85dvh" padding={0}
+        onOpenChange={setProjectsOpen}>
+        <DialogHeader title="Projects" hasDivider onOpenChange={setProjectsOpen} />
+        <ProjectsScreen {...projectsProps}
+          onNewInProject={project => { setProjectsOpen(false); newInProject(project); }}
+          onSelectSession={session => { setProjectsOpen(false); select(session); }} />
+      </Dialog>}
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />

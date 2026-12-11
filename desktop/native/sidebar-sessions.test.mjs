@@ -37,7 +37,7 @@ test('history session changes persist without launching a harness and deletion r
   await native.setSessionPinned(profile, 's', true);
   await native.moveSession(profile, 's');
   assert.equal((await load()).project, null);
-  assert.equal(await native.projectSessionFolder(profile, project), folder);
+  assert.deepEqual(await native.projectSessionFolder(profile, project), {folder, available: true});
   await native.deleteSession(profile, 's');
   assert.equal(await load(), undefined);
   await assert.rejects(native.transcript(profile, 's'));

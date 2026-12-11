@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseProjectWorkspace, projectReplacement, seedProjectWorktrees} from './project-workspace-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -29,6 +30,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const projectWorkspaceOnly = process.argv.includes('--project-workspace-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -144,6 +146,16 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (projectWorkspaceOnly) {
+      await seedProjectWorktrees(root);
+      await writeFile(protocolLog(root), '');
+      const args = ['--disable-background-networking', script, '--project-workspace-only'];
+      await childRun('Desktop first project and workspace routing', electron, args, electronEnv, 30_000);
+      await rename(join(root, 'orchard'), projectReplacement(root));
+      await childRun('Desktop missing project after restart', electron, [...args, '--project-workspace-restart'], electronEnv, 25_000);
+      console.log('Desktop project workspace smoke passed: first-run project, Recents, Files and Diff, missing folder cancellation and repair, and harness process cwd');
+      return;
+    }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
@@ -330,6 +342,7 @@ function inPage(action, args) {
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const projectDialog = document.querySelector('dialog[open][aria-label="Projects"]');
   const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
   const menu = document.querySelector('[popover]:popover-open');
   const commandPalette = document.querySelector('dialog[open][aria-label="Command palette"]');
@@ -369,7 +382,7 @@ function inPage(action, args) {
     const y = Math.round(rect.top + rect.height / 2);
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
-  return action({author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
+  return action({author, button, commandPalette, composer, dialog, projectDialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
     paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, tileCatalog, transcript, userTileFor, visible}, ...args);
 }
 
@@ -1466,6 +1479,16 @@ function runInElectron() {
     const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (projectWorkspaceOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseProjectWorkspace(window, dialog, consent, {...tileUI, focusButtonByKeyboard, protocolFrames},
+          root, process.argv.includes('--project-workspace-restart'));
+      }
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
       if (projectToolKeysOnly || jamOnly) {
