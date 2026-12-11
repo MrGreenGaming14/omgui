@@ -1173,12 +1173,12 @@ impl Mapper {
         if finish {
             let turn = self.turn();
             self.finish(w, status)?;
-            // Only a different named result disproves the association. An anonymous
-            // settlement can still precede the matching ACK for this turn.
+            // Anonymous settlement preserves the candidate for a matching ACK.
+            // A different named result can identify that turn even after it closed.
             if let Some(id) = id
                 && let Some(pending) = &mut self.pending
                 && pending.id != id
-                && pending.target.is_some_and(|target| Some(target.turn()) == turn)
+                && pending.target.is_some_and(|target| turn.is_none_or(|turn| target.turn() == turn))
             {
                 pending.target = None;
             }

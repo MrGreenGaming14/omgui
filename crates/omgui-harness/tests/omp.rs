@@ -1542,13 +1542,26 @@ await-file settle-unrelated
 
 #[tokio::test]
 async fn cancelled_prompt_result_targets_the_turn_after_unrelated_named_result() {
+    check_cancelled_prompt_result_target(false).await;
+}
+
+#[tokio::test]
+async fn cancelled_prompt_result_targets_the_next_turn_when_the_unrelated_turn_settles_first() {
+    check_cancelled_prompt_result_target(true).await;
+}
+
+async fn check_cancelled_prompt_result_target(settled_first: bool) {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     script.push_str(r#"< prompt detached
 await-file start-turns
 > {"type":"agent_start"}
 > {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
 > {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Unrelated reply"}}
-> {"type":"prompt_result","id":"other-request","status":"completed","agentInvoked":true}
+"#);
+    if settled_first {
+        script.push_str("> {\"type\":\"session_settled\"}\n");
+    }
+    script.push_str(r#"> {"type":"prompt_result","id":"other-request","status":"completed","agentInvoked":true}
 > {"type":"agent_start"}
 > {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
 > {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Detached reply"}}
@@ -1603,13 +1616,26 @@ await-file complete-detached
 
 #[tokio::test]
 async fn prompt_ack_places_the_message_before_early_assistant_output() {
+    check_prompt_ack_places_the_message(false).await;
+}
+
+#[tokio::test]
+async fn prompt_ack_places_the_message_in_the_settled_turn() {
+    check_prompt_ack_places_the_message(true).await;
+}
+
+async fn check_prompt_ack_places_the_message(settled_first: bool) {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     script.push_str(r#"< prompt accepted
 > {"type":"agent_start"}
 > {"type":"message_start","messageId":"echo","message":{"role":"user","content":"original"}}
 > {"type":"message_update","messageId":"answer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
 > {"type":"message_update","messageId":"answer","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"answer before ACK"}}
-await-file acknowledge
+"#);
+    if settled_first {
+        script.push_str("> {\"type\":\"session_settled\"}\n");
+    }
+    script.push_str(r#"await-file acknowledge
 > {"type":"response","id":"{{accepted}}","command":"prompt","success":true,"data":{"agentInvoked":true}}
 > {"type":"prompt_result","status":"completed","agentInvoked":true}
 "#);
