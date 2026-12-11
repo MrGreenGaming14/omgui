@@ -435,6 +435,10 @@ async fn workspace_backend(workspace: &WorkspaceAccounts, data_dir: &Path) -> Re
     Ok(backend)
 }
 
+pub(crate) async fn models_backend(lease: &Lease) -> Result<Backend> {
+    workspace_backend(&workspace_accounts(lease.data_dir()), lease.data_dir()).await
+}
+
 async fn provider_entry(
     workspace: &WorkspaceAccounts,
     backend: &Backend,

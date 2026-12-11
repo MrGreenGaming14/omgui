@@ -11,11 +11,13 @@ import {updatesRequests, type UpdatesApi} from './updates';
 import {usageRequests, type UsageApi} from './usage';
 import {voiceRequests, type VoiceApi} from './voice';
 import {themeRequests, type ThemeApi} from './theme';
+import {domainScreensRequests, type DomainScreensApi} from './domainScreens';
 import type {Request} from './ipc';
 
-export type FeatureApi = AccountsApi & JamApi & PreferencesApi & ProcessManagerApi & ProjectsApi & ProjectToolsApi & SessionActivityApi & SessionControlsApi & SessionsApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi;
+export type FeatureApi = AccountsApi & JamApi & PreferencesApi & ProcessManagerApi & ProjectsApi & ProjectToolsApi & SessionActivityApi & SessionControlsApi & SessionsApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi & DomainScreensApi;
 
 export const features = {
   ...accountsRequests, ...preferencesRequests, ...processManagerRequests, ...projectsRequests, ...sessionActivityRequests, ...sessionControlsRequests,
   ...sessionsRequests, ...updatesRequests, ...usageRequests, ...voiceRequests, ...projectToolsRequests, ...jamRequests, ...themeRequests,
+  ...domainScreensRequests,
 } satisfies {[K in keyof FeatureApi]: Request<Parameters<FeatureApi[K]>>};

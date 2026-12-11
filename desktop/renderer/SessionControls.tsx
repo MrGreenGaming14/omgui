@@ -37,6 +37,16 @@ function setDraftChoices(harness: string, next: SessionLaunchChoices) {
   for (const listener of draftListeners) listener();
 }
 
+export function setLaunchModelChoice(harness: string, kind: 'model' | 'role', value?: string) {
+  const next = {...draftChoices.get(harness)};
+  if (value === undefined) delete next[kind];
+  else {
+    next[kind] = value;
+    delete next[kind === 'model' ? 'role' : 'model'];
+  }
+  setDraftChoices(harness, next);
+}
+
 const permissionCopy: Record<string, [string, string]> = {
   'always-ask': ['Ask first', 'Reads run; edits and commands ask'],
   'always-ask-cached': ['Ask and remember', 'Asks before file reads and writes, and remembers answers'],
@@ -212,13 +222,13 @@ function Controls({session, harness, onModelReady, chooseProjectModel, voiceTrig
   async function change(kind: Exclude<SessionControlSelection['kind'], 'resetModel'>, value = emptyChoice) {
     if (!session) {
       if (!harness) return;
+      if (kind === 'model' || kind === 'role') {
+        setLaunchModelChoice(harness, kind, value === emptyChoice ? undefined : value);
+        return;
+      }
       const next = {...draftChoices.get(harness)};
       if (value === emptyChoice) delete next[kind];
-      else {
-        next[kind] = value;
-        if (kind === 'model') delete next.role;
-        if (kind === 'role') delete next.model;
-      }
+      else next[kind] = value;
       setDraftChoices(harness, next);
       return;
     }

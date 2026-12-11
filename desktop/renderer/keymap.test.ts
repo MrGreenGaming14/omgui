@@ -313,3 +313,39 @@ test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picke
     );
   }
 });
+
+test('command palette and tile catalog use the exact primary chords without stealing editing keys', () => {
+  const linux = {platform: 'Linux x86_64'};
+  const mac = {platform: 'MacIntel'};
+  const openPalette = {key: 'k', code: 'KeyK', ctrlKey: true};
+  const openCatalog = {key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true};
+  for (const [event, id] of [[openPalette, 'palette.toggle'], [openCatalog, 'panel.catalog']] as const) {
+    assert.equal(matchShortcut(keyEvent(event), linux)?.id, id);
+    assert.equal(matchShortcut(keyEvent({...event, ctrlKey: false, metaKey: true}), mac)?.id, id);
+    assert.equal(matchShortcut(keyEvent(event), mac), null);
+    for (const target of [
+      mockTarget({tagName: 'TEXTAREA'}),
+      mockTarget({isContentEditable: true}),
+      mockTarget({closestMatches: ['.xterm']}),
+      mockTarget({docQueryMatches: ['dialog[open]']}),
+    ]) {
+      assert.equal(matchShortcut(keyEvent({...event, target}), linux), null);
+    }
+  }
+  assert.equal(matchShortcut(keyEvent({...openPalette, shiftKey: true}), linux), null);
+  assert.equal(matchShortcut(keyEvent({...openCatalog, shiftKey: false}), linux), null);
+});
+
+test('the palette chord can close its own search dialog without overriding other dialogs', () => {
+  const commandPalette: ShortcutDialog = {};
+  const target: ShortcutTarget = {
+    tagName: 'INPUT',
+    closest: () => commandPalette,
+    ownerDocument: {querySelectorAll: () => [commandPalette]},
+  };
+  const chord = keyEvent({key: 'k', ctrlKey: true, target});
+  assert.equal(matchShortcut(chord, {commandPalette})?.id, 'palette.toggle');
+  assert.equal(matchShortcut(chord), null);
+  assert.equal(matchShortcut(chord, {commandPalette, dialogOpen: true}), null);
+  assert.equal(matchShortcut(keyEvent({key: 'p', ctrlKey: true, shiftKey: true, target}), {commandPalette}), null);
+});

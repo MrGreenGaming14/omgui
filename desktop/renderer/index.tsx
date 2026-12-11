@@ -27,7 +27,7 @@ import type {BusySendMode} from '../shared/preferences';
 import {emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
-import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
+import {formatShortcut, KEYMAP, type WorkspaceShortcutId} from './keymap';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
@@ -39,6 +39,7 @@ import {UpdatesPanel} from './Updates';
 import {ProcessManagerTile} from './ProcessManagerTile';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
+import {ModelsScreen, AgentDefinitionsScreen, WorkflowsScreen} from './DomainScreens';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -347,54 +348,45 @@ function Workspace() {
   const otherDialogOpen = Boolean(picker || tileAuthor || shortcutsOpen);
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const match = matchShortcut(event, {
-        platform: navigator.platform, dialogOpen: otherDialogOpen, workspacePage: workspacePage.current,
-      });
-      if (!match || match.scope !== 'workspace') return;
-      event.preventDefault();
-      switch (match.id) {
-        case 'composer.focus':
-          setPage(null);
-          if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
-          break;
-        case 'session.new':
-          select(null);
-          break;
-        case 'session.next': {
-          const next = nextVisibleSession(sections, id);
-          if (next !== undefined) select(next);
-          break;
-        }
-        case 'session.previous': {
-          const previous = previousVisibleSession(sections, id);
-          if (previous !== undefined) select(previous);
-          break;
-        }
-        case 'project.next': {
-          const next = stepProjectSession(sections, id, true);
-          if (next !== undefined) select(next);
-          break;
-        }
-        case 'project.previous': {
-          const previous = stepProjectSession(sections, id, false);
-          if (previous !== undefined) select(previous);
-          break;
-        }
-        case 'sidebar.search':
-          if (compact) showPicker();
-          else setRevealSidebarRequest(request => request + 1);
-          setSearchFocusRequest(request => request + 1);
-          break;
-        case 'keymap.show':
-          setShortcutsOpen(true);
-          break;
+  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
+    switch (command) {
+      case 'composer.focus':
+        setPage(null);
+        if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
+        break;
+      case 'session.new':
+        select(null);
+        break;
+      case 'session.next': {
+        const next = nextVisibleSession(sections, id);
+        if (next !== undefined) select(next);
+        break;
       }
+      case 'session.previous': {
+        const previous = previousVisibleSession(sections, id);
+        if (previous !== undefined) select(previous);
+        break;
+      }
+      case 'project.next': {
+        const next = stepProjectSession(sections, id, true);
+        if (next !== undefined) select(next);
+        break;
+      }
+      case 'project.previous': {
+        const previous = stepProjectSession(sections, id, false);
+        if (previous !== undefined) select(previous);
+        break;
+      }
+      case 'sidebar.search':
+        if (compact) showPicker();
+        else setRevealSidebarRequest(request => request + 1);
+        setSearchFocusRequest(request => request + 1);
+        break;
+      case 'keymap.show':
+        setShortcutsOpen(true);
+        break;
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [compact, focusEditor, id, otherDialogOpen, sections, select, showPicker]);
+  }, [compact, focusEditor, id, sections, select, showPicker]);
 
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
@@ -677,6 +669,7 @@ function Workspace() {
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         initialSessionReady={selectedId !== undefined || history.status === 'error'}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
+        workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
@@ -684,6 +677,12 @@ function Workspace() {
           : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
+          : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
+              harness={id ? active?.harness ?? null : harness}
+              onOpenAccounts={() => setPage({name: 'Settings', accounts: true})} />
+          : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
+          : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
+              harness={id ? active?.harness ?? null : harness} />
           : tile === 'screen.sessions' ? (
             <SessionsScreen
               history={history}

@@ -31,8 +31,9 @@ import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
 import {registerTheme, type ThemeNative} from './theme';
+import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative, DomainScreensNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -260,7 +261,8 @@ async function start(): Promise<void> {
     app.quit();
   });
   registerUsage(handle, native, dataDir);
-  registerPreferences(handle, native, dataDir);
+  const preferencesProject = registerPreferences(handle, native, dataDir);
+  registerDomainScreens(handle, native, dataDir, preferencesProject, (window, options) => dialog.showMessageBox(window, options));
   registerProcessManager(handle, native, dataDir);
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);

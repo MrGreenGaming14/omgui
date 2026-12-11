@@ -1,7 +1,6 @@
 import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {matchShortcut, type LayoutShortcutId} from '../keymap';
 import {attachTheme} from '../liveTheme';
 import type {Tile} from './model';
 
@@ -154,12 +153,11 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
   return {windows, open, focus, redock, closeAll};
 }
 
-export function DetachedTile({tile, window: detached, mount, onReturn, onLayoutCommand, locked}: {
+export function DetachedTile({tile, window: detached, mount, onReturn, locked}: {
   tile: Tile;
   window: DetachedWindow;
   mount: HTMLElement;
   onReturn: () => void;
-  onLayoutCommand?: (command: LayoutShortcutId) => void;
   locked: boolean;
 }) {
   const body = useRef<HTMLElement>(null);
@@ -170,19 +168,6 @@ export function DetachedTile({tile, window: detached, mount, onReturn, onLayoutC
     slot.append(mount);
     return () => { if (mount.parentNode === slot) mount.remove(); };
   }, [detached.root, mount]);
-
-  useEffect(() => {
-    if (!onLayoutCommand) return;
-    const popup = detached.popup;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const match = matchShortcut(event, {platform: popup.navigator.platform});
-      if (!match || match.scope !== 'layout') return;
-      event.preventDefault();
-      onLayoutCommand(match.id);
-    };
-    popup.addEventListener('keydown', onKeyDown);
-    return () => popup.removeEventListener('keydown', onKeyDown);
-  }, [detached.popup, onLayoutCommand]);
 
   return createPortal(
     <section className="detached-tile" data-detached-tile={tile} aria-label={detached.title}>

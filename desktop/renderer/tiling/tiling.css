@@ -224,6 +224,40 @@
   color: var(--color-text-secondary);
 }
 
+.workbench-command-picker {
+  inline-size: min(33rem, calc(100vw - 2 * var(--spacing-3)));
+  max-block-size: min(34rem, calc(100dvh - 2 * var(--spacing-3)));
+  padding: var(--spacing-3);
+  overflow: hidden;
+  border: thin solid var(--color-border-emphasized);
+  border-radius: var(--radius-container);
+  background: var(--color-background-popover);
+  color: var(--color-text-primary);
+}
+
+.workbench-command-picker::backdrop {
+  background: color-mix(in srgb, var(--color-text-primary) 25%, transparent);
+}
+
+.workbench-command-results {
+  max-block-size: min(24rem, 60dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.workbench-command-results .workbench-command-choice {
+  justify-content: flex-start;
+  min-inline-size: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workbench-command-detail {
+  padding-inline-end: var(--spacing-2);
+  white-space: nowrap;
+}
+
 .tile-error {
   padding: var(--spacing-1) var(--spacing-2);
   color: var(--color-text-error);

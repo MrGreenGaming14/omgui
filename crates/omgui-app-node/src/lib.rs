@@ -17,6 +17,7 @@ mod session_activity;
 mod voice;
 mod accounts;
 mod preferences;
+mod domain_screens;
 mod usage;
 mod updates;
 mod notes;
