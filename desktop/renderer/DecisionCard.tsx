@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useId, useMemo, useRef, useState} from 'react';
+import {useId, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
@@ -97,6 +97,16 @@ function EditorControls({decision, disabled, submit}: ControlsProps) {
   );
 }
 
+function focusNumberedChoice(event: KeyboardEvent<HTMLElement>) {
+  if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[1-9]$/.test(event.key)) return;
+  const button = event.currentTarget.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${event.key}"]:enabled`);
+  if (!button) return;
+  event.preventDefault();
+  // Moving focus is reversible. Only the button's normal activation answers.
+  button.focus();
+}
+
 function ReviewControls({decision, disabled, submit}: ControlsProps) {
   const [reason, setReason] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
@@ -114,21 +124,37 @@ function ReviewControls({decision, disabled, submit}: ControlsProps) {
       </VStack>
     );
   }
+  const numbered = decision.kind === 'approval';
+  const choices = (
+    <HStack gap={2} wrap="wrap">
+      {decision.options.map((option, index) => {
+        const shortcut = numbered && index < 9 ? String(index + 1) : undefined;
+        return (
+          <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
+            aria-label={shortcut ? option.label : undefined} aria-keyshortcuts={shortcut}
+            icon={shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+            onClick={() => {
+              if (plan && option.value === 'edit') setDraft(decision.body);
+              else submit([option.value], declineValues.includes(option.value) ? reason : '');
+            }} />
+        );
+      })}
+    </HStack>
+  );
   return (
     <VStack gap={3}>
       {decision.options.some(option => declineValues.includes(option.value)) && (
         <TextArea label={plan ? 'Reason for rejecting' : 'Reason for denying'} isOptional rows={2}
           value={reason} onChange={setReason} isDisabled={disabled} />
       )}
-      <HStack gap={2} wrap="wrap">
-        {decision.options.map(option => (
-          <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
-            onClick={() => {
-              if (plan && option.value === 'edit') setDraft(decision.body);
-              else submit([option.value], declineValues.includes(option.value) ? reason : '');
-            }} />
-        ))}
-      </HStack>
+      {numbered ? (
+        <VStack gap={2} role="group" aria-label="Approval choices" onKeyDown={focusNumberedChoice}>
+          {choices}
+          {!disabled && <Text as="p" type="supporting" color="secondary" tabIndex={0} className="approval-shortcut-hint">
+            Numbers stay as text while typing. Tab to this hint or a choice, press its number, then Enter.
+          </Text>}
+        </VStack>
+      ) : choices}
     </VStack>
   );
 }

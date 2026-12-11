@@ -13,6 +13,7 @@ import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 import {exerciseFullOutput} from './full-output-smoke.mjs';
 import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
+import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
 const fullOutputOnly = liveToolsFlag === '--full-output-only';
@@ -20,6 +21,7 @@ const localImagesOnly = process.argv.includes('--local-images-only');
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const steerOnly = process.argv.includes('--steer-only');
+const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 
 const require = createRequire(import.meta.url);
@@ -138,7 +140,7 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        liveToolsFlag, '--steer-only', '--local-images-only', '--dark'].includes(flag))];
+        liveToolsFlag, '--steer-only', '--local-images-only', '--approval-keys-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -166,6 +168,10 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
+    if (approvalKeysOnly) {
+      console.log('Desktop approval keyboard smoke passed: focus, draft, dialog, denial reason, and concurrent question');
+      return;
+    }
     if (steerOnly) {
       console.log('Desktop Steer smoke passed: the active turn used the steer after its tool completed, then Queue ran a follow-up');
       return;
@@ -1289,6 +1295,7 @@ function runInElectron() {
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
       if (steerOnly) return exerciseSteer(window);
+      if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;

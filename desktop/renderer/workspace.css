@@ -75,6 +75,11 @@ body,
   min-inline-size: 0;
 }
 
+.approval-shortcut-hint:focus-visible {
+  outline: thin solid var(--color-info);
+  outline-offset: var(--spacing-0-5);
+}
+
 .session-sidebar {
   background: var(--color-background-body);
 }
