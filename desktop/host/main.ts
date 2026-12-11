@@ -17,6 +17,7 @@ import {
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
+import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
@@ -27,7 +28,7 @@ import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -243,6 +244,7 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerSessionControls(handle, native, dataDir);
+  registerSessionActivity(handle, native, dataDir);
   registerVoice(handle, native, dataDir);
   registerUpdates(handle, native, dataDir, executable => {
     restartExecutable = executable;
