@@ -154,7 +154,7 @@ async fn subagent_host_tools_require_a_registered_non_omp_caller_and_matching_ca
 #[tokio::test]
 async fn jam_snapshot_projects_the_local_human_board_and_archived_graphs() {
     use omgui_app::delegation::record_lineage;
-    use omgui_jam::{USER, board::AutoState, graph::{Roots, load_source}, run::{Action, Run}};
+    use omgui_jam::{USER, board::AutoState, graph::{Roots, load_source}, run::{Action, Run, RunStore}};
 
     let directory = tempfile::tempdir().unwrap();
     let app = application(directory.path());
@@ -168,8 +168,10 @@ async fn jam_snapshot_projects_the_local_human_board_and_archived_graphs() {
 
     let root = app.open_jam("lead").unwrap();
     let boards = app.orchestration_boards().unwrap();
+    let runs = RunStore::open(app.data_dir().join("jam-runs")).unwrap();
     boards.join(&root, "member", "worker").unwrap();
-    boards.status(&root, "member", Some("Reviewing the draft"), Some(AutoState::Working)).unwrap();
+    boards.status(&root, "member", "Reviewing the draft").unwrap();
+    boards.set_presence(&root, "member", AutoState::Working);
     boards.channel(&root, "lead", "#private", &["member".into()]).unwrap();
     let private = boards.post(&root, "member", Some("#private"), "Private post", "Private body @user").unwrap();
     let private_reply = boards.reply(&root, "lead", &private, "Private reply").unwrap();
@@ -259,8 +261,9 @@ max_visits = 2
     let pending_scan = scan.resolve(directory.path());
     run.hold(&scan.path, &pending_scan);
     run.started("review", "member", None, None);
-    boards.save_run(&root, &run.id, "Release review", &run.to_record()).unwrap();
-    boards.save_layout(&root, &run.id, r#"{"review":[17.5,-25],"checks/report":[100,200]}"#).unwrap();
+    runs.save(&root, &run).unwrap();
+    boards.index_run(&root, &run.id, "Release review", run.status.as_str()).unwrap();
+    runs.save_layout(&root, &run.id, r#"{"review":[17.5,-25],"checks/report":[100,200]}"#).unwrap();
 
     let loaded = load_source(r#"
 [[node]]
@@ -299,8 +302,9 @@ outcomes = ["released"]
     let mut revised = finished.loaded.clone();
     revised.graphs.get_mut(&revised.root).unwrap().nodes.retain(|node| node.id != "verify");
     finished.reconfigure(revised).unwrap();
-    boards.save_run(&root, &finished.id, "Shipping", &finished.to_record()).unwrap();
-    boards.save_layout(&root, &finished.id, r#"{"ship":"not a position"}"#).unwrap();
+    runs.save(&root, &finished).unwrap();
+    boards.index_run(&root, &finished.id, "Shipping", finished.status.as_str()).unwrap();
+    runs.save_layout(&root, &finished.id, r#"{"ship":"not a position"}"#).unwrap();
 
     let snapshot = |app: &Application, id: &str| serde_json::to_value(app.session_jam_snapshot(id).unwrap()).unwrap();
     let expected = snapshot(&app, "lead");
@@ -428,7 +432,7 @@ outcomes = ["released"]
     assert!(edges.contains(&json!({"from": "review", "to": "checks", "label": "check", "maxVisits": 2})));
     assert!(edges.contains(&json!({"from": "checks/inspect", "to": "checks/report", "label": "ready"})));
     boards.mark_read(&root, USER, std::slice::from_ref(&followup)).unwrap();
-    let updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(revision)).unwrap().unwrap()).unwrap();
+    let mut updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(revision)).unwrap().unwrap()).unwrap();
     assert_ne!(updated["revision"], revision);
     assert_eq!(updated["posts"][0]["unreadCount"], 1);
     app.shutdown().await.unwrap();
@@ -436,7 +440,12 @@ outcomes = ["released"]
     drop(app);
 
     let history = Application::open_local(directory.path().into(), NodeKey([1; 32]), "test-node".into()).unwrap();
-    assert_eq!(snapshot(&history, "member"), updated);
+    let worker = updated["members"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == "member").unwrap();
+    worker["state"] = json!("idle");
+    let reopened = snapshot(&history, "member");
+    assert_ne!(reopened["revision"], updated["revision"]);
+    updated["revision"] = reopened["revision"].clone();
+    assert_eq!(reopened, updated);
     assert_eq!(snapshot(&history, "lead"), updated);
     assert!(history.session_jam_snapshot_since("lead", updated["revision"].as_str()).unwrap().is_none());
     let empty = json!({ "root": null, "revision": "", "channels": [], "members": [], "posts": [], "runs": [] });

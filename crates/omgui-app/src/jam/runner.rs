@@ -29,7 +29,7 @@ use serde::Deserialize;
 use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions::{self, Change}};
 use crate::delegation::admission::{self, Attempt, Entry};
 
-use super::{join_as, opening_prompt, pings};
+use super::{join_as, opening_prompt, pings, runs};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -81,17 +81,15 @@ pub(super) fn suppress_ping(app: &Runtime, session: &str, channel_add: Option<&s
 }
 
 pub fn done(app: &mut Runtime, caller: &str, args: DoneArgs) -> Result<String, String> {
-    let boards = app.services.boards.clone();
     let native = native_root(app, caller).is_some();
-    let runs = &mut app.state.jam.runs;
-    let location = runs.sessions.get(caller).filter(|binding| !binding.terminal)
+    let location = app.state.jam.runs.sessions.get(caller).filter(|binding| !binding.terminal)
         .map(|binding| (&binding.key, binding.path.as_str()))
-        .or_else(|| runs.native.get(caller).filter(|_| native).map(|binding| (&binding.key, binding.path.as_str())));
+        .or_else(|| app.state.jam.runs.native.get(caller).filter(|_| native).map(|binding| (&binding.key, binding.path.as_str())));
     let (key, path) = location.ok_or("jam_done is only available to a running graph node")?;
-    let run = &mut runs.active.get_mut(key).ok_or("This graph node is no longer running")?.run;
+    let run = &mut app.state.jam.runs.active.get_mut(key).ok_or("This graph node is no longer running")?.run;
     run.set_clock(now_ms());
     run.done(path, &args.outcome, &args.summary, args.items.unwrap_or_default())?;
-    boards.save_run(&key.0, &run.id, &run.loaded.top().name, &run.to_record()).map_err(|e| e.to_string())?;
+    save(app, &key.0, &app.state.jam.runs.active[key].run)?;
     Ok("Outcome recorded. End this turn to complete the node.".into())
 }
 
@@ -110,7 +108,7 @@ pub fn start_config(app: &mut Runtime, root: &str, name: &str, args: BTreeMap<St
     let task = install_replacement(app, root, previous, run, agents, false)?;
     // A layout arranged in the config's preview carries over to its runs.
     if let Some(layout) = file.and_then(|file| std::fs::read_to_string(graph::layout_path(&file)).ok()) {
-        app.report("Can't copy the jam layout", app.services.boards.save_layout(root, &id, &layout).map_err(|e| e.to_string()));
+        app.report("Can't copy the jam layout", app.services.run_store.save_layout(root, &id, &layout));
     }
     Ok(task)
 }
@@ -158,7 +156,7 @@ fn install_replacement(app: &mut Runtime, root: &str, previous: Option<&RunEntry
         let key = (root.to_owned(), entry.id.clone());
         let old = match self::run(app, &key) {
             Some(run) => Cow::Borrowed(run),
-            None => Cow::Owned(Run::from_record(&entry.record)?),
+            None => Cow::Owned(app.services.run_store.load(root, &entry.id).map_err(|e| e.to_string())?),
         };
         let mut old = old.into_owned();
         old.set_clock(now_ms());
@@ -207,7 +205,7 @@ fn apply_graph_inner(app: &mut Runtime, root: &str, id: Option<&str>, source: &s
         key.1.clone_from(&entry.id);
         Ok(match runs.get(&key) {
             Some(active) => Cow::Borrowed(&active.run),
-            None => Cow::Owned(Run::from_record(&entry.record)?),
+            None => Cow::Owned(app.services.run_store.load(root, &entry.id).map_err(|e| e.to_string())?),
         })
     }).transpose()?;
     let (roots, agents) = graph_roots(app, &effective)?;
@@ -458,7 +456,7 @@ pub(super) fn user_control(app: &mut Runtime, root: &str, id: &str, control: Con
 pub(super) fn user_rerun(app: &mut Runtime, root: &str, id: &str) -> Result<Effects, String> {
     let board = app.services.boards.load(root).map_err(|error| error.to_string())?;
     let entry = run_entry(&board, id)?;
-    let run = Run::from_record(&entry.record)?;
+    let run = app.services.run_store.load(root, &entry.id).map_err(|error| error.to_string())?;
     if live(&run) || self::run(app, &(root.into(), id.into())).is_some_and(live) {
         return Err(format!("Jam run {id:?} is still live."));
     }
@@ -524,9 +522,10 @@ pub fn boot(app: &mut Runtime) -> Effects {
     let Some(roots) = app.report("Can't list saved jam runs", roots) else { return Effects::none() };
     let mut tasks = Vec::new();
     for root in roots {
+        runs::migrate(app, &root);
         let Some(board) = app.report("Can't read saved jam runs", boards.load(&root)) else { continue };
-        for entry in &board.runs {
-            let run = Run::from_record(&entry.record);
+        for entry in board.runs.iter().filter(|entry| matches!(entry.status.as_str(), "running" | "paused")) {
+            let run = app.services.run_store.load(&root, &entry.id);
             let Some(mut run) = app.report("Can't restore jam run", run) else { continue };
             if !matches!(run.status, RunStatus::Running | RunStatus::Paused) { continue; }
             let cwd = root_cwd(app, &root).ok();
@@ -624,7 +623,8 @@ fn definition_settings(definition: &AgentDefinition) -> AgentSettings {
 }
 
 fn save(app: &Runtime, root: &str, run: &Run) -> Result<(), String> {
-    app.services.boards.save_run(root, &run.id, &run.loaded.top().name, &run.to_record()).map_err(|e| e.to_string())
+    app.services.run_store.save(root, run).map_err(|e| e.to_string())?;
+    app.services.boards.index_run(root, &run.id, &run.loaded.top().name, run.status.as_str()).map_err(|e| e.to_string())
 }
 
 pub(super) fn report_step(app: &mut Runtime, key: &Key) {

@@ -7,7 +7,7 @@ use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
 use omgui_bus::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, attr};
-use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{USER, graph::{Roots, load_source_at}, run::{Control, NodeState, Run, RunStatus, RunStore}};
 
 fn app(dir: &Path) -> Application {
     Application::open_local(dir.into(), NodeKey([1; 32]), "local-node".into()).unwrap()
@@ -116,7 +116,9 @@ outcomes = ['pass']
         let boards = first.orchestration_boards().unwrap();
         boards.create("lead", "lead", "ask").unwrap();
         boards.create("other", "lead", "ask").unwrap();
-        boards.save_run("lead", &original.id, "checks", &original.to_record()).unwrap();
+        let runs = RunStore::open(first.data_dir().join("jam-runs")).unwrap();
+        runs.save("lead", &original).unwrap();
+        boards.index_run("lead", &original.id, "checks", original.status.as_str()).unwrap();
     }
     // The existing run's graph, not the source now on disk, owns a rerun.
     fs::write(&path, "not a graph anymore").unwrap();
@@ -142,7 +144,7 @@ outcomes = ['pass']
     act(JamAction::Rerun { run: id() }).unwrap();
     let boards = app.orchestration_boards().unwrap();
     let board = boards.load("lead").unwrap();
-    let repeated = Run::from_record(&board.live_run().unwrap().record).unwrap();
+    let repeated = app.jam_run("lead", &board.live_run().unwrap().id).unwrap();
     assert_ne!(repeated.id, original.id);
     assert_eq!(repeated.loaded.args, args);
     assert_eq!(repeated.loaded.top().path, original.loaded.top().path);
@@ -166,18 +168,31 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
         "[[node]]\nid='prep'\nprompt='Prepare'\noutcomes=['ok']\n[[node]]\nid='check'\nafter=['prep']\nprompt='Verify'\noutcomes=['ok']",
         &Roots::default(), BTreeMap::new(),
     ).unwrap();
-    let record = Run::new("review", graph, 1).to_record();
-    boards.save_run("lead", "review", "Review", &record).unwrap();
+    let run = Run::new("review", graph, 1);
+    let data = app.data_dir().join("jam-runs");
+    let runs = RunStore::open(&data).unwrap();
+    runs.save("lead", &run).unwrap();
+    boards.index_run("lead", &run.id, "Review", run.status.as_str()).unwrap();
+    let state_path = data.join("lead/review/state.json");
+    let state = fs::read(&state_path).unwrap();
+    let snapshot = serde_json::to_value(app.session_jam_snapshot("lead").unwrap()).unwrap();
+    let revision = snapshot["revision"].as_str();
     let place = |node: &str, position| JamAction::Place { run: "review".into(), node: node.into(), position };
     assert!(app.session_jam_action("other", place("prep", [1., 1.])).is_err());
     for (node, xy) in [("prep", [1., 1.]), ("check", [2.5, 3.]), ("prep", [-0.25, 0.])] {
         app.session_jam_action("lead", place(node, xy)).unwrap();
     }
-    let snapshot = || serde_json::to_value(app.session_jam_snapshot("lead").unwrap()).unwrap();
-    assert_eq!(snapshot()["runs"][0]["positions"], serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]}));
-    assert_eq!(boards.load("lead").unwrap().runs[0].record, record);
+    let layout = || serde_json::from_str::<serde_json::Value>(&runs.layout("lead", "review").unwrap().unwrap()).unwrap();
+    let positions = serde_json::json!({"prep":[-0.25,0.0],"check":[2.5,3.0]});
+    assert_eq!(layout(), positions);
+    let moved = serde_json::to_value(app.session_jam_snapshot_since("lead", revision).unwrap().unwrap()).unwrap();
+    assert_eq!(moved["runs"][0]["positions"], positions);
+    assert_eq!(fs::read(&state_path).unwrap(), state);
     app.session_jam_action("lead", JamAction::ResetLayout { run: "review".into() }).unwrap();
-    assert_eq!(snapshot()["runs"][0]["positions"], serde_json::json!({}));
+    assert_eq!(layout(), serde_json::json!({}));
+    let reset = app.session_jam_snapshot_since("lead", moved["revision"].as_str()).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(reset).unwrap()["runs"][0]["positions"], serde_json::json!({}));
+    assert_eq!(fs::read(&state_path).unwrap(), state);
     app.shutdown().await.unwrap();
 }
 

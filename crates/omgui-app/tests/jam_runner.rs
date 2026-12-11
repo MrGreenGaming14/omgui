@@ -4,11 +4,12 @@ use std::{fs, path::{Path, PathBuf}, sync::Arc};
 
 use common::{application, start, until};
 use omgui_app::{Application, delegation::OrchestrationEvent};
+use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
 use omgui_core::{Draft, ElementKind, NodeId, PatchSink, TurnStatus, attr};
 use omgui_harness::testing::ScriptedAdapter;
-use omgui_jam::{USER, board::Boards, graph, run::{Control, NodeState, Run, RunStatus}};
+use omgui_jam::{USER, board::Boards, graph, run::{Control, NodeState, Run, RunStatus, RunStore}};
 use omgui_settings::app::JamOverrides;
 use serde_json::{Value, json};
 
@@ -438,6 +439,122 @@ from = 'first'
 on = 'ok'
 to = 'next'
 "#;
+
+#[tokio::test]
+async fn long_loop_keeps_the_board_journal_small() {
+    let test = Jam::new(&[ROOT]).await;
+    test.app.open_jam(ROOT).unwrap();
+    let graph = format!("{CHAIN}{}", r#"
+[[node]]
+id = 'seed'
+prompt = 'Enter the loop.'
+outcomes = ['ok']
+[[edge]]
+from = 'seed'
+on = 'ok'
+to = 'first'
+[[edge]]
+from = 'next'
+on = 'ok'
+to = 'first'
+max_visits = 40
+"#);
+    test.project_file("jams/loop.toml", &graph);
+    let data = test.app.data_dir();
+    let journal = data.join("boards").join(ROOT).join("journal.loaj");
+    let before = fs::metadata(&journal).unwrap().len();
+    test.app.start_jam_config(ROOT, "loop", Default::default(), false).unwrap();
+    let seed = test.wait_node(ROOT, "seed").await;
+    finish(&test.app, &seed, "ok", "Loop started", &[]).await;
+
+    for visit in 1..=41 {
+        for node in ["first", "next"] {
+            let label = if visit == 1 { node.to_owned() } else { format!("{node}@{visit}") };
+            let worker = test.wait_node(ROOT, &label).await;
+            finish(&test.app, &worker, "ok", "Step complete", &[]).await;
+        }
+    }
+    test.result(ROOT, "Run loop finished: ok").await;
+
+    let growth = fs::metadata(journal).unwrap().len() - before;
+    assert!(growth < 64 * 1024, "board journal grew by {growth} bytes");
+    let run = test.record(ROOT);
+    let dir = data.join("jam-runs").join(ROOT).join(&run.id);
+    let graph_files: Vec<_> = fs::read_dir(&dir).unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("graph-") && name.ends_with(".json"))
+        .collect();
+    assert_eq!(graph_files, ["graph-0.json"]);
+    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["id"], run.id);
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_board_runs_migrate_on_boot() {
+    let Jam { app, harness, dir } = Jam::new(&[ROOT]).await;
+    app.open_jam(ROOT).unwrap();
+    app.shutdown().await.unwrap();
+    let data = app.data_dir().to_owned();
+    drop(app);
+
+    let loaded = graph::load_source_at(CHAIN, Path::new("migration.toml"), &graph::Roots::default(), Default::default()).unwrap();
+    let mut legacy = Run::new("legacy-run", loaded, 1);
+    legacy.start();
+    legacy.started("first", "legacy-first", None, None);
+    legacy.done("first", "ok", "Finished before migration", Vec::new()).unwrap();
+    legacy.ended("first");
+    legacy.started("next", "legacy-worker", None, None);
+    let mut record = serde_json::to_value(&legacy).unwrap();
+    record["loaded"] = serde_json::to_value(&legacy.loaded).unwrap();
+    record.as_object_mut().unwrap().remove("graph_revision");
+    let layout = r#"{"next":[12,34]}"#;
+    let store = Store::new(data.join("boards"), JournalOptions::default()).unwrap();
+    {
+        let journal = store.open(ROOT).unwrap();
+        let mut dom = journal.load().unwrap();
+        let root = dom.root().unwrap().id;
+        let draft = Draft::insert(root, ElementKind::Run, [
+            (attr::ID, omgui_core::Value::from(legacy.id.as_str())), (attr::NAME, legacy.loaded.top().name.as_str().into()),
+            (attr::RECORD, record.to_string().into()), (attr::LAYOUT, layout.into()), (attr::CREATED, 1_i64.into()),
+        ], "");
+        let patch = dom.commit(draft, 1).unwrap();
+        journal.append_applied(&patch, &dom).unwrap();
+    }
+
+    let mut test = Jam { app: open(dir.path()), harness, dir };
+    register_worker(&test.app, &test.harness);
+    let runs = RunStore::open(data.join("jam-runs")).unwrap();
+    let history = serde_json::to_value(test.app.session_jam_snapshot(ROOT).unwrap()).unwrap();
+    assert_eq!(history["root"], ROOT);
+    assert_eq!(history["runs"], json!([]));
+    assert!(!runs.exists(ROOT, &legacy.id));
+
+    test.app.start_orchestration();
+    let worker = test.wait_node(ROOT, "next").await;
+    assert_ne!(worker, "legacy-worker");
+    let restored = runs.load(ROOT, &legacy.id).unwrap();
+    assert_eq!(restored.nodes[0], legacy.nodes[0]);
+    assert_eq!(restored.nodes[1].session.as_deref(), Some(worker.as_str()));
+    assert_eq!(runs.layout(ROOT, &legacy.id).unwrap().as_deref(), Some(layout));
+    let run_dir = data.join("jam-runs").join(ROOT).join(&legacy.id);
+    assert!(run_dir.join("state.json").is_file());
+    assert!(run_dir.join("layout.json").is_file());
+    let dom = store.read(ROOT).unwrap();
+    let indexed = dom.children_of_kind(dom.root().unwrap().id, ElementKind::Run).next().unwrap();
+    assert!(indexed.attr(attr::RECORD).is_none());
+    assert!(indexed.attr(attr::LAYOUT).is_none());
+    assert_eq!(indexed.str_attr(attr::STATUS), Some("running"));
+
+    finish(&test.app, &worker, "ok", "Finished after migration", &[]).await;
+    test.result(ROOT, "Run migration finished: ok").await;
+    let journal = store.read(ROOT).unwrap().seq();
+    let revision = runs.revision(ROOT);
+    test.restart().await;
+    assert_eq!(store.read(ROOT).unwrap().seq(), journal);
+    assert_eq!(runs.revision(ROOT), revision);
+    test.app.shutdown().await.unwrap();
+}
 
 #[tokio::test]
 async fn pause_prevents_starts_resume_continues_and_cancel_interrupts_live_nodes() {

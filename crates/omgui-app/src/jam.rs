@@ -5,6 +5,7 @@ pub(crate) mod exec;
 mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;
+mod runs;
 mod snapshot;
 
 pub use actions::JamAction;
@@ -319,7 +320,7 @@ pub(crate) fn changed(app: &mut Runtime, change: &Change) -> Effects {
             && let Ok(board) = app.services.boards.load(&root)
             && board.member(caller).is_some()
         {
-            let _ = app.services.boards.status(&root, caller, None, Some(state));
+            app.services.boards.set_presence(&root, caller, state);
             if let Change::DecisionWaiting { decision, .. } = change
                 && matches!(board.permissions.as_deref(), Some("tools" | "full"))
                 && let Some(open) = app.sessions().get(caller)

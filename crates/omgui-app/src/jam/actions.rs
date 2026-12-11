@@ -32,6 +32,7 @@ impl Application {
         self.try_orchestration(|runtime| {
             let root = session_board_root(runtime, session)?.ok_or("No local session with that ID.")?;
             let boards = &runtime.services.boards;
+            let run_store = &runtime.services.run_store;
             let error = |error: omgui_util::error::Error| error.to_string();
             let effects = match action {
                 JamAction::Post { channel, title, body } => {
@@ -60,15 +61,22 @@ impl Application {
                     if node.is_empty() || node.len() > 16384 || !position.iter().all(|axis| axis.is_finite()) {
                         return Err("Invalid Jam node position.".into());
                     }
-                    let board = boards.load(&root).map_err(error)?;
-                    let entry = board.runs.iter().find(|entry| entry.id == run).ok_or("Jam run not found.")?;
+                    if !boards.load(&root).map_err(error)?.runs.iter().any(|entry| entry.id == run) {
+                        return Err("Jam run not found.".into());
+                    }
+                    let layout = run_store.layout(&root, &run).map_err(error)?;
                     let mut positions: std::collections::BTreeMap<String, [f32; 2]> =
-                        serde_json::from_str(entry.layout.as_deref().unwrap_or("{}")).map_err(|e| format!("Read Jam layout: {e}"))?;
+                        serde_json::from_str(layout.as_deref().unwrap_or("{}")).map_err(|e| format!("Read Jam layout: {e}"))?;
                     positions.insert(node, position);
                     let layout = serde_json::to_string(&positions).map_err(|e| e.to_string())?;
-                    return boards.save_layout(&root, &run, &layout).map_err(error);
+                    return run_store.save_layout(&root, &run, &layout).map_err(error);
                 }
-                JamAction::ResetLayout { run } => return boards.save_layout(&root, &run, "{}").map_err(error),
+                JamAction::ResetLayout { run } => {
+                    if !boards.load(&root).map_err(error)?.runs.iter().any(|entry| entry.id == run) {
+                        return Err("Jam run not found.".into());
+                    }
+                    return run_store.save_layout(&root, &run, "{}").map_err(error);
+                }
                 JamAction::Pause { run } => runner::user_control(runtime, &root, &run, Control::Pause)?,
                 JamAction::Resume { run } => runner::user_control(runtime, &root, &run, Control::Resume)?,
                 JamAction::Cancel { run } => runner::user_control(runtime, &root, &run, Control::Cancel)?,

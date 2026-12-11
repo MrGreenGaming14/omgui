@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 mod program;
 pub use program::{Exec, JAM_DIR, PendingExec, ResolvedInvocation, Status};
 mod reconfigure;
+mod store;
+pub use store::RunStore;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control { Pause, Resume, Cancel }
@@ -18,6 +20,18 @@ pub enum NodeState { Waiting, Running, Asked, Held, Done, Failed, Cancelled }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunStatus { Running, Paused, Finished { outcome: Option<String> }, Failed, Cancelled }
+
+impl RunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Finished { .. } => "finished",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
@@ -146,7 +160,10 @@ impl Default for Defaults {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
+    #[serde(skip)]
     pub loaded: Loaded,
+    #[serde(default)]
+    pub graph_revision: u32,
     pub status: RunStatus,
     pub max_live: u32,
     #[serde(default)]
@@ -262,7 +279,7 @@ enum RoleOrigin {
 impl Run {
     pub fn new(id: impl Into<String>, loaded: Loaded, max_live: u32) -> Self {
         Self {
-            id: id.into(), loaded, status: RunStatus::Running, max_live, nodes: Vec::new(),
+            id: id.into(), loaded, graph_revision: 0, status: RunStatus::Running, max_live, nodes: Vec::new(),
             defaults: Defaults::default(),
             agent_models: BTreeMap::new(), agent_efforts: BTreeMap::new(), folder_agent_settings: BTreeMap::new(),
             config: None, started: 0, ended: None, paused: None, cancelled_by: None, failure: None,
@@ -569,12 +586,23 @@ impl Run {
         None
     }
 
-    pub fn to_record(&self) -> String {
+    pub fn to_state(&self) -> String {
         serde_json::to_string(self).expect("run consists of JSON-serializable values")
     }
 
-    pub fn from_record(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|err| err.to_string())
+    pub fn from_parts(state: &str, loaded: Loaded) -> Result<Self, String> {
+        let mut run: Self = serde_json::from_str(state).map_err(|err| err.to_string())?;
+        run.loaded = loaded;
+        Ok(run)
+    }
+
+    pub fn from_legacy_record(record: &str) -> Result<Self, String> {
+        let mut state: serde_json::Value = serde_json::from_str(record).map_err(|err| err.to_string())?;
+        let loaded = state.as_object_mut().and_then(|fields| fields.remove("loaded"))
+            .ok_or_else(|| "Jam run record is missing its graph.".to_owned())?;
+        let mut run: Self = serde_json::from_value(state).map_err(|err| err.to_string())?;
+        run.loaded = serde_json::from_value(loaded).map_err(|err| err.to_string())?;
+        Ok(run)
     }
 
     fn active(&self) -> bool { matches!(self.status, RunStatus::Running | RunStatus::Paused) }

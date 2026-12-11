@@ -9,11 +9,12 @@ use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
+use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
 use omgui_util::{LockExt, error::{Errc, Error}};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AppEvent, Application, jam};
 use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
@@ -61,6 +62,7 @@ impl Default for Orchestration {
 pub(crate) struct Services {
     pub config: ConfigStore,
     pub boards: Boards,
+    pub run_store: RunStore,
     pub home: PathBuf,
 }
 
@@ -167,19 +169,29 @@ impl Effects {
 
 impl Application {
     pub fn use_orchestration_boards(&self, boards: Boards, home: PathBuf) {
-        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, home });
+        let run_store = match RunStore::open(self.data_dir().join("jam-runs")) {
+            Ok(store) => store,
+            Err(error) => { self.orchestration_notice(error.to_string()); return; }
+        };
+        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, run_store, home });
     }
 
     pub fn orchestration_boards(&self) -> Result<Boards, String> {
         self.orchestration_services().map(|services| services.boards.clone())
     }
 
-    fn orchestration_services(&self) -> Result<&Services, String> {
+    pub fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String> {
+        let services = self.orchestration_services()?;
+        Ok((services.boards.changes(), services.run_store.changes()))
+    }
+
+    pub(crate) fn orchestration_services(&self) -> Result<&Services, String> {
         let services = &self.0.orchestration.services;
         if let Some(services) = services.get() { return Ok(services); }
         let boards = Boards::open(&self.data_dir().join("boards")).map_err(|error| error.to_string())?;
+        let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
-            config: self.config().clone(), boards,
+            config: self.config().clone(), boards, run_store,
             home: omgui_util::fs::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }

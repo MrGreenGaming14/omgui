@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use omgui_jam::USER;
 use omgui_jam::board::{AutoState, Board, BoardSnapshot, Post, RunEntry};
 use omgui_jam::graph::Edge;
-use omgui_jam::run::{NodeState, RunStatus};
+use omgui_jam::run::{NodeState, RunStatus, RunStore};
 use serde::{Deserialize, Serialize};
 
 use crate::{Application, delegation::{self, Runtime}};
@@ -124,10 +125,9 @@ struct ActivitySnapshot {
 }
 
 // Read only the declarations and execution fields needed by the desktop, not
-// the rest of the scheduler record (including environment variables and outputs).
+// the rest of the stored graph or scheduler state (including environment variables and outputs).
 #[derive(Deserialize)]
-struct RunRecord {
-    loaded: GraphIndex,
+struct RunState {
     status: RunStatus,
     nodes: Vec<NodeRecord>,
     #[serde(default)]
@@ -278,14 +278,32 @@ impl Application {
 
     /// A matching revision means the caller can keep its current view.
     pub fn session_jam_snapshot_since(&self, session_id: &str, known: Option<&str>) -> Result<Option<JamSnapshot>, String> {
-        let root = self.try_orchestration(|runtime| session_board_root(runtime, session_id))??;
+        let context = self.try_orchestration(|runtime| {
+            session_board_root(runtime, session_id).map(|root| root.map(|root| {
+                (root, runtime.services.boards.clone(), runtime.services.run_store.clone())
+            }))
+        })??;
         let empty = || (known != Some("")).then(JamSnapshot::default);
-        let Some(root) = root else { return Ok(empty()); };
-        let known_seq = known.and_then(|known| {
-            let (known_root, seq) = known.rsplit_once(':')?;
-            if known_root == root { seq.parse().ok() } else { None }
+        let Some((root, boards, run_store)) = context else { return Ok(empty()); };
+        // Capture these before reading run data so a concurrent write cannot
+        // be acknowledged by a revision whose data the caller has not seen.
+        let run_revision = run_store.revision(&root);
+        let presence = boards.presence(&root);
+        // Hash the presence contents independently of HashMap iteration order.
+        let presence_revision = presence.iter().fold(0u64, |revision, (member, state)| {
+            let mut hash = DefaultHasher::new();
+            (member, state.as_str()).hash(&mut hash);
+            revision.wrapping_add(hash.finish())
         });
-        let (seq, board) = match self.orchestration_boards()?.snapshot_since(&root, known_seq).map_err(|error| error.to_string())? {
+        // Keep the root:u64 wire token and recover the board sequence for
+        // the unchanged fast path when the run and presence data still match.
+        let offset = run_revision.wrapping_add(presence_revision);
+        let known_seq = known.and_then(|known| {
+            let (known_root, revision) = known.rsplit_once(':')?;
+            if known_root != root { return None; }
+            Some(revision.parse::<u64>().ok()?.wrapping_sub(offset))
+        });
+        let (seq, board) = match boards.snapshot_since(&root, known_seq).map_err(|error| error.to_string())? {
             BoardSnapshot::Missing => return Ok(empty()),
             BoardSnapshot::Unchanged => return Ok(None),
             BoardSnapshot::Changed { revision, board } => (revision, board),
@@ -299,15 +317,17 @@ impl Application {
         let members = board.members.iter().map(|member| MemberSnapshot {
             id: member.id.clone(),
             label: member.label.clone(),
-            state: member.state.unwrap_or(AutoState::Idle).as_str(),
+            state: presence.get(&member.id).copied().unwrap_or(AutoState::Idle).as_str(),
             status: member.status.clone().unwrap_or_default(),
             updated: member.updated,
         }).collect();
         // The human viewer sees every channel, including agent-only channels.
         let label = board.label(USER);
         let posts = board.posts.iter().rev().map(|post| post_snapshot(&board, post, label)).collect();
-        let runs = board.runs.iter().rev().map(|entry| run_snapshot(&board, entry)).collect::<Result<_, _>>()?;
-        Ok(Some(JamSnapshot { revision: format!("{root}:{seq}"), root: Some(root), channels, members, posts, runs }))
+        let runs = board.runs.iter().rev().filter_map(|entry| run_snapshot(&run_store, &board, entry).transpose())
+            .collect::<Result<_, _>>()?;
+        let revision = format!("{root}:{}", seq.wrapping_add(offset));
+        Ok(Some(JamSnapshot { revision, root: Some(root), channels, members, posts, runs }))
     }
 }
 
@@ -345,20 +365,21 @@ fn post_snapshot(board: &Board, post: &Post, label: &str) -> PostSnapshot {
     }
 }
 
-fn run_snapshot(board: &Board, entry: &RunEntry) -> Result<RunSnapshot, String> {
-    let RunRecord { loaded, status, nodes: mut recorded, scopes, activity, mut agents, mut programs } = serde_json::from_str(&entry.record)
+fn run_snapshot(run_store: &RunStore, board: &Board, entry: &RunEntry) -> Result<Option<RunSnapshot>, String> {
+    let root = &board.root;
+    let Some((state_json, graph_json)) = run_store.read(root, &entry.id).map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let RunState { status, nodes: mut recorded, scopes, activity, mut agents, mut programs } = serde_json::from_str(&state_json)
         .map_err(|error| format!("Read jam run {}: {error}", entry.id))?;
+    let loaded: GraphIndex = serde_json::from_str(&graph_json)
+        .map_err(|error| format!("Read graph for jam run {}: {error}", entry.id))?;
     if !loaded.graphs.contains_key(&loaded.root) {
         return Err(format!("Jam run {} has no root graph", entry.id));
     }
     let pending = if matches!(status, RunStatus::Cancelled | RunStatus::Failed) { NodeState::Cancelled } else { NodeState::Waiting };
-    let (state, outcome) = match status {
-        RunStatus::Running => ("running", None),
-        RunStatus::Paused => ("paused", None),
-        RunStatus::Finished { outcome } => ("finished", outcome),
-        RunStatus::Failed => ("failed", None),
-        RunStatus::Cancelled => ("cancelled", None),
-    };
+    let state = status.as_str();
+    let outcome = match status { RunStatus::Finished { outcome } => outcome, _ => None };
     let mut graph = GraphProjection {
         board,
         loaded: &loaded,
@@ -369,7 +390,7 @@ fn run_snapshot(board: &Board, entry: &RunEntry) -> Result<RunSnapshot, String> 
         nodes: Vec::new(),
         edges: Vec::new(),
     };
-    // The scheduler keys live launch data by index into the journal's node rows.
+    // The scheduler keys live launch data by index into the saved node rows.
     for (index, row) in recorded.iter_mut().enumerate() {
         row.set_runtime(agents.remove(&index), programs.remove(&index));
     }
@@ -382,10 +403,11 @@ fn run_snapshot(board: &Board, entry: &RunEntry) -> Result<RunSnapshot, String> 
     for row in std::mem::take(&mut graph.rows).into_values().flat_map(BTreeMap::into_values).flatten() {
         graph.recorded_node(None, row);
     }
-    let mut positions: BTreeMap<String, (f32, f32)> = entry.layout.as_deref()
+    let layout = run_store.layout(root, &entry.id).map_err(|error| error.to_string())?;
+    let mut positions: BTreeMap<String, (f32, f32)> = layout.as_deref()
         .and_then(|layout| serde_json::from_str(layout).ok()).unwrap_or_default();
     positions.retain(|_, (x, y)| x.is_finite() && y.is_finite());
-    Ok(RunSnapshot { id: entry.id.clone(), title: entry.graph.clone(), state, outcome, nodes: graph.nodes, edges: graph.edges, positions, activity })
+    Ok(Some(RunSnapshot { id: entry.id.clone(), title: entry.graph.clone(), state, outcome, nodes: graph.nodes, edges: graph.edges, positions, activity }))
 }
 
 struct GraphProjection<'a> {

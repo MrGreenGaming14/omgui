@@ -234,7 +234,7 @@ async fn omp_board_tools_respect_private_channels_and_persist_threads_and_unread
 }
 
 fn status_is(app: &Application, root: &str, state: &str) -> bool {
-    app.orchestration_boards().unwrap().load(root).unwrap().member(root).unwrap().state.is_some_and(|actual| actual.as_str() == state)
+    app.orchestration_boards().unwrap().presence(root).get(root).is_some_and(|actual| actual.as_str() == state)
 }
 
 #[tokio::test]

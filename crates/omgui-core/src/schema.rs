@@ -163,7 +163,7 @@ schema! {
     Channel = "channel" under [Board] { req NAME: Str, opt MEMBERS: List, opt BY: Str, opt CREATED: Int, opt ORIGIN: Str }
     Post = "post" under [Channel] { req ID: Str, req TITLE: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
     Reply = "reply" under [Post] { req ID: Str, req BY: Str, opt MENTIONS: List, opt CREATED: Int, opt EDITED: Int }
-    Run = "run" under [Board] { req ID: Str, req NAME: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
+    Run = "run" under [Board] { req ID: Str, req NAME: Str, opt STATUS: Str, opt RECORD: Str, opt CREATED: Int, opt LAYOUT: Str }
 }
 
 /// Adapters can use the x-omgui-host- namespace for new private journal attributes.

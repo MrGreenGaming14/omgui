@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use omgui_core::{Dom, attr};
-use omgui_jam::{MAIN, board::Board, graph, run::{NodeState, Run}};
+use omgui_jam::{MAIN, board::{AutoState, Board}, graph, run::NodeState};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -51,7 +51,7 @@ pub(super) fn handle(app: &Runtime, root: &str, caller: &str, op: Op) -> Result<
         Op::Titles(args) => {
             let board = boards.load(root).map_err(err)?;
             let mapped = args.channel.as_deref().and_then(|channel| mapped_main(app, caller, channel));
-            titles(&board, caller, mapped.as_deref().or(args.channel.as_deref()), args.since)
+            titles(&board, &boards.presence(root), caller, mapped.as_deref().or(args.channel.as_deref()), args.since)
         }
         Op::Read(args) => {
             let board = boards.load(root).map_err(err)?;
@@ -86,7 +86,7 @@ pub(super) fn handle(app: &Runtime, root: &str, caller: &str, op: Op) -> Result<
             format!("Posted {id} in thread {}.", args.post_id)
         }
         Op::Status(args) => {
-            boards.status(root, caller, Some(&args.text), None).map_err(err)?;
+            boards.status(root, caller, &args.text).map_err(err)?;
             "Updated your status.".into()
         }
         Op::Channel(args) => {
@@ -114,7 +114,7 @@ fn graph_text(app: &Runtime, root: &str, board: &Board, id: Option<&str>) -> Res
             None => return Ok("No jam runs yet. The lead can start one with jam_graph_write(toml); the user can also create one in the Jam tile.".into()),
         },
     };
-    let run = Run::from_record(&entry.record)?;
+    let run = app.services.run_store.load(root, &entry.id).map_err(|error| error.to_string())?;
     let graph = run.loaded.top();
     let mut text = format!("Run {} ({:?})\n\n```toml\n{}```\n\nNode states:", entry.id, run.status, graph::to_toml(graph));
     let mut visited = HashSet::new();
@@ -153,13 +153,13 @@ fn mapped_main(app: &Runtime, caller: &str, channel: &str) -> Option<String> {
     (channel == MAIN).then(|| runner::main_of(app, caller)).flatten()
 }
 
-fn titles(board: &Board, caller: &str, channel: Option<&str>, since: Option<i64>) -> String {
+fn titles(board: &Board, presence: &HashMap<String, AutoState>, caller: &str, channel: Option<&str>, since: Option<i64>) -> String {
     let mut text = String::from("Visible channels:");
     for channel in board.channels_for(caller) { let _ = write!(text, " {}", channel.name); }
     text.push_str("\n\nMember status:");
     for member in &board.members {
         let _ = write!(text, "\n- @{}", member.label);
-        if let Some(state) = member.state { let _ = write!(text, " [{}]", state.as_str()); }
+        if let Some(state) = presence.get(&member.id) { let _ = write!(text, " [{}]", state.as_str()); }
         if let Some(status) = &member.status { let _ = write!(text, ": {status}"); }
     }
     text.push_str("\n\nPost titles:");
