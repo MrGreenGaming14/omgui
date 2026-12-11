@@ -1542,15 +1542,28 @@ await-file settle-unrelated
 
 #[tokio::test]
 async fn cancelled_prompt_result_targets_the_turn_after_unrelated_named_result() {
-    check_cancelled_prompt_result_target(false).await;
+    check_cancelled_prompt_result_target(UnrelatedResultTiming::SettlesTurn).await;
 }
 
 #[tokio::test]
 async fn cancelled_prompt_result_targets_the_next_turn_when_the_unrelated_turn_settles_first() {
-    check_cancelled_prompt_result_target(true).await;
+    check_cancelled_prompt_result_target(UnrelatedResultTiming::AfterSettlement).await;
 }
 
-async fn check_cancelled_prompt_result_target(settled_first: bool) {
+#[tokio::test]
+async fn cancelled_prompt_result_targets_the_next_turn_when_the_unrelated_result_arrives_late() {
+    check_cancelled_prompt_result_target(UnrelatedResultTiming::AfterDetachedReply).await;
+}
+
+enum UnrelatedResultTiming {
+    SettlesTurn,
+    AfterSettlement,
+    AfterDetachedReply,
+}
+
+async fn check_cancelled_prompt_result_target(timing: UnrelatedResultTiming) {
+    let other_result = r#"> {"type":"prompt_result","id":"other-request","status":"completed","agentInvoked":true}
+"#;
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     script.push_str(r#"< prompt detached
 await-file start-turns
@@ -1558,15 +1571,21 @@ await-file start-turns
 > {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
 > {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Unrelated reply"}}
 "#);
-    if settled_first {
+    if !matches!(timing, UnrelatedResultTiming::SettlesTurn) {
         script.push_str("> {\"type\":\"session_settled\"}\n");
     }
-    script.push_str(r#"> {"type":"prompt_result","id":"other-request","status":"completed","agentInvoked":true}
-> {"type":"agent_start"}
+    if !matches!(timing, UnrelatedResultTiming::AfterDetachedReply) {
+        script.push_str(other_result);
+    }
+    script.push_str(r#"> {"type":"agent_start"}
 > {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
 > {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Detached reply"}}
 await-file complete-detached
-> {"type":"prompt_result","id":"{{detached}}","status":"completed","agentInvoked":true}
+"#);
+    if matches!(timing, UnrelatedResultTiming::AfterDetachedReply) {
+        script.push_str(other_result);
+    }
+    script.push_str(r#"> {"type":"prompt_result","id":"{{detached}}","status":"completed","agentInvoked":true}
 > {"type":"thinking_level_changed","thinkingLevel":"low"}
 "#);
     let dir = tempfile::tempdir().unwrap();
@@ -1575,15 +1594,10 @@ await-file complete-detached
     let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
     let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
     let editor_files = DraftAttachments { files: vec!["detached.txt".into()], ..Default::default() };
-    let mut waiter = Box::pin(session.send(Prompt {
+    detach_omp_prompt(session.as_ref(), &fake, Prompt {
         text: "detached text".into(), by: "detached author".into(), editor_files: editor_files.clone(),
         ..Default::default()
-    }));
-    tokio::select! {
-        result = &mut waiter => panic!("prompt settled before either turn started: {result:?}"),
-        () = wait_for_omp_command(&fake, "prompt", 1) => {}
-    }
-    drop(waiter);
+    }, 1).await;
 
     std::fs::write(dir.path().join("start-turns"), "").unwrap();
     sink.until("second turn output", |dom| dom.iter().any(|n| n.text == "Detached reply")).await;
@@ -1620,6 +1634,51 @@ async fn detach_omp_prompt(session: &dyn HarnessSession, fake: &FakeProcess, pro
         result = &mut waiter => panic!("prompt returned before detachment: {result:?}"),
         () = wait_for_omp_command(fake, "prompt", count) => {}
     }
+}
+
+#[tokio::test]
+async fn cancelled_slash_command_without_agent_invoked_ack_keeps_its_early_output() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt detached
+await-file emit-command-output
+> {"type":"command_output","text":"Early command output"}
+await-file acknowledge-command
+> {"type":"response","id":"{{detached}}","command":"prompt","success":true,"data":{}}
+> {"type":"thinking_level_changed","thinkingLevel":"low"}
+await-file complete-command
+> {"type":"prompt_result","id":"{{detached}}","status":"completed","agentInvoked":false}
+> {"type":"thinking_level_changed","thinkingLevel":"high"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let editor_files = DraftAttachments { files: vec!["notes.txt".into()], ..Default::default() };
+    detach_omp_prompt(session.as_ref(), &fake, Prompt {
+        text: "/test".into(), by: "command author".into(), editor_files: editor_files.clone(), ..Default::default()
+    }, 1).await;
+
+    std::fs::write(dir.path().join("emit-command-output"), "").unwrap();
+    sink.until("early command output", |dom| dom.iter().any(|n| n.text == "Early command output")).await;
+    std::fs::write(dir.path().join("acknowledge-command"), "").unwrap();
+    sink.until("the frame after the command ACK", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+    std::fs::write(dir.path().join("complete-command"), "").unwrap();
+    sink.until("the frame after the command result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("high")).await;
+
+    sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        let [turn] = turns.as_slice() else { panic!("the command and its output must share one turn") };
+        assert_eq!(turn.str_attr(attr::STATUS), Some("done"));
+        let rows: Vec<_> = dom.children_of_kind(turn.id, ElementKind::Message).collect();
+        let [prompt, output] = rows.as_slice() else { panic!("expected the command followed by its output") };
+        assert!(prompt.is_user_message());
+        assert_eq!((prompt.text.as_str(), prompt.str_attr(attr::BY)), ("/test", Some("command author")));
+        assert_eq!(DraftAttachments::from_message(prompt).unwrap(), editor_files);
+        assert_eq!((output.str_attr(attr::ROLE), output.text.as_str()), (Some("assistant"), "Early command output"));
+    });
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    session.shutdown().await.unwrap();
 }
 
 #[tokio::test]

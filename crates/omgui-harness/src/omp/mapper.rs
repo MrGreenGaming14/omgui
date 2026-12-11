@@ -105,7 +105,43 @@ struct SubagentJob {
 struct PendingPrompt {
     id: String,
     prompt: Prompt,
-    target: Option<PromptTarget>,
+    first_target: Option<PromptTarget>,
+    later_targets: VecDeque<PromptTarget>,
+}
+
+impl PendingPrompt {
+    fn observe_primary(&mut self, target: PromptTarget) {
+        match self.first_target {
+            None => self.first_target = Some(target),
+            // An observed steer stays with its original turn.
+            Some(PromptTarget::Steer { .. }) => {}
+            Some(_) => self.later_targets.push_back(target),
+        }
+    }
+
+    fn latest_target_mut(&mut self) -> Option<&mut PromptTarget> {
+        self.later_targets.back_mut().or(self.first_target.as_mut())
+    }
+
+    fn target_for(&self, agent_invoked: bool) -> Option<PromptTarget> {
+        self.first_target.into_iter().chain(self.later_targets.iter().copied())
+            .find(|target| target.invokes_agent() == agent_invoked)
+    }
+
+    fn disprove_primary(&mut self) -> Option<NodeId> {
+        let target = self.first_target.filter(|target| !matches!(target, PromptTarget::Steer { .. }))?;
+        self.first_target = self.later_targets.pop_front();
+        Some(target.delivery().turn())
+    }
+}
+
+#[derive(Debug)]
+struct QueuedPrompt {
+    id: String,
+    prompt: Prompt,
+    // An ACK without agentInvoked confirms delivery, not whether this output
+    // was the whole result. Only this request's named terminal can claim it.
+    local_output: Option<NodeId>,
 }
 
 /// A wire event can suggest a turn but cannot confirm the prompt's delivery.
@@ -153,7 +189,7 @@ pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
     subagents: HashMap<String, Vec<SubagentJob>>,
-    queued: VecDeque<(String, Prompt)>,
+    queued: VecDeque<QueuedPrompt>,
     pending: Option<PendingPrompt>,
     // Journaled requests outside the live primary slot: steers and already closed primaries.
     delivered: HashMap<String, DeliveredPrompt>,
@@ -177,7 +213,7 @@ impl Mapper {
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
         let reply = match input {
             Input::Sent { id, prompt } => {
-                self.pending = Some(PendingPrompt { id, prompt, target: None });
+                self.pending = Some(PendingPrompt { id, prompt, first_target: None, later_targets: VecDeque::new() });
                 None
             }
             Input::Frame(Incoming::Event(event)) => self.event(w, &event).map(|()| None)?,
@@ -251,7 +287,7 @@ impl Mapper {
     }
 
     pub fn withdraw(&mut self, w: &DomWriter, id: &str) -> Result<()> {
-        if let Some(PromptTarget::LocalOutput(turn)) = self.take_pending(id).and_then(|pending| pending.target)
+        if let Some(PromptTarget::LocalOutput(turn)) = self.take_pending(id).and_then(|mut pending| pending.latest_target_mut().copied())
             && self.turn() == Some(turn)
         {
             // Keep real command output, but don't leave its synthetic turn running.
@@ -262,6 +298,20 @@ impl Mapper {
 
     fn take_pending(&mut self, id: &str) -> Option<PendingPrompt> {
         self.pending.take_if(|pending| pending.id == id)
+    }
+
+    fn pop_queued_prompt(&mut self) -> Option<QueuedPrompt> {
+        let index = self.queued.iter().position(|queued| queued.local_output.is_none())?;
+        self.queued.remove(index)
+    }
+
+    fn expects_command_output(&self) -> bool {
+        let mut queued = self.queued.iter().filter(|queued| queued.local_output.is_none());
+        match (queued.next(), self.pending.as_ref()) {
+            (None, Some(pending)) => pending.prompt.text.starts_with('/'),
+            (Some(prompt), None) => prompt.prompt.text.starts_with('/') && queued.next().is_none(),
+            _ => false,
+        }
     }
 
     pub fn reset_after_rewind(&mut self) {
@@ -283,12 +333,12 @@ impl Mapper {
     fn open_turn(&mut self, w: &DomWriter, local_output: bool) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
         let turn = self.ledger.begin_with(w, None)?;
-        if let Some((id, prompt)) = self.queued.pop_front() {
+        if let Some(QueuedPrompt { id, prompt, .. }) = self.pop_queued_prompt() {
             self.journal_prompt(w, turn, &prompt, None)?;
             self.open.echo = true;
             self.open.primary = Some(id);
         } else if let Some(pending) = &mut self.pending {
-            pending.target.get_or_insert(if local_output {
+            pending.observe_primary(if local_output {
                 PromptTarget::LocalOutput(turn)
             } else {
                 PromptTarget::Start { turn, echoed: false }
@@ -302,9 +352,10 @@ impl Mapper {
     fn ensure_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
         if let Some(turn) = self.turn() {
             if let Some(pending) = &mut self.pending
-                && matches!(pending.target, Some(PromptTarget::LocalOutput(node)) if node == turn)
+                && let Some(target @ PromptTarget::LocalOutput(_)) = pending.latest_target_mut()
+                && matches!(*target, PromptTarget::LocalOutput(node) if node == turn)
             {
-                pending.target = Some(PromptTarget::Start { turn, echoed: false });
+                *target = PromptTarget::Start { turn, echoed: false };
             }
             Ok(turn)
         } else {
@@ -325,13 +376,7 @@ impl Mapper {
         // Unidentified command output must not consume a previously queued steer.
         if needs_turn {
             self.ensure_turn(w)?;
-        } else if command_output && self.turn().is_none()
-            && match (self.queued.front(), self.pending.as_ref()) {
-                (None, Some(pending)) => pending.prompt.text.starts_with('/'),
-                (Some((_, prompt)), None) if self.queued.len() == 1 => prompt.text.starts_with('/'),
-                _ => false,
-            }
-        {
+        } else if command_output && self.turn().is_none() && self.expects_command_output() {
             self.open_turn(w, true)?;
         }
         let session = self.session();
@@ -434,13 +479,13 @@ impl Mapper {
         if self.open.echo {
             self.open.echo = false;
         } else if let Some(turn) = self.turn() {
-            if let Some((id, prompt)) = self.queued.pop_front() {
+            if let Some(QueuedPrompt { id, prompt, .. }) = self.pop_queued_prompt() {
                 self.journal_prompt(w, turn, &prompt, None)?;
                 self.delivered.insert(id, DeliveredPrompt::Steer(turn));
             } else if let Some(pending) = &mut self.pending {
-                match &mut pending.target {
+                match pending.latest_target_mut() {
                     Some(PromptTarget::Start { turn: started, echoed }) if *started == turn => *echoed = true,
-                    target @ None => *target = Some(PromptTarget::Steer { turn, index: self.open.children }),
+                    None => pending.first_target = Some(PromptTarget::Steer { turn, index: self.open.children }),
                     _ => {}
                 }
             }
@@ -1173,8 +1218,10 @@ impl Mapper {
         if agent_invoked == Some(false) {
             return self.prompt_result(w, Some(id), false, PromptStatus::Completed, None);
         }
-        let Some(PendingPrompt { id, prompt, target }) = self.take_pending(id) else { return Ok(()) };
-        if let Some(target) = target.filter(|target| target.invokes_agent()) {
+        let Some(pending) = self.take_pending(id) else { return Ok(()) };
+        let target = if agent_invoked == Some(true) { pending.target_for(true) } else { pending.first_target };
+        let PendingPrompt { id, prompt, .. } = pending;
+        if let Some(target @ (PromptTarget::Start { .. } | PromptTarget::Steer { .. })) = target {
             let delivery = target.delivery();
             let turn = delivery.turn();
             self.journal_prompt(w, turn, &prompt, Some(target.index()))?;
@@ -1185,7 +1232,11 @@ impl Mapper {
                 self.delivered.insert(id, delivery);
             }
         } else {
-            self.queued.push_back((id, prompt));
+            let local_output = match target {
+                Some(PromptTarget::LocalOutput(turn)) => Some(turn),
+                _ => None,
+            };
+            self.queued.push_back(QueuedPrompt { id, prompt, local_output });
         }
         Ok(())
     }
@@ -1220,26 +1271,25 @@ impl Mapper {
         Some(turn)
     }
 
-    fn take_unjournaled(&mut self, id: &str) -> Option<(Prompt, Option<PromptTarget>)> {
+    fn take_unjournaled(&mut self, id: &str, agent_invoked: bool) -> Option<(Prompt, Option<PromptTarget>)> {
         if let Some(pending) = self.take_pending(id) {
-            return Some((pending.prompt, pending.target));
+            let target = pending.target_for(agent_invoked);
+            return Some((pending.prompt, target));
         }
-        let index = self.queued.iter().position(|(queued, _)| queued == id)?;
-        self.queued.remove(index).map(|(_, prompt)| (prompt, None))
+        let index = self.queued.iter().position(|queued| queued.id == id)?;
+        let queued = self.queued.remove(index)?;
+        let target = if agent_invoked { None } else { queued.local_output.map(PromptTarget::LocalOutput) };
+        Some((queued.prompt, target))
     }
 
     fn unknown_prompt_turn(&mut self, agent_invoked: bool) -> Option<NodeId> {
         if !agent_invoked {
             return None;
         }
-        if let Some(pending) = &mut self.pending
-            && let Some(target @ (PromptTarget::Start { .. } | PromptTarget::LocalOutput(_))) = pending.target
-        {
-            // An unrelated result can disprove only this initial candidate,
-            // even if settlement already closed it. An observed steer shares
-            // its turn with the primary and is not contradicted by its result.
-            pending.target = None;
-            return Some(target.delivery().turn());
+        // Disprove only the oldest candidate, even if settlement already closed
+        // it. A steer shares its turn with the primary and survives its result.
+        if let Some(turn) = self.pending.as_mut().and_then(PendingPrompt::disprove_primary) {
+            return Some(turn);
         }
         if self.open.primary.is_none() { self.turn() } else { None }
     }
@@ -1253,8 +1303,8 @@ impl Mapper {
         let delivery = if let Some(id) = id {
             if let Some(delivery) = self.take_delivered(id) {
                 delivery
-            } else if let Some((prompt, target)) = self.take_unjournaled(id) {
-                if let Some(target) = target.filter(|target| target.invokes_agent() == agent_invoked) {
+            } else if let Some((prompt, target)) = self.take_unjournaled(id, agent_invoked) {
+                if let Some(target) = target {
                     let delivery = target.delivery();
                     self.journal_prompt(w, delivery.turn(), &prompt, Some(target.index()))?;
                     delivery
@@ -1303,7 +1353,7 @@ impl Mapper {
 
     /// The open turn and the newest send, so a cancel can tell whether anything started since.
     pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) {
-        let id = self.pending.as_ref().map(|pending| &pending.id).or_else(|| self.queued.back().map(|(id, _)| id));
+        let id = self.pending.as_ref().map(|pending| &pending.id).or_else(|| self.queued.back().map(|queued| &queued.id));
         (self.turn(), id.cloned())
     }
 
