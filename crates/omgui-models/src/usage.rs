@@ -74,6 +74,12 @@ pub struct Account {
     pub resets: (u64, u64),
 }
 
+impl Account {
+    pub fn new(source: AccountSource, limits: Vec<Limit>) -> Self {
+        Self { label: "Email unavailable".to_owned(), email: None, source, reset_target: None, limits, resets: (0, 0) }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Provider {
     pub id: String,
