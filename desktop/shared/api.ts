@@ -88,6 +88,7 @@ export interface Transcript {
   messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
+  activeTurn?: string;
   disconnect?: string;
   composerActivity?: ComposerActivity;
   todos?: TranscriptTodo[];
@@ -178,7 +179,7 @@ export interface OmguiApi extends FeatureApi {
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
   reconnectSession(id: string): Promise<void>;
-  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[]): Promise<SendOutcome>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode, files?: PromptFile[], turn?: string): Promise<SendOutcome>;
   awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
   withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;

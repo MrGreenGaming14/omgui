@@ -332,7 +332,7 @@ interface ConversationOptions extends QueuedControls {
   compactNav?: ReactNode;
   compactNew?: ReactNode;
   busyMessageMode: BusySendMode;
-  send: (mode: BusySendMode) => void;
+  send: (mode?: BusySendMode, turn?: string) => void;
   sendBlocked: (reason: string) => void;
   interrupt: () => void;
   reconnect: () => void;
@@ -407,6 +407,7 @@ type ComposerProps = {
   feedback?: ConversationOptions['sendFeedback'];
   sending: boolean;
   working: boolean;
+  activeTurn?: string;
   canInterrupt: boolean;
   canEscapeInterrupt: boolean;
   status: ReactNode;
@@ -414,7 +415,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, voice, voiceTrigger, editor, working, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -432,7 +433,7 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, cliRead
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
-  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer goes next after the current turn, ahead of Queue.`;
+  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
   function sendDraft(override = false) {
     if (!canSubmit) return;
@@ -442,8 +443,16 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, cliRead
       options.sendBlocked(blocked);
       return;
     }
-    if (id) send(override ? alternate : mode);
-    else newSession.start(true);
+    if (!id) {
+      newSession.start(true);
+      return;
+    }
+    const delivery = working ? (override ? alternate : mode) : undefined;
+    if (delivery === 'steer' && !activeTurn) {
+      options.sendBlocked('Steer is unavailable for this turn. Use Queue to send after it ends.');
+      return;
+    }
+    send(delivery, delivery === 'steer' ? activeTurn : undefined);
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -874,7 +883,7 @@ export function useConversationTiles(options: ConversationOptions) {
       {createPortal(<Composer options={options} todos={data?.todos}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
-        working={working} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}

@@ -86,6 +86,18 @@ async fn requests_match_by_id_fail_with_codes_and_reassemble_chunks() {
 }
 
 #[tokio::test]
+async fn request_as_correlates_prompt_prefixed_custom_ids() {
+    let script = format!("> {{\"type\":\"ready\"}}\n< get_state state\n{}", reply("state", "get_state", r#"{"sessionId":"custom-session"}"#));
+    let (_dir, _omp, opts) = fake(&script);
+    let (client, _events) = RpcClient::spawn(opts).await.unwrap();
+    let state = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.request_as::<SessionState>("prompt-custom".into(), Command::GetState),
+    ).await.expect("the registered request should receive its prefixed response").unwrap();
+    assert_eq!(state.session_id, "custom-session");
+}
+
+#[tokio::test]
 async fn events_ui_requests_and_host_tools_flow_in_order_until_exit() {
     let script = format!(
         "{}> {{\"type\":\"agent_start\"}}\n\

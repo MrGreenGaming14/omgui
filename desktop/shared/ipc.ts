@@ -17,7 +17,7 @@ import {localPngPath} from './localPng';
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
 const MAX_ANSWER_LENGTH = 1_048_576;
-const MAX_DECISION_ID = '18446744073709551615';
+const MAX_NODE_ID = '18446744073709551615';
 const MAX_USER_TILE_DEFINITIONS = 64;
 const MAX_USER_TILE_DEFINITION_JSON = 6 * (MAX_USER_TILE_SOURCE_BYTES + MAX_USER_TILE_TITLE_BYTES) + 4_096;
 const MAX_TILE_EVENT_BYTES = 16_384;
@@ -116,10 +116,11 @@ function parsePromptFiles(value: unknown): PromptFile[] {
   return parsed;
 }
 
-export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?, PromptFile[]?] {
-  if (args.length < 2 || args.length > 5) throw new TypeError('send expects 2 to 5 arguments');
-  const [id, text, images, mode, files] = args;
+export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?, PromptFile[]?, string?] {
+  if (args.length < 2 || args.length > 6) throw new TypeError('send expects 2 to 6 arguments');
+  const [id, text, images, mode, files, turn] = args;
   if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
+  if (turn !== undefined && (mode !== 'steer' || !isNodeId(turn))) throw new TypeError('Invalid steer turn ID');
   const session = parseSessionId(id);
   const attachments = images === undefined ? undefined : parsePromptImages(images);
   const attachedFiles = files === undefined ? undefined : parsePromptFiles(files);
@@ -127,19 +128,20 @@ export function parseSend(args: readonly unknown[]): [string, string, Uint8Array
       (!attachments?.length && !attachedFiles?.length && !/\S/.test(text))) {
     throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one attachment`);
   }
+  if (turn !== undefined) return [session, text, attachments, mode, attachedFiles, turn];
   if (attachedFiles !== undefined) return [session, text, attachments, mode, attachedFiles];
   if (mode !== undefined) return [session, text, attachments, mode];
   return attachments === undefined ? [session, text] : [session, text, attachments];
 }
 
-function isDecisionId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_DECISION_ID.length &&
+function isNodeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_NODE_ID.length &&
     !/[^0-9]/.test(value) && value[0] !== '0' &&
-    (value.length < MAX_DECISION_ID.length || value <= MAX_DECISION_ID);
+    (value.length < MAX_NODE_ID.length || value <= MAX_NODE_ID);
 }
 
 function parseAnswer([id, decision, values, reason]: readonly unknown[]): [string, string, string[], string] {
-  if (!isDecisionId(decision)) throw new TypeError('Invalid decision ID');
+  if (!isNodeId(decision)) throw new TypeError('Invalid decision ID');
   if (!Array.isArray(values) || values.length > MAX_ANSWER_VALUES ||
       typeof reason !== 'string' || reason.length > MAX_ANSWER_LENGTH || reason.includes('\0')) {
     throw new TypeError('Invalid decision answer');
@@ -502,7 +504,7 @@ function parsePendingDecision(value: unknown, index: number): PendingDecision {
     throw new TypeError(`Invalid pending decision at index ${index}`);
   }
   const { id, kind, title, body, options, multi, fields } = value as Record<string, unknown>;
-  if (!isDecisionId(id) || typeof kind !== 'string' || typeof title !== 'string' ||
+  if (!isNodeId(id) || typeof kind !== 'string' || typeof title !== 'string' ||
       typeof body !== 'string' || !Array.isArray(options) || typeof multi !== 'boolean' ||
       (fields !== null && typeof fields !== 'string')) {
     throw new TypeError(`Invalid pending decision at index ${index}`);
@@ -603,10 +605,11 @@ export function parseTranscript(json: string): Transcript {
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions, cwd, mode, composerActivity, disconnect, todos } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, activeTurn, composerActivity, disconnect, todos } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
+  if (activeTurn !== undefined && !isNodeId(activeTurn)) throw new TypeError('Invalid transcript active turn ID');
   if (disconnect !== undefined && (typeof disconnect !== 'string' || !disconnect.trim())) {
     throw new TypeError('Invalid session disconnect reason');
   }
@@ -642,6 +645,7 @@ export function parseTranscript(json: string): Transcript {
     }),
     status,
     working,
+    ...(activeTurn !== undefined && {activeTurn}),
     ...(disconnect !== undefined && {disconnect}),
     ...(activity && {composerActivity: activity}),
     ...(todos !== undefined && {todos: parseTranscriptTodos(todos)}),

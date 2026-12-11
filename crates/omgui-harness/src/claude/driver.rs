@@ -1012,6 +1012,12 @@ enum Rename<'a> {
     Offline(&'a str),
 }
 
+enum PromptIntent {
+    Auto,
+    Steer(NodeId),
+    Recovered(oneshot::Sender<()>),
+}
+
 struct ClaudeSession {
     shared: Arc<Shared>,
     rpc: Arc<StdioRpc<ClaudeControl>>,
@@ -1213,7 +1219,7 @@ impl ClaudeSession {
         })
     }
 
-    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, completion: Option<oneshot::Sender<()>>) -> Result<(), DeliveryError> {
+    async fn enqueue_prompt(&self, prompt: Prompt, uuid: &str, intent: PromptIntent) -> Result<(), DeliveryError> {
         let _change = self.changes.lock().await;
         if self.state() == SessionState::Closed {
             return Err(DeliveryError::Rejected(Error::new(Errc::Closed, "the session is closed")));
@@ -1229,13 +1235,13 @@ impl ClaudeSession {
             Value::Array(blocks)
         };
         let message = json!({"role": "user", "content": content});
-        if completion.is_some() && self.shared.mapper.locked().turn_open() {
+        if matches!(&intent, PromptIntent::Recovered(_)) && self.shared.mapper.locked().turn_open() {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));
         }
         if self.shared.mapper.locked().stopping() {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "the current turn is stopping")));
         }
-        self.background_agents().await;
+        if !matches!(&intent, PromptIntent::Steer(_)) { self.background_agents().await; }
         let mut sent = self.shared.pdf_bytes.locked();
         let added = pdf_bytes - previous_bytes;
         if *sent + added > attachments::PDF_SESSION_LIMIT {
@@ -1255,12 +1261,18 @@ impl ClaudeSession {
             if mapper.stopping() {
                 return fail(Errc::Busy, "the current turn is stopping");
             }
+            if let PromptIntent::Steer(turn) = &intent {
+                mapper.check_steer_turn(*turn)?;
+            }
             let session_id = mapper.input_session_id();
             let mut line = json!({"type": "user", "message": message, "parent_tool_use_id": null, "session_id": session_id, "uuid": uuid});
             if mapper.turn_open() || mapper.has_pending_steers() {
-                if completion.is_some() {
+                if matches!(&intent, PromptIntent::Recovered(_)) {
                     return fail(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft");
                 }
+                // Native `next` reads after outstanding tools, without cancelling
+                // them. Claude may drain it as another turn if the runner ends
+                // after this local check but before its native steering boundary.
                 line["priority"] = "next".into();
                 mapper.steer(prompt, uuid)?;
                 if let Err(error) = write(&line) {
@@ -1269,9 +1281,9 @@ impl ClaudeSession {
                 }
                 return Ok(());
             }
-            let evidence = if completion.is_some() { OpeningEvidence::Recovered } else { OpeningEvidence::Ordinary };
+            let evidence = if matches!(&intent, PromptIntent::Recovered(_)) { OpeningEvidence::Recovered } else { OpeningEvidence::Ordinary };
             mapper.submit_opening_prompt(&prompt, uuid, evidence, || write(&line))?;
-            if let Some(completion) = completion {
+            if let PromptIntent::Recovered(completion) = intent {
                 *self.shared.delivery.locked() = Some(PromptReceipt {
                     uuid: uuid.to_owned(), destination: (session_id != "default").then_some(session_id), completion,
                 });
@@ -1422,7 +1434,15 @@ impl HarnessSession for ClaudeSession {
             return self.rename(title.to_owned()).await.map_err(DeliveryError::Uncertain);
         }
         let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
-        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Auto).await
+    }
+
+    async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
+        if Self::prompt_title(&prompt).is_some() {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Unsupported, "Use Send or Queue for the /rename command.")));
+        }
+        let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
+        self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Steer(turn)).await
     }
 
     fn reserve_notice(self: Arc<Self>) -> omgui_contracts_harness::NoticeAdmission {
@@ -1431,7 +1451,7 @@ impl HarnessSession for ClaudeSession {
         match gate.clone().try_lock_owned() {
             Ok(permit) => NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move {
                 let _permit = permit;
-                self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), None).await.map_err(DeliveryError::into_error)
+                self.enqueue_prompt(prompt, &Uuid::new_v4().to_string(), PromptIntent::Auto).await.map_err(DeliveryError::into_error)
             }))),
             Err(_) => {
                 let mut state = self.shared.state.subscribe();
@@ -1457,7 +1477,7 @@ impl HarnessSession for ClaudeSession {
         let (completion, response) = oneshot::channel();
         {
             let _gate = self.shared.app_gate.try_lock().map_err(|_| DeliveryError::Rejected(Error::new(Errc::Busy, "An MCP app tool is running")))?;
-            self.enqueue_prompt(prompt, &uuid, Some(completion)).await?;
+            self.enqueue_prompt(prompt, &uuid, PromptIntent::Recovered(completion)).await?;
         }
         let result = tokio::time::timeout(EXIT_GRACE, response).await;
         self.shared.mapped(|mapper| {

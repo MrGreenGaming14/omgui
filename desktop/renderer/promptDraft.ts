@@ -208,7 +208,7 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
   });
 }
 
-export async function sendDraft(session: string, draft: Draft, mode: BusySendMode,
+export async function sendDraft(session: string, draft: Draft, mode?: BusySendMode, turn?: string,
   send: OmguiApi['send'] = (...args) => window.omgui.send(...args)): Promise<SendOutcome> {
   if (session.startsWith('peer:') && (draft.files.length || activeImages(draft).length)) {
     return {state: 'rejected', message: 'File attachments are only supported in local sessions.'};
@@ -239,7 +239,7 @@ export async function sendDraft(session: string, draft: Draft, mode: BusySendMod
   }
   let args: Parameters<OmguiApi['send']>;
   try {
-    args = files?.length ? parseSend([session, draft.text, images, mode, files]) : parseSend([session, draft.text, images, mode]);
+    args = parseSend([session, draft.text, images, mode, files, turn]);
   } catch (error) {
     return {state: 'rejected', message: (error as TypeError).message};
   }
