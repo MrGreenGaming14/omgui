@@ -1,43 +1,17 @@
-use std::{path::Path, sync::Arc, time::Duration};
+mod common;
+
+use common::{application, start, until};
+use std::{sync::Arc, time::Duration};
 
 use omgui_app::{Application, delegation::{Delegate, Operation, Reply, task_job, terminal}};
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, Draft, ElementKind, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};
-use omgui_session::library::Library;
-use omgui_util::error::{Errc, Result, fail};
 use serde_json::json;
-
-struct LocalOnly;
-impl Authorize for LocalOnly {
-    fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { fail(Errc::PermissionDenied, "local only") }
-}
-
-fn application(directory: &Path) -> Application {
-    let store = Store::new(directory.join("sessions"), JournalOptions::default()).unwrap();
-    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
-    let app = Application::new(library, directory.to_owned(), "test-node".into());
-    let parent = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
-    app.register_adapter(Arc::new(parent), &["always-ask"]);
-    app
-}
-
-async fn start(app: &Application, cwd: &Path, id: &str) {
-    app.start("omp", SessionConfig { session_id: id.into(), cwd: cwd.into(), approval_mode: Some("always-ask".into()), ..Default::default() }).await.unwrap();
-}
-
-async fn until<T>(mut condition: impl FnMut() -> Option<T>) -> T {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            if let Some(value) = condition() { return value; }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }).await.expect("the orchestrated action settles")
-}
 
 #[tokio::test]
 async fn delegated_launch_requires_user_review_and_parent_can_answer_the_child_question() {

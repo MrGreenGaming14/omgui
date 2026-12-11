@@ -9,7 +9,7 @@ use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{icon_button, label, text_button};
 use omgui_ui_kit::icons::Icon;
 
-use crate::app::Message;
+use omgui_ui_core::app::Message;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Field {

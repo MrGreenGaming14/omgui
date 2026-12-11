@@ -1,5 +1,5 @@
 //! Jams (#781): a shared board per root session, saved agent graphs, and the pure scheduler that runs them.
-//! No UI and no harness access here: `omgui-ui-tools` drives sessions and `omgui-ui-jam` draws.
+//! No UI or harness access here; `omgui-app` drives the runtime.
 
 pub mod board;
 pub mod folder;

@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod common;
+
 use std::{collections::BTreeMap, fs, path::Path};
 
 use omgui_app::{Application, delegation::record_lineage, jam::JamAction};
@@ -175,5 +178,97 @@ async fn dragging_nodes_persists_only_the_target_runs_layout() {
     assert_eq!(boards.load("lead").unwrap().runs[0].record, record);
     app.session_jam_action("lead", JamAction::ResetLayout { run: "review".into() }).unwrap();
     assert_eq!(snapshot()["runs"][0]["positions"], serde_json::json!({}));
+    app.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_again_keeps_saved_folder_graph_args_and_bundled_outputs() {
+    use std::sync::Arc;
+
+    use common::{application, start, until};
+    use omgui_app::jam::DoneArgs;
+    use omgui_contracts_harness::{Adapter, Answer, Capabilities};
+    use omgui_core::TurnStatus;
+    use omgui_harness::testing::ScriptedAdapter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    let root = "lead";
+    start(&app, dir.path(), root).await;
+    let harness = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
+    let adapter: Arc<dyn Adapter> = Arc::new(harness.clone());
+    app.register_adapter(adapter.clone(), &["always-ask"]);
+    app.set_delegation_target(&adapter, "omp", true, Some(dir.path().join("no-omp")));
+    let boards = app.orchestration_boards().unwrap();
+    boards.create(root, "lead", "full").unwrap();
+
+    let folder = dir.path().join(".omp/jams/repeat");
+    fs::create_dir_all(folder.join("agents")).unwrap();
+    let source_path = folder.join("repeat.jam");
+    fs::write(&source_path, r#"
+args = { target = 'required' }
+[[node]]
+id = 'check'
+run = ['check.sh', '{{args.target}}']
+outcomes = ['pass']
+[[node]]
+id = 'step'
+graph = 'sibling'
+args = { target = '{{args.target}}' }
+[[edge]]
+from = 'check'
+on = 'pass'
+to = 'step'
+"#).unwrap();
+    fs::write(folder.join("sibling.jam"), r#"
+[interface]
+args = { target = 'required' }
+outcomes = ['done']
+[[node]]
+id = 'report'
+agent = 'reporter'
+prompt = 'Report on {{args.target}}.'
+outcomes = ['done']
+"#).unwrap();
+    fs::write(folder.join("agents/reporter.md"), "---\nname: reporter\n---\nBundled reporter instructions.\n").unwrap();
+    fs::write(folder.join("check.sh"), "printf '{\"outcome\":\"pass\",\"summary\":\"bundled check: %s\"}\\n' \"$1\"\n").unwrap();
+
+    let latest = || {
+        let board = boards.load(root).unwrap();
+        app.jam_run(root, &board.runs.last().unwrap().id).unwrap()
+    };
+    let waiting_worker = |run: &Run| {
+        let id = run.nodes.iter().find(|node| node.path == "step/report")?.session.as_ref()?;
+        let dom = app.snapshot(id).ok()?;
+        let turn = dom.children_of_kind(dom.root()?.id, ElementKind::Turn).next()?;
+        if turn.str_attr(attr::STATUS) != Some(TurnStatus::Waiting.as_str()) { return None; }
+        let decision = dom.children_of_kind(turn.id, ElementKind::Decision).next()?.id;
+        Some((id.clone(), decision))
+    };
+    let args = BTreeMap::from([("target".into(), "saved target".into())]);
+    app.start_jam_config(root, "repeat", args.clone(), false).unwrap();
+    let original = latest();
+    let (worker, decision) = until(|| waiting_worker(&app.jam_run(root, &original.id).unwrap())).await;
+    app.report_jam_outcome(&worker, DoneArgs { outcome: "done".into(), summary: "Reported".into(), items: None }).unwrap();
+    app.answer(&worker, decision, Answer { values: vec!["Red".into()], by: USER.into(), reason: None }).await.unwrap();
+    until(|| matches!(latest().status, RunStatus::Finished { .. }).then_some(())).await;
+
+    fs::write(&source_path, "[[node]]\nid = 'different'\nrun = ['false']\noutcomes = ['pass', 'fail']\n").unwrap();
+    app.session_jam_action(root, JamAction::Rerun { run: original.id.clone() }).unwrap();
+
+    let repeated = latest();
+    assert_ne!(repeated.id, original.id, "Run again must start a new run from the saved graph");
+    assert_eq!(repeated.loaded.top().path, omgui_util::fs::canonicalize(source_path).unwrap());
+    assert_eq!(repeated.loaded.args, args);
+    let (new_worker, _) = until(|| waiting_worker(&app.jam_run(root, &repeated.id).unwrap())).await;
+    let repeated = app.jam_run(root, &repeated.id).unwrap();
+    let check = repeated.nodes.iter().find(|node| node.path == "check").unwrap();
+    assert_eq!(check.summary.as_deref(), Some("bundled check: saved target"));
+    assert_ne!(new_worker, worker);
+    assert_eq!(harness.seen().prompts.iter().filter(|prompt| {
+        prompt.contains("Report on saved target.") && prompt.contains("Bundled reporter instructions.")
+    }).count(), 2);
     app.shutdown().await.unwrap();
 }
