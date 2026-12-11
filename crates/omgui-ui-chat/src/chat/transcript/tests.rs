@@ -304,3 +304,157 @@ fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
     state.load(&dom);
     assert!(state.expanded.is_empty(), "finished turns load folded");
 }
+
+const FAILED_BASH_INPUT: &str = r#"{"command":"cat missing.txt"}"#;
+const FAILED_BASH_RESULT: &str = "cat: missing.txt: No such file or directory";
+const SHELL_JOB_LOG: &str = "Shell process exited with status 1";
+
+fn completed_activity_turn(w: &omgui_core::DomWriter<'_>) -> NodeId {
+    use omgui_core::{TurnStatus, Value};
+    let session = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("shell-activity")),
+        (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()),
+        (attr::CREATED, 1_000i64.into()),
+    ], "").unwrap();
+    w.insert(session, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap()
+}
+
+fn failed_bash_with_shell_job(w: &omgui_core::DomWriter<'_>, turn: NodeId, title: Option<&str>, explicit_link: bool) {
+    use omgui_core::{Attrs, CallStatus, JobKind, JobStatus, Value};
+    let mut call_attrs = vec![
+        (attr::TOOL, Value::from("bash")), (attr::CALL_ID, "bash-call".into()),
+        (attr::STATUS, CallStatus::Error.into()),
+        (attr::STARTED, 1_000i64.into()), (attr::ENDED, 2_000i64.into()),
+    ];
+    call_attrs.extend(title.map(|title| (attr::TITLE, title.into())));
+    let call = w.insert(turn, ElementKind::Call, call_attrs, "").unwrap();
+    w.insert(call, ElementKind::Input, Attrs::new(), FAILED_BASH_INPUT).unwrap();
+    w.insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], FAILED_BASH_RESULT).unwrap();
+
+    // Give the explicit job a different native ID so it cannot use the legacy match.
+    let job_id = if explicit_link { "shell-job" } else { "bash-call" };
+    let mut job_attrs = vec![
+        (attr::KIND, Value::from(JobKind::Shell)), (attr::ID, job_id.into()),
+        (attr::STATUS, JobStatus::Error.into()), (attr::COMMAND, "cat missing.txt".into()),
+        (attr::STARTED, 1_000i64.into()), (attr::ENDED, 2_000i64.into()), (attr::EXIT_CODE, 1i64.into()),
+    ];
+    if explicit_link {
+        job_attrs.push((attr::CALL, call.into()));
+    }
+    w.insert(turn, ElementKind::Job, job_attrs, SHELL_JOB_LOG).unwrap();
+}
+
+fn render_shell_activity<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, Message> {
+    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 600.0),
+        state.view(dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into()))
+}
+
+fn click_activity_fold(mut ui: iced_test::Simulator<'_, Message>, label: &str) -> Vec<Message> {
+    ui.click(label).unwrap();
+    ui.into_messages().collect()
+}
+
+#[test]
+fn shell_activity_single_failed_command_opens_without_a_duplicate_fold() {
+    use iced_test::selector::Candidate;
+    use omgui_core::{DomWriter, MemorySink};
+
+    for explicit_link in [true, false] {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(2_000);
+        failed_bash_with_shell_job(&w, completed_activity_turn(&w), None, explicit_link);
+        let dom = sink.dom();
+        let mut state = State::default();
+        state.load(&dom);
+
+        let summary = "Ran 1 command";
+        let mut ui = render_shell_activity(&state, &dom);
+        assert!(ui.find("1 failed").is_ok(), "the command and its job count as one failure (explicit link: {explicit_link})");
+        assert!(ui.find(FAILED_BASH_RESULT).is_err());
+        for message in click_activity_fold(ui, summary) { let _ = state.update(message); }
+
+        let mut ui = render_shell_activity(&state, &dom);
+        assert!(ui.find(FAILED_BASH_INPUT).is_ok(), "one click shows the original command (explicit link: {explicit_link})");
+        assert!(ui.find(FAILED_BASH_RESULT).is_ok(), "one click shows the original error (explicit link: {explicit_link})");
+        let summary_y = |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { bounds, content, .. } if content == summary => Some(bounds.y),
+            _ => None,
+        };
+        let outer_y = ui.find(summary_y).unwrap();
+        assert!(ui.find(|candidate: Candidate<'_>| summary_y(candidate).filter(|y| *y != outer_y)).is_err(),
+            "expanding the command leaves just one summary (explicit link: {explicit_link})");
+        assert!(ui.find(SHELL_JOB_LOG).is_err(), "the Shell row starts folded");
+        for message in click_activity_fold(ui, "Shell") { let _ = state.update(message); }
+
+        let mut ui = render_shell_activity(&state, &dom);
+        assert!(ui.find(SHELL_JOB_LOG).is_ok(), "the Shell row opens independently");
+        for message in click_activity_fold(ui, "Shell") { let _ = state.update(message); }
+        let mut ui = render_shell_activity(&state, &dom);
+        assert!(ui.find(SHELL_JOB_LOG).is_err(), "the Shell row can be closed again");
+        assert!(ui.find(FAILED_BASH_RESULT).is_ok(), "closing the Shell row keeps the original error visible");
+    }
+}
+
+#[test]
+fn shell_activity_multi_command_run_retains_each_command_fold() {
+    use omgui_core::{Attrs, CallStatus, DomWriter, MemorySink, Value};
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink).at(2_000);
+    let turn = completed_activity_turn(&w);
+    failed_bash_with_shell_job(&w, turn, Some("inspect missing report"), false);
+    let next = w.insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::TITLE, "list available reports".into()),
+        (attr::STATUS, CallStatus::Done.into()),
+    ], "").unwrap();
+    w.insert(next, ElementKind::Result, Attrs::new(), "monthly.txt").unwrap();
+    let dom = sink.dom();
+    let mut state = State::default();
+    state.load(&dom);
+
+    let ui = render_shell_activity(&state, &dom);
+    for message in click_activity_fold(ui, "Ran 2 commands") { let _ = state.update(message); }
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find(FAILED_BASH_RESULT).is_err());
+    assert!(ui.find("monthly.txt").is_err());
+    for message in click_activity_fold(ui, "Ran inspect missing report") { let _ = state.update(message); }
+
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find(FAILED_BASH_RESULT).is_ok());
+    assert!(ui.find("monthly.txt").is_err(), "opening one call does not open the other");
+    for message in click_activity_fold(ui, "Ran list available reports") { let _ = state.update(message); }
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find(FAILED_BASH_RESULT).is_ok());
+    assert!(ui.find("monthly.txt").is_ok());
+}
+
+#[test]
+fn shell_activity_mixed_run_retains_command_and_thought_folds() {
+    use omgui_core::{DomWriter, MemorySink, MessageKind, MessageStatus, Value};
+    let sink = MemorySink::new();
+    let w = DomWriter::new(&sink).at(2_000);
+    let turn = completed_activity_turn(&w);
+    failed_bash_with_shell_job(&w, turn, Some("inspect missing report"), true);
+    w.insert(turn, ElementKind::Message, [
+        (attr::ROLE, Value::from(Role::Assistant)), (attr::KIND, MessageKind::Thinking.into()),
+        (attr::STATUS, MessageStatus::Done.into()),
+    ], "Look for another report").unwrap();
+    let dom = sink.dom();
+    let mut state = State::default();
+    state.load(&dom);
+
+    let ui = render_shell_activity(&state, &dom);
+    for message in click_activity_fold(ui, "Ran 1 command · 1 thought") { let _ = state.update(message); }
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find(FAILED_BASH_RESULT).is_err());
+    assert!(ui.find("Look for another report").is_err());
+    for message in click_activity_fold(ui, "Thought") { let _ = state.update(message); }
+
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find("Look for another report").is_ok());
+    assert!(ui.find(FAILED_BASH_RESULT).is_err(), "opening the thought does not open the command");
+    for message in click_activity_fold(ui, "Ran inspect missing report") { let _ = state.update(message); }
+    let mut ui = render_shell_activity(&state, &dom);
+    assert!(ui.find("Look for another report").is_ok());
+    assert!(ui.find(FAILED_BASH_RESULT).is_ok());
+}

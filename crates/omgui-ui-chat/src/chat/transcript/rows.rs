@@ -180,8 +180,17 @@ pub(super) fn estimate(item: &Item, cx: &RowCtx<'_>, quiet: bool) -> f32 {
             let range = cx.activity.unwrap().range(item.entries.len());
             let page_controls = usize::from(range.len() < item.entries.len());
             if cx.fold_entries(item) {
-                let expanded = item.entries[range.clone()].iter().filter(|id| cx.entry_open(**id)).count();
-                ROW * (1 + page_controls + range.len()) as f32 + expanded as f32 * 12.0 * LINE
+                let inline_call = cx.activity.unwrap().inline_shell_call(cx.dom, item);
+                let mut headers = 1 + page_controls;
+                let mut details = usize::from(inline_call.is_some());
+                for &id in &item.entries[range] {
+                    if inline_call == Some(id) { continue }
+                    headers += 1;
+                    if cx.entry_open(id) && !cx.dom.get(id).is_some_and(|node| node.kind == ElementKind::Job && node.text.is_empty()) {
+                        details += 1;
+                    }
+                }
+                ROW * headers as f32 + details as f32 * 12.0 * LINE
             } else {
                 ROW * (1 + page_controls) as f32 + range.len() as f32 * 12.0 * LINE
             }
@@ -478,6 +487,7 @@ pub(super) struct ActivitySummary {
     label: String,
     progress: Progress,
     started: Option<i64>,
+    inline_shell_call: Option<NodeId>,
 }
 
 impl ActivitySummary {
@@ -485,6 +495,13 @@ impl ActivitySummary {
         let (thoughts, calls): (Vec<&Node>, Vec<&Node>) = entries.iter().filter_map(|id| dom.get(*id)).partition(|n| n.is_thinking());
         let call_ids: Vec<NodeId> = calls.iter().map(|n| n.id).collect();
         let invocations = activity_invocations(dom, &call_ids);
+        // A shell job tracks the call without making its command a second activity.
+        let inline_shell_call = match invocations.as_slice() {
+            [(call, members)] if thoughts.is_empty() && call.kind == ElementKind::Call && members.len() > 1
+                && members.iter().all(|node| node.id == call.id || node.kind == ElementKind::Job
+                    && node.str_attr(attr::KIND) == Some(JobKind::Shell.as_str())) => Some(call.id),
+            _ => None,
+        };
         let (icon, label) = if mixed {
             let thoughts = match thoughts.len() {
                 0 => None,
@@ -504,7 +521,21 @@ impl ActivitySummary {
             (icon, call_label(dom, entries))
         };
         let started = thoughts.iter().chain(&calls).filter_map(|n| started_at(n)).min();
-        Self { icon, label, progress: activity_status(dom, &invocations, &thoughts), started }
+        Self { icon, label, progress: activity_status(dom, &invocations, &thoughts), started, inline_shell_call }
+    }
+}
+
+impl super::ActivityView {
+    fn summary(&self, dom: &Dom, item: &Item) -> &ActivitySummary {
+        let summary = self.summary.get_or_init(|| ActivitySummary::new(dom, &item.entries, item.mixed));
+        self.inline_shell_call.get_or_init(|| summary.inline_shell_call);
+        summary
+    }
+
+    pub(super) fn inline_shell_call(&self, dom: &Dom, item: &Item) -> Option<NodeId> {
+        // Don't build a full summary just to estimate an ordinary mixed run.
+        if !item.mixed || item.activity_non_jobs != 1 { return None }
+        self.inline_shell_call.get().copied().unwrap_or_else(|| self.summary(dom, item).inline_shell_call)
     }
 }
 
@@ -518,11 +549,15 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
         return thought(cx.node, toggle, cx.expanded, hide_timing);
     }
     let activity = cx.activity.unwrap();
-    let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, &item.entries, item.mixed));
+    let summary = activity.summary(cx.dom, item);
     let body = cx.expanded.then(|| {
         let range = activity.range(item.entries.len());
         let entries = &item.entries[range.clone()];
         let mut body = column![].spacing(sp(Sp::Xs));
+        let inline_call = summary.inline_shell_call;
+        if let Some(call) = inline_call.and_then(|id| cx.dom.get(id)) {
+            body = body.push(call_details(cx, call, apps));
+        }
         if entries.len() < item.entries.len() {
             let page = range.start / super::ACTIVITY_PAGE_SIZE;
             let control = |label, target: Option<usize>| button(plain(label, T::Caption))
@@ -535,6 +570,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
         }
         let fold_entries = cx.fold_entries(item);
         for id in entries {
+            if inline_call == Some(*id) { continue }
             let Some(node) = cx.dom.get(*id) else { continue };
             body = body.push(if !fold_entries {
                 call_details(cx, node, apps)
@@ -557,7 +593,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
 }
 
 fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>, hide_timing: bool) -> Element<'a, Message> {
-    let ActivitySummary { icon, ref label, progress: Progress { status, duration_ms, failed, thinking }, started } = *summary;
+    let ActivitySummary { icon, ref label, progress: Progress { status, duration_ms, failed, thinking }, started, .. } = *summary;
     let mut parts: Vec<_> = clock(started.filter(|_| !hide_timing)).into_iter()
         .chain([glyph(icon, failed > 0), muted(label.clone()).into()]).collect();
     match (status, duration_ms) {

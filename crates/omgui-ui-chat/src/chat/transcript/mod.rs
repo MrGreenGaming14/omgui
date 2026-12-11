@@ -62,6 +62,13 @@ struct Item {
     kind: ItemKind,
     entries: Vec<NodeId>,
     mixed: bool,
+    activity_non_jobs: usize,
+}
+
+impl Item {
+    fn is_standalone_job(&self) -> bool {
+        self.kind == ItemKind::Activity && self.activity_non_jobs == 0 && self.entries.len() == 1
+    }
 }
 
 #[derive(Default)]
@@ -76,11 +83,18 @@ fn newline_count(text: &str) -> usize { text.bytes().filter(|&b| b == b'\n').cou
 #[derive(Default)]
 struct ActivityView {
     summary: OnceCell<rows::ActivitySummary>,
+    // Linking changes less often than status; keep the layout for disclosure migration.
+    inline_shell_call: OnceCell<Option<NodeId>>,
     page: usize,
     individual_folds: bool,
 }
 
 impl ActivityView {
+    fn clear_invocations(&mut self) -> Option<NodeId> {
+        self.summary.take();
+        self.inline_shell_call.take().flatten()
+    }
+
     fn range(&self, len: usize) -> Range<usize> {
         let start = self.page.min(len.saturating_sub(1) / ACTIVITY_PAGE_SIZE) * ACTIVITY_PAGE_SIZE;
         start..(start + ACTIVITY_PAGE_SIZE).min(len)
@@ -562,7 +576,7 @@ impl State {
             ElementKind::Ext if !is_suppressed_ext(node) => ItemKind::Ext,
             _ => return,
         };
-        out.push(Item { key: node.id, top, kind, entries: Vec::new(), mixed: false });
+        out.push(Item { key: node.id, top, kind, entries: Vec::new(), mixed: false, activity_non_jobs: 0 });
         self.owner.insert(node.id, node.id);
         dom.children(node.id).for_each(|child| self.emit(dom, top, child.id, out));
     }
@@ -574,7 +588,7 @@ impl State {
                 last.key
             }
             _ => {
-                out.push(Item { key: id, top, kind: ItemKind::Todo, entries: vec![id], mixed: false });
+                out.push(Item { key: id, top, kind: ItemKind::Todo, entries: vec![id], mixed: false, activity_non_jobs: 0 });
                 id
             }
         };
@@ -582,14 +596,16 @@ impl State {
     }
 
     fn emit_activity(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
+        let non_job = usize::from(node.kind != ElementKind::Job);
         let key = match out.last_mut() {
             Some(last) if last.kind == ItemKind::Activity && last.top == top => {
                 last.mixed |= dom.get(last.key).is_some_and(|first| rows::different_activity(first, node));
                 last.entries.push(node.id);
+                last.activity_non_jobs += non_job;
                 last.key
             }
             _ => {
-                out.push(Item { key: node.id, top, kind: ItemKind::Activity, entries: vec![node.id], mixed: false });
+                out.push(Item { key: node.id, top, kind: ItemKind::Activity, entries: vec![node.id], mixed: false, activity_non_jobs: non_job });
                 node.id
             }
         };
@@ -612,15 +628,24 @@ impl State {
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
             if let Some(activity) = self.activities.get_mut(&item.key) {
-                activity.summary.take();
                 if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
                     self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
+                }
+                if !was_mixed && last_entries == 1 && dom.get(item.key).is_some_and(|node| node.kind == ElementKind::Job)
+                    && self.collapsed.contains(&item.key)
+                {
+                    self.collapsed_entries.insert(item.key);
                 }
             }
             if self.live.contains(&item.key) && self.expanded.contains(&item.key) && item.mixed {
                 self.open_thoughts(dom, start - 1, last_entries);
             }
-            self.reestimate(dom, self.items[start - 1].key);
+            let key = self.items[start - 1].key;
+            if self.activities.contains_key(&key) {
+                self.refresh_activity_links(dom, key);
+            } else {
+                self.reestimate(dom, key);
+            }
         }
         for index in start..self.items.len() {
             self.prepare_row(dom, index);
@@ -660,9 +685,16 @@ impl State {
             if let Some(activity) = self.activities.get(&old.key)
                 && self.expanded.contains(&old.key)
             {
+                visible.extend(activity.inline_shell_call.get().copied().flatten());
                 visible.extend(old.entries[activity.range(old.entries.len())].iter().copied().filter(|id| {
                     !(old.mixed || activity.individual_folds) || self.expanded_entries.contains(id)
                 }));
+            }
+            if old.is_standalone_job() {
+                if self.expanded.contains(&old.key) { self.expanded_entries.insert(old.key); }
+                else { self.expanded_entries.remove(&old.key); }
+                if self.collapsed.contains(&old.key) { self.collapsed_entries.insert(old.key); }
+                else { self.collapsed_entries.remove(&old.key); }
             }
             for id in &old.entries {
                 if !dom.contains(*id) {
@@ -682,10 +714,19 @@ impl State {
         for item in fresh.iter().filter(|item| item.kind == ItemKind::Activity) {
             let old = self.pos.get(&item.key).map(|&i| &self.items[i]);
             if old.is_some_and(|old| old.entries == item.entries && old.mixed == item.mixed) { continue }
+            if item.is_standalone_job() {
+                if self.expanded_entries.remove(&item.key) { self.expanded.insert(item.key); }
+                else { self.expanded.remove(&item.key); }
+                if self.collapsed_entries.remove(&item.key) { self.collapsed.insert(item.key); }
+                else { self.collapsed.remove(&item.key); }
+                continue;
+            }
             let Some(index) = item.entries.iter().position(|id| visible.contains(id)) else {
                 if !item.mixed { self.expanded.remove(&item.key); }
                 else if self.expanded.contains(&item.key) {
-                    for id in &item.entries { self.expanded_entries.remove(id); }
+                    for id in &item.entries {
+                        if dom.get(*id).is_some_and(|node| node.kind != ElementKind::Job) { self.expanded_entries.remove(id); }
+                    }
                 }
                 continue;
             };
@@ -694,6 +735,7 @@ impl State {
             self.expanded.insert(item.key);
             activity.individual_folds = !item.mixed && item.entries.iter().any(|id| !visible.contains(id));
             for id in &item.entries {
+                if dom.get(*id).is_some_and(|node| node.kind == ElementKind::Job) { continue }
                 if visible.contains(id) { self.expanded_entries.insert(*id); }
                 else { self.expanded_entries.remove(id); }
             }
@@ -717,7 +759,7 @@ impl State {
     fn prepare_row(&mut self, dom: &Dom, index: usize) {
         let row = &self.items[index];
         if row.kind == ItemKind::Activity {
-            self.activities.entry(row.key).or_default().summary.take();
+            self.activities.entry(row.key).or_default().clear_invocations();
         }
         if row.kind == ItemKind::Assistant {
             self.assistants.entry(row.key).or_default().newlines = newline_count(&dom.get(row.key).unwrap().text);
@@ -758,7 +800,12 @@ impl State {
             self.settle(dom, id);
         }
         if node.kind == ElementKind::Session && name == attr::HARNESS {
-            for activity in self.activities.values_mut() { activity.summary.take(); }
+            for index in 0..self.items.len() {
+                let row = &self.items[index];
+                if row.kind == ItemKind::Activity {
+                    self.refresh_activity_links(dom, row.key);
+                }
+            }
             self.refresh_root_todos(dom);
         }
         if node.kind == ElementKind::Todo && Some(node.parent) == self.session {
@@ -770,21 +817,25 @@ impl State {
         if matches!((node.kind, name),
             (ElementKind::Call | ElementKind::Job, attr::STATUS | attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
             | (ElementKind::Result, attr::IS_ERROR) | (ElementKind::Message, attr::STATUS))
-            && let Some(key) = self.owner.get(&id)
-            && let Some(activity) = self.activities.get_mut(key)
+            && let Some(&key) = self.owner.get(&id)
+            && let Some(activity) = self.activities.get_mut(&key)
         {
-            activity.summary.take();
             if node.kind == ElementKind::Call && name == attr::TOOL {
-                let item = &mut self.items[self.pos[key]];
+                let item = &mut self.items[self.pos[&key]];
                 let first = dom.get(item.key).unwrap();
                 let mixed = item.entries.iter().skip(1).filter_map(|id| dom.get(*id)).any(|node| rows::different_activity(first, node));
-                if mixed && !item.mixed && !activity.individual_folds && self.expanded.contains(key) {
+                if mixed && !item.mixed && !activity.individual_folds && self.expanded.contains(&key) {
                     self.expanded_entries.extend(item.entries[activity.range(item.entries.len())].iter().copied());
                 }
                 if item.mixed && !mixed {
                     activity.individual_folds = item.entries.iter().any(|id| !self.expanded_entries.contains(id));
                 }
                 item.mixed = mixed;
+            }
+            if matches!(name, attr::TOOL | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID) {
+                self.refresh_activity_links(dom, key);
+            } else {
+                activity.summary.take();
             }
         }
         if matches!((node.kind, name), (ElementKind::Message, attr::ROLE | attr::KIND)) {
@@ -800,6 +851,17 @@ impl State {
         } else if node.kind == ElementKind::Todo && name == attr::STATE {
             self.reestimate(dom, id);
         }
+    }
+
+    fn refresh_activity_links(&mut self, dom: &Dom, key: NodeId) {
+        let activity = self.activities.get_mut(&key).unwrap();
+        if let Some(call) = activity.clear_invocations()
+            && self.expanded.contains(&key)
+            && activity.inline_shell_call(dom, &self.items[self.pos[&key]]) != Some(call)
+        {
+            self.expanded_entries.insert(call);
+        }
+        self.reestimate(dom, key);
     }
 
     fn reestimate(&mut self, dom: &Dom, id: NodeId) {
