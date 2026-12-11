@@ -7,22 +7,14 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {parseUserTileInstance, type UserTileDef, type UserTileInstance} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
-import {BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, reducer} from './model';
-import type {BuiltinTile, LayoutAction, LayoutState, Pane, Split, Tile, Tree} from './model';
+import {BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG} from './model';
+import type {BuiltinTile, LayoutAction, LayoutState, Pane, Split, Tile, TileIcon, Tree} from './model';
 import {isLayoutLockShortcut} from './shortcut';
 import './tiling.css';
 
-const titles: Record<BuiltinTile, string> = {
-  sidebar: 'Sidebar', chat: 'Chat', composer: 'Composer', decisions: 'Decisions', notes: 'Notes',
-  files: 'Files', terminal: 'Terminal', diff: 'Diff',
-  jam: 'Jam', 'jam.board': 'Jam Board', 'jam.graph': 'Jam Graph',
-};
-type GlyphName = IconName | 'plus' | 'maximize' | 'restore' | 'chat' | 'lock' | 'script' | 'notes' | 'folder';
-const icons: Record<BuiltinTile, GlyphName> = {
-  sidebar: 'viewColumns', chat: 'chat', composer: 'arrowUp', decisions: 'checkDouble', notes: 'notes',
-  files: 'folder', terminal: 'script', diff: 'viewColumns',
-  jam: 'folder', 'jam.board': 'chat', 'jam.graph': 'viewColumns',
-};
+type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
+const titles = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.title])) as Record<BuiltinTile, string>;
+const icons = Object.fromEntries(TILE_CATALOG.map(entry => [entry.id, entry.icon])) as Record<BuiltinTile, TileIcon>;
 const paneMinPixels = 50;
 
 type Dispatch = (action: LayoutAction) => void;
