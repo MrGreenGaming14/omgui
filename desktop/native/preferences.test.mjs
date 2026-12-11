@@ -107,6 +107,37 @@ test('editing app settings preserves unrelated and unknown TOML, including neste
   assert.equal(await readFile(file, 'utf8'), onDisk);
 });
 
+test('interop settings retain independent overrides and apply all limits or none', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  await writeFile(file, [
+    'version = 1', '[interop]', 'future = "keep"', '[interop.harness.omp]', 'future = "keep"', '',
+  ].join('\n'));
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  const edit = async change => JSON.parse(await native.preferencesEditSetting(dir, JSON.stringify(change)));
+  await edit({kind: 'interopHarness', harness: 'omp', injection: false, value: false});
+  const omp = (await read()).harnesses.find(h => h.id === 'omp');
+  assert.equal(omp.interopTarget, false);
+  assert.equal(omp.interopInject, true);
+  const limits = {depth: '0', children: '2', live: '9007199254740993'};
+  await edit({kind: 'interopLimits', value: limits});
+  assert.deepEqual((await read()).interopLimits, limits);
+  const before = await readFile(file, 'utf8');
+  for (const harness of ['opencode', 'antigravity']) {
+    const row = (await read()).harnesses.find(h => h.id === harness);
+    assert.equal(row.interopInject, null);
+    assert.equal(row.interopTarget, null);
+    await assert.rejects(edit({kind: 'interopHarness', harness, injection: true, value: true}), /unavailable|shares MCP/);
+  }
+  const claude = (await read()).harnesses.find(h => h.id === 'claude-code');
+  assert.equal(claude.interopInject, true);
+  assert.equal(claude.interopTarget, null);
+  await assert.rejects(edit({kind: 'interopHarness', harness: claude.id, injection: false, value: true}), /does not support delegated access/);
+  await assert.rejects(edit({kind: 'interopLimits', value: {depth: '5', children: '-1', live: '6'}}), /non-negative whole number/);
+  assert.equal(await readFile(file, 'utf8'), before);
+  assert.match(before, /future = "keep"[\s\S]*future = "keep"/);
+});
+
 test('workspace color scheme survives a fresh read and Follow system removes only the override', async t => {
   const dir = await fixture(t);
   const file = join(dir, 'config.toml');

@@ -301,6 +301,9 @@ export const Sidebar = memo(function Sidebar({
           <Text type="supporting" role="alert">Could not list projects.</Text>
           <Button label="Retry listing projects" size="sm" onClick={onRetryProjects} />
         </VStack>}
+        {hasDelegated && <VStack className="rail-caption">
+          <CheckboxInput size="sm" label="Show delegated sessions" value={showDelegated} onChange={onShowDelegated} />
+        </VStack>}
         {pinned.length > 0 && (
           <section aria-label="Pinned" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Pinned</Text>
@@ -310,9 +313,6 @@ export const Sidebar = memo(function Sidebar({
         {projects.length > 0 && (
           <section aria-label="Projects" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Projects</Text>
-            {hasDelegated && <VStack className="rail-caption">
-              <CheckboxInput size="sm" label="Show delegated sessions" value={showDelegated} onChange={onShowDelegated} />
-            </VStack>}
             {projects.map(({project, rows, active, open}) => {
               const isPinned = projectPins?.has(project);
               const pinnedStatus = pinnedProjectStatuses.get(project);

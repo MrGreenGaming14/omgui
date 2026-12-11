@@ -1,5 +1,5 @@
 //! Preference views backed by the app config and omp's own files.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::{LazyLock, Mutex};
 
 use napi::{Error, Result};
 use napi_derive::napi;
-use omgui_contracts_harness::Feature;
+use omgui_contracts_harness::{Adapter, Feature};
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
     app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
@@ -25,9 +25,22 @@ const MAX_DOCUMENTS: usize = 1024;
 // Serialize the read/compare/rename sequence between Electron requests.
 static EDITS: Mutex<()> = Mutex::new(());
 
-static NATIVE_RULE_HARNESSES: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| HARNESSES.iter()
-    .filter(|h| (h.build)(&Default::default(), None).capabilities().has(Feature::AdvisorRules))
-    .map(|h| h.id).collect());
+#[derive(Clone, Copy)]
+struct HarnessSupport { native_rules: bool, inject: bool, target: bool, restriction: Option<&'static str> }
+
+fn harness_support(adapter: &dyn Adapter) -> HarnessSupport {
+    let caps = adapter.capabilities();
+    let restriction = adapter.interop_restriction();
+    HarnessSupport {
+        native_rules: caps.has(Feature::AdvisorRules),
+        inject: restriction.is_none() && (caps.host_tools || caps.mcp_servers),
+        target: adapter.can_be_delegation_target(),
+        restriction,
+    }
+}
+
+static HARNESS_SUPPORT: LazyLock<BTreeMap<&'static str, HarnessSupport>> = LazyLock::new(|| HARNESSES.iter()
+    .map(|h| (h.id, harness_support((h.build)(&Default::default(), None).as_ref()))).collect());
 type Io<T> = io::Result<T>;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -323,7 +336,18 @@ pub(crate) async fn preferences_edit_rule(data_dir: String, project: Option<Stri
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct HarnessSetting { id: &'static str, label: &'static str, app_rules: Option<bool> }
+struct HarnessSetting {
+    id: &'static str,
+    label: &'static str,
+    app_rules: Option<bool>,
+    interop_inject: Option<bool>,
+    interop_target: Option<bool>,
+    interop_restriction: Option<&'static str>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Limits<T> { depth: T, children: T, live: T }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -334,6 +358,7 @@ struct Settings<'a> {
     chat_line_length: Option<u16>,
     busy_message_mode: BusySendMode,
     interop_enabled: bool,
+    interop_limits: Limits<String>,
     harnesses: Vec<HarnessSetting>,
 }
 
@@ -349,12 +374,14 @@ fn load(store: &ConfigStore) -> Result<Config> {
 
 fn settings(lease: &Lease, config: &Config) -> Result<String> {
     let harnesses = HARNESSES.iter().map(|h| {
-        let adapter = lease.app().and_then(|app| app.adapter(h.id));
-        let native_rules = adapter.map_or_else(|| NATIVE_RULE_HARNESSES.contains(h.id),
-            |a| a.capabilities().has(Feature::AdvisorRules));
+        let support = lease.app().and_then(|app| app.adapter(h.id))
+            .map_or_else(|| HARNESS_SUPPORT[h.id], |adapter| harness_support(adapter.as_ref()));
         HarnessSetting {
             id: h.id, label: h.label,
-            app_rules: (!native_rules).then(|| config.interop.hook(h.id, SessionHook::Rules)),
+            app_rules: (!support.native_rules).then(|| config.interop.hook(h.id, SessionHook::Rules)),
+            interop_inject: support.inject.then(|| config.interop.allows(h.id, true)),
+            interop_target: support.target.then(|| config.interop.allows(h.id, false)),
+            interop_restriction: support.restriction,
         }
     }).collect();
     encode(Settings {
@@ -364,6 +391,11 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         chat_line_length: config.chat_line_length,
         busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
+        interop_limits: Limits {
+            depth: config.interop.max_depth.to_string(),
+            children: config.interop.max_children.to_string(),
+            live: config.interop.max_live.to_string(),
+        },
         harnesses,
     })
 }
@@ -383,6 +415,8 @@ enum Setting {
     ChatLineLength { value: Option<u16> },
     BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
+    InteropHarness { harness: String, injection: bool, value: bool },
+    InteropLimits { value: Limits<String> },
     AppRules { harness: String, value: bool },
 }
 
@@ -409,10 +443,10 @@ fn set_key(doc: &mut dyn TableLike, keys: &[&str], new: Option<Item>) -> Result<
 }
 
 fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
-    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let mut snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
     let mut config = load(store)?;
-    let edit = |keys: &[&str], item| -> Result<()> {
-        write_setting(snapshot, keys, item)
+    let mut edit = |keys: &[&str], item| -> Result<()> {
+        write_settings(&mut snapshot, [(keys, item)])
     };
     match setting {
         Setting::DefaultHarness { value: id } => {
@@ -447,9 +481,44 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if config.interop.enabled != enabled { edit(&["interop", "enabled"], (!enabled).then(|| value(false)))?; }
             config.interop.enabled = enabled;
         }
+        Setting::InteropHarness { harness, injection, value: enabled } => {
+            let field = if injection { "inject" } else { "target" };
+            let support = HARNESS_SUPPORT.get(harness.as_str()).ok_or_else(|| Error::from_reason("Unknown harness"))?;
+            if !(if injection { support.inject } else { support.target }) {
+                return Err(Error::from_reason(support.restriction.unwrap_or(
+                    if injection { "This harness does not accept session tools." } else { "This harness does not support delegated access." })));
+            }
+            if config.interop.allows(&harness, injection) != enabled {
+                config.interop.allow(&harness, injection, enabled);
+                let policy = config.interop.harness.get(&harness);
+                let flag = policy.and_then(|policy| if injection { policy.inject } else { policy.target });
+                edit(&["interop", "harness", &harness, field], flag.map(value))?;
+            }
+        }
+        Setting::InteropLimits { value: limits } => {
+            let parse = |input: &str| -> Result<usize> {
+                input.trim().parse::<i64>().ok().and_then(|number| usize::try_from(number).ok())
+                    .ok_or_else(|| Error::from_reason("Each delegation limit must be a non-negative whole number."))
+            };
+            let depth = parse(&limits.depth)?;
+            let children = parse(&limits.children)?;
+            let live = parse(&limits.live)?;
+            let changes: [(&[&str], usize, usize); 3] = [
+                (&["interop", "max_depth"], config.interop.max_depth, depth),
+                (&["interop", "max_children"], config.interop.max_children, children),
+                (&["interop", "max_live"], config.interop.max_live, live),
+            ];
+            if changes.iter().any(|(_, old, new)| old != new) {
+                write_settings(&mut snapshot, changes.into_iter()
+                    .filter(|(_, old, new)| old != new).map(|(path, _, new)| (path, Some(value(new as i64)))))?;
+            }
+            config.interop.max_depth = depth;
+            config.interop.max_children = children;
+            config.interop.max_live = live;
+        }
         Setting::AppRules { harness, value: enabled } => {
-            if !HARNESSES.iter().any(|h| h.id == harness) { return Err(Error::from_reason("Unknown harness")); }
-            if NATIVE_RULE_HARNESSES.contains(harness.as_str()) {
+            let support = HARNESS_SUPPORT.get(harness.as_str()).ok_or_else(|| Error::from_reason("Unknown harness"))?;
+            if support.native_rules {
                 return Err(Error::from_reason("This harness reads rules natively"));
             }
             if config.interop.hook(&harness, SessionHook::Rules) != enabled {
@@ -466,21 +535,27 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
 // The typed store provides the current values and shared schema validation; only
 // the selected setting is patched in its current on-disk snapshot.
 fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> Result<()> {
+    write_settings(&mut snapshot, [(keys, item)])
+}
+
+fn write_settings<'a>(snapshot: &mut Snapshot, changes: impl IntoIterator<Item = (&'a [&'a str], Option<Item>)>) -> Result<()> {
     let mut doc = snapshot.text().map_err(|e| operation_error("Read app config", e))?
         .parse::<DocumentMut>().map_err(|e| operation_error("Read app config", e))?;
     if snapshot.contents().is_none() { doc["version"] = value(i64::from(CURRENT_VERSION)); }
-    if item.is_none() {
-        // toml_edit attaches preceding comments to the following key. Resetting
-        // a preference removes the key, not the user's standalone comments.
-        let (leaf, path) = keys.split_last().expect("nonempty setting path");
-        let table = path.iter().try_fold(doc.as_table() as &dyn TableLike,
-            |table, key| table.get(key)?.as_table_like());
-        if let Some(prefix) = table.and_then(|t| t.key(leaf)).and_then(|k| k.leaf_decor().prefix())
-            .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
-            doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));
+    for (keys, item) in changes {
+        if item.is_none() {
+            // toml_edit attaches preceding comments to the following key. Resetting
+            // a preference removes the key, not the user's standalone comments.
+            let (leaf, path) = keys.split_last().expect("nonempty setting path");
+            let table = path.iter().try_fold(doc.as_table() as &dyn TableLike,
+                |table, key| table.get(key)?.as_table_like());
+            if let Some(prefix) = table.and_then(|t| t.key(leaf)).and_then(|k| k.leaf_decor().prefix())
+                .and_then(|raw| raw.as_str()).filter(|s| s.contains('#')) {
+                doc.set_trailing(format!("{}{prefix}", doc.trailing().as_str().unwrap_or("")));
+            }
         }
+        set_key(doc.as_table_mut(), keys, item)?;
     }
-    set_key(doc.as_table_mut(), keys, item)?;
     entry(snapshot.path(), false).map_err(|e| operation_error("Check app config", e))?;
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }

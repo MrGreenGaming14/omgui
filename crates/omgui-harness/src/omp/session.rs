@@ -816,6 +816,8 @@ impl Adapter for OmpAdapter {
         }
     }
 
+    fn can_be_delegation_target(&self) -> bool { true }
+
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let root = insert_root(&DomWriter::new(&*sink), HARNESS, &config)?;
         Ok(Box::new(self.launch(config, LaunchSource::New, sink, root, false).await?))

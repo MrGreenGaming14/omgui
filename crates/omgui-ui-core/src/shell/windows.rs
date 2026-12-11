@@ -53,7 +53,7 @@ impl InteropLimit {
     pub fn name(self) -> &'static str {
         match self {
             Self::Depth => "Maximum delegation depth",
-            Self::Children => "Maximum live children per parent",
+            Self::Children => "Maximum live delegated children per parent",
             Self::Live => "Maximum live delegated sessions",
         }
     }

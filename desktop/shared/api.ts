@@ -103,6 +103,7 @@ export interface Transcript {
   cwd?: string;
   branch?: string;
   mode?: string;
+  model?: string;
   messages: { id: string; role: string; text: string; images?: SentImage[]; files?: SentFile[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;

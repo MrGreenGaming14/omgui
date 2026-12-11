@@ -29,7 +29,7 @@ import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft,
 import {createDraftStore} from './draftStore';
 import {outgoingMessage, type Outgoing} from './outgoing';
 import {createTranscriptStore} from './transcriptModel';
-import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
+import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, showSession, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
 import {createSessionChangeFeed} from './sessionChanges';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
@@ -297,7 +297,7 @@ function Workspace() {
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
     didSelectInitial.current = true;
-    const initial = history.rows.find(row => !row.delegated || !row.project?.trim());
+    const initial = history.rows.find(row => !row.delegated);
     if (initial) activateSession(initial.id);
     else setId(null);
   }, [history, activateSession]);
@@ -330,7 +330,9 @@ function Workspace() {
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const [search, setSearch] = useState('');
   const [showDelegated, setShowDelegated] = useState(false);
-  const hasDelegated = useMemo(() => rows.some(row => row.delegated && row.project?.trim()), [rows]);
+  const hasDelegated = useMemo(() => rows.some(row => row.delegated), [rows]);
+  const visibleRows = useMemo(() => showDelegated ? rows : rows.filter(row => showSession(row, pins, false)),
+    [rows, pins, showDelegated]);
   const [expanded, setExpanded] = useState(new Map<string, boolean>());
   const setProjectExpanded = useCallback((project: string, open: boolean) => {
     setExpanded(current => new Map(current).set(project, open));
@@ -836,6 +838,7 @@ function Workspace() {
     project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
     openRules,
+    openChildSession: select,
     waiting: active?.waiting ?? false,
     drafts,
     updateDraft,
@@ -894,7 +897,10 @@ function Workspace() {
           : tile === 'screen.sessions' ? (
             <SessionsScreen
               history={history}
-              rows={rows}
+              rows={visibleRows}
+              hasDelegated={hasDelegated}
+              showDelegated={showDelegated}
+              onShowDelegated={setShowDelegated}
               pins={pins}
               activeSessionId={id}
               onSelectSession={select}

@@ -8,9 +8,9 @@ import {AccountsPanel} from './AccountsPanel';
 import {AgentDefinitionsScreen} from './AgentDefinitionsScreen';
 import {ThemeAppearance} from './ThemeAppearance';
 import {ToolsPanel} from './ToolsPanel';
-import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
-  type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
-  type Selectors, type SettingEdit} from '../shared/preferences';
+import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, parseInteropLimit, type BusySendMode, type DocumentKey, type DocumentRow,
+  type DocumentTab, type InteropLimits, type ModelRole, type PreferencesDocument, type PreferencesProject,
+  type PreferencesSettings, type Selectors, type SettingEdit} from '../shared/preferences';
 import './preferences.css';
 
 const utf8 = new TextEncoder();
@@ -404,6 +404,75 @@ export function AppearanceSettings() {
   </div>;
 }
 
+const interopLimitFields = [
+  ['depth', 'Maximum delegation depth'],
+  ['children', 'Maximum live delegated children per parent'],
+  ['live', 'Maximum live delegated sessions'],
+] as const;
+
+type SaveSetting = (edit: SettingEdit, onSaved?: () => void) => Promise<void>;
+
+function InteropControls({value, busy, save}: {
+  value: PreferencesSettings; busy: boolean; save: SaveSetting;
+}) {
+  const [draft, setDraft] = useState<Partial<InteropLimits>>({});
+  const limits = {...value.interopLimits, ...draft};
+  const depth = parseInteropLimit(limits.depth);
+  const children = parseInteropLimit(limits.children);
+  const live = parseInteropLimit(limits.live);
+  const invalid = depth === null || children === null || live === null;
+  const changed = depth !== value.interopLimits.depth || children !== value.interopLimits.children || live !== value.interopLimits.live;
+  const disabled = busy || !value.interopEnabled;
+  return <>
+    <VStack as="section" gap={3} className="preferences-group">
+      <Heading level={3}>Delegation</Heading>
+      <Switch label="Enable session interop"
+        description="Adds tools to new sessions. Turning this off also blocks tool calls from existing sessions."
+        value={value.interopEnabled} isDisabled={busy} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
+        onChange={checked => void save({kind: 'interopEnabled', value: checked})} />
+      <Text as="p" type="supporting">Targets must also enforce the granted access and be available on this device.</Text>
+      {value.harnesses.map(harness => (
+        <VStack key={harness.id} gap={1} className="preferences-switch-row">
+          <Text as="p" type="label">{harness.label}</Text>
+          {harness.interopRestriction ? <Text as="p" type="supporting">{harness.interopRestriction}</Text> : <>
+            <Switch label={`Inject session tools for ${harness.label}`} value={harness.interopInject === true}
+              description={harness.interopInject === null ? 'This harness does not accept app session tools.' : undefined}
+              isDisabled={disabled || harness.interopInject === null} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
+              onChange={checked => void save({kind: 'interopHarness', harness: harness.id, injection: true, value: checked})} />
+            <Switch label={`Allow ${harness.label} as a delegation target`} value={harness.interopTarget === true}
+              description={harness.interopTarget === null ? 'This harness cannot enforce delegated access.' : undefined}
+              isDisabled={disabled || harness.interopTarget === null} size="sm" labelPosition="start" labelSpacing="spread" width="100%"
+              onChange={checked => void save({kind: 'interopHarness', harness: harness.id, injection: false, value: checked})} />
+          </>}
+        </VStack>
+      ))}
+    </VStack>
+    <VStack as="section" gap={3} className="preferences-group">
+      <Heading level={3}>Delegation limits</Heading>
+      <Text as="p" type="supporting">
+        These limits apply to app-owned delegation, not native omp task workers. Zero blocks new work at that limit.
+      </Text>
+      <form className="preferences-fields" onSubmit={event => {
+        event.preventDefault();
+        if (!disabled && changed && depth !== null && children !== null && live !== null) {
+          void save({kind: 'interopLimits', value: {depth, children, live}}, () => setDraft({}));
+        }
+      }}>
+        {interopLimitFields.map(([field, label]) => (
+          <label key={field}>{label}<input inputMode="numeric" value={limits[field]} disabled={disabled}
+            aria-invalid={parseInteropLimit(limits[field]) === null}
+            onChange={event => {
+              const text = event.currentTarget.value;
+              setDraft(current => ({...current, [field]: text}));
+            }} /></label>
+        ))}
+        {invalid && <Text as="p" type="supporting">Each limit must be a non-negative whole number in range.</Text>}
+        <Actions><Button type="submit" size="sm" variant="primary" label="Save limits" isDisabled={disabled || invalid || !changed} /></Actions>
+      </form>
+    </VStack>
+  </>;
+}
+
 function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
   const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
   const defaultHarnessId = useId();
@@ -467,20 +536,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
           </VStack>
         </VStack>
       </> : <>
-        <VStack as="section" gap={3} className="preferences-group">
-          <Heading level={3}>Delegation</Heading>
-          <Switch
-            label="Enable session interop"
-            description="Control app-provided cross-harness delegation and session tools for new sessions."
-            value={value.interopEnabled}
-            isDisabled={busy}
-            size="sm"
-            labelPosition="start"
-            labelSpacing="spread"
-            width="100%"
-            onChange={checked => void save({kind: 'interopEnabled', value: checked})}
-          />
-        </VStack>
+        <InteropControls value={value} busy={busy} save={save} />
         <VStack as="section" gap={3} className="preferences-group">
           <Heading level={3}>App rules</Heading>
           <Text as="p" type="supporting">Let the app provide rules to harnesses without native rules integration.</Text>

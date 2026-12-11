@@ -30,6 +30,12 @@ body,
   min-block-size: 0;
 }
 
+.delegated-transcript {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
 .conversation,
 .standalone-composer {
   container: conversation-pane / inline-size;

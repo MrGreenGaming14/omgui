@@ -45,3 +45,15 @@ test('busy message settings accept only Queue and Steer', () => {
     assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'busyMessageMode', value}]), /preference change/);
   }
 });
+
+test('delegation limits use exact TOML integers and reject malformed edits', () => {
+  const value = {depth: '0', children: '0008', live: '9223372036854775807'};
+  const edit = {kind: 'interopLimits', value};
+  assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [{...edit, value: {...value, children: '8'}}]);
+  for (const children of ['-1', '1e2', '', '8.5', '9223372036854775808', 2]) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{...edit, value: {...value, children}}]), /preference change/);
+  }
+  assert.throws(() => requests.preferencesEditSetting.parse([
+    {kind: 'interopHarness', harness: 'omp', value: false, injection: 'false'},
+  ]), /preference change/);
+});

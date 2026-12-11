@@ -220,6 +220,9 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
         let binding = app.binding(&id);
         let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
         let mut projected = transcript::project(&dom);
+        if let Some(model) = dom.root().and_then(|root| root.str_attr(omgui_core::attr::MODEL)) {
+            projected["model"] = Value::String(model.to_owned());
+        }
         if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
             projected["commands"] = commands;
         }

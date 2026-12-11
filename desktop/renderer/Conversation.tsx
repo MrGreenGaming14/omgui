@@ -8,11 +8,13 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
+import {Tab, TabList} from '@astryxdesign/core/TabList';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import type {AgentItem} from '../shared/sessionActivity';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
@@ -34,11 +36,12 @@ import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
-import {activityHistory, activityPageStart, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {activityHistory, activityPageStart, createTranscriptStore, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
 import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus} from './ComposerStatus';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
+import {errorMessage, useSessionActivity} from './sessionActivityModel';
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -303,6 +306,7 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  openChildSession: (id: string) => void;
   harness?: string | null;
   waiting: boolean;
   drafts: DraftStore;
@@ -847,12 +851,76 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   return {scroll: ref, first, prepend, revealHistory};
 }
 
+type DelegatedChild = AgentItem & {childSessionId: string};
+
+function isDelegatedChild(agent: AgentItem): agent is DelegatedChild {
+  return Boolean(agent.childSessionId && agent.delegatedAccess);
+}
+
+function DelegatedTranscript({parentId, agent, changes, positions, refresh, openChildSession}: {
+  parentId: string; agent: DelegatedChild; changes: SessionChangeFeed; positions: Map<string, ReadingPosition>;
+  refresh: () => void; openChildSession: (id: string) => void;
+}) {
+  const id = agent.childSessionId;
+  const [store] = useState(() => createTranscriptStore(id => window.omgui.transcript(id)));
+  const {read: {data, error}, retry} = useTranscript(id, 0, false, changes, store);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string>();
+  const messages = data?.messages;
+  const {scroll, first, prepend} = useTranscriptScroll(id, Boolean(messages?.length), false, positions, messages);
+  const model = data?.model ?? agent.summary?.model;
+  const harness = agent.harness && (harnessNames[agent.harness] ?? agent.harness);
+
+  async function stop() {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(undefined);
+    try {
+      await window.omgui.sessionJobStop(parentId, agent.nodeId);
+      refresh();
+    } catch (cause) {
+      setStopError(errorMessage(cause));
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return <VStack as="section" role="tabpanel" aria-label={agent.title} gap={0} className="delegated-transcript">
+    <HStack gap={2} wrap="wrap" vAlign="center" paddingInline={2} paddingBlock={1}>
+      {harness && <Token size="sm" label={harness} />}
+      <Token size="sm" label={model ?? 'Model not reported'} />
+      {agent.delegatedAccess && <Token size="sm" label={agent.delegatedAccess} />}
+      <Text type="supporting" role="status" color="secondary">
+        {agent.waitingForInput ? 'Needs input' : agent.statusLabel}
+      </Text>
+      {data && <Button label="Open child session" variant="ghost" size="sm" onClick={() => openChildSession(id)} />}
+      {agent.canStop && <Button label={stopping ? 'Stopping…' : 'Stop child'} variant="destructive" size="sm"
+        isDisabled={stopping} onClick={() => void stop()} />}
+    </HStack>
+    {stopError && <Text type="supporting" role="alert">{stopError}</Text>}
+    <ChatLayout ref={scroll} className="chat-layout" density="balanced" composer={null}>
+      <ChatMessageList align="top" gap={4} aria-label="Delegated transcript" isStreaming={data?.working === true && !agent.waitingForInput}>
+        {!data && agent.running ? <Spinner label="Waiting for child transcript…" /> : error && !agent.output ? <ReadError message={error} retry={retry} /> : null}
+        {!messages?.length && agent.output && <Text as="p">{agent.output}</Text>}
+        {data && !messages?.length && <Text role="status" color="secondary">No transcript messages yet.</Text>}
+        {first > 0 && <Button label="Show earlier messages" variant="ghost" size="sm" onClick={() => prepend(false)} />}
+        {messages?.slice(first).map((message, index) =>
+          <Message key={message.id} sessionId={id} {...message} autoExpandPreview={first + index === messages.length - 1}
+            working={data?.working === true && Boolean(message.activity?.preview)} />)}
+        {!!data?.decisions.length && <Text type="supporting" color="secondary">Open the child session to answer its pending input.</Text>}
+      </ChatMessageList>
+    </ChatLayout>
+  </VStack>;
+}
+
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' |
+    'topbarControls' | 'openChildSession'> & QueuedControls;
   read: TranscriptRead;
   messages?: Transcript['messages'];
   shown: boolean;
   detached: boolean;
+  changes: SessionChangeFeed;
   positions: Map<string, ReadingPosition>;
   needsInput: boolean;
   status?: string;
@@ -863,9 +931,15 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
-  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued} = options;
+function Conversation({options, read, messages, shown, detached, changes, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued, openChildSession} = options;
   const {id, data, error: readFailed} = read;
+  const {current: activity, refresh: refreshActivity} = useSessionActivity(id, shown, false);
+  const children = useMemo(() => activity.snapshot?.agents.filter(isDelegatedChild).sort((a, b) => a.nodeId - b.nodeId),
+    [activity.snapshot]);
+  const [childTab, setChildTab] = useState('parent');
+  const selectedChild = children?.find(child => child.childSessionId === childTab);
+  const parentVisible = shown && !selectedChild;
   const working = data?.working ?? false;
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
@@ -879,17 +953,17 @@ function Conversation({options, read, messages, shown, detached, positions, need
       <Heading level={2}>What should we work on?</Heading>
     </VStack>
   );
-  const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
+  const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, parentVisible && Boolean(messages?.length || decisions),
     Boolean(composer), positions, messages);
   const transcript = useRef<HTMLDivElement>(null);
-  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
+  const find = useConversationFind(parentVisible && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
     if (!shown || !document) return;
     const copy = (event: ClipboardEvent) => copyTranscriptMath(event, document);
     document.addEventListener('copy', copy);
     return () => document.removeEventListener('copy', copy);
-  }, [detached, scroll, shown]);
+  }, [detached, scroll, parentVisible]);
   const messageRows = useMemo(() => {
     if (!messages) return;
     const latest = latestToolIndex(messages);
@@ -926,8 +1000,8 @@ function Conversation({options, read, messages, shown, detached, positions, need
               project={project} harness={id ? harness : newSession.harness || null}
               context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
-          {topbarControls}
-          {status && (
+          {!selectedChild && topbarControls}
+          {!selectedChild && status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
@@ -935,9 +1009,18 @@ function Conversation({options, read, messages, shown, detached, positions, need
           {compactNew}
         </HStack>
         {find.panel}
+        {Boolean(children?.length) && <HStack paddingInline={2}>
+          <TabList aria-label="Delegated sessions" size="sm" overflow="scroll" value={selectedChild?.childSessionId ?? 'parent'}
+            onChange={setChildTab}>
+            <Tab value="parent" label="Parent session" />
+            {children?.map(child => <Tab key={child.childSessionId} value={child.childSessionId} label={child.title} />)}
+          </TabList>
+        </HStack>}
       </LayoutHeader>
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
+        {id && shown && selectedChild ? <DelegatedTranscript key={selectedChild.childSessionId} parentId={id} agent={selectedChild}
+          changes={changes} positions={positions} refresh={refreshActivity} openChildSession={openChildSession} /> : (
         <ChatLayout
           ref={scroll}
           className="chat-layout"
@@ -955,6 +1038,7 @@ function Conversation({options, read, messages, shown, detached, positions, need
             </ChatMessageList>
           ) : null}
         </ChatLayout>
+        )}
       </LayoutContent>
     } />
   );
@@ -1070,7 +1154,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} changes={changes} positions={positions}
           messages={projection?.messages ?? data?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}

@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseInterop} from './interop-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -25,6 +26,7 @@ const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const projectToolKeysOnly = process.argv.includes('--project-tool-keys-only');
 const jamOnly = process.argv.includes('--jam-only');
+const interopOnly = process.argv.includes('--interop-only');
 const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
@@ -108,6 +110,29 @@ async function launch() {
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (interopOnly) {
+      const fixture = fileURLToPath(new URL('./interop-smoke.mjs', import.meta.url));
+      const data = appData(env);
+      await Promise.all([mkdir(data), mkdir(join(root, 'omp-agent'))]);
+      await writeFile(join(data, 'config.toml'), 'version = 1\n[harness]\ndefault = "claude-code"\n[network.discovery]\nmdns = false\ntailscale = false\n');
+      for (const harness of ['claude', 'omp']) {
+        await writeFile(join(env.PATH, harness),
+          `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} ${harness} "$@"\n`, {mode: 0o700});
+      }
+      try {
+        await childRun('Desktop delegated session smoke', electron,
+          ['--disable-background-networking', script, '--interop-only'], electronEnv, 18_000);
+      } catch (error) {
+        const events = await readFile(join(root, 'interop-events'), 'utf8').catch(cause => {
+          if (cause.code !== 'ENOENT') throw cause;
+          return '';
+        });
+        if (events) console.error(`Interop fixture events:\n${events.trimEnd()}`);
+        throw error;
+      }
+      console.log('Desktop interop smoke passed: real LOA launch through loopback, streaming child tab, cancellation, and history filtering');
+      return;
+    }
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
     if (profileContrastOnly) {
       await seedProfileContrast(appData(env));
@@ -1468,6 +1493,15 @@ function runInElectron() {
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
+      if (interopOnly) {
+        dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseInterop(window, tileUI);
+      }
       if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');

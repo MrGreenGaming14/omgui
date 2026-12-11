@@ -13,7 +13,6 @@ import type {
   AgentPresence,
   AgentTranscriptPayload,
   BackgroundJobItem,
-  SessionActivitySnapshot,
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
@@ -29,27 +28,12 @@ import {
   tailLines,
   toneClassName,
   usePanelNavigationGuard,
+  useSessionActivity,
   useSessionSnapshot,
 } from './sessionActivityModel';
 import './sessionActivity.css';
 
 const loadActivity = (id: string) => window.omgui.sessionActivity(id);
-
-function affectsAgents(
-  snapshot: SessionActivitySnapshot | undefined,
-  changed: readonly string[],
-  removed: readonly string[],
-): boolean {
-  // Before the first snapshot, a child update could race the initial read.
-  if (!snapshot) return changed.length > 0 || removed.length > 0;
-  return snapshot.agents.some(({childSessionId: id}) => id !== undefined
-    && (changed.includes(id) || removed.includes(id)));
-}
-
-function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
-  // A bound child's driver can change its pending-input state without a journal event.
-  if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
-}
 
 function Elapsed({elapsedMs, sampledAt, running}: {
   elapsedMs: number;
@@ -324,8 +308,7 @@ export function LiveAgentsPanel(props: LiveAgentsProps) {
 }
 
 function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
-  const {current: {snapshot, error}, refresh} =
-    useSessionSnapshot(sessionId, shown, loadActivity, affectsAgents, pollDelegatedPresence);
+  const {current: {snapshot, error}, refresh} = useSessionActivity(sessionId, shown);
   const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
   const pickedPresenceRef = useRef(false);

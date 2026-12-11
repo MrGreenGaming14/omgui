@@ -17,6 +17,18 @@ export interface ModelRoleEdit {role: string; before: Selectors; after: Selector
 
 export type BusySendMode = 'queue' | 'steer';
 
+export interface InteropLimits {depth: string; children: string; live: string}
+
+const maxInteropLimit = '9223372036854775807';
+export function parseInteropLimit(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!/^\+?\d+$/.test(text)) return null;
+  const digits = text.replace(/^\+?0*/, '') || '0';
+  return digits.length < maxInteropLimit.length ||
+    digits.length === maxInteropLimit.length && digits <= maxInteropLimit ? digits : null;
+}
+
 export interface PreferencesSettings {
   defaultHarness: string;
   colorScheme: 'light' | 'dark' | null;
@@ -24,7 +36,11 @@ export interface PreferencesSettings {
   chatLineLength: number | null;
   busyMessageMode: BusySendMode;
   interopEnabled: boolean;
-  harnesses: {id: string; label: string; appRules: boolean | null}[];
+  interopLimits: InteropLimits;
+  harnesses: {
+    id: string; label: string; appRules: boolean | null;
+    interopInject: boolean | null; interopTarget: boolean | null; interopRestriction: string | null;
+  }[];
 }
 export interface ConfiguredTools {
   servers: {name: string; enabled: boolean}[];
@@ -37,6 +53,8 @@ export type SettingEdit =
   | {kind: 'chatLineLength'; value: number | null}
   | {kind: 'busyMessageMode'; value: BusySendMode}
   | {kind: 'interopEnabled'; value: boolean}
+  | {kind: 'interopHarness'; harness: string; injection: boolean; value: boolean}
+  | {kind: 'interopLimits'; value: InteropLimits}
   | {kind: 'appRules'; harness: string; value: boolean};
 export interface PreferencesApi {
   preferencesChooseProject(): Promise<PreferencesProject | null>;
@@ -134,7 +152,7 @@ function modelRoleEdit(value: unknown): ModelRoleEdit {
 }
 
 function settingEdit(raw: unknown): SettingEdit {
-  const {kind, value, harness} = record(raw);
+  const {kind, value, harness, injection} = record(raw);
   switch (kind) {
     case 'defaultHarness': return {kind, value: identifier(value)};
     case 'colorScheme':
@@ -153,6 +171,19 @@ function settingEdit(raw: unknown): SettingEdit {
     case 'interopEnabled':
       if (typeof value === 'boolean') return {kind, value};
       break;
+    case 'interopHarness':
+      if (typeof injection === 'boolean' && typeof value === 'boolean') {
+        return {kind, value, harness: identifier(harness), injection};
+      }
+      break;
+    case 'interopLimits': {
+      const limits = record(value);
+      const depth = parseInteropLimit(limits.depth);
+      const children = parseInteropLimit(limits.children);
+      const live = parseInteropLimit(limits.live);
+      if (depth !== null && children !== null && live !== null) return {kind, value: {depth, children, live}};
+      break;
+    }
     case 'appRules':
       if (typeof value === 'boolean') return {kind, value, harness: identifier(harness)};
   }
