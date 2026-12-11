@@ -402,7 +402,7 @@ impl Mapper {
         }
         if shell_tool(tool) {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
-            // Any text streamed into this job is only a preview until a final result arrives.
+            // Only a verified final capture can make the job's output copyable.
             attrs.push((attr::TRUNCATED, true.into()));
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
@@ -488,7 +488,8 @@ impl Mapper {
                 let text = tool_text(result);
                 let output = match tool {
                     NATIVE_BASH => Some(ShellOutput::tool_result(result)),
-                    tool if shell_tool(tool) => Some(ShellOutput { truncated: false, artifact: None }),
+                    // Shell aliases can return excerpts even in their final response.
+                    tool if shell_tool(tool) => Some(ShellOutput { truncated: true, artifact: None }),
                     _ => None,
                 };
                 if let Some(output) = output {

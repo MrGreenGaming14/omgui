@@ -560,10 +560,43 @@ fn clipboard_write(test: &mut TestApp, mut pending: Vec<Message>) -> Option<Stri
     copied
 }
 
+fn assert_shell_output_preview_only(test: &mut TestApp, result: omgui_core::NodeId, job: omgui_core::NodeId, chat_folds: &[&str]) {
+    use omgui_ui_panels::panels::agents;
+
+    let session = test.app.sessions().active.clone().unwrap();
+    for (tab, folds, copy) in [
+        ("chat", chat_folds, Message::from(chat::Msg::Transcript(Some(session.clone()), chat::transcript::Message::CopyShellOutput(result)))),
+        ("jobs", &["Expand"], Message::from(agents::Msg::CopyShellOutput(session, job))),
+    ] {
+        select_shell_output_tile(test, tab);
+        for fold in folds {
+            let mut ui = shell_output_ui(&test.app);
+            ui.click(*fold).unwrap();
+            for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+        }
+        {
+            let mut ui = shell_output_ui(&test.app);
+            if tab == "chat" {
+                assert!(ui.find("Result").is_ok());
+                assert!(ui.find(|candidate: Candidate<'_>| match candidate {
+                    Candidate::Text { content, .. } if content.starts_with("… ") && content.ends_with(" more") => Some(()),
+                    _ => None,
+                }).is_ok(), "the expanded Chat result is clipped");
+            } else {
+                assert!(ui.find("Show all 240 lines").is_ok(), "the expanded Jobs excerpt is clipped");
+            }
+            assert!(ui.find(COPY_FULL_OUTPUT).is_err(), "{tab} must not offer to copy a preview");
+        }
+        test.app.shell.notice = None;
+        assert!(clipboard_write(test, vec![copy]).is_none(), "{tab} must not copy preview text or a file named by it");
+        assert_eq!(test.app.shell.notice.as_deref(), Some("Can't copy full output: Complete command output is unavailable"),
+            "{tab} must explain that complete output is unavailable");
+    }
+}
+
 #[test]
 fn shell_output_reopened_legacy_journal_does_not_copy_previews() {
     use omgui_core::schema::native_attr;
-    use omgui_ui_panels::panels::agents;
 
     let mut test = workspace();
     let id = test.session("Run a legacy shell command.");
@@ -605,31 +638,53 @@ fn shell_output_reopened_legacy_journal_does_not_copy_previews() {
         assert!(node.attr(native_attr::OMP_OUTPUT_ARTIFACT).is_none());
     }
 
-    for (tab, fold, copy) in [
-        ("chat", "Ran legacy bash", Message::from(chat::Msg::Transcript(Some(session.clone()), chat::transcript::Message::CopyShellOutput(result)))),
-        ("jobs", "Expand", Message::from(agents::Msg::CopyShellOutput(session, job))),
+    assert_shell_output_preview_only(&mut test, result, job, &["Ran legacy bash"]);
+}
+
+#[test]
+fn shell_output_alias_final_excerpts_cannot_be_copied_as_full_output() {
+    use omgui_core::schema::native_attr;
+    use omgui_harness::omp::{mapper::{Input, Mapper}, rpc::Incoming};
+    use serde_json::json;
+
+    let excerpt = "partial command output\n".repeat(239) + "Read local://9.log for full output";
+    for (tool, details) in [
+        ("shell", json!({"meta": {"truncation": {"artifactId": "9", "direction": "tail"}}})),
+        ("exec", json!({})),
     ] {
-        select_shell_output_tile(&mut test, tab);
-        let mut ui = shell_output_ui(&test.app);
-        ui.click(fold).unwrap();
-        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
-        {
-            let mut ui = shell_output_ui(&test.app);
-            if tab == "chat" {
-                assert!(ui.find("Result").is_ok());
-                assert!(ui.find(|candidate: Candidate<'_>| match candidate {
-                    Candidate::Text { content, .. } if content.starts_with("… ") && content.ends_with(" more") => Some(()),
-                    _ => None,
-                }).is_ok(), "the expanded bash result is clipped by Chat");
-            } else {
-                assert!(ui.find("Show all 240 lines").is_ok(), "the expanded Jobs excerpt is clipped");
-            }
-            assert!(ui.find(COPY_FULL_OUTPUT).is_err(), "{tab} must not offer to copy a legacy preview");
+        let mut test = workspace();
+        let id = test.session("Run a shell extension command.");
+        let session = test.app.sessions().get(&id).unwrap();
+        let writer = session.writer.clone().unwrap();
+        let w = DomWriter::new(writer.as_ref());
+        let root = session.dom.root().unwrap().id;
+        let native = test.dir.path().join("session.jsonl");
+        let log = native.with_extension("").join("local/9.log");
+        fs::write(&native, "").unwrap();
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(log, "Unrelated native Bash output.\n").unwrap();
+        w.set(root, native_attr::OMP_SESSION_FILE, native.to_str().unwrap()).unwrap();
+
+        let mut mapper = Mapper::new(root);
+        for frame in [
+            json!({"type": "tool_execution_start", "toolCallId": "alias", "toolName": tool,
+                "intent": "example command", "args": {"command": "example"}}),
+            json!({"type": "tool_execution_update", "toolCallId": "alias", "partialResult": "streaming preview"}),
+            json!({"type": "tool_execution_end", "toolCallId": "alias", "result": {
+                "content": [{"type": "text", "text": excerpt}], "details": details,
+            }}),
+            json!({"type": "session_settled"}),
+        ] {
+            mapper.apply(Input::Frame(Incoming::from_json(frame)), &w).unwrap();
         }
-        test.app.shell.notice = None;
-        assert!(clipboard_write(&mut test, vec![copy]).is_none(), "{tab} must not copy preview text or a file named by it");
-        assert_eq!(test.app.shell.notice.as_deref(), Some("Can't copy full output: Complete command output is unavailable"),
-            "{tab} must explain that complete output is unavailable");
+        test.until("the alias output reaches the workspace", |app| app.sessions().get(&id).unwrap().dom.seq() == writer.seq());
+        let dom = &test.app.sessions().get(&id).unwrap().dom;
+        let result = dom.iter().find(|node| node.kind == K::Result && node.text == excerpt).unwrap();
+        let job = dom.iter().find(|node| node.kind == K::Job && node.str_attr(attr::ID) == Some("alias")).unwrap();
+        assert_eq!(job.str_attr(attr::STATUS), Some("done"), "{tool}");
+        assert_eq!(job.text, excerpt, "{tool} shows the final excerpt instead of the streaming preview");
+        let (result, job) = (result.id, job.id);
+        assert_shell_output_preview_only(&mut test, result, job, &["Ran 1 command", "Ran example command"]);
     }
 }
 

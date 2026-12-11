@@ -66,10 +66,10 @@ fn shell_output_live_results_and_jobs() {
 }
 
 #[test]
-fn shell_job_streamed_preview_needs_a_final_result() {
+fn shell_job_streamed_preview_needs_a_verified_final_result() {
     let preview = "clipped preview";
-    let complete_text = "complete command output";
-    for (tool, complete) in [
+    let final_text = "final command output";
+    for (tool, has_final_result) in [
         (NATIVE_BASH, false), (NATIVE_BASH, true), ("shell", true), ("exec", true), ("remote_bash", true),
     ] {
         let (sink, mut mapper) = setup();
@@ -91,10 +91,11 @@ fn shell_job_streamed_preview_needs_a_final_result() {
         assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
 
         let mut end = json!({"type": "tool_execution_end", "toolCallId": "run"});
-        if complete {
+        let truncated = tool != NATIVE_BASH;
+        if has_final_result {
             // A look-alike details envelope on an alias must not be interpreted as a native spill.
-            let details = if tool == NATIVE_BASH { json!({}) } else { json!({"meta": {"truncation": {"artifactId": "9"}}}) };
-            end["result"] = json!({"content": [{"type": "text", "text": complete_text}], "details": details});
+            let details = if truncated { json!({"meta": {"truncation": {"artifactId": "9"}}}) } else { json!({}) };
+            end["result"] = json!({"content": [{"type": "text", "text": final_text}], "details": details});
         }
         mapper.apply(Input::Frame(Incoming::from_json(end)), &w).unwrap();
         let dom = sink.dom();
@@ -102,12 +103,12 @@ fn shell_job_streamed_preview_needs_a_final_result() {
         let result = dom.iter().find(|node| node.kind == K::Result);
         assert_eq!(job.str_attr(attr::STATUS), Some(JobStatus::Done.as_str()));
         assert_eq!(job.str_attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
-        if complete {
-            assert_eq!(job.text, complete_text);
-            assert_eq!(job.bool_attr(attr::TRUNCATED), Some(false));
+        if has_final_result {
+            assert_eq!(job.text, final_text);
+            assert_eq!(job.bool_attr(attr::TRUNCATED), Some(truncated));
             let result = result.unwrap();
-            assert_eq!(result.text, complete_text);
-            assert_eq!(result.bool_attr(attr::TRUNCATED), Some(false));
+            assert_eq!(result.text, final_text);
+            assert_eq!(result.bool_attr(attr::TRUNCATED), Some(truncated));
             assert_eq!(result.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
         } else {
             assert_eq!(job.text, preview);
@@ -124,9 +125,9 @@ fn shell_job_streamed_preview_needs_a_final_result() {
                     assert_eq!(job.bool_attr(attr::TRUNCATED), Some(true));
                     assert_eq!(job.attr(native_attr::OMP_OUTPUT_ARTIFACT), None);
                 }
-                if complete && job.str_attr(attr::STATUS) == Some(JobStatus::Done.as_str()) {
-                    assert_eq!(job.text, complete_text);
-                    assert_eq!(job.bool_attr(attr::TRUNCATED), Some(false));
+                if has_final_result && job.str_attr(attr::STATUS) == Some(JobStatus::Done.as_str()) {
+                    assert_eq!(job.text, final_text);
+                    assert_eq!(job.bool_attr(attr::TRUNCATED), Some(truncated));
                 }
             }
         }
