@@ -293,6 +293,30 @@ test('transcript activities preserve ordered summaries and distinguish unknown f
   }
 });
 
+test('transcript previews preserve literal input, streamed output, file paths and actual start timestamps', () => {
+  const command = {kind: 'command', input: "printf '<tool>\\n'", output: '<tool>\n', startedAt: 1_771_236_000_000};
+  const edit = {kind: 'edit', input: '*** Update File: notes.md\n-old\n+new', output: ''};
+  const write = {kind: 'write', input: 'Title\n\nText', output: '', path: 'orchard.ts'};
+  const call = (preview: unknown) => ({
+    id: 'call', role: 'tool', text: '',
+    activity: {kind: 'tool', label: 'Call', status: 'pending', durationMs: null, preview},
+  });
+  const base = {status: '', working: true, decisions: []};
+  const parse = (...previews: unknown[]) => parseTranscript(JSON.stringify({
+    ...base, messages: previews.map(call),
+  }));
+  assert.deepEqual(parse({...command, raw: ['not public']}, edit, write), {
+    ...base, messages: [call(command), call(edit), call(write)],
+  });
+  for (const invalid of [
+    null, [], {...command, kind: 'read'}, {...command, input: null}, {...command, output: []},
+    {...command, startedAt: null}, {...command, startedAt: -1}, {...command, startedAt: 1.5},
+    {...command, startedAt: Number.MAX_SAFE_INTEGER + 1}, {...write, path: {}},
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript activity preview/);
+  }
+});
+
 test('composer activity is independent from historical transcript messages', () => {
   const transcript = {status: 'Running', working: true, messages: [], decisions: []};
   const parse = (composerActivity: unknown) => parseTranscript(JSON.stringify({...transcript, composerActivity}));
