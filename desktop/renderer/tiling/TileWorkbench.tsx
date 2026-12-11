@@ -690,6 +690,14 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       toggleLock();
       return;
     }
+    if (command === 'panel.agents') {
+      if (windows.has('agents')) showWindow('agents');
+      else if (layout && !compact) {
+        restoreTile('agents');
+        requestAnimationFrame(() => document.getElementById(tabId('agents'))?.focus());
+      }
+      return;
+    }
     if (!layout || compact) return;
     if (command === 'sidebar.toggle') {
       if (windows.has('sidebar')) {

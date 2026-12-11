@@ -128,6 +128,25 @@ test('conversation find works from the composer without taking the sidebar chord
   assert.equal(matchShortcut(keyEvent({...ctrlFind, target: mockTarget({docQueryMatches: ['[popover]:popover-open']})})), null);
 });
 
+test('Live Agents and project navigation shortcuts work from the composer and transcript', () => {
+  for (const tagName of ['TEXTAREA', 'SECTION']) {
+    const target = mockTarget({tagName});
+    assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, target}))?.id, 'panel.agents');
+    assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, ctrlKey: true, target})), null);
+    assert.equal(matchShortcut(keyEvent({key: 'PageDown', ctrlKey: true, target}))?.id, 'project.next');
+    assert.equal(matchShortcut(keyEvent({key: 'PageUp', ctrlKey: true, target}))?.id, 'project.previous');
+  }
+  const target = mockTarget({tagName: 'TEXTAREA', docQueryMatches: ['dialog[open]']});
+  assert.equal(matchShortcut(keyEvent({key: 'a', code: 'KeyA', altKey: true, target})), null);
+});
+
+test('macOS Option+A can open Live Agents from the transcript without blocking å in the composer', () => {
+  const chord = {key: 'å', code: 'KeyA', altKey: true};
+  const options = {platform: 'MacIntel'};
+  assert.equal(matchShortcut(keyEvent({...chord, target: mockTarget({tagName: 'TEXTAREA'})}), options), null);
+  assert.equal(matchShortcut(keyEvent({...chord, target: mockTarget({tagName: 'SECTION'})}), options)?.id, 'panel.agents');
+});
+
 test('composer focus is global on the platform primary modifier without taking the layout lock chord', () => {
   const chord = {key: 'l', code: 'KeyL', target: mockTarget({tagName: 'TEXTAREA'})};
   const ctrl = {ctrlKey: true};

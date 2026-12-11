@@ -76,6 +76,13 @@ export const KEYMAP = [
   },
   // Layout commands (dispatched in TileWorkbench including detached windows)
   {
+    id: 'panel.agents',
+    label: 'Open Live Agents',
+    keys: {key: 'a', code: 'KeyA', modifiers: ['alt']},
+    scope: 'layout',
+    global: true,
+  },
+  {
     id: 'layout.lock.toggle',
     label: 'Lock or unlock tile layout',
     keys: {key: 'l', code: 'KeyL', modifiers: ['primary', 'shift']},
@@ -156,7 +163,6 @@ export const KEYMAP = [
 ] as const satisfies readonly KeymapEntry[];
 
 // Deferred Rust shortcuts not yet implemented in the Electron renderer:
-// - Alt+A (panel.agents: Open Live Agents tab)
 // - primary+K (palette.toggle: Command palette)
 // - primary+Shift+P (panel.catalog: Open panel chooser)
 // Note: Tab / Shift+Tab focus traversal (focus.next / focus.previous) is handled natively by the browser.
@@ -325,7 +331,10 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   for (const entry of KEYMAP) {
     if (!matchesChord(event, entry.keys, mac)) continue;
     if (options.dialogOpen) return null;
-    if (!entry.global && (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
+    // macOS Option transforms letter keys into text, e.g. Option+A types å.
+    const optionText = mac && event.altKey && !event.ctrlKey && !event.metaKey &&
+      entry.keys.key.length === 1 && event.key.toLowerCase() !== entry.keys.key;
+    if ((!entry.global || optionText) && (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
     const workspacePage = entry.id === 'composer.focus' ? options.workspacePage : undefined;
     return isDialogOrPickerOpen(event.target, workspacePage) ? null : entry;
   }
