@@ -38,6 +38,7 @@ interface LiveVoiceProps {
   idleHost: HTMLElement;
   after: string | undefined;
   onTranscript: (session: string, update: VoiceBlock) => void;
+  transcriptReady: boolean;
 }
 
 /** The keyed child ends its capture before controls for another session can start one. */
@@ -45,7 +46,7 @@ export function LiveVoice({session, ...props}: LiveVoiceProps) {
   return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
 }
 
-function SessionVoice({session, idleHost, after, onTranscript}: LiveVoiceProps & {session: string}) {
+function SessionVoice({session, idleHost, after, transcriptReady, onTranscript}: LiveVoiceProps & {session: string}) {
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
   const [status, setStatus] = useState<VoiceStatus | null>(null);
@@ -142,7 +143,7 @@ function SessionVoice({session, idleHost, after, onTranscript}: LiveVoiceProps &
   }
 
   async function start() {
-    if (!available || active.current) return;
+    if (!available || !transcriptReady || active.current) return;
     const capture: Capture = {
       token: crypto.randomUUID().replaceAll('-', ''), after, reported: false, stopping: false, muting: false,
     };
@@ -177,7 +178,8 @@ function SessionVoice({session, idleHost, after, onTranscript}: LiveVoiceProps &
   const phase = interaction === 'idle' ? 'ended' : status?.phase ?? (interaction === 'stopping' ? 'stopping' : 'connecting');
   const problem = error ?? status?.error;
   const idleTrigger = phase === 'ended' && available
-    ? <Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />} onClick={() => void start()} />
+    ? <Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />}
+        isDisabled={!transcriptReady} onClick={() => void start()} />
     : null;
   const showPanel = phase !== 'ended' || Boolean(problem);
   if (!idleTrigger && !showPanel) return null;

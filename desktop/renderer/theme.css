@@ -78,7 +78,7 @@
   line-height: var(--omgui-line-terminal, var(--text-code-leading));
   caret-color: var(--omgui-color-cursor-ring, var(--focus-outline-color));
 }
-[data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p) {
+[data-omgui-theme] .astryx-chat-message :is(.astryx-markdown, .astryx-markdown p, .user-bubble p, .voice-message-text) {
   line-height: var(--omgui-line-prose, var(--text-body-leading));
 }
 [data-omgui-theme] .astryx-code-block { --color-syntax-background: var(--color-background-surface); }

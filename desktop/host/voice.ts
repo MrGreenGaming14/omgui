@@ -84,7 +84,8 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
       if (!status || status.phase === 'ended') release(capture);
       return status;
     } catch (error) {
-      await stop(capture);
+      const ended = await stop(capture);
+      if (ended) return {...ended, error: ended.error ?? (error instanceof Error ? error.message : String(error))};
       throw error;
     }
   });

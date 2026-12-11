@@ -60,3 +60,31 @@ export function voiceAnchors(messages: readonly {id: string}[] | undefined, hist
   }
   return anchors;
 }
+
+const emptyHistory: readonly VoiceBlock[] = [];
+
+export interface VoiceTranscriptStore {
+  getSnapshot(session: string | null): readonly VoiceBlock[];
+  subscribe(listener: () => void): () => void;
+  update(session: string, update: VoiceBlock): void;
+}
+
+export function createVoiceTranscriptStore(): VoiceTranscriptStore {
+  const histories = new Map<string, readonly VoiceBlock[]>();
+  const listeners = new Set<() => void>();
+  const getSnapshot = (session: string | null) => (session === null ? undefined : histories.get(session)) ?? emptyHistory;
+  return {
+    getSnapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(session: string, update: VoiceBlock) {
+      const previous = getSnapshot(session);
+      const next = updateVoiceTranscript(previous, update);
+      if (next === previous) return;
+      histories.set(session, next);
+      for (const listener of listeners) listener();
+    },
+  };
+}
