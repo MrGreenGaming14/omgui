@@ -54,6 +54,11 @@ export interface TranscriptActivity {
   preview?: TranscriptActivityPreview;
 }
 
+export interface ComposerActivity {
+  kind: 'thinking' | 'tool' | 'retry';
+  detail?: string;
+}
+
 export interface Transcript {
   cwd?: string;
   branch?: string;
@@ -61,6 +66,8 @@ export interface Transcript {
   messages: { id: string; role: string; text: string; images?: SentImage[]; activity?: TranscriptActivity }[];
   status: string;
   working: boolean;
+  disconnect?: string;
+  composerActivity?: ComposerActivity;
   decisions: PendingDecision[];
 }
 
@@ -118,6 +125,13 @@ export interface TileEvent {
   value: unknown;
 }
 
+export type DeliveryOutcome =
+  | {state: 'accepted'}
+  | {state: 'withdrawn'}
+  | {state: 'rejected' | 'unconfirmed'; message: string};
+
+export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {state: 'queued'; receipt: string; rowId: string};
+
 export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
   listSessionPins(): Promise<string[]>;
@@ -133,7 +147,10 @@ export interface OmguiApi extends FeatureApi {
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
-  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<void>;
+  reconnectSession(id: string): Promise<void>;
+  send(id: string, text: string, images?: Uint8Array[], mode?: BusySendMode): Promise<SendOutcome>;
+  awaitDelivery(id: string, receipt: string): Promise<DeliveryOutcome>;
+  withdrawQueuedMessage(id: string, receipt: string): Promise<void>;
   answer(id: string, decision: string, values: string[], reason: string): Promise<void>;
   interrupt(id: string): Promise<void>;
   loadLayout(): Promise<unknown>;

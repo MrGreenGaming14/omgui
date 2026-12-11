@@ -2,6 +2,9 @@ import type {Transcript} from '../shared/api';
 
 export function sameTranscript(previous: Transcript, next: Transcript) {
   return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
+    && previous.disconnect === next.disconnect
+    && previous.composerActivity?.kind === next.composerActivity?.kind
+    && previous.composerActivity?.detail === next.composerActivity?.detail
     && previous.messages.length === next.messages.length
     && previous.messages.every((message, index) => {
       const other = next.messages[index];

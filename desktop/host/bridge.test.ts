@@ -118,3 +118,14 @@ test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', 
     ['omgui:send', 'local-session', 'Instead', [png], 'steer'],
   ]);
 });
+
+test('withdrawal uses the session receipt and rejects transcript row IDs before IPC', async () => {
+  const invoke = mock.fn(async (..._args: unknown[]) => {});
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => true);
+  const receipt = 'aabbccdd-eeff-0000-1111-222233334444';
+  await assert.rejects(api.withdrawQueuedMessage('local-session', 'queue:1'), /Invalid delivery receipt/);
+  await api.withdrawQueuedMessage('local-session', receipt);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:withdrawQueuedMessage', 'local-session', receipt],
+  ]);
+});

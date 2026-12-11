@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {activityTurn, approvalId, approvalTurn, backgroundTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
+import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, interruptTurn, orchard, protocolLog, seedInterruptTurn, station} from './smoke-codex.mjs';
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
@@ -82,7 +82,8 @@ async function launch() {
     const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', liveToolsFlag, '--dark'].includes(flag))];
+    const feedbackOnly = process.argv.includes('--session-feedback-only');
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', '--session-feedback-only', liveToolsFlag, '--dark'].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
     if (liveToolsFlag) {
@@ -91,9 +92,9 @@ async function launch() {
     }
     const frames = await protocolFrames(root);
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
-    const stopped = frames.filter(frame => frame.event === 'stdin-closed').map(frame => frame.threadId);
-    assert.deepEqual(stopped.sort(), resumed.sort(), 'Desktop quit must close both resumed harnesses');
-    if (themeOnly) return;
+    const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
+    assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
+    if (themeOnly || feedbackOnly) return;
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
@@ -488,6 +489,90 @@ const tileUI = {
   appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor,
 };
 
+async function exerciseFeedback(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  window.focus();
+  contents.focus();
+  window.setContentSize(1280, 800);
+  await selectSession(contents, station, orchard);
+  await typeMessage(contents, feedbackTurn);
+  pressKey(contents, 'Enter');
+  const statusIncludes = (page, term) =>
+    page.main.querySelector('.composer-status')?.innerText.toLowerCase().includes(term);
+  const advance = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
+  await expectPage(contents, 'active reasoning at the composer', statusIncludes, 'thinking');
+  assert.ok(!await evaluate(contents, ({main}) => main.querySelector('.conversation-composer')?.innerText.includes('Message accepted by the session.')));
+  await screenshot(contents, 'thinking');
+  await advance('read-timetable');
+  await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');
+  await typeMessage(contents, 'Skip this follow-up');
+  pressKey(contents, 'Enter');
+  await clickButton(contents, 'Cancel queued message', 'transcript');
+  await expectPage(contents, 'cancel removes only the pending message', ({composer, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && !composer.value);
+  mouseClick(contents, await expectPage(contents, 'composer ready for another follow-up', ({composer, point}) => point(composer)));
+  await typeMessage(contents, 'Compare the weekdays');
+  const {clipboard, ClipboardItem, nativeImage} = require('electron');
+  const png = nativeImage.createFromBitmap(Buffer.from([0, 0, 255, 255]), {width: 1, height: 1}).toPNG();
+  await clipboard.write([new ClipboardItem({'image/png': new Blob([png], {type: 'image/png'})})]);
+  contents.paste();
+  await expectPage(contents, 'a pasted attachment ready to queue', ({composer, main}) =>
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'steer waiting for editing', ({transcript}) =>
+    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
+  await typeMessage(contents, 'Keep this note too');
+  await clickButton(contents, 'Edit queued message', 'transcript');
+  await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
+  mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
+  pressKey(contents, 'A', ['control']);
+  await typeMessage(contents, orchard.prompt);
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'the deferred steer in a queued chat bubble while the tool runs', ({composer, main, transcript}, prompt) => {
+    const bubble = transcript.querySelector('.queued-bubble');
+    const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
+    return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
+      sent && bubble.getBoundingClientRect().right < sent.getBoundingClientRect().right &&
+      bubble.innerText.includes('Queued') && bubble.innerText.includes(prompt) &&
+      /read/i.test(main.querySelector('.composer-status')?.innerText);
+  }, orchard.prompt);
+  await screenshot(contents, 'queued');
+  await advance('retry-provider');
+  await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');
+  await screenshot(contents, 'retry');
+  await advance('exit-harness');
+  await expectPage(contents, 'the exit cause and undelivered queue, without a stale activity spinner', ({main, hasMessage}) =>
+    /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
+    !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
+  await screenshot(contents, 'disconnect');
+  await expectPage(contents, 'the undispatched steer returned to its composer', ({composer}, prompt) =>
+    composer.value === prompt, orchard.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'disconnected send rejected above the composer with its draft intact', ({composer, main}, prompt) => {
+    const frame = composer.closest('.conversation-composer');
+    const alerts = [...main.querySelectorAll('.composer-area .action-error')];
+    return composer.value === prompt && alerts.some(alert => /message not sent\.[^\n]*reconnect/i.test(alert.textContent)) &&
+      alerts.every(alert => alert.getBoundingClientRect().bottom <= frame.getBoundingClientRect().top);
+  }, orchard.prompt);
+  await screenshot(contents, 'send-error');
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'thread/resume').length, 1,
+    'Sending while disconnected must not resume the harness');
+  await clickButton(contents, 'Reconnect', 'main');
+  await expectPage(contents, 'reconnected, with the restored draft still unsent', ({button, composer, main, ready}, prompt) =>
+    composer.value === prompt && !button('Reconnect', main) && !main.innerText.includes('Session disconnected:') &&
+    !button('Reconnecting…', main) && ready(button('Send', main)), orchard.prompt);
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
+    'Reconnecting must not send the restored draft');
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'explicit resend answered', ({hasMessage}, reply) => hasMessage(reply), orchard.reply);
+  const turns = (await protocolFrames()).filter(frame => frame.method === 'turn/start');
+  assert.deepEqual(turns.map(frame => frame.params.input[0].text), [feedbackTurn, orchard.prompt],
+    'Recovery must not silently replay an uncertain send or the lost follow-up');
+}
+
 async function exercise(window, BrowserWindow, consent) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -579,15 +664,12 @@ async function exercise(window, BrowserWindow, consent) {
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
     hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
-  await typeMessage(contents, activityTurn.prompt);
+  await typeMessage(contents, station.prompt);
   await screenshot(contents, 'busy-queue');
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'unsupported steering restores the draft without interrupting Codex', ({button, composer, main, ready}, text) =>
-    composer.value === text && ready(button('Queue', main)) && ready(button('Interrupt', main)) &&
-    /steer/i.test(main.querySelector('.action-error')?.textContent ?? ''), activityTurn.prompt);
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter queues the restored draft without interrupting', ({button, composer, main, ready}) =>
-    composer.value === '' && ready(button('Interrupt', main)));
+  await expectPage(contents, 'queued bubble without a duplicate composer notice', ({button, composer, main, ready, transcript}, prompt) =>
+    composer.value === '' && ready(button('Interrupt', main)) && transcript.querySelector('.queued-bubble')?.innerText.includes(prompt) &&
+    !main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'), station.prompt);
   await clickButton(contents, 'Settings', 'nav');
   mouseClick(contents, await expectPage(contents, 'Steer setting', ({point}) =>
     point([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Steer'))));
@@ -595,10 +677,13 @@ async function exercise(window, BrowserWindow, consent) {
   await screenshot(contents, 'busy-settings');
   pressKey(contents, 'Escape');
   mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
-  await typeMessage(contents, station.prompt);
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'Ctrl+Enter queues once and keeps Steer selected', ({button, composer, main}) =>
-    composer.value === '' && !!button('Steer', main));
+  await typeMessage(contents, activityTurn.prompt);
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Steer waits ahead of regular follow-ups without interrupting the running turn',
+    ({composer, transcript}, steer, followup) => {
+      const rows = [...transcript.querySelectorAll('.queued-bubble')];
+      return !composer.value && rows.length === 2 && rows[0].innerText.includes(steer) && rows[1].innerText.includes(followup);
+    }, activityTurn.prompt, station.prompt);
   await screenshot(contents, 'running');
   await selectSession(contents, orchard, station);
   await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
@@ -606,7 +691,7 @@ async function exercise(window, BrowserWindow, consent) {
     !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
   await screenshot(contents, 'done');
   await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
-  await expectPage(contents, 'the first queued reply in the transcript', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
+  await expectPage(contents, 'the queued prompt receives a reply', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
   const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
   assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, activityTurn.prompt, station.prompt]);
   await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>
@@ -663,12 +748,22 @@ async function exercise(window, BrowserWindow, consent) {
   await expectPage(contents, 'a decision wait has no misleading Escape hint', ({composer, main, visible}) =>
     visible(main.querySelector('.conversation-composer .composer-status[data-phase="waiting"]')) &&
     !main.querySelector('.composer-interrupt-hint') && !composer.getAttribute('aria-keyshortcuts'));
+  const blockedDraft = 'This draft must not be sent while a decision is pending';
+  await typeMessage(contents, blockedDraft);
+  await clickButton(contents, 'Steer', 'main');
+  await expectPage(contents, 'a blocked submit is acknowledged without clearing the draft', ({composer, main}, draft) =>
+    composer.value === draft && main.querySelector('.composer-area .action-error')?.innerText.includes('Answer the pending decision'),
+    blockedDraft);
   await clickButton(contents, 'Deny', 'transcript');
-  await expectPage(contents, 'the completed reply, resolved approval, and cleared composer',
-    ({button, composer, hasMessage, main, ready, transcript}, partial, remainder) =>
+  await expectPage(contents, 'the completed reply, resolved approval, and unsent draft',
+    ({button, composer, hasMessage, main, ready, transcript}, partial, remainder, draft) =>
       hasMessage(partial) && hasMessage(remainder.trim()) &&
-      !button('Deny', transcript) && !button('Interrupt', main) && ready(composer) && composer.value === '',
-    approvalTurn.partial, approvalTurn.remainder);
+      !button('Deny', transcript) && !button('Interrupt', main) && ready(composer) && composer.value === draft,
+    approvalTurn.partial, approvalTurn.remainder, blockedDraft);
+  mouseClick(contents, await expectPage(contents, 'the retained draft is editable', ({composer, point}) => point(composer)));
+  pressKey(contents, 'A', ['control']);
+  pressKey(contents, 'Backspace');
+  await expectPage(contents, 'the deliberately cleared draft', ({composer}) => composer.value === '');
   const replied = (await protocolFrames()).slice(interrupted.length);
   const orchardResume = replied.find(frame => frame.method === 'thread/resume');
   assert.equal(orchardResume?.params.cwd, join(process.env.OMGUI_SMOKE_ROOT, 'orchard'));
@@ -677,6 +772,8 @@ async function exercise(window, BrowserWindow, consent) {
   assert.equal(approvalStart?.params.threadId, orchardResume.params.threadId);
   assert.equal(approvalStart?.params.model, 'offline-alternate');
   assert.deepEqual(replied.find(frame => frame.id === approvalId)?.result, {decision: 'decline'});
+  assert.ok(!replied.some(frame => frame.method === 'turn/start' && frame.params.input[0].text === blockedDraft),
+    'Resolving a pending decision must not dispatch a blocked draft');
   await exerciseTiling(window, BrowserWindow);
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
@@ -702,6 +799,7 @@ function runInElectron() {
         window.webContents.focus();
         return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
       }
+      if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
         await once(contents, 'did-finish-load');

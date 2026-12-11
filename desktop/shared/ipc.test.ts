@@ -50,6 +50,9 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
     [requests.send, [row.id, 'Hello', [], 'queue', '/tmp/session-store']],
+    [requests.reconnectSession, [row.id, 'do not send this draft']],
+    [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
+    [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.interrupt, []],
     [requests.answer, [row.id, '1', ['deny'], '', '/tmp/session-store']],
     [requests.loadLayout, ['/tmp/layout.json']],
@@ -144,6 +147,7 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     'remote:peer:session', 'session\n', 'x'.repeat(129)]) {
     assert.throws(() => requests.transcript.parse([id]), /session ID/);
     assert.throws(() => requests.send.parse([id, 'Hello']), /session ID/);
+    assert.throws(() => requests.reconnectSession.parse([id]), /session ID/);
     assert.throws(() => requests.interrupt.parse([id]), /session ID/);
     assert.throws(() => requests.setSessionPinned.parse([id, true]), /session ID/);
     assert.throws(() => requests.renameSession.parse([id, 'Name']), /session ID/);
@@ -151,6 +155,17 @@ test('rejects empty, oversized and nonlocal IDs on session requests', () => {
     assert.throws(() => requests.deleteSession.parse([id]), /session ID/);
   }
   assert.deepEqual(requests.transcript.parse(['hello-1_2.v3']), ['hello-1_2.v3']);
+});
+
+test('delivery lookup and withdrawal require a session and the exact opaque receipt, not a path or row ID', () => {
+  const receipt = 'aabbccdd-eeff-0000-1111-222233334444';
+  for (const request of [requests.awaitDelivery, requests.withdrawQueuedMessage]) {
+    assert.deepEqual(request.parse([row.id, receipt]), [row.id, receipt]);
+    assert.throws(() => request.parse(['../session', receipt]), /session ID/);
+    for (const invalid of [null, '', '../delivery', 'queue:1', `${receipt}\n`]) {
+      assert.throws(() => request.parse([row.id, invalid]), /Invalid delivery receipt/);
+    }
+  }
 });
 
 test('session pins require an explicit boolean and preserve unpin requests', () => {
@@ -299,6 +314,18 @@ test('transcript previews preserve literal input, streamed output, file paths an
     {...command, startedAt: Number.MAX_SAFE_INTEGER + 1}, {...write, path: {}},
   ]) {
     assert.throws(() => parse(invalid), /Invalid transcript activity preview/);
+  }
+});
+
+test('composer activity is independent from historical transcript messages', () => {
+  const transcript = {status: 'Running', working: true, messages: [], decisions: []};
+  const parse = (composerActivity: unknown) => parseTranscript(JSON.stringify({...transcript, composerActivity}));
+  const retry = {kind: 'retry', detail: 'Connection reset (attempt 2/3)'};
+  assert.deepEqual(parse({...retry, internal: 'not for display'}), {...transcript, composerActivity: retry});
+  assert.equal(parse({kind: 'thinking'}).composerActivity?.kind, 'thinking');
+  assert.equal(parse(undefined).composerActivity, undefined);
+  for (const activity of [null, {kind: 'unknown'}, {kind: 'tool', detail: 3}]) {
+    assert.throws(() => parse(activity), /Invalid composer activity/);
   }
 });
 

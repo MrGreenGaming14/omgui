@@ -3,10 +3,10 @@ import {HStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Text} from '@astryxdesign/core/Text';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
+import type {Transcript} from '../shared/api';
 
 const labels = {
   starting: 'Starting session…',
-  sending: 'Sending…',
   working: 'Working…',
   waiting: 'Waiting for your decision…',
   interrupting: 'Interrupting…',
@@ -32,20 +32,26 @@ function Elapsed({startedAt}: {startedAt: number}) {
   return <Text type="supporting" color="secondary" className="composer-elapsed" hasTabularNumbers>{elapsed}</Text>;
 }
 
-export function ComposerStatus({phase, startedAt, canInterrupt}: {
+export function ComposerStatus({phase, transcript, startedAt, canInterrupt}: {
   phase?: keyof typeof labels;
+  transcript?: Transcript;
   startedAt?: number;
   canInterrupt: boolean;
 }) {
+  const activity = phase === 'working' ? transcript?.composerActivity : undefined;
+  const label = activity?.kind === 'thinking' ? 'Thinking…'
+    : activity?.kind === 'tool' ? activity.detail ? `Running tool: ${activity.detail}` : 'Running a tool…'
+    : activity?.kind === 'retry' ? activity.detail ? `Retrying… ${activity.detail}` : 'Retrying…'
+    : phase && labels[phase];
   return (
     <>
-      <VisuallyHidden role="status">{phase && labels[phase]}</VisuallyHidden>
+      <VisuallyHidden role="status">{label}</VisuallyHidden>
       {phase && (
-        <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status" data-phase={phase}>
+        <HStack gap={2} vAlign="center" wrap="wrap" className="composer-status" data-phase={phase} data-activity={activity?.kind}>
           {phase !== 'waiting' && <Spinner size="sm" aria-hidden="true" />}
           <Text type="supporting" weight="semibold" className={phase === 'working' ? 'composer-working-label' : undefined}
-            color={phase === 'waiting' ? 'secondary' : 'primary'} aria-hidden="true">
-            {labels[phase]}
+            color={phase === 'waiting' ? 'secondary' : 'primary'} wordBreak="break-word" aria-hidden="true">
+            {label}
           </Text>
           {startedAt !== undefined && <Elapsed key={startedAt} startedAt={startedAt} />}
           {canInterrupt && <Text type="supporting" color="secondary" className="composer-interrupt-hint">

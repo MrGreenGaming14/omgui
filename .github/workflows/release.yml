@@ -130,6 +130,14 @@ jobs:
         env:
           OMGUI_RELEASE_PROFILE: release
         run: bash scripts/stage-release.sh
+      # The updater's completeness check must accept the exact archive users download.
+      - name: Verify the updater accepts the staged archive
+        shell: bash
+        env:
+          OMGUI_TEST_RELEASE_ARCHIVE: ${{ github.workspace }}/target/release/omgui-${{ matrix.os }}-x64.tar.gz
+        run: >-
+          cargo test --locked --release -p omgui-updater --lib
+          electron::tests::real_archive_is_accepted_by_the_updater -- --ignored --exact
       - name: Upload staged app release archive
         uses: actions/upload-artifact@v4
         with:

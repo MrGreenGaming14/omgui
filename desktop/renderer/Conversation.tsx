@@ -29,7 +29,7 @@ import {ComposerStatus} from './ComposerStatus';
 interface TranscriptRead {
   id: string | null;
   data?: Transcript;
-  error?: boolean;
+  error?: string;
   revision?: number;
   startedAt?: number;
 }
@@ -56,21 +56,21 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
         const data = await window.omgui.transcript(session);
         working ||= data.working;
         if (!cancelled) {
+          let lastPrompt: string | undefined;
+          for (let index = data.messages.length - 1; index >= 0; index--) {
+            const message = data.messages[index];
+            if (message.role !== 'user') continue;
+            lastPrompt = message.id;
+            break;
+          }
           let startedAt: number | undefined;
           if (data.working) {
-            let prompt: string | undefined;
-            for (let index = data.messages.length - 1; index >= 0; index--) {
-              const message = data.messages[index];
-              if (message.role !== 'user') continue;
-              prompt = message.id;
-              break;
-            }
             const start = starts.get(session);
-            if (start && start.prompt === prompt) {
+            if (start && start.prompt === lastPrompt) {
               startedAt = start.at;
             } else {
               startedAt = performance.now();
-              starts.set(session, {prompt, at: startedAt});
+              starts.set(session, {prompt: lastPrompt, at: startedAt});
             }
           } else {
             starts.delete(session);
@@ -82,9 +82,10 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
               ? previous : {id: session, data: changed ? data : previous.data, revision, startedAt};
           });
         }
-      } catch {
-        if (!cancelled) setRead(previous => previous.id !== session || previous.error && previous.revision === revision
-          ? previous : {...previous, error: true, revision});
+      } catch (error) {
+        const message = error instanceof Error && error.message ? error.message : 'The desktop service did not respond.';
+        if (!cancelled) setRead(previous => previous.id !== session || previous.error === message && previous.revision === revision
+          ? previous : {...previous, error: message, revision});
       } finally {
         inFlight = false;
         if (!cancelled) timer = window.setTimeout(refresh, document.hidden ? 5000 : working ? 400 : 2500);
@@ -101,8 +102,34 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
   return current;
 }
 
-const Message = memo(function Message({sessionId, role, text, images, activity, autoExpandPreview, working}:
-  Transcript['messages'][number] & {sessionId: string; autoExpandPreview: boolean; working: boolean}) {
+export type QueuedAction = 'edit' | 'cancel';
+
+type QueuedControls = {
+  queued?: ReadonlyMap<string, {withdrawal?: {action: QueuedAction}}>;
+  withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
+};
+
+const Message = memo(function Message({id, sessionId, role, text, images, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
+  Transcript['messages'][number] & {
+    sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
+    autoExpandPreview: boolean; working: boolean;
+  }) {
+  if (role === 'queued') return (
+    <ChatMessage sender="user">
+      <ChatMessageBubble className="user-bubble queued-bubble">
+        <VStack gap={1}>
+          <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
+          <MessageContent role={role} text={text} />
+          {withdrawQueued && <HStack gap={1} wrap="wrap">
+            <Button label="Edit" aria-label="Edit queued message" size="sm" variant="ghost"
+              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'edit')} />
+            <Button label="Cancel" aria-label="Cancel queued message" size="sm" variant="ghost"
+              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'cancel')} />
+          </HStack>}
+        </VStack>
+      </ChatMessageBubble>
+    </ChatMessage>
+  );
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -228,7 +255,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   );
 }
 
-interface ConversationOptions {
+interface ConversationOptions extends QueuedControls {
   id: string | null;
   title: string;
   project?: string | null;
@@ -242,13 +269,17 @@ interface ConversationOptions {
   revision: number;
   sending: boolean;
   interrupting: boolean;
+  reconnecting: boolean;
   error?: string;
+  sendFeedback?: {message: string; failed?: boolean};
   newSession: NewSession;
   compactNav?: ReactNode;
   compactNew?: ReactNode;
   busyMessageMode: BusySendMode;
   send: (mode: BusySendMode) => void;
+  sendBlocked: (reason: string) => void;
   interrupt: () => void;
+  reconnect: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
   retry: () => void;
   onSettled: () => void;
@@ -256,33 +287,43 @@ interface ConversationOptions {
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'project' | 'openRules' | 'pasteError' | 'error' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
+    | 'project' | 'openRules' | 'pasteError' | 'error' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
   voice: ReactNode;
   canStart: boolean;
-  canSend: boolean;
+  sendBlock?: string;
+  feedback?: ConversationOptions['sendFeedback'];
+  sending: boolean;
   working: boolean;
   canInterrupt: boolean;
   canEscapeInterrupt: boolean;
   status: ReactNode;
+  recovery: ReactNode;
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, context, voice, editor, working, canStart: cliReady, canSend: sendAllowed, canInterrupt, canEscapeInterrupt, status}: ComposerProps) {
+function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, draft, updateDraft, error, newSession, send, interrupt, pasteError} = options;
+  const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
   const [modelReady, setModelReady] = useState(false);
   const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
-  const canSend = sendAllowed && (id !== null || canStart);
+  const canSubmit = Boolean(draft.text.trim()) && !sending && (id !== null || !newSession.starting);
   const images = useMemo(() => activeImages(draft), [draft]);
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
+  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer goes next after the current turn, ahead of Queue.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
   function sendDraft(override = false) {
-    if (!canSend) return;
+    if (!canSubmit) return;
     editor.current?.focus({preventScroll: true});
+    const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
+    if (blocked) {
+      options.sendBlocked(blocked);
+      return;
+    }
     if (id) send(override ? alternate : mode);
     else newSession.start(true);
   }
@@ -344,6 +385,8 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
         {context.branch && <Text color="secondary" maxLines={1}>{context.branch}</Text>}
       </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
+      {recovery}
+      {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
@@ -353,6 +396,8 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
         input={
           <VStack gap={2}>
             {status}
+            <VisuallyHidden role="status">{acknowledgement}</VisuallyHidden>
+            {acknowledgement && <Text type="supporting" aria-hidden="true">{acknowledgement}</Text>}
             {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
               {images.map(({file, number}) => <PastedImage key={number} file={file} number={number} remove={() => remove(number)} />)}
             </HStack>}
@@ -360,7 +405,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               ref={editor}
               aria-label="Message"
               aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSend ? 'Enter Control+Enter Shift+Enter' : undefined}
+              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
               className="composer-input"
               placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
               enterKeyHint="send"
@@ -384,7 +429,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
             <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
-            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, Enter to {mode}; Ctrl+Enter to {alternate}.</VisuallyHidden>
+            <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
         sendButton={<HStack gap={1} vAlign="center">
@@ -394,19 +439,19 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               editor.current?.focus({preventScroll: true});
               interrupt();
             }} />}
-          <Button label={sendLabel} tooltip={working ? `Enter to ${mode}; Ctrl+Enter to ${alternate}` : 'Send'} variant="primary"
+          <Button label={sendLabel} tooltip={working ? busyHelp : 'Send'} variant="primary" type="button"
             data-omgui-recipe="button.accent" size="sm" isIconOnly={!working}
-            isDisabled={!canSend} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
+            isDisabled={!canSubmit} icon={<Icon icon="arrowUp" size="sm" />} onClick={() => sendDraft()} />
         </HStack>}
       />
     </VStack>
   );
 }
 
-function ReadError({retry}: {retry: () => void}) {
+function ReadError({message, retry}: {message: string; retry: () => void}) {
   return (
     <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="transcript-error">
-      <Text role="alert" type="supporting">Could not load the conversation.</Text>
+      <Text role="alert" type="supporting">Could not load the conversation. {message} Retrying automatically.</Text>
       <Button label="Retry conversation" size="sm" variant="secondary" onClick={retry} />
     </HStack>
   );
@@ -465,7 +510,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<s
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'>;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
   positions: Map<string, number>;
@@ -476,7 +521,7 @@ type ChatProps = {
 };
 
 function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
-  const {title, project, compactNav, compactNew, retry} = options;
+  const {title, project, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
   const context = project?.trim() || 'Local workspace';
@@ -496,11 +541,13 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
-    return messages.map(message => (
-      <Message key={`${id}:${message.id}`} sessionId={id} {...message} autoExpandPreview={message.id === latestPreview}
-        working={working && Boolean(message.activity?.preview)} />
-    ));
-  }, [id, messages, working]);
+    return messages.map(message => {
+      const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
+      return <Message key={`${id}:${message.id}`} sessionId={id} {...message}
+        autoExpandPreview={message.id === latestPreview} working={working && Boolean(message.activity?.preview)}
+        withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
+    });
+  }, [id, messages, working, queued, withdrawQueued]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -515,7 +562,7 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
           </StackItem>
           {status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
-              data-tone={needsInput ? 'waiting' : status === 'Error' ? 'error' : undefined}>{status}</Text>
+              data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
           {compactNew}
         </HStack>
@@ -531,7 +578,7 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
         >
           {messages?.length || decisions || readFailed ? (
             <ChatMessageList align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
-              {readFailed && <ReadError retry={retry} />}
+              {readFailed && <ReadError message={readFailed} retry={retry} />}
               {messageRows}
               {decisions}
             </ChatMessageList>
@@ -575,14 +622,22 @@ export function useConversationTiles(options: ConversationOptions) {
   const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
   const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
-  const canSend = Boolean(draft.text.trim() && (id
-    ? data && readRevision === revision && !readFailed && !needsInput && !sending && !options.interrupting
-    : canStart));
+  const sendBlock = id
+    ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
+      : data?.disconnect ? 'Reconnect this session before sending.'
+      : readFailed ? 'The conversation is unavailable. Wait for it to reload and try again.'
+      : !data || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
+      : needsInput ? decisions?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
+      : options.interrupting ? 'The session is interrupting. Try again once it stops.' : undefined
+    : newSession.loadFailed ? 'Could not load harnesses. Retry loading them before sending.'
+      : !newSession.harness ? newSession.harnesses ? 'No harness is available to start a session.' : 'Harnesses are still loading. Try again when they are ready.'
+      : undefined;
   const canInterrupt = working && readRevision === revision && !readFailed && !options.interrupting;
   const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
-  const phase = options.interrupting ? 'interrupting' : needsInput ? 'waiting' : working ? 'working'
-    : sending ? 'sending' : starting ? 'starting' : undefined;
-  const status = needsInput ? 'Needs you' : phase ? undefined : data?.status.trim();
+  const phase = options.interrupting ? 'interrupting' : starting ? 'starting'
+    : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
+  const status = readFailed ? 'Unavailable' : data?.disconnect ? 'Disconnected' : needsInput ? 'Needs you'
+    : phase || sending ? undefined : data?.status.trim();
   const editor = useRef<HTMLTextAreaElement>(null);
   const requestedFocus = useRef(0);
   const focusedRequest = useRef(0);
@@ -607,10 +662,18 @@ export function useConversationTiles(options: ConversationOptions) {
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />} working={working} canStart={canStart} canSend={canSend}
+      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />}
+        working={working} canStart={canStart} sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
-          canInterrupt={canEscapeInterrupt} />} />, composer.host)}
+          canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
+        recovery={data?.disconnect && <HStack gap={2} vAlign="center">
+            <Text role="alert" type="supporting" className="action-error">
+              Session disconnected: {data.disconnect} Check the transcript before resending.
+            </Text>
+            <Button label={options.reconnecting ? 'Reconnecting…' : 'Reconnect'} variant="secondary" size="sm"
+              isDisabled={options.reconnecting || sending} onClick={options.reconnect} />
+          </HStack>} />, composer.host)}
       {decisions?.length ? createPortal(decisions.map(item => (
         <DecisionCard key={item.id} decision={item} onAnswer={(values, reason) => answer(item.id, values, reason)} />
       )), decision.host, id) : null}
@@ -637,7 +700,7 @@ export function useConversationTiles(options: ConversationOptions) {
             <Text type="supporting" color="secondary" maxLines={1} className="pane-session-title">{options.title}</Text>
             {shown && (
               <>
-                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError retry={options.retry} />}
+                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={options.retry} />}
                 {composerSlot}
               </>
             )}
@@ -651,7 +714,7 @@ export function useConversationTiles(options: ConversationOptions) {
               <Text type="supporting" color="secondary" maxLines={1}>{options.title}</Text>
               {shown && (
                 <>
-                  {readFailed && !visible.has('chat') && <ReadError retry={options.retry} />}
+                  {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={options.retry} />}
                   {decisionSlot ?? (!readFailed && (id && !data
                     ? <Spinner label="Loading decisions…" />
                     : <Text color="secondary" role="status">No pending decisions.</Text>))}
