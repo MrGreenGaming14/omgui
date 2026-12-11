@@ -28,22 +28,25 @@ type Pending = {button: ProfileButton; actions: MappedButtonAction[]};
  */
 export function useButtonRunner(host: () => Omit<RendererActionHost, 'notify'>, origin: ProfileOrigin | undefined) {
   const toast = useToast();
-  const running = useRef(new Set<string>());
+  const running = useRef<string | undefined>(undefined);
   const [pending, setPending] = useState<Pending>();
 
   const execute = useCallback(async ({button, actions}: Pending) => {
-    if (running.current.has(button.id)) {
-      toast({body: `Button “${button.label}” is already running.`});
+    // One run at a time: sequential navigation and prompts share one destination.
+    if (running.current !== undefined) {
+      toast({body: running.current === button.id
+        ? `Button “${button.label}” is already running.`
+        : 'Wait for the running button to finish.'});
       return;
     }
-    running.current.add(button.id);
+    running.current = button.id;
     try {
       await executeMappedActions(actions, {...host(), notify: text => toast({body: text})});
     } catch (error) {
       const reason = error instanceof Error && error.message ? error.message : String(error);
       toast({body: `Button “${button.label}”: ${reason}`, type: 'error'});
     } finally {
-      running.current.delete(button.id);
+      running.current = undefined;
     }
   }, [host, toast]);
 

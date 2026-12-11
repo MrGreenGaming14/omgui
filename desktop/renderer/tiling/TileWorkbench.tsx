@@ -10,8 +10,8 @@ import {parseUserTileInstance, type UnavailableUserTile, type UserTileDef, type 
 import {DetachedTile, useDetachedTiles} from './detach';
 import {matchShortcut, type LayoutShortcutId} from '../keymap';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO,
-  MIN_RATIO, reducer, TILE_CATALOG,
+  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, isLayoutEdit, MAX_LAYOUT_TILES,
+  MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG,
 } from './model';
 import type {BuiltinTile, LayoutAction, LayoutState, Pane, PaneDirection, Split, Tile, TileIcon, Tree} from './model';
 import './tiling.css';
@@ -53,6 +53,7 @@ function useLayout() {
   const [layout, setLayout] = useState<LayoutState>();
   const sent = useRef<LayoutState>(undefined);
   const replaced = useRef(false);
+  const dirty = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,6 +67,7 @@ function useLayout() {
       // A profile layout applied before the saved layout arrived wins.
       if (!cancelled && !replaced.current) {
         sent.current = loaded;
+        dirty.current = false;
         setLayout(loaded);
       }
     })();
@@ -83,21 +85,30 @@ function useLayout() {
   }, [layout]);
 
   const dispatch = useCallback<Dispatch>(action => {
-    setLayout(current => current && reducer(current, action));
+    setLayout(current => {
+      if (!current) return current;
+      const next = reducer(current, action);
+      if (next !== current && isLayoutEdit(action)) dirty.current = true;
+      return next;
+    });
   }, []);
   const restoreTile = useCallback((tile: Tile) => {
     setLayout(current => {
       if (!current) return current;
       const pane = panesIn(current.root).find(candidate => candidate.tabs.includes(tile));
-      return pane ? reducer(current, {type: 'select', pane: pane.id, tile})
-        : reducer(current, {type: 'open', pane: current.focus, tile});
+      if (pane) return reducer(current, {type: 'select', pane: pane.id, tile});
+      const next = reducer(current, {type: 'open', pane: current.focus, tile});
+      if (next !== current) dirty.current = true;
+      return next;
     });
   }, []);
   const replaceLayout = useCallback((next: LayoutState) => {
     replaced.current = true;
+    dirty.current = false;
     setLayout(next);
   }, []);
-  return {layout, dispatch, restoreTile, replaceLayout};
+  const isLayoutDirty = useCallback(() => dirty.current, []);
+  return {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty};
 }
 
 function Glyph({name}: {name: GlyphName}) {
@@ -485,6 +496,8 @@ export interface TileWorkbenchCommands {
   runLayoutCommand(command: LayoutShortcutId): void;
   applyLayout(next: LayoutState): void;
   getLayout(): LayoutState | undefined;
+  /** Whether the user changed the layout since it was loaded or a profile applied one. */
+  isLayoutDirty(): boolean;
 }
 
 type WorkbenchProps = {
@@ -502,7 +515,7 @@ type WorkbenchProps = {
 
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, commandsRef}: WorkbenchProps) {
-  const {layout, dispatch, restoreTile, replaceLayout} = useLayout();
+  const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
@@ -809,9 +822,10 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       getLayout() {
         return layout;
       },
+      isLayoutDirty,
     };
     return () => { commandsRef.current = null; };
-  }, [allPanes, canClose, closeAll, commandsRef, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, restoreTile, showWindow, windows]);
+  }, [allPanes, canClose, closeAll, commandsRef, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, restoreTile, showWindow, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 

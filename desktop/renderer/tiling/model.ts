@@ -68,6 +68,16 @@ export const MIN_RATIO = 0.05;
 export const MAX_RATIO = 0.95;
 export const MAX_LAYOUT_TILES = 64;
 
+const LAYOUT_EDIT_ACTIONS: Readonly<Record<LayoutAction['type'], boolean>> = {
+  focus: false, maximize: false, lock: false, select: false,
+  open: true, close: true, move: true, resize: true, hide: true, restore: true, swap: true, replace: true, reset: true,
+};
+
+/** Whether an action changes what a profile stores; focus, selection, lock and maximize do not. */
+export function isLayoutEdit(action: LayoutAction): boolean {
+  return LAYOUT_EDIT_ACTIONS[action.type];
+}
+
 export function defaultLayout(): LayoutState {
   return {
     root: {
@@ -706,4 +716,12 @@ export function electronLayoutToProfileLayout(state: LayoutState): ProfileLayout
     };
   });
   return {main, hidden, windows: []};
+}
+
+/**
+ * The layout to store when leaving a profile. An untouched layout returns nothing, so a
+ * switch never rewrites Rust-only detached windows or tabs this app does not know.
+ */
+export function profileLayoutForSave(layout: LayoutState | undefined, dirty: boolean): ProfileLayout | undefined {
+  return layout && dirty ? electronLayoutToProfileLayout(layout) : undefined;
 }

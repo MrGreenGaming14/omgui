@@ -44,12 +44,13 @@ import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
-import {electronLayoutToProfileLayout, profileLayoutToElectronLayout} from './tiling/model';
+import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
 import type {ProfileLayout} from '../shared/profiles';
 import {ProfilesPanel} from './ProfilesPanel';
 import {ButtonsPanel} from './ButtonsPanel';
 import {ProfileButtonBar, useButtonRunner} from './ProfileButtons';
 import {buttonShortcuts, type RendererActionHost} from './buttonActions';
+import {createActionSession} from './actionSession';
 import {placedButtons} from './profilesModel';
 import {profilesStore, useProfiles} from './profilesStore';
 import {UserTileBody} from './UserTile';
@@ -371,11 +372,15 @@ function Workspace() {
     const layout = workbench.current?.getLayout();
     return layout && electronLayoutToProfileLayout(layout);
   }, []);
-  // Like the Rust app, switching saves the outgoing layout first and then applies the new profile.
+  // Like the Rust app, switching saves an edited outgoing layout first, then applies the new
+  // profile. An untouched layout is not rewritten, so Rust-only windows and unknown tabs survive.
   const switchProfile = useCallback(async (slug: string) => {
     if (profilesStore().getState().snapshot?.activeSlug === slug) return;
-    const outgoing = workbench.current?.getLayout();
-    if (outgoing) await window.omgui.profilesSaveLayout(electronLayoutToProfileLayout(outgoing));
+    const outgoing = profileLayoutForSave(
+      workbench.current?.getLayout(),
+      workbench.current?.isLayoutDirty() ?? false,
+    );
+    if (outgoing) await window.omgui.profilesSaveLayout(outgoing);
     const next = await window.omgui.profilesSwitch(slug);
     profilesStore().set(next);
     refreshTheme();
@@ -419,6 +424,7 @@ function Workspace() {
   }, [compact, id, sections, select, showPicker]);
 
   const actionHost = useRef<Omit<RendererActionHost, 'notify'>>(null!);
+  const [actionSession] = useState(createActionSession);
   const getActionHost = useCallback(() => actionHost.current, []);
   const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.origin);
   const buttonBindings = useMemo(() => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform).bindings, [activeProfile]);
@@ -620,6 +626,8 @@ function Workspace() {
 
   // Profile buttons run through the same renderer actions as the workspace's own controls.
   actionHost.current = {
+    beginButtonRun: actionSession.begin,
+    endButtonRun: actionSession.end,
     openTile: tile => workbench.current?.openTile(tile),
     closeTile: tile => workbench.current?.closeTile(tile),
     focusTile: tile => { workbench.current?.focusTile(tile); },
@@ -627,24 +635,38 @@ function Workspace() {
     maximizeActivePane: () => workbench.current?.maximizeActivePane(),
     resetLayout: () => workbench.current?.resetLayout(),
     runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
-    newSession: () => runWorkspaceCommand('session.new'),
-    stepSession: direction => runWorkspaceCommand(direction === 'next' ? 'session.next' : 'session.previous'),
-    stepProject: direction => runWorkspaceCommand(direction === 'next' ? 'project.next' : 'project.previous'),
+    newSession: () => {
+      actionSession.move(null);
+      runWorkspaceCommand('session.new');
+    },
+    stepSession: direction => {
+      const destination = direction === 'next' ? nextVisibleSession(sections, id) : previousVisibleSession(sections, id);
+      actionSession.move(destination);
+      if (destination !== undefined) select(destination);
+    },
+    stepProject: direction => {
+      const destination = stepProjectSession(sections, id, direction === 'next');
+      actionSession.move(destination);
+      if (destination !== undefined) select(destination);
+    },
     focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
     toggleSessionPin: async () => {
-      if (!id) throw new Error('No active session to pin.');
-      await changePin('session', id, !pins?.has(id));
+      const session = actionSession.resolve(id);
+      if (!session) throw new Error('No active session to pin.');
+      await changePin('session', session, !pins?.has(session));
     },
     showKeymap: () => runWorkspaceCommand('keymap.show'),
     openPage,
     insertDraft: text => {
       if (!text) return;
-      const {draft} = drafts.getSnapshot(id);
-      updateDraft(id, changeDraftText(draft, draft.text + text));
+      const session = actionSession.resolve(id);
+      const {draft} = drafts.getSnapshot(session);
+      updateDraft(session, changeDraftText(draft, draft.text + text));
       focusEditor();
     },
     sendPrompt: async text => {
-      if (id) return send(id, {...emptyDraft, text});
+      const session = actionSession.resolve(id);
+      if (session) return send(session, {...emptyDraft, text});
       if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
       updateDraft(null, {...emptyDraft, text});
       await start(true);

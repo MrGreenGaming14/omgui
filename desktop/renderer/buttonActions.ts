@@ -65,6 +65,9 @@ export type ButtonAnalysis =
   };
 
 export interface RendererActionHost {
+  /** Brackets one button run so navigation applies to the actions that follow it. */
+  beginButtonRun(): void;
+  endButtonRun(): void;
   openTile(tile: Tile): void;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): void;
@@ -264,30 +267,35 @@ export function analyzeButton(button: Pick<ProfileButton, 'steps' | 'script' | '
 }
 
 export async function executeMappedActions(actions: readonly MappedButtonAction[], host: RendererActionHost): Promise<void> {
-  for (const action of actions) {
-    switch (action.kind) {
-      case 'prompt': await host.sendPrompt(action.text); break;
-      case 'insert': host.insertDraft(action.text); break;
-      case 'openTile': host.openTile(action.tile); break;
-      case 'closeTile': host.closeTile(action.tile); break;
-      case 'focusTile': host.focusTile(action.tile); break;
-      case 'closeActiveTile': host.closeActiveTile(); break;
-      case 'maximizeActivePane': host.maximizeActivePane(); break;
-      case 'resetLayout': host.resetLayout(); break;
-      case 'layoutCommand': host.runLayoutCommand(action.command); break;
-      case 'sessionNew': host.newSession(); break;
-      case 'sessionStep': host.stepSession(action.direction); break;
-      case 'projectStep': host.stepProject(action.direction); break;
-      case 'sidebarSearch': host.focusSidebarSearch(); break;
-      case 'toggleSessionPin': await host.toggleSessionPin(); break;
-      case 'showKeymap': host.showKeymap(); break;
-      case 'openPage': host.openPage(action.page); break;
-      case 'theme': await host.selectTheme(action.id); break;
-      case 'themeOverride': await host.setThemeOverride(action.key, action.value); break;
-      case 'profile': await host.switchProfile(action.slug); break;
-      case 'notify': host.notify(action.text); break;
-      case 'copy': await host.copyText(action.text); break;
+  host.beginButtonRun();
+  try {
+    for (const action of actions) {
+      switch (action.kind) {
+        case 'prompt': await host.sendPrompt(action.text); break;
+        case 'insert': host.insertDraft(action.text); break;
+        case 'openTile': host.openTile(action.tile); break;
+        case 'closeTile': host.closeTile(action.tile); break;
+        case 'focusTile': host.focusTile(action.tile); break;
+        case 'closeActiveTile': host.closeActiveTile(); break;
+        case 'maximizeActivePane': host.maximizeActivePane(); break;
+        case 'resetLayout': host.resetLayout(); break;
+        case 'layoutCommand': host.runLayoutCommand(action.command); break;
+        case 'sessionNew': host.newSession(); break;
+        case 'sessionStep': host.stepSession(action.direction); break;
+        case 'projectStep': host.stepProject(action.direction); break;
+        case 'sidebarSearch': host.focusSidebarSearch(); break;
+        case 'toggleSessionPin': await host.toggleSessionPin(); break;
+        case 'showKeymap': host.showKeymap(); break;
+        case 'openPage': host.openPage(action.page); break;
+        case 'theme': await host.selectTheme(action.id); break;
+        case 'themeOverride': await host.setThemeOverride(action.key, action.value); break;
+        case 'profile': await host.switchProfile(action.slug); break;
+        case 'notify': host.notify(action.text); break;
+        case 'copy': await host.copyText(action.text); break;
+      }
     }
+  } finally {
+    host.endButtonRun();
   }
 }
 

@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import type {ProfileLayout} from '../../shared/profiles';
 import {
   adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, electronLayoutToProfileLayout, isBuiltinTile,
-  LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, profileLayoutToElectronLayout, profileTabToTile, reducer,
-  TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
+  isLayoutEdit, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, profileLayoutForSave, profileLayoutToElectronLayout,
+  profileTabToTile, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
 } from './model';
 
 function pane(tree: Tree): Pane {
@@ -711,4 +711,25 @@ test('the Electron layout converts back to profile tabs, hidden anchors and no d
     hidden: [{tabs: ['files'], active: 0, beside: 'screen.decisions', besideEnd: null, axis: 'row', after: true, ratio: 0.6}],
     windows: [],
   });
+});
+
+test('leaving an untouched profile stores no layout, while an edited one does', () => {
+  const state = defaultLayout();
+  assert.equal(profileLayoutForSave(state, false), undefined);
+  assert.equal(profileLayoutForSave(undefined, true), undefined);
+  assert.deepEqual(profileLayoutForSave(state, true), electronLayoutToProfileLayout(state));
+});
+
+test('only structural layout actions count as a profile layout change', () => {
+  const viewActions: LayoutAction[] = [
+    {type: 'focus', pane: 'chat'}, {type: 'maximize', pane: 'chat'}, {type: 'lock'},
+    {type: 'select', pane: 'chat', tile: 'files'},
+  ];
+  const editActions: LayoutAction[] = [
+    {type: 'open', pane: 'chat', tile: 'files'}, {type: 'close', tile: 'files'},
+    {type: 'resize', split: 'workspace', ratio: 0.5}, {type: 'hide', pane: 'chat'},
+    {type: 'restore', pane: 'files'}, {type: 'reset'},
+  ];
+  for (const action of viewActions) assert.equal(isLayoutEdit(action), false, action.type);
+  for (const action of editActions) assert.equal(isLayoutEdit(action), true, action.type);
 });

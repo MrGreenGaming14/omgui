@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {ProfileButton} from '../shared/profiles';
+import {createActionSession} from './actionSession';
 import {
   analyzeButton, buttonShortcuts, executeMappedActions, mapButtonStep, parseButtonStep, type RendererActionHost,
 } from './buttonActions';
@@ -12,9 +13,11 @@ function button(id: string, label = id, keys: string | null = null): ProfileButt
   };
 }
 
-function recorder() {
+function recorder(overrides: Partial<RendererActionHost> = {}) {
   const calls: string[] = [];
   const host: RendererActionHost = {
+    beginButtonRun: () => { calls.push('begin'); },
+    endButtonRun: () => { calls.push('end'); },
     openTile: tile => { calls.push(`open:${tile}`); },
     closeTile: tile => { calls.push(`close:${tile}`); },
     focusTile: tile => { calls.push(`focus:${tile}`); },
@@ -36,6 +39,7 @@ function recorder() {
     switchProfile: async slug => { calls.push(`profile:${slug}`); },
     notify: text => { calls.push(`notify:${text}`); },
     copyText: async text => { calls.push(`copy:${text}`); },
+    ...overrides,
   };
   return {calls, host};
 }
@@ -166,7 +170,32 @@ test('mapped actions run in order through the host', async () => {
     {kind: 'closeTile', tile: 'notes'},
   ], host);
   assert.deepEqual(calls, [
-    'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
-    'profile:work', 'notify:done', 'close:notes',
+    'begin', 'open:files', 'insert:note', 'prompt:hello', 'theme:dark', 'override:color.accent=#fff',
+    'profile:work', 'notify:done', 'close:notes', 'end',
   ]);
+});
+
+test('a run still closes its session bracket when an action fails', async () => {
+  const {calls, host} = recorder({sendPrompt: async () => { throw new Error('The button failed.'); }});
+  await assert.rejects(executeMappedActions([{kind: 'prompt', text: 'hello'}], host), /The button failed/);
+  assert.deepEqual(calls, ['begin', 'end']);
+});
+
+test('a run resolves prompts against the destination it navigated to', async () => {
+  const session = createActionSession();
+  const prompts: Array<string | null> = [];
+  let selected: string | null = 'old-session';
+  const {host} = recorder({
+    beginButtonRun: session.begin,
+    endButtonRun: session.end,
+    newSession: () => { session.move(null); selected = null; },
+    stepSession: () => { session.move('next-session'); selected = 'next-session'; },
+    sendPrompt: async () => { prompts.push(session.resolve(selected)); },
+  });
+  await executeMappedActions([{kind: 'sessionNew'}, {kind: 'prompt', text: 'first'}], host);
+  assert.deepEqual(prompts, [null], 'the prompt starts the new session, not the old selection');
+
+  selected = 'old-session';
+  await executeMappedActions([{kind: 'sessionStep', direction: 'next'}, {kind: 'prompt', text: 'second'}], host);
+  assert.deepEqual(prompts, [null, 'next-session']);
 });
