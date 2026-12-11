@@ -315,6 +315,37 @@ body,
   inline-size: min(100%, 43.75rem);
   margin-inline: auto;
   padding-block-end: var(--spacing-2);
+  background: var(--color-background-surface);
+}
+
+.composer-context,
+.composer-context-leading,
+.composer-context-trailing,
+.composer-directory,
+.composer-directory-path,
+.composer-status,
+.composer-status-primary {
+  min-inline-size: 0;
+}
+
+.composer-context-leading,
+.composer-context-trailing,
+.composer-status-primary {
+  max-inline-size: 100%;
+}
+
+.composer-directory > :first-child {
+  flex: none;
+}
+
+.composer-branch {
+  flex: none;
+  max-inline-size: 45%;
+}
+
+.composer-send-actions {
+  flex: none;
+  margin-inline-start: auto;
 }
 
 .composer-images {

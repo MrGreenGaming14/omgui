@@ -39,6 +39,10 @@
 }
 
 @container conversation-pane (width < 22rem) {
+  .conversation-composer :has(> .composer-send-actions) {
+    flex-wrap: wrap;
+  }
+
   .session-controls-fields {
     flex-wrap: wrap;
   }
