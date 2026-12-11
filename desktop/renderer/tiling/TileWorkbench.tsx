@@ -9,6 +9,7 @@ import {parseUserTileInstance, type UserTileDef, type UserTileInstance} from '..
 import {DetachedTile, useDetachedTiles} from './detach';
 import {BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, reducer} from './model';
 import type {BuiltinTile, LayoutAction, LayoutState, Pane, Split, Tile, Tree} from './model';
+import {isLayoutLockShortcut} from './shortcut';
 import './tiling.css';
 
 const titles: Record<BuiltinTile, string> = {
@@ -546,6 +547,20 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     for (const [tile, record] of windows) record.root.ownerDocument.title = `${titleFor(tile)} — Oh My GUI`;
   }, [titleFor, windows]);
 
+  const toggleLock = useCallback(() => {
+    dispatch({type: 'lock'});
+  }, [dispatch]);
+
+  useEffect(() => {
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (!isLayoutLockShortcut(event, navigator.platform)) return;
+      event.preventDefault();
+      toggleLock();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleLock]);
+
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
   const canClose = allPanes.length > 1 || allPanes[0].tabs.length > 1;
   const canAdd = placed.size < MAX_LAYOUT_TILES;
@@ -704,7 +719,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     {Array.from(windows, ([tile, record]) => {
       const title = titleFor(tile);
       return <DetachedTile key={tile} tile={tile} window={title === record.title ? record : {...record, title}} mount={mountFor(tile)}
-        onReturn={() => redock(tile)} locked={locked} />;
+        onReturn={() => redock(tile)} onToggleLock={toggleLock} locked={locked} />;
     })}
     {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible, windows.has(tile)), mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}

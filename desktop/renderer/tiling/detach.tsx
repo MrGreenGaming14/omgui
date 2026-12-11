@@ -1,7 +1,8 @@
 import {Button} from '@astryxdesign/core/Button';
-import {useCallback, useLayoutEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import type {Tile} from './model';
+import {isLayoutLockShortcut} from './shortcut';
 import {attachTheme} from '../liveTheme';
 
 export interface DetachedWindow {
@@ -150,11 +151,12 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
   return {windows, open, focus, redock, closeAll};
 }
 
-export function DetachedTile({tile, window: detached, mount, onReturn, locked}: {
+export function DetachedTile({tile, window: detached, mount, onReturn, onToggleLock, locked}: {
   tile: Tile;
   window: DetachedWindow;
   mount: HTMLElement;
   onReturn: () => void;
+  onToggleLock?: () => void;
   locked: boolean;
 }) {
   const body = useRef<HTMLElement>(null);
@@ -165,6 +167,18 @@ export function DetachedTile({tile, window: detached, mount, onReturn, locked}: 
     slot.append(mount);
     return () => { if (mount.parentNode === slot) mount.remove(); };
   }, [detached.root, mount]);
+
+  useEffect(() => {
+    if (!onToggleLock) return;
+    const popup = detached.popup;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isLayoutLockShortcut(event, popup.navigator.platform)) return;
+      event.preventDefault();
+      onToggleLock();
+    };
+    popup.addEventListener('keydown', onKeyDown);
+    return () => popup.removeEventListener('keydown', onKeyDown);
+  }, [detached.popup, onToggleLock]);
 
   return createPortal(
     <section className="detached-tile" data-detached-tile={tile} aria-label={detached.title}>
