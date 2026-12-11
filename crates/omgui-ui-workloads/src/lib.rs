@@ -5,7 +5,7 @@ use iced::widget::{column, row};
 use iced::{Element, Fill, Subscription, Task};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::HarnessSession;
-use omgui_util::workload::{self, Control, Group, Owner, Protection, Snapshot, Usage};
+use omgui_util::workload::{self, Control, Group, Owner, PressureState, Protection, Snapshot, Usage};
 
 use omgui_ui_core::app::{App, Message};
 use omgui_ui_chat::chat::composer::Activity;
@@ -21,7 +21,7 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug)]
 enum Msg {
     Refresh,
-    Sampled(Result<(Instant, Snapshot), String>),
+    Sampled(Result<(Instant, Snapshot, Option<PressureState>, bool), String>),
     Interrupt(u64, Option<Weak<dyn HarnessSession>>),
     Pause(u64),
     Resume(u64),
@@ -40,9 +40,6 @@ pub struct State {
     pending: Option<Pending>,
     confirmation: Option<u64>,
     control_error: Option<String>,
-    pressure: Pressure,
-    pressure_binding: Option<Weak<dyn HarnessSession>>,
-    auto_note: Option<String>,
 }
 
 trait StateAccess {
@@ -58,6 +55,8 @@ impl StateAccess for App {
 struct Reading {
     at: Instant,
     snapshot: Snapshot,
+    pressure: Option<PressureState>,
+    enforce: bool,
 }
 
 impl Reading {
@@ -72,27 +71,6 @@ struct Pending {
     finished: Option<Instant>,
 }
 
-#[derive(Default)]
-struct Pressure {
-    run: Option<(u64, u8)>,
-    interrupted: bool,
-}
-
-impl Pressure {
-    fn observe(&mut self, over_soft: bool, candidate: Option<u64>, throttled_again: bool) -> bool {
-        if !over_soft {
-            *self = Self::default();
-            return false;
-        }
-        if self.interrupted { return false }
-        self.run = candidate.map(|id| match self.run {
-            Some((previous, count)) if previous == id && throttled_again => (id, count + 1),
-            _ => (id, 1),
-        });
-        self.interrupted = self.run.is_some_and(|(_, count)| count >= 3);
-        self.interrupted
-    }
-}
 
 impl omgui_ui_core::app::FeatureMsg for Msg {
     fn update(self, app: &mut App) -> Task<Message> { update(app, self) }
@@ -116,7 +94,8 @@ fn sample(state: &mut State) -> Task<Message> {
             let at = Instant::now();
             let mut snapshot = workload::snapshot();
             snapshot.groups.sort_unstable_by_key(|group| group.id);
-            (at, snapshot)
+            let pressure = workload::pressure_status();
+            (at, snapshot, (pressure.available || pressure.state != PressureState::Normal).then_some(pressure.state), pressure.enforce)
         }).await.map_err(|error| format!("Can't read workload usage: {error}"))
     }, |result| own(Msg::Sampled(result)))
 }
@@ -127,27 +106,24 @@ fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Refresh => return sample(state),
         Msg::Sampled(result) => {
             state.sampling = false;
-            let (at, snapshot) = match result {
+            let (at, snapshot, pressure, enforce) = match result {
                 Ok(sample) => sample,
                 Err(error) => {
                     state.sample = None;
                     state.previous = None;
                     state.confirmation = None;
-                    state.pressure.run = None;
-                    state.pressure_binding = None;
                     state.sample_error = Some(error);
                     return Task::none();
                 }
             };
             state.sample_error = None;
-            state.previous = state.sample.replace(Reading { at, snapshot });
+            state.previous = state.sample.replace(Reading { at, snapshot, pressure, enforce });
             if state.pending.as_ref().and_then(|p| p.finished).is_some_and(|finished| at >= finished) {
                 state.pending = None;
             }
             if state.confirmation.is_some_and(|id| active_group(state, id).is_none()) {
                 state.confirmation = None;
             }
-            return check_pressure(app);
         }
         Msg::Interrupt(id, binding) => return interrupt(app, id, binding),
         Msg::Pause(id) => return control(app, id, Control::Pause),
@@ -246,50 +222,6 @@ fn control(app: &mut App, id: u64, action: Control) -> Task<Message> {
     }, move |result| own(Msg::Controlled(id, result)))
 }
 
-fn dominant_group(snapshot: &Snapshot) -> Option<&Group> {
-    let required = snapshot.total.memory - snapshot.total.memory / 3;
-    let mut candidates = snapshot.groups.iter().filter(|g| g.usage.resident >= required);
-    let first = candidates.next()?;
-    candidates.next().is_none().then_some(first)
-}
-
-fn check_pressure(app: &mut App) -> Task<Message> {
-    let state = app.process_manager();
-    let Some((current, Protection::Active(limits))) = state.sample.as_ref().map(|sample| (sample, &sample.snapshot.protection)) else {
-        app.process_manager_mut().pressure.run = None;
-        app.process_manager_mut().pressure_binding = None;
-        return Task::none();
-    };
-    let snapshot = &current.snapshot;
-    let soft = limits.memory_high;
-    let over_soft = snapshot.total.memory >= soft - soft / 50;
-    if over_soft && state.pressure.interrupted { return Task::none() }
-    let new_hit = state.previous.as_ref().is_some_and(|previous| {
-        matches!(previous.snapshot.protection, Protection::Active(_))
-            && current.at.duration_since(previous.at) <= SAMPLE_INTERVAL * 2
-            && snapshot.total.memory_throttles > previous.snapshot.total.memory_throttles
-    });
-    let candidate = over_soft.then(|| {
-        let group = dominant_group(snapshot).filter(|g| can_interrupt(app, g))?;
-        let session = session_for_group(app, group).filter(|session| session.busy() || session.btw_running())?;
-        let binding = Arc::downgrade(live_binding(Some(session))?);
-        Some((group.id, binding))
-    }).flatten();
-    let same_binding = candidate.as_ref().zip(state.pressure_binding.as_ref()).is_some_and(|((_, binding), previous)| binding.ptr_eq(previous));
-    let id = candidate.as_ref().map(|(id, _)| *id);
-    app.process_manager_mut().pressure_binding = candidate.map(|(_, binding)| binding);
-    if !app.process_manager_mut().pressure.observe(over_soft, id, new_hit && same_binding) { return Task::none() }
-    let state = app.process_manager();
-    let (Some(id), Some(sample)) = (id, active_reading(state)) else { return Task::none() };
-    let Some(group) = sample.group(id) else { return Task::none() };
-    let name = group_label(app, &group.owner);
-    let note = format!("Process Manager requested an interrupt for {name}: shared memory stayed near or above {} with repeated throttling; the session had {} resident out of {} charged to the budget.",
-        format_bytes(soft), format_bytes(group.usage.resident), format_bytes(sample.snapshot.total.memory));
-    let binding = state.pressure_binding.clone();
-    app.process_manager_mut().auto_note = Some(note.clone());
-    app.add_notice(note);
-    interrupt(app, id, binding)
-}
 
 fn group_label(app: &App, owner: &Owner) -> String {
     match owner {
@@ -386,11 +318,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(error) = state.control_error.as_deref() {
         content = content.push(label(error, T::Body, Tone::Danger));
     }
-    if let Some(note) = state.auto_note.as_deref() {
-        content = content.push(label(note, T::Body, Tone::Warn));
-    }
     if let Some(sample) = &state.sample {
         let snapshot = &sample.snapshot;
+        let admission = match (sample.pressure, sample.enforce) {
+            (None, _) => "Memory pressure unavailable · admitting launches",
+            (Some(PressureState::Normal), _) => "Normal · admitting launches",
+            (Some(PressureState::Watch), _) => "Watch · admitting launches while memory is under pressure",
+            (Some(PressureState::Hold), false) => "Hold (shadow mode) · launches would queue; still admitting",
+            (Some(PressureState::Hold), true) => "Hold · queuing new background launches",
+        };
+        content = content.push(label(admission, T::Label, if sample.pressure == Some(PressureState::Normal) { Tone::Normal } else { Tone::Warn }));
         match &snapshot.protection {
             Protection::Unavailable(reason) => {
                 content = content.push(label(format!("Protection unavailable: {reason}"), T::Body, Tone::Warn));

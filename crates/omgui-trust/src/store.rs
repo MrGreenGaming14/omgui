@@ -5,7 +5,7 @@ use crate::token::{Chain, GrantId, attenuate, mint, token_scopes};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Result, fail};
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
@@ -117,6 +117,12 @@ impl GrantStore {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).or_code(Errc::Io)?;
         db.execute_batch(SCHEMA).or_code(Errc::Io)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    /// Inspect the grants of an existing profile without modifying its database.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).or_code(Errc::Io)?;
         Ok(Self { db: Mutex::new(db) })
     }
 

@@ -1,9 +1,17 @@
 name: backend
 on:
   workflow_call:
+    inputs:
+      rust:
+        type: boolean
+        required: true
+      go:
+        type: boolean
+        required: true
 
 jobs:
   go:
+    if: inputs.go
     name: Go (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -29,6 +37,7 @@ jobs:
           args: --enable-only=forbidigo --build-tags=omgui_netd_test
 
   rust:
+    if: inputs.rust
     name: Rust backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:

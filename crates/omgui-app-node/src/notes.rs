@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::operation_error;
 use crate::runtime::Lease;
 
-fn valid_project(project: &str) -> bool {
+pub(crate) fn valid_project(project: &str) -> bool {
     !project.is_empty() && project.len() <= 3072 && project.encode_utf16().count() <= 1024 && !project.contains('\0')
 }
 
@@ -25,7 +25,7 @@ fn session_projects(lease: &Lease) -> Result<BTreeSet<String>> {
     })
 }
 
-fn require_project(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<()> {
+pub(crate) fn require_project(lease: &Lease, store: &FileSettingsStore, project: &str) -> Result<()> {
     if !valid_project(project) {
         return Err(Error::new(Status::InvalidArg, "Invalid project name"));
     }
@@ -71,7 +71,7 @@ fn stale() -> Error {
 
 #[napi]
 async fn list_note_projects(data_dir: String) -> Result<String> {
-    Lease::acquire(data_dir).await?.notes(|lease| {
+    Lease::acquire(data_dir).await?.projects(|lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         let mut projects = store.note_projects().map_err(|e| operation_error("List projects", e))?;
         projects.append(&mut session_projects(lease)?);
@@ -82,7 +82,7 @@ async fn list_note_projects(data_dir: String) -> Result<String> {
 
 #[napi]
 async fn register_note_folder(data_dir: String, cwd: String) -> Result<String> {
-    Lease::acquire(data_dir).await?.notes(move |lease| {
+    Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         store.register_folder(Path::new(&cwd), &session_projects(lease)?)
             .map_err(|e| operation_error("Open project folder", e))
@@ -91,7 +91,7 @@ async fn register_note_folder(data_dir: String, cwd: String) -> Result<String> {
 
 #[napi]
 async fn load_project_note(data_dir: String, project: String) -> Result<String> {
-    Lease::acquire(data_dir).await?.notes(move |lease| {
+    Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         require_project(lease, &store, &project)?;
         let (shared, file) = store.load_note_snapshot(&project).map_err(|e| operation_error("Load project note", e))?;
@@ -101,7 +101,7 @@ async fn load_project_note(data_dir: String, project: String) -> Result<String> 
 
 #[napi]
 async fn save_project_note(data_dir: String, project: String, base_revision: String, text: String, shared: bool) -> Result<String> {
-    Lease::acquire(data_dir).await?.notes(move |lease| {
+    Lease::acquire(data_dir).await?.projects(move |lease| {
         let store = FileSettingsStore::in_data_dir(lease.data_dir());
         require_project(lease, &store, &project)?;
         let base = store.load_note_snapshot(&project).map_err(|e| operation_error("Load project note", e))?;

@@ -11,9 +11,7 @@ use iced::window::Window;
 use iced::window::raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR,
-    DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
@@ -34,7 +32,7 @@ fn hwnd(window: &dyn Window) -> Option<HWND> {
 /// Applies `effects` to `window`. A window without a Win32 handle is skipped.
 pub(super) fn apply(window: &dyn Window, effects: &AppliedEffects) {
     let Some(hwnd) = hwnd(window) else { return };
-    colours(hwnd, effects);
+    omgui_ui_kit::theme::windows::caption_colours(hwnd as isize, effects.caption_bg, effects.caption_fg, effects.border, effects.dark_mode);
     opacity(hwnd, effects.opacity);
     backdrop(hwnd, effects.backdrop);
 }
@@ -43,21 +41,6 @@ fn set_dwm<T>(hwnd: HWND, attribute: i32, value: T) -> bool {
     // SAFETY: `value` outlives the call and `size_of::<T>()` is its exact size; DWM
     // reads the attribute payload only for the duration of the call.
     unsafe { DwmSetWindowAttribute(hwnd, attribute as u32, (&value as *const T).cast::<c_void>(), size_of::<T>() as u32) >= 0 }
-}
-
-/// Caption background/text and border colours. Windows 11 (22H2+) understands
-/// the `DWMWA_*_COLOR` attributes; on older builds DWM rejects them and the
-/// immersive dark-mode toggle (Windows 10 1809+) is the only caption option.
-/// Unset colours restore the system default.
-fn colours(hwnd: HWND, effects: &AppliedEffects) {
-    let colour = |value: Option<u32>| value.unwrap_or(DWMWA_COLOR_DEFAULT);
-    let accepted = set_dwm(hwnd, DWMWA_CAPTION_COLOR, colour(effects.caption_bg));
-    if accepted {
-        set_dwm(hwnd, DWMWA_TEXT_COLOR, colour(effects.caption_fg));
-        set_dwm(hwnd, DWMWA_BORDER_COLOR, colour(effects.border));
-    } else {
-        set_dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, effects.dark_mode as i32);
-    }
 }
 
 /// Whole-window opacity via `WS_EX_LAYERED`; the style is removed at 1.0 so the

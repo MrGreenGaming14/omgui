@@ -14,6 +14,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::runner::{self, Key};
 use crate::delegation::{Runtime, Effects};
+use crate::delegation::admission::{Attempt, Entry};
+use omgui_jam::run::RunStatus;
 
 #[derive(Default)]
 pub(super) struct Programs {
@@ -129,7 +131,7 @@ pub fn approve(app: &mut Runtime, root: &str, id: &str, path: &str, yes: bool, r
         Vec::new()
     });
     let launch = match released {
-        Some(Action::Exec(exec)) => dispatch(app, &key, exec, invocation, USER),
+        Some(Action::Exec(exec)) => admit(app, &key, exec, invocation, USER),
         None => Effects::none(), // A paused run dispatches on resume.
         Some(_) => unreachable!("releasing a program only emits a program launch"),
     };
@@ -145,19 +147,47 @@ pub(super) fn start(app: &mut Runtime, key: &Key, exec: Exec) -> Effects {
         runner::enroll_channels(app, key, &exec.path, &exec.main, exec.channel.as_deref(), &[id])
     })();
     app.report("Can't enroll jam program", enrolled);
+    match authorized(app, key, &exec) {
+        Ok((invocation, by)) => admit(app, key, exec, invocation, by),
+        Err(Unauthorized::Approval(invocation)) => hold(app, key, &exec.path, &invocation),
+        Err(Unauthorized::Directory(error)) => spawn(app, key, exec, Err(error)),
+    }
+}
+
+enum Unauthorized { Approval(ResolvedInvocation), Directory(String) }
+
+fn authorized(app: &Runtime, key: &Key, exec: &Exec) -> Result<(ResolvedInvocation, &'static str), Unauthorized> {
     let node = runner::run(app, key).and_then(|run| run.nodes.iter().find(|node| node.path == exec.path));
     let previous = node.and_then(|node| node.pending.as_ref().or(node.invocation.as_ref()));
-    let cwd = match working_directory(app, &key.0, previous) {
-        Ok(cwd) => cwd,
-        Err(err) => return spawn(app, key, exec, Err(err)),
-    };
+    let cwd = working_directory(app, &key.0, previous).map_err(Unauthorized::Directory)?;
     let invocation = exec.resolve(&cwd);
     let board = app.services.boards.load(&key.0);
     let full = board.as_ref().is_ok_and(|board| board.permissions.as_deref() == Some("full"));
     let changed = previous.is_some_and(|previous| previous.reviewed_key() != Some(invocation.approval_key()));
     let trusted = full || (!changed && board.is_ok_and(|board| board.approved.iter().any(|key| key == invocation.approval_key())));
-    if !trusted { return hold(app, key, &exec.path, &invocation); }
-    dispatch(app, key, exec, invocation, if full { "jam mode" } else { USER })
+    if !trusted { return Err(Unauthorized::Approval(invocation)); }
+    Ok((invocation, if full { "jam mode" } else { USER }))
+}
+
+fn admit(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Effects {
+    if app.state.admission.should_defer() {
+        app.state.admission.push(Entry::Program { key: key.clone(), exec });
+        return Effects::none(); // The run driver wakes the shared queue after applying its actions.
+    }
+    app.state.admission.launched_direct();
+    dispatch(app, key, exec, invocation, by)
+}
+
+pub(crate) fn launch_queued(app: &mut Runtime, key: Key, exec: Exec) -> Attempt {
+    let Some(run) = runner::run(app, &key).filter(|run| run.nodes.iter().any(|node| node.path == exec.path && node.state == NodeState::Running)) else {
+        return Attempt::done(Effects::none());
+    };
+    if run.status == RunStatus::Paused { return Attempt::Retry(Entry::Program { key, exec }, Effects::none()); }
+    match authorized(app, &key, &exec) {
+        Ok((invocation, by)) => Attempt::launched(dispatch(app, &key, exec, invocation, by)),
+        Err(Unauthorized::Approval(invocation)) => Attempt::done(hold(app, &key, &exec.path, &invocation)),
+        Err(Unauthorized::Directory(error)) => Attempt::done(spawn(app, &key, exec, Err(error))),
+    }
 }
 
 fn working_directory(app: &Runtime, root: &str, previous: Option<&PendingExec>) -> Result<PathBuf, String> {

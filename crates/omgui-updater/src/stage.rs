@@ -58,7 +58,10 @@ pub(crate) fn staged(root: &Path, product: &str, version: &Version) -> Result<Op
     Ok(manifest.filter(|m| m.product == product && m.version == *version).map(|manifest| Staged { dir, manifest }))
 }
 
-pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Release) -> Result<Staged> {
+pub(crate) async fn stage(
+    client: &reqwest::Client, root: &Path, release: &Release,
+    electron_trust: Option<(&[VerifyingKey], &[Attester])>,
+) -> Result<Staged> {
     let unverifiable = |what: &str| Error::new(Errc::PermissionDenied, format!("{} {} has no {what}; refusing to install it", release.product, release.version));
     let artifact = release.artifact.as_ref().ok_or_else(|| unverifiable("artifact for this platform"))?;
     let checksum = artifact.checksum.as_ref().ok_or_else(|| unverifiable("checksum"))?;
@@ -67,8 +70,8 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
     if artifact.size.is_some_and(|size| size > MAX_ARTIFACT_SIZE) {
         return fail(Errc::InvalidArgument, format!("{} is larger than {MAX_ARTIFACT_SIZE} bytes", artifact.url));
     }
-    if let Some(staged) = staged(root, &release.product, &release.version)? {
-        return Ok(staged);
+    if let Some(existing) = staged(root, &release.product, &release.version)? {
+        return reuse(existing, electron_trust).await;
     }
     let product_dir = product_dir(root, &release.product);
     let final_dir = product_dir.join(release.version.to_string());
@@ -99,8 +102,7 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
         }
         None => None,
     };
-    let (format, payload) = (artifact.format, tmp.path().join("payload"));
-    tokio::task::spawn_blocking(move || unpack::unpack(format, &artifact_path, &payload)).await.context("unpacking")??;
+    let format = artifact.format;
     let manifest = StagedManifest {
         product: release.product.clone(),
         version: release.version.clone(),
@@ -110,13 +112,40 @@ pub(crate) async fn stage(client: &reqwest::Client, root: &Path, release: &Relea
         signature_name,
         attestation_name,
     };
-    write_json_atomic(&tmp.path().join(MANIFEST_FILE), &manifest)?;
+    let pending = Staged { dir: tmp.path().to_owned(), manifest };
+    let trust = electron_trust.map(|(keys, attesters)| (keys.to_vec(), attesters.to_vec()));
+    let prepared = tokio::task::spawn_blocking(move || -> Result<Staged> {
+        let staged = pending;
+        if let Some((keys, attesters)) = &trust {
+            verify_proof(&staged, keys, attesters)?;
+        }
+        let payload = staged.payload();
+        unpack::unpack(format, &artifact_path, &payload)?;
+        if trust.is_some() {
+            crate::electron::executable(&payload, &staged.manifest.version)?;
+        }
+        Ok(staged)
+    }).await.context("unpacking")??;
+    write_json_atomic(&tmp.path().join(MANIFEST_FILE), &prepared.manifest)?;
     if let Err(e) = fs::rename(tmp.path(), &final_dir) {
-        return staged(root, &release.product, &release.version)?.map_or_else(|| Err(e).context(final_dir.display()), Ok);
+        return match staged(root, &release.product, &release.version)? {
+            Some(existing) => reuse(existing, electron_trust).await,
+            None => Err(e).context(final_dir.display()),
+        };
     }
     let _ = tmp.keep();
     omgui_util::fs::sync_dir(&product_dir).context(product_dir.display())?;
-    Ok(Staged { dir: final_dir, manifest })
+    Ok(Staged { dir: final_dir, manifest: prepared.manifest })
+}
+
+async fn reuse(staged: Staged, electron_trust: Option<(&[VerifyingKey], &[Attester])>) -> Result<Staged> {
+    let Some((keys, attesters)) = electron_trust else { return Ok(staged) };
+    let (keys, attesters) = (keys.to_vec(), attesters.to_vec());
+    tokio::task::spawn_blocking(move || {
+        verify_proof(&staged, &keys, &attesters)?;
+        crate::electron::executable(&staged.payload(), &staged.manifest.version)?;
+        Ok(staged)
+    }).await.context("verifying staged update")?
 }
 
 struct Downloaded {

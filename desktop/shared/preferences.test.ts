@@ -35,3 +35,13 @@ test('settings IPC accepts discrete field edits only and validates numeric range
   assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
     [{kind: 'chatLineLength', value: null}]);
 });
+
+test('busy message settings accept only Queue and Steer', () => {
+  for (const value of ['queue', 'steer']) {
+    const edit = {kind: 'busyMessageMode', value};
+    assert.deepEqual(requests.preferencesEditSetting.parse([edit]), [edit]);
+  }
+  for (const value of ['all', 'send', null]) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'busyMessageMode', value}]), /preference change/);
+  }
+});

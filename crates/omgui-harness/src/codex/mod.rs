@@ -447,6 +447,12 @@ impl HarnessSession for CodexSession {
         *self.shared.state.borrow()
     }
 
+    fn disconnect_reason(&self) -> Option<String> { self.rpc.disconnect_reason() }
+
+    async fn wait_closed(&self) {
+        let _ = self.shared.state.subscribe().wait_for(|state| *state == SessionState::Closed).await;
+    }
+
     async fn wait_idle(&self) -> Result<()> {
         let mut state = self.shared.state.subscribe();
         let idle = state.wait_for(|s| matches!(s, SessionState::Idle | SessionState::Closed)).await;

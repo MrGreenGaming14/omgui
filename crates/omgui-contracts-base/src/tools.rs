@@ -50,6 +50,11 @@ pub fn interop_tool(name: &str) -> Option<&str> {
     (plugin.len() == 8 && plugin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(tool)
 }
 
+/// The app's `subagent` tool is a fallback for sessions without OMP's native task transport.
+pub fn supports_session_subagent(harness: &str) -> bool {
+    !matches!(harness, "" | "omp" | "omp2")
+}
+
 pub type ToolRun = Arc<dyn Fn(CallCtx, Json) -> BoxFuture<'static, Result<ToolOutput>> + Send + Sync>;
 
 #[derive(Clone)]

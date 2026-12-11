@@ -19,7 +19,7 @@ On Linux, install `zenity` or `kdialog` if you want to use the app's file and fo
 
 ## Download and verify a nightly
 
-Open the [GitHub releases list](https://github.com/MrGreenGaming14/omp-gui/releases), choose a published nightly, and copy its exact tag (for example, `v0.1.1-nightly.22`, the reference nightly from commit `7e2434ce`). The table shows the six assets published for that reference build. Choose the archive and both sidecars for your platform from the **same tag**; GitHub's automatic **Source code** downloads are not desktop builds.
+Open the [GitHub releases list](https://github.com/MrGreenGaming14/omgui/releases), choose a published nightly, and copy its exact tag. Choose the archive and both sidecars for your platform from the **same tag**; GitHub's automatic **Source code** downloads are not desktop builds. For a historical release signed under the former repository name, use the verification instructions linked from that release.
 
 | Platform | Archive | Checksum | Build attestation |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Use Bash, `curl`, `sha256sum`, and `tar`.
 ```bash
 (
   set -euo pipefail
-  repo=MrGreenGaming14/omp-gui
+  repo=MrGreenGaming14/omgui
   read -r -p 'Nightly tag from the releases page: ' tag
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$ ]] || { echo 'Invalid nightly tag' >&2; exit 1; }
   asset=omgui-linux-x64.tar.gz
@@ -69,7 +69,7 @@ Use PowerShell, `curl.exe`, and `tar.exe`.
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $repo = 'MrGreenGaming14/omp-gui'
+    $repo = 'MrGreenGaming14/omgui'
     $tag = Read-Host 'Nightly tag from the releases page'
     if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$') { throw 'Invalid nightly tag' }
     $asset = 'omgui-windows-x64.tar.gz'
@@ -104,11 +104,11 @@ Use PowerShell, `curl.exe`, and `tar.exe`.
 }
 ```
 
-Keep `omgui`, `omgui-sandbox-stub`, and `omgui-netd` together in the `app` directory (all with `.exe` on Windows). They are the desktop app, local sandbox companion, and networking companion. To move or replace the app, move or replace all three from the same build. See [Updates and recovery](updates.md) for an existing installation and [Data and configuration](data.md) for what lives outside the binaries.
+Keep the entire `app` directory intact. Electron releases include `omgui-bridge`, resources, and Electron runtime files alongside the launcher and the original companions. To move or replace the app, move or replace the complete directory. See [Updates and recovery](updates.md) for an existing installation and [Data and configuration](data.md) for what lives outside the app directory.
 
 ## Build from source
 
-Use this instead of downloading a packaged binary. These steps build all three executables from the repository's default branch. To build a specific revision, check it out after cloning and before building the executables. A local build does not carry the nightly's published attestation or injected version. Use current stable Rust and [Go 1.24.0 or later](https://go.dev/doc/install), as required by [`netd/go.mod`](../netd/go.mod).
+Use this instead of downloading a packaged build. These steps stage the complete Electron archive from the repository's default branch. To build a specific revision, check it out after cloning and before staging. A local archive does not carry the nightly's published attestation or injected version. Install Node.js 24, current stable Rust, and [Go 1.24.0 or later](https://go.dev/doc/install), as required by [`netd/go.mod`](../netd/go.mod).
 
 ### Linux x64 source build (Bash)
 
@@ -127,39 +127,31 @@ Install [stable Rust with rustup](https://rustup.rs/) and Go, then run from a gr
   . "$HOME/.cargo/env"
   rustc --version
   go version
-  git clone https://github.com/MrGreenGaming14/omp-gui.git
-  cd omp-gui
-  export CARGO_TARGET_DIR="$PWD/target"
-  cargo build --locked --release -p omgui -p omgui-sandbox-stub
-  go build -C netd -tags= -o ../target/release/omgui-netd ./cmd/omgui-netd
-  ./target/release/omgui
+  git clone https://github.com/MrGreenGaming14/omgui.git
+  cd omgui
+  npm ci --prefix desktop
+  bash scripts/stage-release.sh
+  mkdir app
+  tar -xzf target/release/omgui-linux-x64.tar.gz -C app
+  ./app/omgui
 )
 ```
 
-### Windows x64 source build (PowerShell)
+### Windows x64 source build (Git Bash)
 
-Install [Git for Windows](https://gitforwindows.org/), [Go](https://go.dev/doc/install), and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++** and the Windows SDK. Install [Rust with rustup](https://rustup.rs/) and select the stable x64 MSVC toolchain. Open a new PowerShell (use **Developer PowerShell for VS** if the compiler or linker is not found).
+Install [Git for Windows](https://gitforwindows.org/) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++** and the Windows SDK. Install [Rust with rustup](https://rustup.rs/) and select the stable x64 MSVC toolchain. Run these commands in Git Bash. If the linker is not found, launch Git Bash from Developer PowerShell for VS.
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    rustup toolchain install stable-x86_64-pc-windows-msvc
-    if ($LASTEXITCODE -ne 0) { throw 'Rust setup failed' }
-    go version
-    if ($LASTEXITCODE -ne 0) { throw 'Go is not available' }
-    git clone https://github.com/MrGreenGaming14/omp-gui.git
-    if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
-    Push-Location -LiteralPath omp-gui
-    try {
-        cargo +stable-x86_64-pc-windows-msvc build --locked --release -p omgui -p omgui-sandbox-stub --target-dir target
-        if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-        go build -C netd -tags= -o ../target/release/omgui-netd.exe ./cmd/omgui-netd
-        if ($LASTEXITCODE -ne 0) { throw 'Networking companion build failed' }
-        .\target\release\omgui.exe
-    } finally {
-        Pop-Location
-    }
-}
+```bash
+(
+  set -euo pipefail
+  git clone https://github.com/MrGreenGaming14/omgui.git
+  cd omgui
+  npm ci --prefix desktop
+  bash scripts/stage-release.sh
+  mkdir app
+  tar -xzf target/release/omgui-windows-x64.tar.gz -C app
+  ./app/omgui.exe
+)
 ```
 
 Next: [open a project and start your first chat](first-run.md). If no window opens, see [Troubleshooting](troubleshooting.md).

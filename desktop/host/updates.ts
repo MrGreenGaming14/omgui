@@ -1,4 +1,4 @@
-import {dialog} from 'electron';
+import {app, dialog} from 'electron';
 import {
   parseUpdatesOverview, updateProductNames, updatesRequests,
   type ManagedUpdateProduct, type UpdateChannel,
@@ -10,35 +10,59 @@ export interface UpdatesNative {
   updatesCheck(dataDir: string): Promise<string>;
   updatesSetChannel(dataDir: string, channel: UpdateChannel): Promise<string>;
   updatesDownload(dataDir: string, id: ManagedUpdateProduct, version: string): Promise<string>;
-  updatesInstall(dataDir: string, id: ManagedUpdateProduct, version: string): Promise<string>;
+  updatesInstall(dataDir: string, id: Exclude<ManagedUpdateProduct, 'app'>, version: string): Promise<string>;
+  updatesInstallApp(dataDir: string, version: string): Promise<string>;
 }
 
-export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, dataDir: string) {
-  handle(updatesRequests.updatesOverview, async () => parseUpdatesOverview(await native.updatesOverview(dataDir)));
-  handle(updatesRequests.updatesCheck, async () => parseUpdatesOverview(await native.updatesCheck(dataDir)));
+export function registerUpdates(handle: DesktopHandle, native: UpdatesNative, dataDir: string, restart: (executable: string) => void) {
+  const sourceOnly = 'Desktop self-update is available in packaged Electron builds. Update this source checkout separately.';
+  function overview(json: string) {
+    const result = parseUpdatesOverview(json);
+    if (!app.isPackaged) {
+      const desktop = result.products.find(product => product.id === 'app');
+      if (desktop) { desktop.action = null; desktop.blocked = sourceOnly; }
+    }
+    return result;
+  }
+  function requireInstallable(id: ManagedUpdateProduct) {
+    if (id === 'app' && !app.isPackaged) throw new Error(sourceOnly);
+  }
+  handle(updatesRequests.updatesOverview, async () => overview(await native.updatesOverview(dataDir)));
+  handle(updatesRequests.updatesCheck, async () => overview(await native.updatesCheck(dataDir)));
   handle(updatesRequests.updatesSetChannel, async (_window, channel) =>
-    parseUpdatesOverview(await native.updatesSetChannel(dataDir, channel)));
-  handle(updatesRequests.updatesDownload, async (_window, id, version) =>
-    parseUpdatesOverview(await native.updatesDownload(dataDir, id, version)));
+    overview(await native.updatesSetChannel(dataDir, channel)));
+  handle(updatesRequests.updatesDownload, async (_window, id, version) => {
+    requireInstallable(id);
+    return overview(await native.updatesDownload(dataDir, id, version));
+  });
 
   let confirming = false;
   handle(updatesRequests.updatesInstall, async (window, id, version) => {
+    requireInstallable(id);
     if (confirming) throw new Error('Another update is already being reviewed');
     confirming = true;
     try {
       const frame = window.webContents.mainFrame;
+      const desktop = id === 'app';
       const {response} = await dialog.showMessageBox(window, {
         type: 'warning',
-        title: 'Install harness update?',
-        message: `Check and install ${updateProductNames[id]} ${version}?`,
-        detail: 'The desktop runs compatibility checks before activating the download. If any check fails, the desktop keeps your current version. Active sessions must be closed first.',
-        buttons: ['Cancel', 'Check and install'],
+        title: desktop ? 'Install desktop update?' : 'Install harness update?',
+        message: desktop ? `Install Oh My GUI ${version} and restart?` : `Check and install ${updateProductNames[id]} ${version}?`,
+        detail: desktop
+          ? 'The desktop will verify the release, stop active sessions, and restart in the updated version. Cancel to keep working.'
+          : 'The desktop runs compatibility checks before activating the download. If any check fails, the desktop keeps your current version. Active sessions must be closed first.',
+        buttons: ['Cancel', desktop ? 'Install and restart' : 'Check and install'],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
       });
       if (response !== 1 || window.isDestroyed() || window.webContents.isDestroyed() || window.webContents.mainFrame !== frame) return null;
-      return parseUpdatesOverview(await native.updatesInstall(dataDir, id, version));
+      if (id === 'app') {
+        const executable = await native.updatesInstallApp(dataDir, version);
+        restart(executable);
+        return null;
+      }
+      return overview(await native.updatesInstall(dataDir, id, version));
     } finally {
       confirming = false;
     }

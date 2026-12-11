@@ -39,6 +39,18 @@ fn docker_image() -> String { "debian:stable-slim".to_owned() }
 #[serde(rename_all = "lowercase")]
 pub enum ColorScheme { Light, Dark }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BusySendMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
+impl BusySendMode {
+    fn is_queue(&self) -> bool { *self == Self::Queue }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 // There is intentionally no `#[serde(default)]` on the struct: it would fill
 // missing fields from `Config::default()`, which deserializes an empty table
@@ -73,6 +85,9 @@ pub struct Config {
     /// Maximum chat transcript line length in characters; `None` uses the theme default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_line_length: Option<u16>,
+    /// Electron's default when sending a message to a busy session.
+    #[serde(default, skip_serializing_if = "BusySendMode::is_queue")]
+    pub busy_message_mode: BusySendMode,
 
     /// Expand activity groups and their nested thoughts/tool calls in the chat transcript by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

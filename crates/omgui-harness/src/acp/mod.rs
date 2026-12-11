@@ -447,9 +447,10 @@ fn mcp_servers(config: &SessionConfig, agent: &Json) -> Result<Vec<Json>> {
             McpTransport::Http { url, headers } if http => json!({ "type": "http", "name": server.name, "url": url, "headers": pairs(headers) }),
             McpTransport::Http { url, headers } if server.name == "loa" => {
                 let exe = std::env::current_exe()?;
+                let bridge = exe.with_file_name(if cfg!(windows) { "omgui-bridge.exe" } else { "omgui-bridge" });
                 let authorization = headers.get("Authorization").ok_or_else(|| Error::new(Errc::InvalidArgument, "loa needs a session token"))?;
                 json!({
-                    "name": server.name, "command": exe, "args": ["mcp-bridge"],
+                    "name": server.name, "command": if bridge.is_file() { bridge } else { exe }, "args": ["mcp-bridge"],
                     "env": [{"name":"OMGUI_LOA_URL","value":url},{"name":"OMGUI_LOA_AUTH","value":authorization}]
                 })
             }

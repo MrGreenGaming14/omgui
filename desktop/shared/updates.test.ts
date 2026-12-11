@@ -8,11 +8,12 @@ const omp: UpdateProduct = {
   action: 'download', blocked: null, gateReport: null, error: null,
 };
 
-test('an install or download request can only name an explicit harness release', () => {
+test('install and download accept only a managed product and an explicit version', () => {
   assert.deepEqual(updatesRequests.updatesInstall.parse(['omp', '1.2.3-rc.1+build.2']), ['omp', '1.2.3-rc.1+build.2']);
   for (const request of [updatesRequests.updatesDownload, updatesRequests.updatesInstall]) {
+    assert.deepEqual(request.parse(['app', '1.2.3-nightly.4']), ['app', '1.2.3-nightly.4']);
     for (const target of [
-      ['app', '1.2.3'], ['opencode', '1.2.3'], ['../omp', '1.2.3'], ['omp', 'https://download.invalid'],
+      ['app', '../1.2.3'], ['app', '1.2.3', '/tmp/omgui'], ['opencode', '1.2.3'], ['../omp', '1.2.3'], ['omp', 'https://download.invalid'],
       ['omp', '1.2.3\n'], ['omp', '1.2.3', '/tmp/alternative-store'], ['omp'],
     ]) assert.throws(() => request.parse(target), TypeError);
   }
@@ -30,10 +31,15 @@ test('the badge counts available and held updates only for detected installs', (
   assert.equal(updateCount(products), 2);
 });
 
-test('an app release can be advertised but never exposed as an Electron install action', () => {
-  const release = {...omp, id: 'app', label: 'Oh My GUI', blocked: 'No Electron asset'};
+test('Electron can offer an unblocked app update, but not a blocked or unmanaged install', () => {
+  const release = {...omp, id: 'app', label: 'Oh My GUI', blocked: null};
   const overview = {channel: 'stable', checkIntervalSecs: 21_600, githubRequestsLeft: null, warnings: []};
   const status = parseUpdatesOverview(JSON.stringify({...overview, products: [{...release, action: null}]}));
   assert.equal(updateCount(status.products), 1);
-  assert.throws(() => parseUpdatesOverview(JSON.stringify({...overview, products: [{...release, action: 'install'}]})), /Invalid native update overview/);
+  for (const action of ['download', 'install']) {
+    assert.equal(parseUpdatesOverview(JSON.stringify({...overview, products: [{...release, action}]})).products[0].action, action);
+  }
+  for (const invalid of [{...release, blocked: 'Unsupported platform'}, {...release, id: 'opencode'}]) {
+    assert.throws(() => parseUpdatesOverview(JSON.stringify({...overview, products: [{...invalid, action: 'install'}]})), /Invalid native update overview/);
+  }
 });

@@ -19,6 +19,7 @@ fn opening_keeps_agent_body_and_outcomes() {
         path: "chip/review".into(), label: "chip/review".into(), agent: Some("reviewer".into()),
         prompt: "Inspect this change.".into(), harness: "omp".into(), model: None, effort: None, access: "read-only".into(),
         isolation: "shared".into(), cwd: None, main: "#chip".into(), channel: None,
+        execution: Execution::Auto, independent: false,
     };
     let outcomes = ["approve".into(), "changes".into()];
     let prompt = opening(&start, Some(&definition), &outcomes);

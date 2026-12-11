@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use omgui_app::{AppEvent, Application};
+use omgui_app::{AppEvent, Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_bus::NodeKey;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::{DecisionKind, DecisionStatus, ElementKind, NodeId, SessionMode, TurnStatus, answer, attr};
@@ -69,6 +69,53 @@ async fn a_dropped_close_request_releases_the_journal_reservation() {
     app.close("session", false).await.unwrap();
     let saved = app.snapshot("session").unwrap();
     assert!(saved.iter().any(|node| node.is_user_message() && node.text == "continue after cancelling close"));
+}
+
+#[tokio::test]
+async fn busy_delivery_drains_steers_then_followups_in_fifo_order() {
+    let (data, app) = application();
+    let mut feed = app.subscribe();
+    let id = "session";
+    app.start("scripted", SessionConfig { session_id: id.into(), cwd: data.path().to_owned(), ..SessionConfig::default() }).await.unwrap();
+    assert!(matches!(app.send_with_mode(id, prompt("ask"), Some(PromptMode::Steer)).await.unwrap(), PromptDelivery::Sent));
+    let decision = waiting(&app, id, DecisionKind::Approval, &mut feed).await;
+
+    let PromptDelivery::Queued { receipt: mut first, sequence: active } = app.send_with_mode(id, prompt("ask"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the next approval must wait for the first turn"); };
+    let PromptDelivery::Queued { receipt: mut steer_one, .. } = app.send_with_mode(id, prompt("steer one"), Some(PromptMode::Steer)).await.unwrap()
+        else { panic!("steering must wait for the current turn"); };
+    let PromptDelivery::Queued { receipt: mut second, .. } = app.send_with_mode(id, prompt("follow up"), Some(PromptMode::Queue)).await.unwrap()
+        else { panic!("the last prompt must wait for both turns"); };
+    let PromptDelivery::Queued { receipt: mut steer_two, sequence: dispatched } = app.send_with_mode(id, prompt("steer two"), Some(PromptMode::Steer)).await.unwrap()
+        else { panic!("both steers must wait for the current turn"); };
+    let PromptDelivery::Queued { receipt: cancelled, sequence } = app.send_with_mode(id, prompt("steer two"), Some(PromptMode::Steer)).await.unwrap()
+        else { panic!("the duplicate steer must wait for the current turn"); };
+    assert!(app.withdraw_queued_message(id, sequence));
+    assert_eq!(cancelled.await.unwrap().unwrap(), QueuedDelivery::Withdrawn);
+    assert!(!app.withdraw_queued_message(id, sequence));
+    let mut pending = Vec::new();
+    app.visit_queued_prompts(id, |_, text, _| pending.push(text.to_owned()));
+    assert_eq!(pending, ["steer one", "steer two", "ask", "follow up"]);
+    assert!(matches!(steer_one.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    assert!(matches!(steer_two.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    assert!(matches!(first.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+
+    app.answer(id, decision, decide(answer::ALLOW_ONCE)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), steer_one).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), steer_two).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), first).await.unwrap().unwrap().unwrap();
+    assert!(!app.withdraw_queued_message(id, dispatched));
+    let next = waiting(&app, id, DecisionKind::Approval, &mut feed).await;
+    assert_ne!(decision, next);
+    assert!(!app.withdraw_queued_message(id, active));
+    assert!(matches!(second.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+
+    app.answer(id, next, decide(answer::ALLOW_ONCE)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), second).await.unwrap().unwrap().unwrap();
+    assert_eq!(app.snapshot(id).unwrap().iter().filter(|node| node.is_user_message())
+        .map(|node| node.text.as_str()).collect::<Vec<_>>(), ["ask", "steer one", "steer two", "ask", "follow up"]);
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

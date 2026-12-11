@@ -62,26 +62,40 @@ if command -v cygpath > /dev/null; then
   for key in TEMP TMP TMPDIR; do [[ -n "${!key-}" ]] && printf '%s=%s\n' "$key" "$(cygpath -w "${!key}")" >> "$dir/env"; done
 fi
 : > "$dir/stdin.log"
+: > "$dir/jam.log"
 declare -A ids
-exec 3< "$dir/script"
-while IFS= read -r step <&3 || [[ -n "$step" ]]; do
+exec 9< "$dir/script"
+while IFS= read -r step <&9 || [[ -n "$step" ]]; do
   # Transcript fixtures may have CRLF when checked out on Windows.
   step="${step%$'\r'}"
+  in=0 out_fd=1 log=stdin
+  if [[ "$step" == 'jam '* ]]; then
+    [[ "${OMGUI_JAM_FD-}" == 3 ]] || { echo 'fake harness: missing Jam fd' >&2; exit 3; }
+    step="${step:4}" in=3 out_fd=3 log=jam
+  fi
   case "$step" in
     '' | '#'*) ;;
     '> '*)
       out="${step:2}"
       for k in "${!ids[@]}"; do out="${out//"{{$k}}"/${ids[$k]}}"; done
-      printf '%s\n' "$out" ;;
+      printf '%s\n' "$out" >&"$out_fd" ;;
     '< '*)
       spec="${step:2}"; want="${spec%% *}"; name=""
       if [[ "$spec" == *' '* ]]; then name="${spec#* }"; fi
-      if ! IFS= read -r line; then exit 0; fi
-      printf '%s\n' "$line" >> "$dir/stdin.log"
+      if ! IFS= read -r line <&"$in"; then exit 0; fi
+      printf '%s\n' "$line" >> "$dir/$log.log"
       if [[ "$line" != *"\"type\":\"$want\""* && "$line" != *"\"method\":\"$want\""* && "$line" != *"\"id\":\"$want\""* ]]; then
         echo "fake harness: expected $want, got $line" >&2; exit 3
       fi
-      if [[ -n "$name" && "$line" =~ \"id\":\"?([^\",}]*) ]]; then ids[$name]="${BASH_REMATCH[1]}"; fi ;;
+      if [[ -n "$name" ]]; then
+        # OMP appends the request ID after the payload, which can contain its own "id".
+        if [[ "$line" =~ \"id\":\"?([^\",{}]+)\"?\}$ || "$line" =~ \"id\":\"?([^\",}]*) ]]; then ids[$name]="${BASH_REMATCH[1]}"; fi
+        if [[ "$log" == jam && "$line" =~ \"attemptId\":\"([^\"]*)\" ]]; then ids[${name}_attempt]="${BASH_REMATCH[1]}"; fi
+      fi ;;
+    'await-file '*)
+      gate="$dir/${step:11}"
+      for ((i=0; i<500; i++)); do [[ -f "$gate" ]] && break; sleep 0.01; done
+      [[ -f "$gate" ]] || { echo "fake harness: timed out waiting for $gate" >&2; exit 3; } ;;
     'stderr '*) echo "${step:7}" >&2 ;;
     'exit '*) exit "${step:5}" ;;
   esac
@@ -121,7 +135,15 @@ impl FakeProcess {
     }
 
     pub fn received(&self) -> Vec<serde_json::Value> {
-        let text = std::fs::read_to_string(self.dir.join("stdin.log")).unwrap_or_default();
+        self.received_on("stdin.log")
+    }
+
+    pub fn received_on_jam_lane(&self) -> Vec<serde_json::Value> {
+        self.received_on("jam.log")
+    }
+
+    fn received_on(&self, log: &str) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(self.dir.join(log)).unwrap_or_default();
         text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
     }
 }

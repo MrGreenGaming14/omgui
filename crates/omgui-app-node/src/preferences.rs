@@ -10,7 +10,7 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
+    app::{BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -332,6 +332,7 @@ struct Settings<'a> {
     color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
+    busy_message_mode: BusySendMode,
     interop_enabled: bool,
     harnesses: Vec<HarnessSetting>,
 }
@@ -361,6 +362,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
+        busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
         harnesses,
     })
@@ -379,6 +381,7 @@ enum Setting {
     ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
+    BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
     AppRules { harness: String, value: bool },
 }
@@ -434,6 +437,12 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             if config.chat_line_length != length { edit(&["chat_line_length"], length.map(|length| value(i64::from(length))))?; }
             config.chat_line_length = length;
         }
+        Setting::BusyMessageMode { value: mode } => {
+            if config.busy_message_mode != mode {
+                edit(&["busy_message_mode"], (mode == BusySendMode::Steer).then(|| value("steer")))?;
+            }
+            config.busy_message_mode = mode;
+        }
         Setting::InteropEnabled { value: enabled } => {
             if config.interop.enabled != enabled { edit(&["interop", "enabled"], (!enabled).then(|| value(false)))?; }
             config.interop.enabled = enabled;
@@ -476,6 +485,13 @@ fn write_setting(mut snapshot: Snapshot, keys: &[&str], item: Option<Item>) -> R
     snapshot.save_checked(doc.to_string().as_bytes()).map_err(|e| operation_error("Save app config", e))
 }
 
+/// System in the profile's Appearance picker supersedes the old app-wide choice.
+pub(crate) fn clear_legacy_color_scheme(data_dir: &Path) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    edit_setting(&store(data_dir)?, Setting::ColorScheme { value: None })?;
+    Ok(())
+}
+
 #[napi]
 pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
@@ -497,16 +513,62 @@ pub(crate) async fn list_session_pins(data_dir: String) -> Result<Vec<String>> {
 pub(crate) async fn set_session_pinned(data_dir: String, id: String, pinned: bool) -> Result<()> {
     validate_session_id(&id)?;
     let lease = Lease::acquire(data_dir).await?;
-    blocking(move || {
-        let _edit = EDITS.lock().expect("preferences edit lock poisoned");
-        let store = store(lease.data_dir())?;
-        let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
-        let mut pins = load(&store)?.pinned;
-        let changed = if pinned { pins.insert(id) } else { pins.remove(&id) };
-        if !changed { return Ok(()); }
-        let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
-        write_setting(snapshot, &["pinned"], item)
+    blocking(move || edit_pins(lease.data_dir(), false, |pins| if pinned { pins.insert(id) } else { pins.remove(&id) })).await
+}
+
+#[napi]
+pub(crate) async fn list_project_pins(data_dir: String) -> Result<Vec<String>> {
+    let lease = Lease::acquire(data_dir).await?;
+    lease.projects(|lease| Ok(load(&store(lease.data_dir())?)?.pinned_projects.into_iter().collect())).await
+}
+
+#[napi]
+pub(crate) async fn set_project_pinned(data_dir: String, project: String, pinned: bool) -> Result<()> {
+    let lease = Lease::acquire(data_dir).await?;
+    lease.projects(move |lease| {
+        if pinned {
+            crate::notes::require_project(lease, &omgui_projects::FileSettingsStore::in_data_dir(lease.data_dir()), &project)?;
+        }
+        edit_pins(lease.data_dir(), true, |pins| if pinned { pins.insert(project) } else { pins.remove(&project) })
     }).await
+}
+
+pub(crate) fn edit_sidebar_project(
+    data_dir: &Path, from: &str, to: Option<&str>, edit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if to == Some(from) { return edit(); }
+    let _lock = EDITS.lock().expect("preferences edit lock poisoned");
+    let (snapshot, config) = pin_config(data_dir)?;
+    let mut pins = config.pinned_projects;
+    let was_pinned = pins.remove(from);
+    let changed = match to {
+        Some(to) if was_pinned => { pins.insert(to.to_owned()); true }
+        Some(to) => pins.remove(to),
+        None => was_pinned,
+    };
+    edit()?;
+    if changed { write_pins(snapshot, true, pins)?; }
+    Ok(())
+}
+
+fn pin_config(data_dir: &Path) -> Result<(Snapshot, Config)> {
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    Ok((snapshot, load(&store)?))
+}
+
+fn write_pins(snapshot: Snapshot, project: bool, pins: BTreeSet<String>) -> Result<()> {
+    let key = if project { "pinned_projects" } else { "pinned" };
+    let item = (!pins.is_empty()).then(|| value(pins.into_iter().collect::<Array>()));
+    write_setting(snapshot, &[key], item)
+}
+
+fn edit_pins(data_dir: &Path, project: bool, edit: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Result<()> {
+    let _lock = EDITS.lock().expect("preferences edit lock poisoned");
+    let (snapshot, config) = pin_config(data_dir)?;
+    let mut pins = if project { config.pinned_projects } else { config.pinned };
+    if edit(&mut pins) { write_pins(snapshot, project, pins)?; }
+    Ok(())
 }
 
 #[napi]

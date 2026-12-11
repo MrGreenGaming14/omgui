@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, Once};
 
-pub const DEFAULT: iced::Font = iced::Font::with_name("Figtree");
+pub const DEFAULT: iced::Font = omgui_theme::DEFAULT_FONT;
 const BUILTIN: [&[u8]; 5] = [
     include_bytes!("../fonts/Figtree-Regular.ttf"),
     include_bytes!("../fonts/Figtree-Medium.ttf"),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {readFile} from 'node:fs/promises';
+import {readFile, readdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {approvalTurn, interruptTurn, orchard, seedInterruptTurn, station} from './smoke-codex.mjs';
 
@@ -38,12 +38,12 @@ function replaceStarter(source, original, replacement) {
   return source.replace(original, replacement);
 }
 
-function expectCount(contents, expectPage, tile, count) {
-  return expectPage(contents, `${tile} rendering the edited Rhai tally ${count}`, ({button, ready, userTileFor, visible}, key, label) => {
+function expectCount(contents, expectPage, tile, count, caption = 'Tally score') {
+  return expectPage(contents, `${tile} rendering ${caption}: ${count}`, ({button, ready, userTileFor, visible}, key, label) => {
     const mount = userTileFor(key);
     return visible(mount) && ready(button('Increment', mount)) &&
       [...mount.querySelectorAll('*')].some(node => visible(node) && node.textContent.trim() === label);
-  }, tile, `Tally score: ${count}`);
+  }, tile, `${caption}: ${count}`);
 }
 
 function assertPrivateTextAbsent(text, hide = privateText) {
@@ -79,7 +79,7 @@ async function expectSavedCounters(appData, waitFor, counters) {
 const instancePattern = /^user:([\w-]+):[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
-  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, selectSession, typeMessage, waitFor} = ui;
+  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, screenshot, selectSession, typeMessage, waitFor} = ui;
   const contents = window.webContents;
   const authorClick = label => clickButton(contents, label, 'author');
   async function openAuthor(label) {
@@ -106,11 +106,26 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     await contents.insertText(value);
     await expectPage(contents, `the edited ${label}`, ({field}, label, value) => field(label)?.value === value, label, value);
   }
+  function expectPreview(text) {
+    return expectPage(contents, `an unsaved preview containing ${JSON.stringify(text)}`, ({author, visible}, text) => {
+      const preview = author?.querySelector('[aria-label="Live preview"]');
+      return visible(preview) && preview.innerText.includes(text);
+    }, text);
+  }
+
   async function createTile(starter, title, customize) {
     await openAuthor('Create tile');
     await authorClick(starter);
     await editField('Title', () => title);
-    await editField('Rhai source', customize);
+    if (starter === 'Counter') {
+      const original = await evaluate(contents, ({field}) => field('Rhai source').value);
+      await editField('Rhai source', () => 'fn view(state, ctx) {');
+      await expectPreview('Could not preview tile:');
+      await editField('Rhai source', () => customize(original));
+      await expectPreview('Tally score: 0');
+    } else {
+      await editField('Rhai source', customize);
+    }
     await authorClick('Save tile');
     await expectPage(contents, `${title} saved by the editor`,
       ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
@@ -162,6 +177,52 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   detached.webContents.focus();
   await clickButton(detached.webContents, 'Increment', {userTile: second});
   await expectCount(detached.webContents, expectPage, second, 3);
+
+  window.focus();
+  contents.focus();
+  await openAuthor('Manage tiles');
+  await authorClick(`Edit ${counterTitle}`);
+  const previousSource = await evaluate(contents, ({field}) => field('Rhai source').value);
+  await editField('Rhai source', source => replaceStarter(source, 'Tally score:', 'Saved tally:'));
+  await expectPreview('Saved tally: 0');
+  await screenshot(contents, 'author-preview');
+  await authorClick('Save tile');
+  await expectPage(contents, 'the edited tile to be saved',
+    ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+  await closeAuthor();
+  await expectCount(contents, expectPage, first, 6, 'Saved tally');
+  await expectCount(detached.webContents, expectPage, second, 3, 'Saved tally');
+
+  const profileDir = join(appData(), 'profiles', 'default');
+  const profile = join(profileDir, 'profile.toml');
+  const manifest = await readFile(profile, 'utf8');
+  const scripts = join(profileDir, 'scripts', 'user-tiles');
+  const files = (await readdir(scripts)).filter(name => name.startsWith(`${counterDefinition}-`));
+  assert.equal(files.length, 1, 'Editing an unshared script should retain its backing file');
+  const script = join(scripts, files[0]);
+  const externalTitle = 'Live orchard tally';
+  await writeFile(profile, replaceStarter(manifest, `title = "${counterTitle}"`, `title = "${externalTitle}"`));
+  await writeFile(script, replaceStarter(previousSource, 'Tally score:', 'External tally:'));
+  assert.equal(await selectedUserTile('chat', externalTitle), first);
+  await expectPage(detached.webContents, 'the detached title to follow the external edit',
+    (_page, title) => document.title === `${title} — Oh My GUI`, externalTitle);
+  await expectCount(contents, expectPage, first, 6, 'External tally');
+  await expectCount(detached.webContents, expectPage, second, 3, 'External tally');
+  await screenshot(detached.webContents, 'edited-detached');
+
+  await writeFile(script, 'fn view(state, ctx) {');
+  for (const [target, key] of [[contents, first], [detached.webContents, second]]) {
+    await expectPage(target, 'the malformed edit to report a tile error', ({userTileFor, visible}, tile) => {
+      const mount = userTileFor(tile);
+      return visible(mount) && /Could not run tile.*Compile user tile/i.test(mount.textContent);
+    }, key);
+  }
+  await writeFile(script, previousSource);
+  await writeFile(profile, manifest);
+  await expectCount(contents, expectPage, first, 6);
+  await expectCount(detached.webContents, expectPage, second, 3);
+  detached.focus();
+  detached.webContents.focus();
   await clickButton(detached.webContents, 'Return to workspace');
   await waitFor(() => detached.isDestroyed(), () => 'Returning the second counter did not close its native window');
   window.focus();

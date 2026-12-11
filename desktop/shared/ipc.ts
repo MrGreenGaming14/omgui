@@ -1,7 +1,8 @@
+import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type UserTileDef, type UserTileInput,
+  type TranscriptActivity, type UserTileCatalog, type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
@@ -88,15 +89,17 @@ function parsePromptImages(value: unknown): Uint8Array[] {
   return value;
 }
 
-function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?] {
-  if (args.length !== 2 && args.length !== 3) throw new TypeError('send expects 2 or 3 arguments');
-  const [id, text, images] = args;
+export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
+  if (args.length < 2 || args.length > 4) throw new TypeError('send expects 2 to 4 arguments');
+  const [id, text, images, mode] = args;
+  if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
   const session = parseSessionId(id);
   const attachments = images === undefined ? undefined : parsePromptImages(images);
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH || text.includes('\0') ||
       (!attachments?.length && !/\S/.test(text))) {
     throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one image`);
   }
+  if (mode !== undefined) return [session, text, attachments, mode];
   return attachments === undefined ? [session, text] : [session, text, attachments];
 }
 
@@ -159,12 +162,29 @@ function parseUserTileId(value: unknown): string {
   return value;
 }
 
+function isUserTileSource(value: unknown): value is string {
+  return typeof value === 'string' && fitsUtf8(value, MAX_USER_TILE_SOURCE_BYTES) &&
+    /\S/.test(value) && !/[\uD800-\uDFFF]/u.test(value);
+}
+
+function parseUserTilePreview([source, sessionRead]: readonly unknown[]): [string, boolean] {
+  if (!isUserTileSource(source) || typeof sessionRead !== 'boolean') throw new TypeError('Invalid user tile preview');
+  return [source, sessionRead];
+}
+
+function isCatalogRevision(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 20 && !/[^0-9]/.test(value);
+}
+
+function isDefinitionRevision(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && !/[^0-9a-f]/.test(value);
+}
+
 function parseUserTileInput(value: Record<string, unknown>): UserTileInput {
   const { id, title, source, sessionRead } = value;
   if (typeof title !== 'string' || title.length > MAX_USER_TILE_TITLE_BYTES || !title.trim() ||
       !fitsUtf8(title.trim(), MAX_USER_TILE_TITLE_BYTES) || /[\uD800-\uDFFF]/u.test(title) ||
-      typeof source !== 'string' || !fitsUtf8(source, MAX_USER_TILE_SOURCE_BYTES) ||
-      !/\S/.test(source) || /[\uD800-\uDFFF]/u.test(source) || typeof sessionRead !== 'boolean') {
+      !isUserTileSource(source) || typeof sessionRead !== 'boolean') {
     throw new TypeError('Invalid user tile definition');
   }
   return { id: parseUserTileId(id), title: title.trim(), source, sessionRead };
@@ -211,9 +231,10 @@ function parseTileEvent(event: unknown): TileEvent | null {
   throw new TypeError('Invalid user tile event');
 }
 
-function parseRunUserTile([instance, session, event]: readonly unknown[]): [string, string | null, TileEvent | null] {
+function parseRunUserTile([instance, session, event, revision]: readonly unknown[]): [string, string | null, TileEvent | null, string] {
   if (typeof instance !== 'string' || !parseUserTileInstance(instance)) throw new TypeError('Invalid user tile instance');
-  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event)];
+  if (!isDefinitionRevision(revision)) throw new TypeError('Invalid user tile revision');
+  return [instance, session === null ? null : parseSessionId(session), parseTileEvent(event), revision];
 }
 
 function parseSaveProjectNote([project, revision, text, shared]: readonly unknown[]): [string, string, string, boolean] {
@@ -230,6 +251,13 @@ function parseSessionPng([id, destination]: readonly unknown[]): [string, string
   return [parseSessionId(id), destination];
 }
 
+function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, string] {
+  if (typeof receipt !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(receipt)) {
+    throw new TypeError('Invalid delivery receipt');
+  }
+  return [parseSessionId(id), receipt];
+}
+
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
@@ -237,24 +265,50 @@ export const requests = {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
     return [parseSessionId(id), pinned];
   }),
+  listProjectPins: request<[]>('listProjectPins', 0, () => []),
+  setProjectPinned: request<[string, boolean]>('setProjectPinned', 2, ([project, pinned]) => {
+    if (typeof pinned !== 'boolean') throw new TypeError('Invalid project pin state');
+    return [parseNoteProject(project), pinned];
+  }),
+  renameProject: request<[string, string]>('renameProject', 2, ([from, to]) => [parseNoteProject(from), parseNoteProject(to)]),
+  deleteProject: request<[string]>('deleteProject', 1, ([project]) => [parseNoteProject(project)]),
+  renameSession: request<[string, string]>('renameSession', 2, ([id, value]) => {
+    const title = typeof value === 'string' ? value.trim() : '';
+    if (!title || /[\p{Cc}\uD800-\uDFFF]/u.test(title) || !fitsUtf8(title, 4096)) {
+      throw new TypeError('Invalid session title');
+    }
+    return [parseSessionId(id), title];
+  }),
+  moveSession: request<[string, string | null]>('moveSession', 2, ([id, project]) =>
+    [parseSessionId(id), project === null ? null : parseNoteProject(project)]),
+  deleteSession: request<[string]>('deleteSession', 1, ([id]) => [parseSessionId(id)]),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
   sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
   harnesses: request<[]>('harnesses', 0, () => []),
-  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?] {
-    if (args.length !== 1 && args.length !== 2) throw new TypeError('startSession expects a harness and optional launch choices');
+  startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
+    if (args.length < 1 || args.length > 3) throw new TypeError('startSession expects a harness, optional launch choices and optional project');
     const harness = parseHarnessId(args[0]);
-    return args[1] === undefined ? [harness] : [harness, parseSessionLaunchChoices(args[1])];
+    const choices = args[1] === undefined ? undefined : parseSessionLaunchChoices(args[1]);
+    if (args[2] !== undefined) return [harness, choices, parseNoteProject(args[2])];
+    return choices === undefined ? [harness] : [harness, choices];
   }},
+  reconnectSession: request<[string]>('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
   send: { channel: 'omgui:send', parse: parseSend },
+  awaitDelivery: request('awaitDelivery', 2, parseDeliveryReceipt),
+  withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
-  userTiles: request<[]>('userTiles', 0, () => []),
+  userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
+    if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
+    return [revision];
+  }),
+  userTilePreview: request('userTilePreview', 2, parseUserTilePreview),
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
-  runUserTile: request('runUserTile', 3, parseRunUserTile),
+  runUserTile: request('runUserTile', 4, parseRunUserTile),
   probeSessionPng: request('probeSessionPng', 2, parseSessionPng),
   readSessionPng: request('readSessionPng', 2, parseSessionPng),
   listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
@@ -308,22 +362,23 @@ function parseUserTileDefinition(value: unknown): UserTileDef {
     throw new TypeError('Invalid native user tile definition');
   }
   const definition = value as Record<string, unknown>;
-  const { multiple, granted } = definition;
-  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean') {
+  const { multiple, granted, revision } = definition;
+  if (typeof multiple !== 'boolean' || typeof granted !== 'boolean' || !isDefinitionRevision(revision)) {
     throw new TypeError('Invalid native user tile definition');
   }
-  return { ...parseUserTileInput(definition), multiple, granted };
+  return { ...parseUserTileInput(definition), multiple, granted, revision };
 }
 
-export function parseUserTiles(json: string): UserTileDef[] {
-  if (json.length > MAX_USER_TILE_DEFINITIONS * MAX_USER_TILE_DEFINITION_JSON) {
-    throw new TypeError('Invalid native user tile list');
-  }
-  const tiles: unknown = JSON.parse(json);
-  if (!Array.isArray(tiles) || tiles.length > MAX_USER_TILE_DEFINITIONS) {
-    throw new TypeError('Invalid native user tile list');
-  }
-  return tiles.map(parseUserTileDefinition);
+export function parseUserTiles(json: string): UserTileCatalog {
+  const invalid = () => new TypeError('Invalid native user tile catalog');
+  if (json.length > MAX_USER_TILE_DEFINITIONS * (MAX_USER_TILE_DEFINITION_JSON + 6_200)) throw invalid();
+  const catalog: unknown = JSON.parse(json);
+  if (!hasExactKeys(catalog, ['revision', 'definitions', 'notices'])) throw invalid();
+  const { revision, definitions, notices } = catalog;
+  if (!isCatalogRevision(revision) || !Array.isArray(definitions) || definitions.length > MAX_USER_TILE_DEFINITIONS ||
+      !Array.isArray(notices) || notices.length > MAX_USER_TILE_DEFINITIONS ||
+      !notices.every(notice => typeof notice === 'string' && fitsUtf8(notice, 1_024))) throw invalid();
+  return {revision, definitions: definitions.map(parseUserTileDefinition), notices};
 }
 
 export function parseUserTileReview(json: string): UserTileDef {
@@ -360,7 +415,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    const { id, title, project, harness, node, waiting, bound, updated, seq } = row as Record<string, unknown>;
+    const { id, title, project, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
     if (
       typeof id !== 'string' ||
       typeof title !== 'string' ||
@@ -368,6 +423,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       (harness !== null && typeof harness !== 'string') ||
       typeof node !== 'string' ||
       typeof waiting !== 'boolean' ||
+      typeof working !== 'boolean' ||
       typeof bound !== 'boolean' ||
       typeof updated !== 'number' || !Number.isInteger(updated) ||
       typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0
@@ -375,7 +431,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    return { id, title, project, harness, node, waiting, bound, updated };
+    return { id, title, project, harness, node, waiting, working, bound, updated };
   });
 }
 
@@ -425,29 +481,66 @@ function parseSentImages(value: unknown): SentImage[] {
   });
 }
 
+function parseTranscriptActivity(value: unknown): TranscriptActivity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Invalid transcript activity');
+  }
+  const {kind, label, status, durationMs} = value as Record<string, unknown>;
+  if ((kind !== 'file' && kind !== 'search' && kind !== 'command' && kind !== 'agent' && kind !== 'tool' && kind !== 'thought') ||
+      typeof label !== 'string' ||
+      (status !== null && status !== 'pending' && status !== 'running' && status !== 'streaming' &&
+        status !== 'done' && status !== 'error' && status !== 'cancelled') ||
+      (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0))) {
+    throw new TypeError('Invalid transcript activity');
+  }
+  return {kind, label, status, durationMs};
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, composerActivity, disconnect } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
+  if (disconnect !== undefined && (typeof disconnect !== 'string' || !disconnect.trim())) {
+    throw new TypeError('Invalid session disconnect reason');
+  }
+  let activity: Transcript['composerActivity'];
+  if (composerActivity !== undefined) {
+    if (typeof composerActivity !== 'object' || composerActivity === null || Array.isArray(composerActivity)) {
+      throw new TypeError('Invalid composer activity');
+    }
+    const {kind, detail} = composerActivity as Record<string, unknown>;
+    if ((kind !== 'thinking' && kind !== 'tool' && kind !== 'retry') ||
+        (detail !== undefined && typeof detail !== 'string')) {
+      throw new TypeError('Invalid composer activity');
+    }
+    activity = {kind, detail};
+  }
 
   return {
+    ...(typeof cwd === 'string' && cwd ? {cwd} : {}),
+    ...(typeof mode === 'string' && mode ? {mode} : {}),
     messages: messages.map((message: unknown, index) => {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      const { id, role, text, images } = message as Record<string, unknown>;
+      const { id, role, text, images, activity } = message as Record<string, unknown>;
       if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      return images === undefined ? { id, role, text } : { id, role, text, images: parseSentImages(images) };
+      const projected: Transcript['messages'][number] = {id, role, text};
+      if (images !== undefined) projected.images = parseSentImages(images);
+      if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
+      return projected;
     }),
     status,
     working,
+    ...(disconnect !== undefined && {disconnect}),
+    ...(activity && {composerActivity: activity}),
     decisions: decisions.map(parsePendingDecision),
   };
 }

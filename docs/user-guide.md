@@ -7,7 +7,8 @@
 - Use the folder picker to set the working folder for new chats. To keep related sessions together, use **+** beside **Projects** in the sidebar, or open an existing project from the list. A project groups sessions and can have its own folder, instructions and ideas. Changing the workspace folder is not a way to move a running harness. Deleting a project removes its project settings and leaves its sessions outside any project.
 - Start a **New session** with Ctrl/Cmd+N. Use the sidebar search, **Pinned** and **Recents** to find and reopen a conversation; use **Pin session** in the palette to keep one handy. On a project page, **OMP terminal history** lists matching saved terminal conversations when available. Open a row to import it into the project. Its **Delete** action deletes the terminal conversation, not just a shortcut to it.
 - Use the **Session tree** tile to navigate related conversations. **Fork session** starts a separate branch; **Rewind** on a user message goes back to an earlier point. Read the rewind dialog before confirming; don't rely on a conversation rewind to reverse external changes. **Import native session…** and **Export session as native file** are for supported harness formats, not general transcript conversion. See [Data and backups](data.md) before deleting or moving history.
-- Press Enter while a session is busy to queue a follow-up for its next turn. To send guidance to the current turn instead, use **`/steer <message>`**. The command is available only while that session is running a turn and its harness supports steering.
+- In Electron, **Settings → General → Messages while busy** chooses what Enter does during a turn. **Queue** (the default) adds a follow-up. **Steer** puts guidance ahead of regular follow-ups. Both appear as queued messages and wait for the running turn to finish; neither interrupts it. **Ctrl+Enter** uses the other mode for just that message. Use **Stop** to interrupt the turn.
+- On a queued bubble, choose **Edit** to take the message out of the queue and return it to the composer with its attachments. Any newer draft text stays there too. Choose **Cancel** to discard only that queued message. Neither action stops the running turn.
 
 ## Approvals and declines
 
@@ -31,11 +32,19 @@ Choose **Open Process Manager tab** in the command palette or **Process Manager*
 
 On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The kernel can kill workload processes at the hard memory limit.
 
-**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. For sustained memory pressure with a clear culprit, the app can request a graceful interrupt of an active session without consulting a model.
+Background delegation and Jam launches observe Linux memory pressure. **Normal** and **Watch** admit work. A sustained shortage or a new workload OOM kill enters **Hold**. The default is shadow mode: the Process Manager shows the state, but launches continue. Start OMGUI with `OMGUI_PRESSURE_MODE=enforce` to queue launches during Hold. Use the `workload_status` agent tool for measurements and thresholds. This does not schedule native workers launched inside a harness.
+
+Task counts are separate emergency limits, not a measure of memory pressure. `OMGUI_INSTANCE_PIDS_MAX` (default 8192) sets the app ceiling, subject to the ancestor budget; `OMGUI_WORKLOAD_PIDS_MAX` (default 1024, at most half the aggregate) limits one workload and its descendants. Set positive integer values before starting the app. Lower ancestor limits still apply.
+
+**Interrupt** requests a session interrupt or sends Ctrl+C to a terminal’s foreground job. **Pause/Resume** applies to local terminals only and does not release memory. **Force Stop** ends the selected workload, including detached descendants, after confirmation. Admission holds do not interrupt running sessions.
 
 **Protection unavailable** means no limits are active. This includes Windows, macOS, and Linux sessions without delegation. Remote hosts, VM guests and external daemons such as Docker are outside the local budget.
 
 ## Jams
+
+In Electron, select a conversation and choose **Add tile → Jam**. **Board** shows channels, threads, and member status. Open a thread to read and reply, use **New post** to start one, or filter by unread posts and mentions. **Graph** shows dependencies on a zoomable canvas, run activity, and an outline. Use the header to pause, resume, cancel, or run the graph again. Both views update while open. Choose **Jam Board** and **Jam Graph** as separate tiles to keep them side by side.
+
+Drag a graph node to save its position for that run. Click a node to inspect its definition: the agent and prompt, the program and its arguments, the shell command, or the referenced graph. Run status and outcome are shown separately.
 
 Put the word `jammin` in a prompt to start a **jam** for that session. It is highlighted while you type. A jam gives the session, every agent it delegates to (at any depth) and you one shared board. Agents read it and post to it with the `board_*` tools, so they can see each other's work without sending messages up and down the delegation tree. The **Jam** chip in the composer bar shows the most urgent thing first: approvals waiting, then unread posts and mentions of you. Click it to go where you're needed, or use its menu (**Open board**, **Next mention**, **Open graph**, **Mark all read**). In the palette, use **Open Jam board** or **Open Jam graph**.
 
@@ -68,6 +77,10 @@ For each agent node, set `model` to an omp model selector such as `provider/id` 
 In **Edit graph**, an agent node's **Access** defaults to `read-only`. Choose `ask` for omp's native tool approvals, `edits` to allow file edits automatically but still ask before shell commands, or `full` to allow file edits and shell commands automatically. In TOML, use `access = "edits"` to request edit access. The lower of the lead session's omp permissions and the board's permissions sets the cap. On the board, **Ask first** caps agent nodes at `ask`, **Auto agents** at `edits`, and **Full access** at `full`. A request above either cap is rejected, not downgraded. To run a `full` node, both the board and the lead omp session must have **Full access** (omp calls the mode `yolo`).
 
 `full` uses the regular omp tool set, including Bash for Git and `gh`; repository credentials and explicit tool restrictions still apply. With `ask` or `edits`, project MCP servers, extensions and language servers do not start automatically: they can execute code before omp asks. If an inherited Bash allow rule or cached approval mode would bypass a required prompt, the node refuses to launch. Local `read-only` omp nodes can research with `read`, `grep`, `glob` and `find` when omp supports an exact read-tool list and the lead's filesystem authority is known; otherwise they have only the app-provided tools.
+
+Agent nodes accept `execution = "auto"` (the default), `"native"`, or `"session"`. On Linux x86-64 and ARM64, OMGUI can run native `read-only` workers under a compatible stock OMP lead (currently 19.4.4), with the same working directory and no worktree isolation. The bundled launcher is loaded for the lead, not installed globally. Auto selects a native worker only after the launcher is ready and the node’s requirements match. Otherwise it uses a separate CLI session and `jam_graph` reports why. `"native"` rejects an incompatible launch instead of falling back.
+
+A native node shares the lead’s process and lifetime, not its board identity or tools. It reports `jam_done` as its own board member. Set `independent = true` or `execution = "session"` for work that must outlive the lead. Lost native attempts are not replayed as new CLI sessions.
 
 Set `isolation = "worktree"` to start an agent node in a separate, detached Git checkout. This separates its changes from the lead session's checkout; it is not a sandbox and does not restrict what the agent's tools can access.
 
@@ -120,7 +133,7 @@ For assistant Markdown, a PNG image reference and an ordinary link to the same P
 
 Use **Settings** for app-wide choices: **General**, **Peers & sharing**, **Harnesses**, **Interop**, and **Updates**. **Configs** shows harness-oriented pages such as model roles, agents, skills, rules and **Tools & MCP**. Use **Appearance settings** for the current profile's theme and visual overrides, and **Profiles settings** to manage layouts, appearance, buttons and scripted tiles as a set. Profiles are workspace setups, not separate accounts or session backups.
 
-In Electron, **Settings → Appearance → Theme** defaults to **Follow system**. Choose **Light** or **Dark** to change only the app; the choice persists after restart.
+In Electron, open **Settings → Appearance → Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
 Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
@@ -134,7 +147,7 @@ name = "Harbor"
 accent = "#8ac7ff"
 ```
 
-After the theme list refreshes, choose **Theme: Harbor** in the palette. If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves a theme with the current resolved values. See [Themes](themes.md) for the full schema and theme assets.
+Choose **Harbor** in Electron's Theme selector (or **Theme: Harbor** in the Rust command palette). If the profile already overrides the accent, reset that override in **Appearance** to see the file's value. **Export resolved theme** saves the current resolved values. See [Themes](themes.md) for the schema, assets and inheritance rules.
 
 ### Try a harmless shell button and its import prompt
 

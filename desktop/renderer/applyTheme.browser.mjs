@@ -1,0 +1,185 @@
+// Run with: xvfb-run -a node renderer/applyTheme.browser.mjs
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+if (process.versions.electron) {
+  const {app, BrowserWindow} = createRequire(import.meta.url)('electron');
+  const doc = process.argv.at(-1);
+  app.setPath('userData', join(dirname(doc), 'electron'));
+  app.disableHardwareAcceleration();
+  void app.whenReady().then(async () => {
+    const window = new BrowserWindow({width: 800, height: 750});
+    window.webContents.on('render-process-gone', (_event, details) => console.error(details));
+    window.webContents.on('console-message', event => {
+      if (event.level === 'error' && !event.message.includes('Content Security Policy')) console.error(event.message);
+    });
+    await window.loadFile(doc);
+    const run = source => window.webContents.executeJavaScript(source);
+    const composer = JSON.stringify('.astryx-chat-composer > :has(textarea)');
+    await run('ready');
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)');
+    assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
+    assert.equal(await run(`paint('.composer-keyword-field').backgroundColor`), 'rgba(0, 0, 0, 0)');
+    assert.equal(await run(`paint('.composer-keyword-field').borderTopWidth`), '0px');
+    await run(`document.querySelector('.composer-input').focus(); settle()`);
+    assert.equal(await run(`paint('.composer-keyword-field').borderTopColor`), 'rgb(202, 113, 52)', 'an explicit focus border still applies to the bare editor');
+    assert.equal(await run(`paint('.session-sidebar').backgroundColor`), 'rgb(11, 21, 31)');
+    await run('settle()');
+    assert.equal(await run(`paint('.astryx-checkbox-indicator').backgroundColor`), 'rgb(40, 119, 119)');
+    assert.equal(await run(`paint('.astryx-slider-thumb').backgroundColor`), 'rgb(68, 85, 102)');
+    assert.equal(await run(`paint('.astryx-progress-bar-fill').backgroundColor`), 'rgb(208, 100, 127)');
+    assert.equal(await run(`paint('.astryx-code-block code', '::highlight(astryx-keyword)').color`), 'rgb(23, 139, 171)');
+    assert.equal(await run(`paint('.astryx-chat-message-list').width`), '420px');
+    assert.equal(await run(`paint('.composer-mention').color`), 'rgb(24, 105, 187)');
+    assert.equal(await run(`paint('.astryx-button').fontSize`), '21px');
+    assert.match(await run(`paint('.astryx-button').fontFamily`), /Theme Test Font/);
+    assert.equal(await run(`document.fonts.size > 0 && [...document.fonts].some(font => font.family.includes('Theme Test Font'))`), true);
+    assert.equal(await run(`paint('.astryx-spinner [aria-hidden] + span').animationName`), 'omgui-theme-spin');
+    await run(`document.documentElement.setAttribute('data-omgui-reduce-motion', 'true')`);
+    assert.ok(await run(`parseFloat(paint('.astryx-spinner [aria-hidden] + span').animationDuration) < 0.01`));
+    await run(`document.documentElement.removeAttribute('data-omgui-reduce-motion')`);
+    assert.equal(await run(`paint('.workspace', '::before').opacity`), '0.45');
+    assert.match(await run(`paint('.workspace', '::before').backgroundImage`), /^url\("data:image\/png;base64,/);
+    assert.match(await run(`paint('.workspace').backgroundImage`), /linear-gradient\(37deg/);
+    assert.equal(await run(`paint('.tile-viewport').backgroundColor`), 'rgba(0, 0, 0, 0)', 'ground stays visible under its default tile');
+    assert.match(await run(`paint('[data-omgui-icon="search"]').maskImage`), /^url\("data:image\/png;base64,/);
+
+    await run(`document.querySelector('.astryx-text-input input').focus()`);
+    await run('settle()');
+    assert.equal(await run(`paint('.astryx-text-input').borderTopColor`), 'rgb(202, 113, 52)');
+    assert.equal(await run(`paint('.astryx-text-input').paddingInlineStart`), '13px');
+    await run(`document.querySelector('.astryx-text-input input').blur()`);
+    const debuggerApi = window.webContents.debugger;
+    debuggerApi.attach();
+    await debuggerApi.sendCommand('DOM.enable');
+    await debuggerApi.sendCommand('CSS.enable');
+    const {root} = await debuggerApi.sendCommand('DOM.getDocument');
+    const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: '.tile-tab'});
+    await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover']});
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)', 'selected fill wins over inherited hover');
+    assert.equal(await run(`paint('.tile-tab').borderTopColor`), 'rgb(197, 185, 48)', 'unrelated hover border survives selection');
+    await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover', 'active']});
+    assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(78, 98, 12)', 'pressed fill wins over selection');
+    debuggerApi.detach();
+    await run(`document.documentElement.style.setProperty('--omgui-chat-width', '300px')`);
+    assert.equal(await run(`paint('.astryx-chat-message-list').width`), '300px', 'explicit profile width wins over theme default');
+
+    await run('update()');
+    assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(86, 52, 18)');
+    assert.equal(await run(`getComputedStyle(document.documentElement).colorScheme`), 'light');
+    assert.equal(await run(`paint('.workspace', '::before').backgroundImage`), 'none');
+    assert.equal(await run(`paint('[data-omgui-icon="search"]').maskImage`), 'none');
+    assert.equal(await run(`[...document.fonts].some(font => font.family.includes('Theme Test Font'))`), false);
+    await run('restore()');
+    await run('settle()');
+    assert.equal(await run(`document.documentElement.dataset.theme`), 'dark');
+    assert.equal(await run(`paint(${composer}).backgroundColor === 'rgb(86, 52, 18)'`), false);
+    console.log('Astryx/desktop computed theme paints, state composition, assets and restoration passed');
+    app.quit();
+  }).catch(error => {
+    console.error(error);
+    app.exit(1);
+  });
+} else {
+  const {build} = await import('esbuild');
+  const {default: executable} = await import('electron');
+  const dir = await mkdtemp(join(tmpdir(), 'omgui-theme-paint-'));
+  try {
+    const workingDir = fileURLToPath(new URL('../', import.meta.url));
+    const font = await readFile(new URL('../node_modules/@astryxdesign/theme-neutral/fonts/figtree-latin-400-normal.woff2', import.meta.url));
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j014AAAAASUVORK5CYII=';
+    await build({
+      absWorkingDir: workingDir, bundle: true, target: 'es2022', platform: 'browser', jsx: 'automatic',
+      define: {'process.env.NODE_ENV': '"production"'}, outfile: join(dir, 'fixture.js'),
+      stdin: {resolveDir: workingDir, loader: 'tsx', contents: `
+        import '@astryxdesign/core/reset.css';
+        import '@astryxdesign/core/astryx.css';
+        import '@astryxdesign/theme-neutral/theme.css';
+        import {createRoot} from 'react-dom/client';
+        import {flushSync} from 'react-dom';
+        import {Button} from '@astryxdesign/core/Button';
+        import {ChatComposer, ChatMessageList} from '@astryxdesign/core/Chat';
+        import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+        import {CodeBlock} from '@astryxdesign/core/CodeBlock';
+        import {Icon} from '@astryxdesign/core/Icon';
+        import {ProgressBar} from '@astryxdesign/core/ProgressBar';
+        import {Slider} from '@astryxdesign/core/Slider';
+        import {Spinner} from '@astryxdesign/core/Spinner';
+        import {TextInput} from '@astryxdesign/core/TextInput';
+        import {applyTheme} from './renderer/applyTheme';
+        import {ComposerTextarea} from './renderer/ComposerTextarea';
+        import './renderer/workspace.css';
+        import './renderer/preferences.css';
+        import './renderer/tiling/tiling.css';
+        import './renderer/theme.css';
+        const root = document.documentElement;
+        const fixture = createRoot(document.querySelector('#root'));
+        flushSync(() => fixture.render(<main className="workspace" style={{display: 'block'}}>
+          <header className="tile-bar"><button className="tile-tab" aria-selected="true">Chat</button></header>
+          <aside className="session-sidebar">Sessions</aside>
+          <section className="tile-viewport">
+            <ChatComposer input={<ComposerTextarea ref={{current: null}} aria-label="Prompt"
+              value={'Check @"a path/ultrathink" for me'} className="composer-input" readOnly />} />
+          </section>
+          <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
+          <Button label="Go" variant="primary" icon={<Icon icon="search" />} />
+          <TextInput label="Search" />
+          <CheckboxInput label="Option" value />
+          <Slider label="Effort" value={50} />
+          <ProgressBar label="Limit" data-omgui-meter="" value={90} variant="error" />
+          <CodeBlock code="const answer = 1;" language="javascript" />
+          <Spinner aria-label="Working" />
+        </main>));
+        const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {},
+          sources: {'style.input.field.base.bg': 'Built-in (dark)', 'style.input.field.base.border': 'Built-in (dark)', 'style.input.field.focused.border': 'Profile override'},
+          values: {
+            'color.ground': '#101010', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
+            'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
+            'text.label': '21', 'font.label.family': 'Theme Test Font', 'layout.composer.width': '420',
+            'icon.set': 'custom', 'motion.shimmer.cycle': '1300', 'motion.spinner.turns': '3',
+            'window.ground.gradient.angle': '37', 'window.ground.gradient.stops': '[["#111133",0],["#441111",1]]',
+            'window.ground.image': 'test.png', 'window.ground.opacity': '0.45',
+          },
+          recipeSlots: {
+            'style.container.side.base.bg': '#0b151f', 'style.container.composer.base.bg': '#212b35',
+            'style.container.ground.base.bg': '#101010', 'style.tile.tab.pressed.bg': '#4e620c',
+            'style.button.primary.base.bg': '#006600', 'style.button.tab.hover.bg': '#aaaaaa',
+            'style.button.tab.hover.border': '#c5b930', 'style.tile.tab.selected.bg': '#474747',
+            'style.input.field.base.bg': '#222222', 'style.input.field.base.border': '#464646',
+            'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',
+            'style.check.box.selected.bg': '#287777', 'style.slider.handle.base.bg': '#445566',
+            'style.meter.danger.base.bg': '#d0647f',
+          },
+          assets: [{kind: 'image', name: 'test.png', url: ${JSON.stringify(png)}},
+            {kind: 'icon', name: 'search', url: ${JSON.stringify(png)}},
+            {kind: 'font', name: 'Theme Test Font', url: ${JSON.stringify(`data:font/woff2;base64,${font.toString('base64')}`)}}],
+        };
+        applyTheme(snapshot, root);
+        window.paint = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+        window.settle = async () => {
+          await new Promise(requestAnimationFrame);
+          await Promise.all(document.getAnimations().filter(animation => animation instanceof CSSTransition)
+            .map(animation => animation.finished.catch(() => {})));
+          return true;
+        };
+        window.update = () => applyTheme({...snapshot, variant: 'light', values: {...snapshot.values, 'window.plain': 'true'},
+          assets: [{kind: 'icon', name: 'search', url: 'https://invalid.test/glyph.png'}],
+          recipeSlots: {'style.container.composer.base.bg': '#563412', 'style.container.side.base.bg': 'url(https://invalid.test/leak)'}}, root);
+        window.restore = () => applyTheme(null, root);
+        window.ready = document.fonts.load('21px "Theme Test Font"').then(() => true);
+      `},
+    });
+    const file = join(dir, 'fixture.html');
+    await writeFile(file, `<!doctype html><html lang="en" data-astryx-theme="neutral" data-theme="dark"><head>
+      <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src data:">
+      <link rel="stylesheet" href="fixture.css"><script defer src="fixture.js"></script></head><body><section id="root"></section></body></html>`);
+    const result = spawnSync(executable, ['--disable-background-networking', fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally { await rm(dir, {recursive: true, force: true}); }
+}

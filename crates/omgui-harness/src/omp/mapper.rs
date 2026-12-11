@@ -1024,6 +1024,9 @@ impl Mapper {
     }
 
     fn finish(&mut self, w: &DomWriter, status: TurnStatus) -> Result<()> {
+        if let Some(retry) = self.retrying.take() {
+            w.set(retry, attr::STATUS, MessageStatus::Cancelled)?;
+        }
         let Some(turn) = self.turn() else { return Ok(()) };
         let message = match status {
             TurnStatus::Cancelled => MessageStatus::Cancelled,
@@ -1038,7 +1041,6 @@ impl Mapper {
             still(&open.jobs).into_iter().try_for_each(|id| w.close(id, JobStatus::Cancelled))?;
         }
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
-        self.retrying = None;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
         Ok(())

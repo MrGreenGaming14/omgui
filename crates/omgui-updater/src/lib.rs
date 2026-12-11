@@ -1,4 +1,5 @@
 pub mod attest;
+mod electron;
 mod feeds;
 pub mod gates;
 mod handoff;
@@ -9,6 +10,7 @@ mod service;
 mod stage;
 mod unpack;
 
+pub use electron::ELECTRON_RELEASE_SUPPORTED;
 pub use handoff::{APP, HANDOFF_ENV, app_handoff};
 pub use service::{LaunchLease, TurnGate, Updater, UpdaterConfig, default_products};
 pub use stage::parse_public_key;

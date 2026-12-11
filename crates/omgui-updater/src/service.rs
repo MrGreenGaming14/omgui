@@ -329,12 +329,29 @@ impl Updater {
     }
 
     pub async fn stage(&self, id: &str) -> Result<Version> {
+        self.stage_product(id, None).await
+    }
+
+    /// Authenticate and validate an Electron archive before publishing a staged payload.
+    pub async fn stage_electron_app(&self, expected: &Version) -> Result<Version> {
+        self.stage_product(crate::APP, Some(expected)).await
+    }
+
+    async fn stage_product(&self, id: &str, electron: Option<&Version>) -> Result<Version> {
         let _installation = self.installation(id)?.write().await;
         let result = async {
             let p = self.product(id)?;
             let release = self.offered(p).await?.ok_or_else(|| nothing_offered(id))?;
-            let staged = stage::stage(&self.0.client, &self.0.config.root, &release).await?;
-            if p.kind == ProductKind::App {
+            let trust = if let Some(expected) = electron {
+                if release.version != *expected {
+                    return Err(nothing_offered(id));
+                }
+                Some((self.0.config.trusted_keys.as_slice(), p.attesters.as_slice()))
+            } else {
+                None
+            };
+            let staged = stage::stage(&self.0.client, &self.0.config.root, &release, trust).await?;
+            if p.kind == ProductKind::App && electron.is_none() {
                 self.verify_staged(id, staged).await;
             }
             Ok(release.version)
@@ -464,6 +481,48 @@ impl Updater {
         self.swap_locked(id, turns)
     }
 
+    /// Activate a complete, authenticated Electron install without overwriting the running
+    /// installation (including DLLs open on Windows). Old launchers follow the active pointer.
+    pub async fn install_electron_app(&self, expected: &Version) -> Result<PathBuf> {
+        let id = crate::APP;
+        let _installation = self.installation(id)?.write().await;
+        let product = self.product(id)?;
+        let offer = self.offered(product).await?.ok_or_else(|| nothing_offered(id))?;
+        if offer.version != *expected {
+            return Err(nothing_offered(id));
+        }
+        let updater = self.clone();
+        let version = offer.version;
+        tokio::task::spawn_blocking(move || {
+            let result = (|| {
+                let old = updater.active(id)?;
+                if old.as_ref().is_some_and(|active| active.current > version) {
+                    return fail(Errc::Rejected, "a newer desktop update is already installed");
+                }
+                let exe = updater.verified_electron(&version)?;
+                if old.as_ref().is_none_or(|active| active.current != version) {
+                    updater.activate(id, &version, old.map(|active| active.current))?;
+                }
+                Ok(exe)
+            })();
+            updater.note(id, result)
+        }).await?
+    }
+
+    /// Follow a newer Electron build on startup. Unlike the legacy launcher, this never
+    /// follows a staged payload whose layout or authenticated proof is missing.
+    pub fn electron_handoff(&self) -> Result<Option<PathBuf>> {
+        let Some(running) = self.app_version() else { return Ok(None) };
+        let Some(active) = self.active(crate::APP)?.filter(|active| active.current > *running) else { return Ok(None) };
+        self.verified_electron(&active.current).map(Some)
+    }
+
+    fn verified_electron(&self, version: &Version) -> Result<PathBuf> {
+        let product = self.product(crate::APP)?;
+        self.verified(product, version)?;
+        crate::electron::executable(&self.staged(crate::APP, version)?.payload(), version)
+    }
+
     fn swap_locked(&self, id: &str, turns: &TurnGate) -> Result<SwapOutcome> {
         let result = (|| {
             let p = self.product(id)?;
@@ -486,10 +545,13 @@ impl Updater {
             return Ok(SwapOutcome::AlreadyActive);
         }
         self.verified(p, to)?;
-        let from = old.map(|a| a.current);
+        self.activate(&p.id, to, old.map(|a| a.current))
+    }
+
+    fn activate(&self, id: &str, to: &Version, from: Option<Version>) -> Result<SwapOutcome> {
         let active = Active { current: to.clone(), previous: from.clone() };
-        write_json_atomic(&self.active_path(&p.id), &active)?;
-        self.prune(&p.id, &active);
+        write_json_atomic(&self.active_path(id), &active)?;
+        self.prune(id, &active);
         Ok(SwapOutcome::Swapped { from, to: to.clone() })
     }
 

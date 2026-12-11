@@ -370,7 +370,7 @@ impl ProfileStore {
 
     /// Parses `profile.toml` bytes (or an archive's entry) into a [`Profile`],
     /// validating version and types; malformed control entries are skipped with warnings.
-    fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
+    pub fn decode(bytes: &[u8]) -> Result<(Profile, Vec<String>)> {
         let text = std::str::from_utf8(bytes).map_err(|e| Error::new(Errc::Parse, format!("the profile isn't UTF-8: {e}")))?;
         let mut doc: Table = text.parse().map_err(|e| Error::new(Errc::Parse, format!("the profile isn't valid TOML: {e}")))?;
         if let Some(value) = doc.get("version") {

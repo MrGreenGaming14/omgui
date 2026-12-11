@@ -9,7 +9,7 @@
 }
 
 .user-tile-body :is(p, h2, h3, pre),
-.user-tile-author :is(p, h2, ul) {
+.user-tile-author :is(p, h2, h3, ul) {
   margin: 0;
 }
 
@@ -152,6 +152,25 @@
   flex: none;
   appearance: auto;
   accent-color: var(--color-accent);
+}
+
+.user-tile-edit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-4);
+}
+
+@media (min-width: 52rem) {
+  .user-tile-edit { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
+
+.user-tile-preview {
+  min-inline-size: 0;
+  max-block-size: 55dvh;
+  overflow: auto;
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
 }
 
 .user-tile-permission { border-block-start: thin solid var(--color-border); }

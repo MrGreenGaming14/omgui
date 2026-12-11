@@ -18,6 +18,7 @@ fn confirmed_terminal_does_not_count_as_a_pending_task() {
     let manager = Manager {
         root: temp.path().into(),
         limits: Limits { tasks: 2, ..Limits::default() },
+        workload_pids: 1,
         keeper: Mutex::new(None),
         stopped: Arc::default(),
         groups: Mutex::default(),
@@ -43,6 +44,7 @@ fn closing_terminal_is_thawed_and_cannot_be_paused_again() {
     let manager = Manager {
         root: temp.path().into(),
         limits: Limits { tasks: 2, ..Limits::default() },
+        workload_pids: 1,
         keeper: Mutex::new(None),
         stopped: Arc::default(),
         groups: Mutex::default(),

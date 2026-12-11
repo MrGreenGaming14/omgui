@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod chrome;
 mod decisions;
 mod local_png;
 #[cfg(windows)]
@@ -15,6 +17,9 @@ mod updates;
 mod notes;
 mod project_files;
 mod project_diff;
+mod sidebar_sessions;
+mod sidebar_projects;
+mod theme;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -22,6 +27,7 @@ use std::path::PathBuf;
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
+use omgui_app::{Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
@@ -57,6 +63,32 @@ async fn list_sessions(data_dir: String) -> Result<String> {
         let Some(app) = app else { return Ok("[]".into()); };
         let rows = app.list().map_err(|error| operation_error("List sessions", error))?;
         serde_json::to_string(&rows).map_err(|error| operation_error("Serialize sessions", error))
+    }).await
+}
+
+#[napi]
+async fn jam_snapshot(data_dir: String, session_id: String, known: Option<String>) -> Result<String> {
+    validate_session_id(&session_id)?;
+    Lease::acquire(data_dir).await?.history(move |app| {
+        let snapshot = match app {
+            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref())
+                .map_err(|error| operation_error("Read jam", error))?,
+            None => Some(omgui_app::jam::JamSnapshot::default()),
+        };
+        serde_json::to_string(&snapshot).map_err(|error| operation_error("Serialize jam", error))
+    }).await
+}
+
+#[napi]
+async fn jam_action(data_dir: String, session_id: String, action: String) -> Result<()> {
+    validate_session_id(&session_id)?;
+    let action = serde_json::from_str::<omgui_app::jam::JamAction>(&action)
+        .map_err(|error| Error::new(Status::InvalidArg, format!("Invalid Jam action: {error}")))?;
+    let lease = Lease::acquire(data_dir).await?;
+    lease.load().await?;
+    blocking(move || {
+        lease.app().expect("the workspace application is loaded")
+            .session_jam_action(&session_id, action).map_err(|error| operation_error("Update Jam", error))
     }).await
 }
 
@@ -106,6 +138,18 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             // Abandoned or externally owned turns are history, not controls for this runtime.
             projected["working"] = Value::Bool(false);
             projected["decisions"] = Value::Array(Vec::new());
+            projected.as_object_mut().expect("a transcript is an object").remove("composerActivity");
+            if let Some(reason) = app.session_disconnect(&id) {
+                projected["disconnect"] = Value::String(reason);
+            }
+        } else {
+            let rows = projected["messages"].as_array_mut().expect("transcript message list");
+            app.visit_queued_prompts(&id, |sequence, text, images| {
+                let preview = if text.trim().is_empty() && images > 0 {
+                    format!("{images} image attachment{}", if images == 1 { "" } else { "s" })
+                } else { text.to_owned() };
+                rows.push(serde_json::json!({"id": queued_row_id(sequence), "role": "queued", "text": preview}));
+            });
         }
         Ok(projected.to_string())
     }).await
@@ -142,14 +186,18 @@ async fn harnesses(data_dir: String) -> Result<String> {
 }
 
 #[napi]
-async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>) -> Result<String> {
+async fn start_session(data_dir: String, harness: String, cwd: String, choices: Option<String>, project: Option<String>) -> Result<String> {
     if find(&harness).is_none() {
         return Err(Error::new(Status::InvalidArg, format!("Unknown harness {harness:?}")));
     }
+    if project.as_deref().is_some_and(|name| !notes::valid_project(name)) {
+        return Err(Error::new(Status::InvalidArg, "Invalid project name"));
+    }
     let lease = Lease::acquire(data_dir).await?;
+    let _projects = lease.lock_projects().await;
     let cwd = PathBuf::from(cwd);
-    let projects = FileSettingsStore::in_data_dir(lease.data_dir());
-    let (cwd, project) = blocking(move || {
+    let (lease, cwd, project) = blocking(move || {
+        let projects = FileSettingsStore::in_data_dir(lease.data_dir());
         if !cwd.is_absolute() {
             return Err(Error::new(Status::InvalidArg, "Choose an absolute workspace folder"));
         }
@@ -157,13 +205,16 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         if !metadata.is_dir() {
             return Err(Error::new(Status::InvalidArg, "The workspace folder must be a directory"));
         }
+        if let Some(project) = project.as_deref() {
+            notes::require_project(&lease, &projects, project)?;
+        }
         // An unreadable registration cannot authorize sharing, but it must
         // not prevent starting an ordinary session in the chosen folder.
-        let project = projects.project_for_folder(&cwd).unwrap_or_else(|error| {
+        let project = project.or_else(|| projects.project_for_folder(&cwd).unwrap_or_else(|error| {
             eprintln!("Starting without project context: {error}");
             None
-        });
-        Ok((cwd, project))
+        }));
+        Ok((lease, cwd, project))
     }).await?;
     let id = omgui_util::text::unique("omgui");
     let app = lease.load().await?;
@@ -182,9 +233,96 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
 }
 
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>) -> Result<AsyncBlock<()>> {
-    let images = validate_session_id(&id).and_then(|()| prompt_images(&text, images));
-    AsyncBlockBuilder::new(async move { send_prompt(data_dir, id, text, images?).await }).build(&env)
+async fn reconnect_session(data_dir: String, id: String) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let _projects = lease.lock_projects().await;
+    updates::resume(&lease, &id, SessionConfig::default()).await
+}
+
+#[napi(object)]
+struct DeliveryOutcome {
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl DeliveryOutcome {
+    fn rejected(message: String) -> Self {
+        Self { state: "rejected".into(), message: Some(message) }
+    }
+
+    fn unconfirmed(message: String) -> Self {
+        Self { state: "unconfirmed".into(), message: Some(message) }
+    }
+}
+
+impl From<std::result::Result<(), DeliveryError>> for DeliveryOutcome {
+    fn from(delivery: std::result::Result<(), DeliveryError>) -> Self {
+        match delivery {
+            Ok(()) => Self { state: "accepted".into(), message: None },
+            Err(DeliveryError::Rejected(error)) => Self::rejected(error.to_string()),
+            Err(DeliveryError::Uncertain(error)) => Self::unconfirmed(error.to_string()),
+        }
+    }
+}
+
+#[napi(object, object_from_js = false)]
+struct SendOutcome {
+    pub state: String,
+    pub message: Option<String>,
+    pub row_id: Option<String>,
+    pub delivery: Option<AsyncBlock<DeliveryOutcome>>,
+}
+
+enum SendResult {
+    Settled(DeliveryOutcome),
+    Queued { sequence: u64, task: tokio::task::JoinHandle<DeliveryOutcome> },
+}
+
+#[napi]
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>) -> Result<AsyncBlock<SendOutcome>> {
+    let input = validate_session_id(&id).and_then(|()| {
+        let mode = match mode.as_deref() {
+            None => None,
+            Some("steer") => Some(PromptMode::Steer),
+            Some("queue") => Some(PromptMode::Queue),
+            Some(_) => return Err(Error::new(Status::InvalidArg, "Message delivery must be 'steer' or 'queue'")),
+        };
+        Ok((prompt_images(&text, images)?, mode))
+    });
+    AsyncBlockBuilder::build_with_map(&env, async move {
+        let (images, mode) = input?;
+        send_prompt(data_dir, id, text, images, mode).await
+    }, |env, result| {
+        Ok(match result {
+            SendResult::Settled(DeliveryOutcome { state, message }) => SendOutcome { state, message, row_id: None, delivery: None },
+            SendResult::Queued { sequence, task } => {
+                let delivery = AsyncBlockBuilder::new(async move {
+                    Ok(task.await.unwrap_or_else(|_| DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into())))
+                }).build(&env)?;
+                SendOutcome { state: "queued".into(), message: None, row_id: Some(queued_row_id(sequence)), delivery: Some(delivery) }
+            }
+        })
+    })
+}
+
+const QUEUED_ROW_PREFIX: &str = "queue:";
+
+fn queued_row_id(sequence: u64) -> String {
+    format!("{QUEUED_ROW_PREFIX}{sequence}")
+}
+
+#[napi]
+async fn withdraw_queued_message(data_dir: String, id: String, row_id: String) -> Result<()> {
+    validate_session_id(&id)?;
+    let sequence = row_id.strip_prefix(QUEUED_ROW_PREFIX).and_then(|value| value.parse().ok())
+        .ok_or_else(|| Error::new(Status::InvalidArg, "Invalid queued message ID"))?;
+    let lease = Lease::acquire(data_dir).await?;
+    if lease.app().is_some_and(|app| app.withdraw_queued_message(&id, sequence)) {
+        Ok(())
+    } else {
+        Err(Error::from_reason("Queued message can no longer be withdrawn"))
+    }
 }
 
 fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
@@ -213,25 +351,71 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>) -> Result<()> {
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<SendResult> {
     let lease = Lease::acquire(data_dir).await?;
-    let app = lease.load().await?;
-    if app.binding(&id).is_none() {
-        updates::resume(&lease, &id, SessionConfig::default()).await?;
-    }
+    let app = {
+        let _projects = lease.lock_projects().await;
+        let app = lease.load().await?;
+        if app.binding(&id).is_none() {
+            if let Some(reason) = app.session_disconnect(&id) {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(format!("Reconnect this session before sending. {reason}"))));
+            }
+            if let Err(error) = updates::resume(&lease, &id, SessionConfig::default()).await {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason)));
+            }
+        }
+        app
+    };
     let mut prompt = Prompt { text, ..Prompt::default() };
-    if images.is_empty() {
-        return app.send(&id, prompt).await.map_err(|error| operation_error("Send message", error));
+    let staged = if images.is_empty() {
+        None
+    } else {
+        let dir = sent_images::session_dir(lease.data_dir(), &id);
+        let (staged, attachments, keys) = match blocking(move || {
+            sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
+        }).await {
+            Ok(persisted) => persisted,
+            Err(error) => return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason))),
+        };
+        (prompt.attachments, prompt.sent_images) = (attachments, keys);
+        Some(staged)
+    };
+    let delivery = match app.send_with_mode(&id, prompt, mode).await {
+        Ok(PromptDelivery::Queued { sequence, receipt }) => {
+            let staged = staged.map(|staged| (staged, app.clone()));
+            // Settle the attachments even if the JS caller disappears. Losing the
+            // sender after dispatch starts is not proof of a rejection.
+            let task = tokio::spawn(async move {
+                let delivery = match receipt.await {
+                    Ok(Ok(QueuedDelivery::Withdrawn)) => {
+                        if let Some((staged, _)) = staged {
+                            blocking(move || staged.close().map_err(|error| operation_error("Remove withdrawn prompt images", error)))
+                                .await.unwrap_or_else(|error| eprintln!("{error}"));
+                        }
+                        return DeliveryOutcome { state: "withdrawn".into(), message: None };
+                    }
+                    Ok(result) => DeliveryOutcome::from(result.map(|_| ())),
+                    Err(_) => DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into()),
+                };
+                if let Some((staged, app)) = staged {
+                    finish_sent_images(app, id, staged, delivery.state == "rejected").await;
+                }
+                delivery
+            });
+            return Ok(SendResult::Queued { sequence, task });
+        }
+        Ok(PromptDelivery::Sent) => DeliveryOutcome::from(Ok(())),
+        Err(error) => DeliveryOutcome::from(Err(error)),
+    };
+    if let Some(staged) = staged {
+        finish_sent_images(app.clone(), id, staged, delivery.state == "rejected").await;
     }
-    let dir = sent_images::session_dir(lease.data_dir(), &id);
-    let (staged, attachments, keys) = blocking(move || {
-        sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
-    }).await?;
-    (prompt.attachments, prompt.sent_images) = (attachments, keys);
-    let delivery = app.send_with_delivery(&id, prompt).await;
+    Ok(SendResult::Settled(delivery))
+}
+
+async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
     // Keep originals if a send may have queued them or a journal already owns them.
-    if matches!(&delivery, Err(DeliveryError::Rejected(_))) {
-        let app = app.clone();
+    if rejected {
         blocking(move || {
             if sent_images::recorded(&app, &id, &sent_images::first_key(&staged)) == Some(false) {
                 if let Err(error) = staged.close() {
@@ -241,11 +425,10 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
                 let _ = staged.keep();
             }
             Ok(())
-        }).await?;
+        }).await.unwrap_or_else(|error| eprintln!("Finish sent prompt images: {error}"));
     } else {
         let _ = staged.keep();
     }
-    delivery.map_err(|error| operation_error("Send message", error.into_error()))
 }
 
 #[napi]
@@ -281,13 +464,18 @@ async fn answer(data_dir: String, id: String, decision: String, values: Vec<Stri
 }
 
 #[napi]
-async fn user_tiles(data_dir: String) -> Result<String> {
-    user_tiles::list(data_dir).await
+async fn user_tiles(data_dir: String, known: Option<String>) -> Result<Option<String>> {
+    user_tiles::list(data_dir, known).await
 }
 
 #[napi]
 async fn save_user_tile(data_dir: String, input: String) -> Result<()> {
     user_tiles::save(data_dir, input).await
+}
+
+#[napi]
+async fn user_tile_preview(source: String, session_read: bool) -> Result<String> {
+    user_tiles::preview(source, session_read).await
 }
 
 // Native host only: bind the confirmation dialog to the exact reviewed profile and source.
@@ -302,8 +490,37 @@ async fn grant_user_tile(data_dir: String, id: String, allow: bool, reviewed: Op
 }
 
 #[napi]
-async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>) -> Result<String> {
-    user_tiles::run(data_dir, instance, session, event).await
+async fn run_user_tile(data_dir: String, instance: String, session: Option<String>, event: Option<String>,
+    expected: Option<String>) -> Result<String> {
+    user_tiles::run(data_dir, instance, session, event, expected).await
+}
+
+#[napi]
+async fn migrate_legacy_data(data_dir: String) -> Result<()> {
+    blocking(move || {
+        let data = std::path::Path::new(&data_dir);
+        let base = data.parent().filter(|_| data.file_name().is_some_and(|name| name == "omgui"))
+            .ok_or_else(|| Error::new(Status::InvalidArg, "Expected the Oh My GUI data directory"))?;
+        match omgui_util::fs::migrate_data_dir(base, "loa", "omgui") {
+            Ok(_) => Ok(()),
+            // Another launcher may have completed the move already.
+            Err(_) if data.is_dir() => Ok(()),
+            Err(error) => Err(operation_error("Move the legacy loa data directory to omgui", error)),
+        }
+    }).await
+}
+
+#[napi]
+fn init_workload() -> Option<String> {
+    match omgui_util::workload::init() {
+        omgui_util::workload::Protection::Unavailable(reason) if cfg!(target_os = "linux") => Some(reason),
+        _ => None,
+    }
+}
+
+#[napi]
+fn shutdown_workload() {
+    omgui_util::workload::shutdown();
 }
 
 // Native host only: quitting must release live harnesses and journal writers.

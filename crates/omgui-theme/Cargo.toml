@@ -1,0 +1,24 @@
+[package]
+name = "omgui-theme"
+description = "Shared theme tokens, recipes and theme file storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+iced = { package = "iced_core", version = "0.14" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+omgui-settings = { path = "../omgui-settings" }
+omgui-util.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml = "1.2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
+[features]
+testing = []

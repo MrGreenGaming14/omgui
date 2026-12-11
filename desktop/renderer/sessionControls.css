@@ -1,30 +1,55 @@
 .session-controls {
   min-inline-size: 0;
   color: var(--color-text-secondary);
-}
-
-.session-controls-fields {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--spacing-1) var(--spacing-2);
-}
-
-.session-controls-fields > * {
-  min-inline-size: 0;
   max-inline-size: 100%;
 }
 
-.session-controls-ceiling,
-.session-controls-message {
-  font-size: var(--text-supporting-size);
-  overflow-wrap: anywhere;
+.conversation-composer :has(> .session-controls, > * > .session-controls) {
+  align-items: flex-start;
+}
+
+.session-controls-fields > :is(.session-control-picker, .session-control-trigger, .session-control-delegated) {
+  min-inline-size: min(100%, calc(2 * var(--spacing-6)));
+  max-inline-size: min(100%, 16rem);
+}
+
+.session-control-trigger {
+  padding-inline: var(--spacing-1);
+}
+
+.session-control-trigger.astryx-selector {
+  gap: var(--spacing-1);
+}
+
+.session-control-value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-control-delegated {
+  padding-inline: var(--spacing-2);
+}
+
+@container conversation-pane (width >= 22rem) {
+  .conversation-composer :has(> .session-controls) {
+    flex-wrap: nowrap;
+  }
+}
+
+@container conversation-pane (width < 22rem) {
+  .session-controls-fields {
+    flex-wrap: wrap;
+  }
 }
 
 .session-controls-message {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--spacing-1) var(--spacing-2);
+  overflow-wrap: anywhere;
+}
+
+.session-controls-message:empty {
+  display: none;
 }
 
 .session-controls-message [data-error='true'] { color: var(--color-text-error); }

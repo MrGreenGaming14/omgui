@@ -7,6 +7,7 @@ import {
   MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES,
   type UserTileDef, type UserTileInput,
 } from '../shared/api';
+import {UserTilePreview} from './UserTile';
 import {userTileStarters} from './userTileTemplates';
 import './userTile.css';
 
@@ -37,11 +38,11 @@ function validate({title, source}: UserTileInput): string | null {
   return null;
 }
 
-export function UserTileAuthor({definitions, initial, onClose, onMutationStart, onChanged}: {
+export function UserTileAuthor({definitions, catalogNotices, initial, onClose, onChanged}: {
   definitions: UserTileDef[];
+  catalogNotices: string[];
   initial?: Entry;
   onClose: () => void;
-  onMutationStart?: () => void;
   onChanged: () => Promise<void>;
 }) {
   const [screen, setScreen] = useState<Screen>(() => initialScreen(initial, definitions));
@@ -68,7 +69,6 @@ export function UserTileAuthor({definitions, initial, onClose, onMutationStart, 
     setPending(true);
     setError(null);
     setNotice(null);
-    onMutationStart?.();
     let problem: string | null = null;
     try {
       await action();
@@ -108,8 +108,11 @@ export function UserTileAuthor({definitions, initial, onClose, onMutationStart, 
 
   return (
     <Dialog aria-label="User tiles" isOpen onOpenChange={open => { if (!open && !pending) onClose(); }}
-      purpose={pending ? 'required' : 'form'} width="45rem" maxHeight="85dvh">
+      purpose={pending ? 'required' : 'form'} width={draft ? 'min(94vw, 64rem)' : '45rem'} maxHeight="85dvh">
       <VStack className="user-tile-author" gap={3} aria-busy={pending}>
+        {catalogNotices.length > 0 && <div className="user-tile-error" role="status">
+          {catalogNotices.map((message, index) => <p key={index}>{message}</p>)}
+        </div>}
         {screen.mode === 'manage' ? (
           <>
             <h2>User tiles</h2>
@@ -132,30 +135,33 @@ export function UserTileAuthor({definitions, initial, onClose, onMutationStart, 
         ) : draft ? (
           <>
             <h2>{saved ? 'Edit tile' : 'New tile'}</h2>
-            <form className="user-tile-author-form" onSubmit={save}>
-              <label className="user-tile-field">Title
-                <input autoFocus autoComplete="off" value={draft.title} disabled={pending}
-                  onChange={event => update({title: event.currentTarget.value})} />
-              </label>
-              <label className="user-tile-field">Rhai source
-                <textarea className="user-tile-source" spellCheck={false} value={draft.source} disabled={pending}
-                  onChange={event => update({source: event.currentTarget.value})} />
-              </label>
-              <label className="user-tile-check">
-                <input type="checkbox" checked={draft.sessionRead} disabled={pending}
-                  onChange={event => update({sessionRead: event.currentTarget.checked})} />
-                Request read-only session access
-              </label>
-              <p>Saving a request does not grant access. Source or permission changes require a new grant.</p>
-              {draft.sessionRead && <p>While following a selected session, this tile can display data but its controls are read-only.</p>}
-              {error && <p className="user-tile-error" role="alert">{error}</p>}
-              {notice && <p role="status">{notice}</p>}
-              <HStack wrap="wrap" gap={2}>
-                <Button type="submit" label="Save tile" variant="primary" isDisabled={pending} />
-                <Button label="Back to user tiles" isDisabled={pending} onClick={() => go({mode: 'manage'})} />
-                <Button label="Close" variant="ghost" isDisabled={pending} onClick={onClose} />
-              </HStack>
-            </form>
+            <div className="user-tile-edit">
+              <form className="user-tile-author-form" onSubmit={save}>
+                <label className="user-tile-field">Title
+                  <input autoFocus autoComplete="off" value={draft.title} disabled={pending}
+                    onChange={event => update({title: event.currentTarget.value})} />
+                </label>
+                <label className="user-tile-field">Rhai source
+                  <textarea className="user-tile-source" spellCheck={false} value={draft.source} disabled={pending}
+                    onChange={event => update({source: event.currentTarget.value})} />
+                </label>
+                <label className="user-tile-check">
+                  <input type="checkbox" checked={draft.sessionRead} disabled={pending}
+                    onChange={event => update({sessionRead: event.currentTarget.checked})} />
+                  Request read-only session access
+                </label>
+                <p>Saving does not grant access. Changes to an approved tile require a new grant.</p>
+                {draft.sessionRead && <p>While following a selected session, this tile can display data but its controls are read-only.</p>}
+                {error && <p className="user-tile-error" role="alert">{error}</p>}
+                {notice && <p role="status">{notice}</p>}
+                <HStack wrap="wrap" gap={2}>
+                  <Button type="submit" label="Save tile" variant="primary" isDisabled={pending} />
+                  <Button label="Back to user tiles" isDisabled={pending} onClick={() => go({mode: 'manage'})} />
+                  <Button label="Close" variant="ghost" isDisabled={pending} onClick={onClose} />
+                </HStack>
+              </form>
+              <UserTilePreview source={draft.source} sessionRead={draft.sessionRead} />
+            </div>
             {saved?.sessionRead && (
               <VStack className="user-tile-permission" gap={2} align="start" paddingBlockStart={3}>
                 <p>{saved.granted ? 'Session access granted.' : 'Session access not granted.'}</p>

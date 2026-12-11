@@ -10,7 +10,8 @@ use omgui_util::time::now_ms;
 use tokio::sync::mpsc;
 
 
-use super::{Checkout, Effects, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, finish, sessions, start_child};
+use super::{Checkout, Effects, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, check_capacity, finish, queued, run_agy_mode, run_board_cap, run_source_access, sessions, start_child, working};
+use super::admission::{self, Attempt, Entry};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
 const ANSWERED: &str = "The launch review is already answered";
@@ -38,11 +39,11 @@ pub(super) struct Pending {
     pub prompt: Prompt,
     pub files: Vec<LaunchReviewFile>,
     pub answer: Option<Vec<String>>,
-    pub recheck_caller: bool,
+    pub graph: bool,
 }
 
 impl Pending {
-    fn allowed(&self) -> bool {
+    pub(super) fn allowed(&self) -> bool {
         matches!(self.answer.as_deref(), Some([value]) if *value == answer::ALLOW_ONCE || *value == answer::ALLOW_SESSION)
     }
 }
@@ -116,41 +117,66 @@ fn enqueue(app: &Runtime, child: &str) -> Result<(), ()> {
     }
 }
 
-/// Removes the waiting launch and settles it: an allowed review re-checks the files and starts the child, anything else refuses it.
+/// Deny immediately, or admit the reviewed launch with the same queue as other background work.
 pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
-    let Some(pending) = app.state.interop.launches.remove(id) else { return Effects::none() };
-    resolve(app, pending)
+    let Some(pending) = app.state.interop.launches.get(id) else { return Effects::none() };
+    if !pending.allowed() { return fail_launch(app, id, "launch_review_declined"); }
+    if app.state.admission.should_defer()
+        && let Some(child) = app.state.interop.live.get(id)
+    {
+        child.status.send_replace(queued(id));
+    }
+    app.state.admission.push(Entry::Review(id.to_owned()));
+    admission::drive(app)
 }
 
-fn resolve(app: &mut Runtime, pending: Pending) -> Effects {
-    if !pending.allowed() { return fail_launch(app, &pending.id, "launch_review_declined"); }
-    // The selected checkout must be revalidated before reading it again. `start_child` does both.
+pub(super) fn resume(app: &mut Runtime, id: String) -> Attempt {
+    let Some(pending) = app.state.interop.launches.get(&id) else { return Attempt::done(Effects::none()) };
+    if app.state.interop.starting.is_some() || pending.graph && super::jam::runner::launch_paused(app, &id) {
+        return Attempt::Retry(Entry::Review(id), Effects::none());
+    }
+    match validate(app, pending) {
+        Ok(()) => {}
+        Err("too_many_children") => return Attempt::Retry(Entry::Review(id), Effects::none()),
+        Err(code) => return Attempt::done(fail_launch(app, &id, code)),
+    }
+    let pending = app.state.interop.launches.remove(&id).unwrap();
+    app.state.interop.live[&id].status.send_replace(working(&id));
+    let capabilities = pending.adapter.capabilities();
+    let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, pending.adapter, pending.files);
+    Attempt::launched(sessions::spawn(app, sessions::Spawn {
+        id: SessionId::from(pending.id.as_str()), harness: pending.harness, capabilities, start,
+        prompt: pending.prompt, config: pending.config, parent: pending.parent,
+    }))
+}
+
+fn validate(app: &Runtime, pending: &Pending) -> Result<(), &'static str> {
+    let child = app.state.interop.live.get(&pending.id).filter(|child| child.parent == pending.parent).ok_or("parent_not_active")?;
+    let config = app.services.config.load().map_err(|_| "interop_disabled")?;
+    let policy = &config.interop;
+    if !policy.target(&pending.harness) || pending.graph && !policy.inject("omp") { return Err("target_disabled"); }
+    if app.target_adapter(&pending.harness).is_none_or(|adapter| !Arc::ptr_eq(&adapter, &pending.adapter)) {
+        return Err("target_unavailable");
+    }
+    let access = if pending.graph {
+        let cap = run_board_cap(app, &pending.parent)?;
+        let mode = run_agy_mode(app, &pending.parent, policy);
+        let source = child.writer.read(|dom| dom.root().map(|root| run_source_access(app, &pending.parent, dom, root, mode.as_deref())))
+            .map_err(|_| "parent_not_active")?.ok_or("parent_not_active")?;
+        cap.min(source)
+    } else {
+        caller_access(app, &pending.parent, Some(&config))?
+    };
+    if pending.config.delegated_access.is_some_and(|grant| grant > access) { return Err("access_escalation_denied"); }
+    if policy.max_live == 0 || !pending.graph && policy.max_children == 0 { return Err("too_many_children_disabled"); }
+    check_capacity(app, &pending.parent, &pending.id, policy, pending.graph)?;
+    // A selected checkout is verified before reading it again in `start_child`.
     if pending.checkout.is_none() && !pending.adapter.launch_review(&pending.config.cwd)
         .is_ok_and(|files| same_launch_review(&files, &pending.files))
     {
-        return fail_launch(app, &pending.id, "launch_review_changed");
+        return Err("launch_review_changed");
     }
-    let live = app.state.interop.live.get(&pending.id).is_some_and(|child| child.parent == pending.parent);
-    if !live { return Effects::none(); }
-    let config = app.services.config.load().ok();
-    if !config.as_ref().is_some_and(|config| config.interop.target(&pending.harness)) {
-        return fail_launch(app, &pending.id, "target_disabled");
-    }
-    let Some(adapter) = app.target_adapter(&pending.harness).filter(|adapter| Arc::ptr_eq(adapter, &pending.adapter)) else {
-        return fail_launch(app, &pending.id, "target_unavailable");
-    };
-    if pending.recheck_caller {
-        let access = caller_access(app, &pending.parent, config.as_ref())
-            .and_then(|access| if pending.config.delegated_access.is_some_and(|grant| grant > access) { Err("access_escalation_denied") } else { Ok(access) });
-        if let Err(code) = access { return fail_launch(app, &pending.id, code); }
-    }
-    if app.state.interop.starting.is_some() { return fail_launch(app, &pending.id, "session_starting"); }
-    let capabilities = adapter.capabilities();
-    let start = start_child(app, &pending.isolation, pending.checkout, &pending.parent, pending.call, &pending.title, adapter, pending.files);
-    sessions::spawn(app, sessions::Spawn {
-        id: SessionId::from(pending.id.as_str()), harness: pending.harness, capabilities, start,
-        prompt: pending.prompt, config: pending.config, parent: pending.parent,
-    })
+    Ok(())
 }
 
 fn fail_launch(app: &mut Runtime, id: &str, code: &str) -> Effects {
@@ -168,7 +194,7 @@ pub(super) fn cancel_in(app: &mut Runtime, parent: &str, id: &str, writer: Optio
     if !app.state.interop.launches.get(id).is_some_and(|pending| pending.parent == parent) { return false; }
     let Some(pending) = app.state.interop.launches.remove(id) else { return false };
     let live = if writer.is_none() { app.sessions().get(parent).and_then(|session| session.writer) } else { None };
-    if let Some(writer) = writer.or(live.as_deref()) {
+    if pending.answer.is_none() && let Some(writer) = writer.or(live.as_deref()) {
         let _ = writer.commit(Draft::set(pending.decision, attr::STATUS, DecisionStatus::Cancelled));
     }
     true
