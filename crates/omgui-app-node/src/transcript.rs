@@ -87,7 +87,7 @@ pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Opti
     let commands = latest_commands(dom, NodeId(since))?.into_iter().filter_map(|mut command| {
         let object = command.as_object_mut()?;
         object.get("name")?.as_str()?;
-        object.retain(|key, value| match key {
+        object.retain(|key, value| match key.as_str() {
             "name" => true,
             "description" => value.is_string(),
             "aliases" => value.as_array_mut().is_some_and(|aliases| {

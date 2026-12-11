@@ -13,7 +13,7 @@ test('arrow navigation reaches every result and wraps in both directions without
   assert.equal(suggestionKeyAction(keyEvent('ArrowUp', {repeat: true}), 'options'), 'previous');
   let selection: Parameters<typeof suggestionIndex>[2] = null;
   for (let index = 1; index < rows.length; index++) {
-    const next = rows[suggestionIndex(rows, 'files', selection, 1)];
+    const next: (typeof rows)[number] = rows[suggestionIndex(rows, 'files', selection, 1)];
     assert.equal(next.key, `${index}`);
     selection = {popup: 'files', key: next.key};
   }
