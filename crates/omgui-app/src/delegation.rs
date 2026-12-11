@@ -193,7 +193,25 @@ pub struct DelegatedSend(pub Option<Arc<Mutex<Delivery>>>);
 
 pub fn working(id: &str) -> Json { json!({"id": id, "status": "working"}) }
 
-fn queued(id: &str) -> Json { json!({"id": id, "status": "queued", "reason": "memory_pressure"}) }
+const HOST_CAPACITY: &str = "host_capacity";
+
+fn queued(id: &str, reason: &str) -> Json { json!({"id": id, "status": "queued", "reason": reason}) }
+
+fn launch_wait_reason(app: &mut Runtime) -> Option<&'static str> {
+    let memory_pressure = app.state.admission.should_defer();
+    if !app.state.admission.has_task_room(admission::SESSION_TASKS) { Some(HOST_CAPACITY) }
+    else { memory_pressure.then_some("memory_pressure") }
+}
+
+fn show_queued(app: &Runtime, id: &str, reason: &str) {
+    if let Some(child) = app.state.interop.live.get(id) {
+        child.status.send_if_modified(|status| {
+            if status["reason"].as_str() == Some(reason) { return false; }
+            *status = queued(id, reason);
+            true
+        });
+    }
+}
 
 fn unsettled(id: &str, status: &Json) -> Json {
     if status["status"] == "queued" { status.clone() } else { working(id) }
@@ -451,7 +469,7 @@ fn subagent_harness(app: &Runtime, session: &str) -> Result<String, &'static str
     Ok(harness.to_owned())
 }
 
-pub(crate) fn handle(app: &mut Runtime, request: Request) -> Effects {
+pub(crate) fn handle(app: &mut Runtime, request: Request, probe_targets: bool) -> Effects {
     if let Operation::Wake(id, delivery) = &request.operation {
         return queue_result(app, &request.session, id, delivery.clone());
     }
@@ -484,17 +502,21 @@ pub(crate) fn handle(app: &mut Runtime, request: Request) -> Effects {
         return Effects::none();
     }
     if matches!(&request.operation, Operation::Delegate(_) | Operation::Subagent(_)) && !request.has_listener() { return Effects::none(); }
-    let probe = match &request.operation {
-        Operation::Delegate(args) if app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
-        Operation::Subagent(_) => subagent_harness(app, &request.session).ok()
+    let probe = match (probe_targets, &request.operation) {
+        (true, Operation::Delegate(args)) if app.needs_target_probe(&args.harness) => Some(Some(args.harness.clone())),
+        (true, Operation::Subagent(_)) => subagent_harness(app, &request.session).ok()
             .filter(|harness| app.needs_target_probe(harness)).map(Some),
-        Operation::Capabilities if app.has_unprobed_targets() => Some(None),
+        (true, Operation::Capabilities) if app.has_unprobed_targets() => Some(None),
         _ => None,
     };
     if let Some(target) = probe && caller_access(app, &request.session, config.as_ref()).is_ok() {
         return Effects::job(move |app| async move {
             app.probe_delegation_targets(target.as_deref()).await;
-            app.handle_interop(request);
+            // This request already probed. Unknown targets remain uncached for the next request.
+            app.with_orchestration(|runtime| {
+                let effects = handle(runtime, request, false);
+                runtime.launch(effects);
+            });
         });
     }
     let mut request = match request {
@@ -769,21 +791,21 @@ fn start_job(
         Ok((access, call, call.unwrap_or(root.id), PathBuf::from(cwd), root.str_attr(attr::PROJECT).map(str::to_owned), usage_parent))
     }).map_err(|_| "parent_not_active")??;
     if !cwd.is_absolute() || !cwd.is_dir() { return Err("parent_cwd_unavailable"); }
-    let defer = !graph && resume.is_none() && app.state.admission.should_defer();
-    if !defer && app.state.interop.starting.is_some() { return Err("session_starting"); }
+    let wait = if !graph && resume.is_none() { launch_wait_reason(app) } else { None };
+    if wait.is_none() && app.state.interop.starting.is_some() { return Err("session_starting"); }
     let id = resume.map_or_else(sessions::new_session_id, |(id, _)| id.to_owned());
     if let Err(code) = check_capacity(app, parent_id, &id, policy, graph)
-        && !(defer && code == "too_many_children" && policy.max_live != 0 && policy.max_children != 0)
+        && !(wait.is_some() && code == "too_many_children" && policy.max_live != 0 && policy.max_children != 0)
     {
         return Err(code);
     }
     let role = args.role.as_deref().unwrap_or("general");
     let title = args.title.as_deref().map(str::trim).filter(|title| !title.is_empty()).unwrap_or(role);
-    if defer {
+    if let Some(reason) = wait {
         if app.state.admission.delegate_queue_full() { return Err("launch_queue_full"); }
         if args.cwd.as_deref().is_some_and(|dir| dir.trim().is_empty() || !Path::new(dir).is_absolute()) { return Err("invalid_cwd"); }
         let call = call.expect("a delegation is anchored to its parent call");
-        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, Some(call), container, true)?;
+        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, Some(call), container, Some(reason))?;
         app.state.admission.push(admission::Entry::Delegate { id: id.clone(), parent: parent_id.to_owned(), call, args: Box::new(args.clone()) });
         return Ok(((id, updates, delivery), admission::wake(app)));
     }
@@ -810,7 +832,7 @@ fn start_job(
         child.status.send_replace(working(&id));
         (child.job, child.status.subscribe(), child.delivery.clone())
     } else {
-        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, call, container, false)?;
+        let (updates, delivery) = record_job(app, &id, parent_id, writer, graph, args, access, title, role, call, container, None)?;
         (app.state.interop.live[&id].job, updates, delivery)
     };
     let Some(decision) = decision else {
@@ -832,7 +854,7 @@ fn start_job(
 
 fn record_job(
     app: &mut Runtime, id: &str, parent: &str, writer: ParentJournal, graph: bool, args: &Delegate,
-    access: AccessLevel, title: &str, role: &str, call: Option<NodeId>, container: NodeId, deferred: bool,
+    access: AccessLevel, title: &str, role: &str, call: Option<NodeId>, container: NodeId, wait: Option<&str>,
 ) -> Result<Observation, &'static str> {
     let mut attrs = vec![(attr::KIND, JobKind::Subagent.into()), (attr::STATUS, JobStatus::Running.into()),
         (attr::ID, Value::from(id)), (attr::SESSION, id.into()), (attr::DELEGATED_ACCESS, access.as_str().into()),
@@ -841,9 +863,9 @@ fn record_job(
     attrs.extend(call.map(|call| (attr::CALL, call.into())));
     attrs.extend(args.request_id.as_deref().map(|value| (attr::REQUEST_ID, value.into())));
     let job = writer.commit(Draft::insert(container, ElementKind::Job, attrs, "")).map_err(|_| "parent_journal_unavailable")?.node;
-    let (status, updates) = watch::channel(if deferred { queued(id) } else { working(id) });
+    let (status, updates) = watch::channel(wait.map_or_else(|| working(id), |reason| queued(id, reason)));
     let delivery = Arc::new(Mutex::new(if graph { Delivery::Acknowledged } else if matches!(args.mode, Mode::Async) { Delivery::Wake } else { Delivery::Waiting }));
-    app.state.interop.live.insert(id.to_owned(), Child { parent: parent.to_owned(), job, writer, status, delivery: delivery.clone(), queued_delegate: deferred,
+    app.state.interop.live.insert(id.to_owned(), Child { parent: parent.to_owned(), job, writer, status, delivery: delivery.clone(), queued_delegate: wait.is_some(),
         answer_by: args.answer_by, opening_send: true, follow_up: false, previous_turn: None, announced: HashSet::new(), question: None, board_join: None });
     Ok((updates, delivery))
 }
@@ -860,6 +882,7 @@ fn resume_delegate(app: &mut Runtime, id: String, parent: String, call: NodeId, 
         let config = app.services.config.load().map_err(|_| "interop_disabled")?;
         let access = caller_access(app, &parent, Some(&config))?;
         if config.interop.max_live == 0 || config.interop.max_children == 0 { return Err("too_many_children_disabled"); }
+        if !app.state.admission.has_task_room(admission::SESSION_TASKS) { return Err(HOST_CAPACITY); }
         start_job(app, &parent, ParentJournal::Open(writer), Launch::Resume(&id, call), &args, &config.interop, access,
             |app, _, role| Ok(delegate_prompt(app, &parent, &args, role)))
     })();
@@ -868,7 +891,10 @@ fn resume_delegate(app: &mut Runtime, id: String, parent: String, call: NodeId, 
             mark_board_join(app, &parent, &args, &id);
             if app.state.interop.starting.as_deref() == Some(&id) { Attempt::launched(task) } else { Attempt::done(task) }
         }
-        Err("session_starting" | "too_many_children") => Attempt::Retry(Entry::Delegate { id, parent, call, args }, Effects::none()),
+        Err(code @ ("session_starting" | "too_many_children" | HOST_CAPACITY)) => {
+            if code == HOST_CAPACITY { show_queued(app, &id, code); }
+            Attempt::Retry(Entry::Delegate { id, parent, call, args }, Effects::none())
+        }
         Err(code) => Attempt::done(finish(app, &id, JobStatus::Error, code.into())),
     }
 }

@@ -60,6 +60,44 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     call
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unknown_delegation_target_is_probed_again_on_the_next_request() {
+    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    start(&app, dir.path(), "parent").await;
+
+    let executable = dir.path().join("omp");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.4.1' ;;
+    --help)
+        if [ ! -f "${0%/*}/probe-ready" ]; then
+            printf '%s\n' 'help temporarily unavailable' >&2
+            exit 1
+        fi
+        printf '%s\n' '  --no-tools    load no MCP, extensions or custom tools'
+        ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let config = OmpAdapterConfig { executable, ..OmpAdapterConfig::new("test-node", dir.path().join("state")) };
+    app.register_adapter(Arc::new(OmpAdapter::new(config)), OMP_APPROVAL_MODES);
+    let capabilities = || async {
+        match tokio::time::timeout(Duration::from_secs(4), app.interop("parent", Operation::Capabilities)).await.unwrap() {
+            Some(Reply::Capabilities(reply)) => reply,
+            other => panic!("expected delegation capabilities, got {other:?}"),
+        }
+    };
+
+    assert_eq!(capabilities().await["targets"], json!([]));
+    std::fs::write(dir.path().join("probe-ready"), "").unwrap();
+    assert_eq!(capabilities().await["targets"], json!([{"harness":"omp", "access":["read-only"], "models":[]}]));
+    app.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn subagent_mcp_is_caller_scoped_and_attributes_same_harness_work() {
     let directory = tempfile::tempdir().unwrap();

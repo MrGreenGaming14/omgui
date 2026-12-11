@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use omgui_contracts_account::{McpServerSpec, McpTransport};
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_harness::{Adapter, Answer, AudioCommand, AudioEvent, AudioRequest, BtwRecord, Availability, Capabilities, ContextDelivery, DeliveryError, DraftAttachments, Feature, GoalInfo, GoalOp, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, OMP_REWIND_TODOS_ATTR, OmpRewindTodo, Prompt, QueueKind, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SessionStats, SubagentTranscript, mention, unsupported};
-use omgui_contracts_harness::{NativeWorkerConfig, NativeWorkerStatus};
+use omgui_contracts_harness::{AvailabilityStatus, NativeWorkerConfig, NativeWorkerStatus};
 use omgui_contracts_base::tools::{CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, JobKind, JobStatus, MemorySink, NodeId, PatchSink, SCHEMA_VERSION, Value, attr};
 use omgui_util::LockExt;
@@ -139,7 +139,7 @@ impl OmpAdapterConfig {
     async fn add_goal_default(&self, session: &SessionConfig, options: &mut SpawnOptions) -> Result<()> {
         for scope in ["global", "project"] {
             let command = crate::kit::proc::session_command(session, &self.executable);
-            let Some(output) = access_probe(command, &["config", "list", "--scope", scope, "--json"]).await else {
+            let Ok(output) = access_probe(command, "config", &["list", "--scope", scope, "--json"]).await else {
                 return Ok(());
             };
             let Ok(settings) = serde_json::from_slice::<serde_json::Map<String, Json>>(&output) else {
@@ -343,11 +343,45 @@ fn is_allow(value: &Json) -> bool {
     value.as_str().is_some_and(|value| value.trim().eq_ignore_ascii_case("allow"))
 }
 
-async fn access_probe(mut command: tokio::process::Command, args: &[&str]) -> Option<Vec<u8>> {
-    command.args(args);
-    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).ok()?;
-    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command)).await.ok()?.ok()?;
-    result.status.success().then_some(result.stdout)
+#[derive(Debug)]
+struct ProbeFailure {
+    stage: &'static str,
+    status: Option<i32>,
+    // Retain the diagnostic without putting subprocess output in user-facing errors.
+    #[allow(dead_code)]
+    stderr: String,
+}
+
+impl ProbeFailure {
+    fn detail(&self) -> String {
+        let stage = self.stage;
+        match self.status {
+            Some(status) => format!("probe_failed: {stage} exit {status}"),
+            None => format!("probe_failed: {stage} exit unknown"),
+        }
+    }
+}
+
+impl From<ProbeFailure> for Error {
+    fn from(failure: ProbeFailure) -> Self {
+        Error::new(Errc::Io, failure.detail())
+    }
+}
+
+async fn access_probe(mut command: tokio::process::Command, stage: &'static str, args: &[&str]) -> Result<Vec<u8>, ProbeFailure> {
+    command.arg(stage).args(args);
+    let failed_to_run = || ProbeFailure { stage, status: None, stderr: String::new() };
+    track_tokio(&mut command, Owner::Job("OMP delegation capability".into())).map_err(|_| failed_to_run())?;
+    let result = tokio::time::timeout(ACCESS_PROBE_TIMEOUT, omgui_util::exec::output(&mut command))
+        .await.map_err(|_| failed_to_run())?.map_err(|_| failed_to_run())?;
+    if result.status.success() {
+        return Ok(result.stdout);
+    }
+    const LIMIT: usize = 2048;
+    let stderr = String::from_utf8_lossy(&result.stderr[result.stderr.len().saturating_sub(LIMIT)..]);
+    let mut start = stderr.len().saturating_sub(LIMIT);
+    while !stderr.is_char_boundary(start) { start += 1; }
+    Err(ProbeFailure { stage, status: result.status.code(), stderr: stderr[start..].to_owned() })
 }
 
 fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<tempfile::NamedTempFile> {
@@ -360,8 +394,9 @@ fn add_config(options: &mut SpawnOptions, dir: &Path, policy: &Json) -> Result<t
     Ok(file)
 }
 
-async fn effective_config(command: tokio::process::Command) -> Option<Json> {
-    serde_json::from_slice(&access_probe(command, &["config", "list", "--json"]).await?).ok()
+async fn effective_config(command: tokio::process::Command) -> Result<Json, ProbeFailure> {
+    let output = access_probe(command, "config", &["list", "--json"]).await?;
+    serde_json::from_slice(&output).map_err(|_| ProbeFailure { stage: "config JSON", status: Some(0), stderr: String::new() })
 }
 
 fn write_state_file(dir: &Path, name: &str, content: &str) -> Result<PathBuf> {
@@ -464,11 +499,10 @@ impl OmpAdapter {
             let relocated = source.filter(|source| *source != config.cwd.as_path());
             let read_only = access == AccessLevel::ReadOnly;
             let strict = matches!(access, AccessLevel::Ask | AccessLevel::Edits);
-            let help = access_probe(probe(), &["--help"]).await;
-            let help = help.as_deref().map(String::from_utf8_lossy);
-            let help = help.as_deref().unwrap_or_default();
-            let no_tools = no_tools_help(help);
-            let supported = delegation_support(help, no_tools.as_deref());
+            let help = access_probe(probe(), "--help", &[]).await?;
+            let help = String::from_utf8_lossy(&help);
+            let no_tools = no_tools_help(&help);
+            let supported = delegation_support(&help, no_tools.as_deref());
             if read_only && supported & READ_ONLY == 0 {
                 return fail(Errc::Unsupported, "OMP can't disable native MCP, extensions and custom tools; update OMP to delegate Read Only access");
             }
@@ -480,15 +514,13 @@ impl OmpAdapter {
             }
             let exact_reads = read_only && no_tools.is_some_and(|description| description.contains("only the built-in tools named in --tools"));
             let settings = if strict || relocated.is_some() || exact_reads || read_only && !config.host_tools.is_empty() {
-                effective_config(probe()).await
+                Some(effective_config(probe()).await?)
             } else { None };
             let same_policy = if let Some(source) = relocated {
                 let mut command = probe();
                 command.current_dir(source);
                 // Scoped config may resolve differently in a worktree.
-                if let Some(settings) = &settings {
-                    effective_config(command).await.is_some_and(|source| same_effective_policy(&source, settings))
-                } else { false }
+                same_effective_policy(&effective_config(command).await?, settings.as_ref().expect("relocated settings were probed"))
             } else {
                 source.is_some()
             };
@@ -521,7 +553,7 @@ impl OmpAdapter {
                     if home.and_then(|home| home.canonicalize().ok()).is_some_and(|home| config.cwd.canonicalize().is_ok_and(|cwd| cwd == home)) {
                         return fail(Errc::Unsupported, "OMP changes its working directory at home startup; choose a project folder to delegate writable access");
                     }
-                    let settings = settings.ok_or_else(|| Error::new(Errc::Unsupported, "OMP couldn't read the project's effective approval settings"))?;
+                    let settings = settings.expect("writable settings were probed");
                     let (mode, policy) = writable_policy(&settings, access, &config)?;
                     // OMP can run project-supplied language-server launchers
                     // before a tool call or from automatic write diagnostics.
@@ -538,7 +570,7 @@ impl OmpAdapter {
             let probe = crate::kit::proc::session_command(&config, &self.config.executable);
             // The launcher uses the native worker executor of this stock release.
             // An unknown release must not be trusted to enforce its tool policy.
-            if access_probe(probe, &["--version"]).await.as_deref().is_some_and(super::jam::compatible) {
+            if access_probe(probe, "--version", &[]).await.as_deref().is_ok_and(super::jam::compatible) {
                 options.jam_extension = write_state_file(&self.config.state_dir, "jam-launcher.ts", include_str!("jam-launcher.ts"))
                     .ok().and_then(|path| std::path::absolute(path).ok());
             }
@@ -668,11 +700,17 @@ impl Adapter for OmpAdapter {
     async fn availability(&self) -> Availability {
         let availability = Availability::probe(&self.config.executable, &["--version"]).await;
         let supported = if let Some(executable) = availability.executable.as_deref().filter(|_| availability.is_ready()) {
-            access_probe(tokio::process::Command::new(executable), &["--help"]).await.map_or(0, |help| {
-                let help = String::from_utf8_lossy(&help);
-                self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
-                delegation_support(&help, no_tools_help(&help).as_deref())
-            })
+            let help = match access_probe(tokio::process::Command::new(executable), "--help", &[]).await {
+                Ok(help) => help,
+                Err(failure) => return Availability {
+                    status: AvailabilityStatus::Unknown,
+                    detail: Some(failure.detail()),
+                    ..availability
+                },
+            };
+            let help = String::from_utf8_lossy(&help);
+            self.plugin_dirs.store(help.contains("--plugin-dir"), Ordering::Relaxed);
+            delegation_support(&help, no_tools_help(&help).as_deref())
         } else { 0 };
         self.delegation_support.store(supported, Ordering::Relaxed);
         availability

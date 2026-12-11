@@ -27,7 +27,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::delegation::{self as interop, Delegate, Isolation, Runtime, Effects, sessions::{self, Change}};
-use crate::delegation::admission::{self, Attempt, Entry};
+use crate::delegation::admission::{self, Attempt, Entry, SESSION_TASKS};
 
 use super::{join_as, opening_prompt, pings, runs};
 
@@ -482,7 +482,7 @@ pub fn changed(app: &mut Runtime, change: &Change) -> Effects {
     };
     let awaiting_ask = has_queued_ask(app, id);
     let native = if closed { native::owner_closed(app, id) } else { Effects::none() };
-    let effect = node_event(app, id, |run, path| {
+    let effect = node_event(app, id, closed, |run, path| {
         let reported = run.nodes.iter().any(|node| node.path == path && node.outcome.is_some());
         if !reported {
             if closed { return run.failed(path); }
@@ -498,7 +498,7 @@ pub(crate) fn launch_settled(app: &mut Runtime, id: &SessionId, started: bool) -
 }
 
 pub fn send_failed(app: &mut Runtime, id: &str) -> Effects {
-    let effect = if has_queued_ask(app, id) { Effects::none() } else { node_event(app, id, Run::failed) };
+    let effect = if has_queued_ask(app, id) { Effects::none() } else { node_event(app, id, false, Run::failed) };
     Effects::batch([effect, drive(app)])
 }
 
@@ -632,6 +632,12 @@ pub(super) fn report_step(app: &mut Runtime, key: &Key) {
     app.report("Can't save jam run", result);
 }
 
+pub(super) fn wait_for_host_capacity(app: &mut Runtime, key: &Key, path: &str) {
+    if app.state.jam.runs.active.get_mut(key).unwrap().run.set_waiting(path, Some("host capacity")) {
+        report_step(app, key);
+    }
+}
+
 pub(super) fn advance(app: &mut Runtime, key: &Key, step: impl FnOnce(&mut Run) -> Vec<Action>) -> Effects {
     let Some(active) = app.state.jam.runs.active.get_mut(key) else { return Effects::none() };
     active.run.set_clock(now_ms());
@@ -640,7 +646,7 @@ pub(super) fn advance(app: &mut Runtime, key: &Key, step: impl FnOnce(&mut Run) 
     apply(app, key, actions)
 }
 
-fn node_event(app: &mut Runtime, session: &str, step: impl FnOnce(&mut Run, &str) -> Vec<Action>) -> Effects {
+fn node_event(app: &mut Runtime, session: &str, closed: bool, step: impl FnOnce(&mut Run, &str) -> Vec<Action>) -> Effects {
     let runs = &app.state.jam.runs;
     let Some(binding) = runs.sessions.get(session).filter(|binding| !binding.terminal) else { return Effects::none() };
     if runs.active.get(&binding.key).and_then(|active| active.run.outcomes(&binding.path)).is_none() { return Effects::none(); }
@@ -648,6 +654,9 @@ fn node_event(app: &mut Runtime, session: &str, step: impl FnOnce(&mut Run, &str
     let effect = advance(app, &key, |run| step(run, &path));
     if !app.state.jam.runs.active.get(&key).is_some_and(|active| active.run.outcomes(&path).is_some()) {
         retire_binding(app, session);
+    }
+    if !closed && app.state.jam.runs.sessions.get(session).is_some_and(|binding| binding.terminal) {
+        return Effects::batch([sessions::interrupt_and_close(app, session), effect]);
     }
     effect
 }
@@ -794,15 +803,22 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, mut start: Start) -> At
         } else {
             let harness = start.harness.clone();
             Effects::job(move |app| async move {
-                app.probe_delegation_targets(Some(&harness)).await;
+                let ready = app.probe_delegation_targets(Some(&harness)).await;
                 app.with_orchestration(|runtime| {
                     runtime.state.probe_for_jam = false;
-                    let effects = drive(runtime);
-                    runtime.launch(effects);
+                    // Unknown probes are not cached; let the queue timer pace retries.
+                    if ready {
+                        let effects = drive(runtime);
+                        runtime.launch(effects);
+                    }
                 });
             })
         };
         return Attempt::Retry(Entry::Agent { key, start }, effects);
+    }
+    if !app.state.admission.has_task_room(SESSION_TASKS) {
+        wait_for_host_capacity(app, &key, &start.path);
+        return Attempt::Retry(Entry::Agent { key, start }, Effects::none());
     }
     match launch(app, &key, &start, args, &config.interop) {
         Ok(Launch { session, task, model, effort }) => {

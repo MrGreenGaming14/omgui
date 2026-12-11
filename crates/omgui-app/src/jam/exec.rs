@@ -14,7 +14,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::runner::{self, Key};
 use crate::delegation::{Runtime, Effects};
-use crate::delegation::admission::{Attempt, Entry};
+use crate::delegation::admission::{Attempt, Entry, PROGRAM_TASKS};
 use omgui_jam::run::RunStatus;
 
 #[derive(Default)]
@@ -170,7 +170,7 @@ fn authorized(app: &Runtime, key: &Key, exec: &Exec) -> Result<(ResolvedInvocati
 }
 
 fn admit(app: &mut Runtime, key: &Key, exec: Exec, invocation: ResolvedInvocation, by: &str) -> Effects {
-    if app.state.admission.should_defer() {
+    if app.state.admission.should_defer() || !app.state.admission.has_task_room(PROGRAM_TASKS) {
         app.state.admission.push(Entry::Program { key: key.clone(), exec });
         return Effects::none(); // The run driver wakes the shared queue after applying its actions.
     }
@@ -184,7 +184,13 @@ pub(crate) fn launch_queued(app: &mut Runtime, key: Key, exec: Exec) -> Attempt 
     };
     if run.status == RunStatus::Paused { return Attempt::Retry(Entry::Program { key, exec }, Effects::none()); }
     match authorized(app, &key, &exec) {
-        Ok((invocation, by)) => Attempt::launched(dispatch(app, &key, exec, invocation, by)),
+        Ok((invocation, by)) => {
+            if !app.state.admission.has_task_room(PROGRAM_TASKS) {
+                runner::wait_for_host_capacity(app, &key, &exec.path);
+                return Attempt::Retry(Entry::Program { key, exec }, Effects::none());
+            }
+            Attempt::launched(dispatch(app, &key, exec, invocation, by))
+        }
         Err(Unauthorized::Approval(invocation)) => Attempt::done(hold(app, &key, &exec.path, &invocation)),
         Err(Unauthorized::Directory(error)) => Attempt::done(spawn(app, &key, exec, Err(error))),
     }

@@ -276,6 +276,7 @@ impl Run {
         node.approval = None;
         node.approval_at = None;
         node.state = NodeState::Held;
+        node.waiting = None;
         self.log(Some(row), format!("{path} held for approval"));
     }
 
@@ -295,6 +296,7 @@ impl Run {
     pub fn program_dispatched(&mut self, path: &str, invocation: &ResolvedInvocation) {
         let Some(row) = self.program_row(path) else { return };
         let node = &mut self.nodes[row];
+        node.waiting = None;
         let previous = node.pending.take().or(node.invocation.take());
         if previous.as_ref().is_some_and(|pending| pending.reviewed_key() != Some(invocation.approval_key())) {
             node.approval = None;

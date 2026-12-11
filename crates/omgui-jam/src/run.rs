@@ -67,6 +67,8 @@ pub struct NodeRun {
     pub item: Option<String>,
     pub visit: u32,
     pub state: NodeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     pub outcome: Option<String>,
     pub summary: Option<String>,
     pub items: Vec<String>,
@@ -331,6 +333,13 @@ impl Run {
     pub fn set_clock(&mut self, now_ms: i64) { self.clock = now_ms; }
     pub fn set_initial_author(&mut self, by: &str) { self.initial_author = Some(by.into()); }
 
+    pub fn set_waiting(&mut self, path: &str, reason: Option<&str>) -> bool {
+        let Some(node) = self.nodes.iter_mut().rfind(|node| node.path == path) else { return false };
+        if node.waiting.as_deref() == reason { return false; }
+        node.waiting = reason.map(str::to_owned);
+        true
+    }
+
     fn log(&mut self, row: Option<usize>, text: String) {
         if self.activity.len() >= 200 { self.activity.pop_front(); }
         self.activity.push_back(Activity { at: self.clock, path: row.map(|row| self.nodes[row].path.clone()), text });
@@ -354,6 +363,7 @@ impl Run {
         }
         node.execution.get_or_insert(ExecutionBinding::Session { fallback_reason: None });
         node.session = Some(session.into());
+        node.waiting = None;
         node.record_launch_settings(model, effort);
     }
 
@@ -380,6 +390,7 @@ impl Run {
         if expected.as_str() != attempt_id { return false }
         if let Some(existing) = worker { return existing.as_str() == worker_id }
         *worker = Some(worker_id.into());
+        node.waiting = None;
         node.record_launch_settings(model, effort);
         true
     }
@@ -759,6 +770,7 @@ impl Run {
         let node = NodeRun {
             path: path.clone(), node: model.id.clone(), instance: context.prefix.clone(), item: job.item.clone(),
             visit: group.visit, state: NodeState::Running, outcome: None, summary: None, items: Vec::new(), session: None,
+            waiting: None,
             execution: None, model: None, effort: None, launch_settings_recorded: false,
             visits: vec![Visit { n: group.visit, started: self.clock, ended: None, outcome: None, exit: None, output: None }],
             added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
@@ -820,6 +832,7 @@ impl Run {
     fn finish_node(&mut self, row: usize, state: NodeState) {
         let node = &mut self.nodes[row];
         node.state = state;
+        node.waiting = None;
         node.pending = None;
         let outcome = node.outcome.clone();
         let visit = node.current_visit();

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
 use omgui_jam::run::RunStore;
@@ -372,7 +372,7 @@ impl Application {
     pub fn handle_interop(&self, request: Request) {
         self.start_orchestration();
         self.with_orchestration(|runtime| {
-            let effects = super::handle(runtime, request);
+            let effects = super::handle(runtime, request, true);
             runtime.launch(effects);
         });
     }
@@ -546,7 +546,8 @@ impl Application {
 impl Application {
     pub(crate) fn forget_delegation_target(&self, id: &str) { self.0.orchestration.state.locked().targets.remove(id); }
 
-    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) {
+    /// Returns false if a current adapter's availability could not be determined.
+    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) -> bool {
         let _probe = self.0.orchestration.target_probe.lock().await;
         let candidates = {
             let state = self.0.orchestration.state.locked();
@@ -560,14 +561,20 @@ impl Application {
             (id, adapter, availability)
         })).await;
         let mut state = self.0.orchestration.state.locked();
+        let mut complete = true;
         for (id, adapter, availability) in availability {
             if self.adapter(id).is_none_or(|current| !Arc::ptr_eq(&current, &adapter)) { continue; }
             if state.targets.get(id).is_some_and(|target| target.is_current(&adapter)) { continue; }
+            if availability.status == AvailabilityStatus::Unknown {
+                complete = false;
+                continue;
+            }
             state.targets.insert(id.to_owned(), TargetInfo {
                 label: id.to_owned(),
                 available: availability.is_ready(), executable: availability.executable,
                 models: Vec::new(), adapter: Arc::downgrade(&adapter),
             });
         }
+        complete
     }
 }

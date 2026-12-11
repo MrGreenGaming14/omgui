@@ -3,7 +3,7 @@ mod common;
 use std::{fs, path::{Path, PathBuf}, sync::Arc};
 
 use common::{application, start, until};
-use omgui_app::{Application, delegation::OrchestrationEvent};
+use omgui_app::{AppEvent, Application, delegation::OrchestrationEvent};
 use omgui_bus::{JournalOptions, Store};
 use omgui_contracts_base::{delegation::AccessLevel, tools::{CallCtx, ToolOutput}};
 use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt};
@@ -441,6 +441,27 @@ to = 'next'
 "#;
 
 #[tokio::test]
+async fn finished_session_worker_is_closed() {
+    let test = Jam::new(&[ROOT]).await;
+    test.project_file("jams/close-worker.toml", CHAIN);
+    test.prompt(ROOT, "jammin close-worker").await;
+    let worker = test.wait_node(ROOT, "first").await;
+    assert!(test.app.binding(&worker).is_some());
+
+    let mut events = test.app.subscribe();
+    finish(&test.app, &worker, "ok", "First done", &[]).await;
+    until(|| {
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, AppEvent::Closed { session } if session == worker) { return Some(()); }
+        }
+        None
+    }).await;
+    assert!(test.app.binding(&worker).is_none());
+    assert!(test.app.snapshot(&worker).is_ok(), "closing the worker must preserve its journal");
+    test.app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn long_loop_keeps_the_board_journal_small() {
     let test = Jam::new(&[ROOT]).await;
     test.app.open_jam(ROOT).unwrap();
@@ -566,17 +587,20 @@ async fn pause_prevents_starts_resume_continues_and_cancel_interrupts_live_nodes
     let id = test.record(ROOT).id;
     test.app.control_jam(ROOT, &id, Control::Pause);
     assert_eq!(test.record(ROOT).status, RunStatus::Paused);
+    assert_eq!(test.harness.seen().interrupts, 0, "pause does not interrupt ongoing work");
     finish(&test.app, &first, "ok", "First done", &[]).await;
     until(|| (test.record(ROOT).nodes[0].state == NodeState::Done).then_some(())).await;
     assert!(test.node_session(ROOT, "next").is_none());
     assert!(test.node_session(ROOT, "also").is_none());
-    assert_eq!(test.harness.seen().interrupts, 0, "pause does not interrupt ongoing work");
+    until(|| (test.app.library().live(&first).is_none() && test.harness.seen().interrupts > 0).then_some(())).await;
+    let interrupts_before_cancel = test.harness.seen().interrupts;
     test.app.control_jam(ROOT, &id, Control::Resume);
     let next = test.wait_node(ROOT, "next").await;
     let also = test.wait_node(ROOT, "also").await;
     test.app.control_jam(ROOT, &id, Control::Cancel);
-    until(|| (test.app.library().live(&next).is_none() && test.app.library().live(&also).is_none()).then_some(())).await;
-    assert_eq!(test.harness.seen().interrupts, 2);
+    until(|| (test.app.library().live(&next).is_none() && test.app.library().live(&also).is_none()
+        && test.harness.seen().interrupts >= interrupts_before_cancel + 2).then_some(())).await;
+    assert_eq!(test.harness.seen().interrupts - interrupts_before_cancel, 2);
     test.result(ROOT, "Run control cancelled").await;
     test.app.shutdown().await.unwrap();
 }

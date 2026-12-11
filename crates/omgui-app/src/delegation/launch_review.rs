@@ -10,8 +10,8 @@ use omgui_util::time::now_ms;
 use tokio::sync::mpsc;
 
 
-use super::{Checkout, Effects, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, check_capacity, finish, queued, run_agy_mode, run_board_cap, run_source_access, sessions, start_child, working};
-use super::admission::{self, Attempt, Entry};
+use super::{Checkout, Effects, HOST_CAPACITY, Isolation, Operation, ParentJournal, Request, Runtime, caller_access, check_capacity, finish, launch_wait_reason, run_agy_mode, run_board_cap, run_source_access, sessions, show_queued, start_child, working};
+use super::admission::{self, Attempt, Entry, SESSION_TASKS};
 
 pub(super) const REQUEST: &str = "loa-launch-review";
 const ANSWERED: &str = "The launch review is already answered";
@@ -121,11 +121,7 @@ fn enqueue(app: &Runtime, child: &str) -> Result<(), ()> {
 pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
     let Some(pending) = app.state.interop.launches.get(id) else { return Effects::none() };
     if !pending.allowed() { return fail_launch(app, id, "launch_review_declined"); }
-    if app.state.admission.should_defer()
-        && let Some(child) = app.state.interop.live.get(id)
-    {
-        child.status.send_replace(queued(id));
-    }
+    if let Some(reason) = launch_wait_reason(app) { show_queued(app, id, reason); }
     app.state.admission.push(Entry::Review(id.to_owned()));
     admission::drive(app)
 }
@@ -133,6 +129,10 @@ pub(crate) fn settle(app: &mut Runtime, id: &str) -> Effects {
 pub(super) fn resume(app: &mut Runtime, id: String) -> Attempt {
     let Some(pending) = app.state.interop.launches.get(&id) else { return Attempt::done(Effects::none()) };
     if app.state.interop.starting.is_some() || pending.graph && super::jam::runner::launch_paused(app, &id) {
+        return Attempt::Retry(Entry::Review(id), Effects::none());
+    }
+    if !app.state.admission.has_task_room(SESSION_TASKS) {
+        show_queued(app, &id, HOST_CAPACITY);
         return Attempt::Retry(Entry::Review(id), Effects::none());
     }
     match validate(app, pending) {
