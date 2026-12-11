@@ -6,6 +6,7 @@ import {
   parseTranscript, parseUserTileReview, parseUserTiles, requests, tileWindowPolicy,
 } from './ipc';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
+import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILE_NAME_BYTES } from './promptFiles';
 
 const expectedURL = 'file:///app/desktop/dist/renderer/index.html';
 
@@ -49,7 +50,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], 'queue', '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'queue', [], '/tmp/session-store']],
     [requests.reconnectSession, [row.id, 'do not send this draft']],
     [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
@@ -229,6 +230,74 @@ test('enforces both prompt image count and aggregate byte limits', () => {
   half.set(png);
   assert.equal(requests.send.parse([row.id, '', [half, half]])[2]?.[1]?.byteLength, half.byteLength);
   assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
+});
+
+test('accepts valid file-only and mixed prompts while rejecting unsafe filenames, extra keys, and raw paths', () => {
+  const txt = { name: 'notes.txt', bytes: new TextEncoder().encode('hello') };
+  const emptyFile = { name: 'Makefile', bytes: new Uint8Array(0) };
+  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
+  const xslx = { name: 'sheet.xslx', bytes: Uint8Array.of(0x50, 0x4b, 0x03, 0x04) };
+  assert.deepEqual(requests.send.parse([row.id, '', undefined, undefined, [txt, emptyFile]]),
+    [row.id, '', undefined, undefined, [txt, emptyFile]]);
+  assert.deepEqual(requests.send.parse([row.id, 'Review', [png], 'steer', [ppt, xslx]]),
+    [row.id, 'Review', [png], 'steer', [ppt, xslx]]);
+
+  assert.throws(() => requests.send.parse([row.id, ' \t', undefined, undefined, []]), /Invalid message/);
+
+  for (const invalid of [
+    null,
+    '/tmp/notes.txt',
+    ['/tmp/notes.txt'],
+    [{ name: 'notes.txt', bytes: txt.bytes, path: '/tmp/notes.txt' }],
+    [{ name: 'notes.txt', bytes: txt.bytes, mime: 'text/plain' }],
+    [{ name: 'notes.txt', bytes: Array.from(txt.bytes) }],
+    [{ name: 'notes.txt', bytes: Uint8ClampedArray.from(txt.bytes) }],
+  ]) {
+    assert.throws(() => requests.send.parse([row.id, 'Hello', undefined, undefined, invalid]), /Invalid prompt file/);
+  }
+  assert.throws(
+    () => requests.send.parse([row.id, 'Hello', undefined, undefined,
+      [{ name: 'notes.txt', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) }]]),
+    /Send PNG attachments as images/,
+  );
+
+  for (const badName of [
+    '', '.', '..', 'notes.', ' lead.txt', 'trail.txt ',
+    'sub/notes.txt', 'sub\\notes.txt', 'C:notes.txt', 'notes.txt:stream',
+    'bad<file>.txt', 'bad|file.txt', 'bad"file.txt', 'bad?file.txt', 'bad*file.txt',
+    'CON', 'con.txt', 'NUL.docx', 'PRN.ppt', 'aux.xlsx', 'COM1', 'lpt9.pdf',
+    'line\nbreak.txt', 'nul\0.txt', '\u202Etxt.exe', 'a'.repeat(MAX_PROMPT_FILE_NAME_BYTES + 1),
+  ]) {
+    assert.throws(
+      () => requests.send.parse([row.id, 'Hello', undefined, undefined, [{ name: badName, bytes: txt.bytes }]]),
+      /Invalid prompt file name/,
+    );
+  }
+});
+
+test('enforces prompt file count and aggregate byte limits', () => {
+  const file = { name: 'notes.txt', bytes: Uint8Array.of(1, 2, 3) };
+  const files = Array.from({ length: MAX_PROMPT_FILES }, () => file);
+  assert.equal(requests.send.parse([row.id, '', undefined, undefined, files])[4]?.length, MAX_PROMPT_FILES);
+  assert.throws(() => requests.send.parse([row.id, '', undefined, undefined, [...files, file]]), /at most 16 files/);
+
+  const half = { name: 'part.bin', bytes: new Uint8Array(MAX_PROMPT_FILE_BYTES / 2) };
+  assert.equal(requests.send.parse([row.id, '', undefined, undefined, [half, half]])[4]?.[1]?.bytes.byteLength, half.bytes.byteLength);
+  assert.throws(() => requests.send.parse([row.id, '', undefined, undefined, [half, half, file]]), /total size exceeds/);
+});
+
+test('transcript files retain safe display metadata without exposing host paths or raw bytes', () => {
+  const safe = { name: 'deck.ppt', kind: 'Legacy PowerPoint (.ppt)', bytes: 128 };
+  const transcript = { status: '', working: false, decisions: [] };
+  const parsed = parseTranscript(JSON.stringify({
+    ...transcript,
+    messages: [{ id: '1', role: 'user', text: '', files: [{ ...safe, path: '/private/files-abc/1/deck.ppt', raw: [1, 2] }] }],
+  }));
+  assert.deepEqual(parsed.messages[0]?.files, [safe]);
+  assert.throws(() => parseTranscript(JSON.stringify({
+    ...transcript,
+    messages: [{ id: '1', role: 'user', text: '', files: [{ name: '../escape.txt', kind: 'Text file', bytes: 10 }] }],
+  })), /Invalid transcript file/);
 });
 
 test('preserves harness readiness and rejects malformed choices', () => {

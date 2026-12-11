@@ -4,12 +4,14 @@ import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Popover} from '@astryxdesign/core/Popover';
-import {Selector} from '@astryxdesign/core/Selector';
+import {Selector, SelectorOption} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type SVGProps} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SVGProps} from 'react';
 import type {SessionControlSelection, SessionControlState, SessionLaunchChoices} from '../shared/sessionControls';
 import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
+import {buildModelControlPlan} from './modelIdentity';
+import {modelMark} from './ModelMarks';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
@@ -55,12 +57,6 @@ function ControlGlyph({children, ...props}: SVGProps<SVGSVGElement>) {
     strokeLinecap="round" strokeLinejoin="round" {...props}>{children}</svg>;
 }
 
-function ModelGlyph(props: SVGProps<SVGSVGElement>) {
-  return <ControlGlyph {...props}>
-    <path d="M10 3.5Q10.8 11.2 17.5 12Q10.8 12.8 10 20.5Q9.2 12.8 2.5 12Q9.2 11.2 10 3.5zM19 2.5v4m-2-2h4m-1.5 12.5v3M18 18.5h3" />
-  </ControlGlyph>;
-}
-
 // Git fork glyph: lucide-static v0.468.0 (ISC).
 function RoleGlyph(props: SVGProps<SVGSVGElement>) {
   return <ControlGlyph {...props}>
@@ -77,33 +73,27 @@ function PermissionGlyph(props: SVGProps<SVGSVGElement>) {
   </ControlGlyph>;
 }
 
-type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'hasSearch'> & {
+type PickerProps = Pick<ComponentProps<typeof Selector>, 'options' | 'isDisabled' | 'hasSearch' | 'renderOption' | 'renderValue'> & {
   value: string;
   onChange: (value: string) => void;
 };
 
-function ControlPicker({label, icon, inheritedLabel, ...props}: PickerProps & {
+function ControlPicker({label, icon, inheritedLabel, renderValue, ...props}: PickerProps & {
   label: string;
-  icon: typeof ModelGlyph;
+  icon: ComponentProps<typeof Selector>['startIcon'];
   inheritedLabel?: string;
 }) {
   return <Selector {...props} label={label} isLabelHidden size="sm" variant="ghost" placement="above"
     containerClassName="session-control-picker" controlClassName="session-control-trigger" startIcon={icon}
     renderValue={props.value === emptyChoice && inheritedLabel
       ? () => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>{inheritedLabel}</Text>
-      : undefined} />;
+      : renderValue} />;
 }
 
-function modelDisplayName(id: string, models: SessionControlState['models']) {
-  const name = models.find(model => model.id === id)?.name;
-  if (name && name !== id) return name;
-  return (id.slice(id.lastIndexOf('/') + 1) || id).replace(/[-_]+/g, ' ')
-    .replace(/^gpt\s+(?=\d)/i, 'GPT-').replace(/^gpt\b/i, 'GPT').replace(/\b[a-z]/g, letter => letter.toUpperCase());
-}
-
-function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
+function ModelEntry({label, model, icon, isOmp, disabled, onSet, onReset}: {
   label: string;
   model: string | null | undefined;
+  icon: ReactNode;
   isOmp: boolean;
   disabled: boolean;
   onSet: (model: string) => void;
@@ -134,7 +124,7 @@ function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
         </VStack>
       }>
       {trigger => <Button {...trigger} label={`Model: ${label}`} variant="ghost" size="sm" isDisabled={disabled}
-        className="session-control-trigger" icon={<Icon icon={ModelGlyph} color="secondary" />}
+        className="session-control-trigger" icon={icon}
         endContent={<Icon icon="chevronDown" size="xsm" color="secondary" />}>{label}</Button>}
     </Popover>
   );
@@ -253,7 +243,19 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   }
 
   const isDraft = session === null;
-  if (!state) return readError ? (
+  const hasReset = Boolean(session && state?.modelPending);
+  const modelControls = useMemo(() => {
+    if (!state) return;
+    const plan = buildModelControlPlan({state, draft, isDraft, needsModel, hasReset, emptyChoice, resetChoice});
+    const options: ComponentProps<typeof Selector>['options'] = plan.options.map(option => ({
+      value: option.value,
+      label: plan.hasSearch ? option.searchLabel : option.displayLabel,
+      description: option.description,
+      icon: option.isAction ? undefined : modelMark(option.brand),
+    }));
+    return {plan, options};
+  }, [state, draft, isDraft, needsModel, hasReset]);
+  if (!state || !modelControls) return readError ? (
     <VStack gap={2} hAlign="start" className="session-controls">
       <Text role="status" type="supporting" wordBreak="break-word">{readError}</Text>
       <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
@@ -264,11 +266,8 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   const model = isDraft ? draft?.model : state.model;
   const role = isDraft ? draft?.role : state.role;
   const permission = isDraft ? draft?.permission : state.permission;
-  const options = state.models.map(({id, name}) => ({value: id, label: name || id, description: name && name !== id ? id : undefined}));
-  if (model && !options.some(option => option.value === model)) options.unshift({value: model, label: model, description: undefined});
-  const inheritedModel = state.model && isDraft && !role ? options.find(option => option.value === state.model)?.label ?? state.model : undefined;
-  const modelDefault = inheritedModel ? `Harness default (${inheritedModel})` : isDraft && role ? `From role ${role}` : 'Harness default';
-  if (isDraft || !model) options.unshift({value: emptyChoice, label: modelDefault, description: undefined});
+  const resetModel = session && state.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
+  const {plan: modelPlan, options: modelOptions} = modelControls;
   const roles = state.roles.map(name => ({value: name, label: name}));
   if (role && !state.roles.includes(role)) roles.unshift({value: role, label: role});
   roles.unshift({value: emptyChoice, label: 'No role'});
@@ -278,22 +277,24 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   const permissionDefault = inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
   if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
   const disabled = changing || loading;
-  const hasModels = options.length > (isDraft || !model ? 1 : 0);
   const showRole = roles.length > 1 || state.harness === 'omp';
-  const manualModel = state.modelUnavailable && !state.bound;
-  const resetModel = session && state.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
-  if (resetModel && !manualModel) options.push({value: resetChoice, label: 'Undo change', description: undefined});
-  const showModel = hasModels || !!state.modelUnavailable || !!resetModel;
+  const showModel = modelPlan.hasModels || !!state.modelUnavailable || !!resetModel;
   const showPermissions = !!state.delegatedAccess || state.permissions.length > 0;
-  const effectiveModel = model ?? (isDraft && !role ? state.model : null);
   return (
     <VStack gap={1} className="session-controls" role="group" aria-label="Session controls" aria-busy={disabled}>
       {(showModel || showRole || showPermissions) && <HStack gap={1} vAlign="center" className="session-controls-fields">
-        {manualModel ? <ModelEntry model={effectiveModel} isOmp={state.harness === 'omp'} disabled={disabled}
-          label={effectiveModel ? modelDisplayName(effectiveModel, state.models) : needsModel ? 'Choose model' : modelDefault}
+        {modelPlan.manualModel ? <ModelEntry model={modelPlan.effectiveModel} icon={modelMark(modelPlan.activeBrand)}
+          isOmp={state.harness === 'omp'} disabled={disabled} label={modelPlan.manualLabel}
           onSet={value => void change('model', value)} onReset={resetModel} />
-          : showModel && <ControlPicker label="Model" icon={ModelGlyph} hasSearch={options.length > 8}
-            value={model ?? emptyChoice} options={options} inheritedLabel={inheritedModel} isDisabled={disabled || (!hasModels && !resetModel)}
+          : showModel && <ControlPicker label="Model" icon={modelMark(modelPlan.activeBrand)} hasSearch={modelPlan.hasSearch}
+            value={model ?? emptyChoice} options={modelOptions} inheritedLabel={modelPlan.inheritedModel}
+            isDisabled={disabled || (!modelPlan.hasModels && !resetModel)}
+            renderOption={option => <SelectorOption icon={option.icon}
+              label={modelPlan.displayLabels.get(option.value) ?? option.label ?? option.value}
+              description={option.description} />}
+            renderValue={option => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>
+              {modelPlan.displayLabels.get(option.value) ?? option.label ?? option.value}
+            </Text>}
             onChange={value => value === resetChoice ? resetModel?.() : void change('model', value ?? undefined)} />}
         {showRole && <ControlPicker label="Role" icon={RoleGlyph} value={role ?? emptyChoice} options={roles}
           isDisabled={disabled || roles.length < 2} onChange={value => {

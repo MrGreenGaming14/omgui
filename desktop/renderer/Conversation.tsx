@@ -1,4 +1,4 @@
-import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject} from 'react';
+import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
@@ -8,9 +8,11 @@ import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@a
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -18,11 +20,11 @@ import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
-import {activeImages, changeDraftText, imageColor, imageTokens, pasteImages, removeImage, type Draft} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
-import {AttachImages} from './AttachImages';
+import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
@@ -110,7 +112,13 @@ type QueuedControls = {
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
-const Message = memo(function Message({id, sessionId, role, text, images, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
+function FileChipIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" {...props}>
+    <path d="M6 3h8l4 4v14H6z M14 3v5h4" />
+  </svg>;
+}
+
+const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
   Transcript['messages'][number] & {
     sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
     autoExpandPreview: boolean; working: boolean;
@@ -120,7 +128,14 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
           <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
-          <MessageContent role={role} text={text} />
+          {text && <MessageContent role={role} text={text} />}
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
           {withdrawQueued && <HStack gap={1} wrap="wrap">
             <Button label="Edit" aria-label="Edit queued message" size="sm" variant="ghost"
               isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'edit')} />
@@ -153,6 +168,13 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
         <ChatMessageBubble className="user-bubble">
           {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
             : text && <MessageContent role={role} text={text} />}
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
           {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
             {images.map(({key, label}, index) => {
               if (!key) return <Text key={index}>{label} unavailable</Text>;
@@ -303,6 +325,9 @@ type ComposerProps = {
 
 function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
+  const isNonlocal = Boolean(id?.startsWith('peer:'));
+  const draftSession = useRef(id);
+  draftSession.current = id;
   // Only the composer subscribes. Workspace reads the current draft at action time.
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
@@ -312,8 +337,9 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
   const [modelReady, setModelReady] = useState(false);
   const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
-  const canSubmit = Boolean(draft.text.trim()) && !sending && (id !== null || !newSession.starting);
+  const canSubmit = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
   const images = useMemo(() => activeImages(draft), [draft]);
+  const attachedFiles = draft.files;
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
@@ -359,18 +385,48 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     drafts.setError(id, undefined);
   }
 
-  function insertImages(files: File[]) {
-    const input = editor.current;
-    if (!input) return;
-    if (files.some(file => file.type !== 'image/png')) { drafts.setError(id, 'Choose PNG images.'); return; }
-    const paste = pasteImages(getSnapshot().draft, files, input.selectionStart, input.selectionEnd);
-    drafts.setError(id, paste.warning);
-    if (!paste.draft) return;
-    input.focus({preventScroll: true});
-    if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
-      input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
+  function removeAttachedFile(fileId: number) {
+    updateDraft(id, removeFile(getSnapshot().draft, fileId));
+    drafts.setError(id, undefined);
+  }
+
+  async function attachFiles(selected: File[]): Promise<string | undefined> {
+    if (!selected.length) return undefined;
+    if (isNonlocal) {
+      const message = 'File attachments are only supported in local sessions.';
+      drafts.setError(id, message);
+      return message;
     }
-    updateDraft(id, paste.draft);
+    const input = editor.current;
+    if (!input) return undefined;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const classified = await Promise.all(selected.map(async file => ({file, isPng: await isPngFile(file)})));
+    if (draftSession.current !== id || editor.current !== input) return 'The conversation changed. Attach the files again.';
+    const pngs = classified.filter(entry => entry.isPng).map(entry => entry.file);
+    const others = classified.filter(entry => !entry.isPng).map(entry => entry.file);
+    const currentDraft = getSnapshot().draft;
+    if (pngs.length && (value !== input.value || start !== input.selectionStart || end !== input.selectionEnd)) {
+      const message = 'The draft or selection changed. Attach the images again.';
+      drafts.setError(id, message);
+      return message;
+    }
+    const imageResult = pngs.length ? pasteImages(currentDraft, pngs, start, end) : {draft: currentDraft, inserted: ''};
+    if (imageResult.warning || !imageResult.draft) {
+      drafts.setError(id, imageResult.warning);
+      return imageResult.warning;
+    }
+    const fileResult = others.length ? addFiles(imageResult.draft, others) : {draft: imageResult.draft};
+    if (fileResult.warning || !fileResult.draft) {
+      drafts.setError(id, fileResult.warning);
+      return fileResult.warning;
+    }
+    drafts.setError(id, undefined);
+    input.focus({preventScroll: true});
+    if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
+      input.setRangeText(imageResult.inserted, start, end, 'end');
+    }
+    updateDraft(id, fileResult.draft);
+    return undefined;
   }
 
   return (
@@ -412,6 +468,23 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
             {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
               {images.map(({file, number}) => <PastedImage key={number} file={file} number={number} remove={() => remove(number)} />)}
             </HStack>}
+            {attachedFiles.length > 0 && <VStack gap={1} className="composer-files">
+              <HStack gap={2} wrap="wrap" role="group" aria-label="Attached files">
+                {attachedFiles.map(({id: fileId, file}) => (
+                  <Token
+                    key={fileId}
+                    size="sm"
+                    label={file.name}
+                    icon={<Icon icon={FileChipIcon} size="sm" />}
+                    endContent={<Text type="supporting" color="secondary">{describePromptFileType(file.name)} · {formatFileSize(file.size)}</Text>}
+                    onRemove={() => removeAttachedFile(fileId)}
+                  />
+                ))}
+              </HStack>
+              <Text type="supporting" color="secondary">
+                Documents and binary files are shared as local file references; the harness reads them using its tools and permissions.
+              </Text>
+            </VStack>}
             <ComposerTextarea
               ref={editor}
               aria-label="Message"
@@ -424,10 +497,10 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               value={draft.text}
               onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
               onPaste={event => {
-                const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
+                const files = Array.from(event.clipboardData.files);
                 if (!files.length) return; // Ordinary clipboard text stays native.
                 event.preventDefault();
-                insertImages(files);
+                void attachFiles(files);
               }}
               onKeyDown={onEditorKey}
             />
@@ -436,7 +509,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
         }
         footerActions={(
           <>
-            <AttachImages insert={insertImages} />
+            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
