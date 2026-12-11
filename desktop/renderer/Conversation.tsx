@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {useClipboard} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
@@ -155,6 +156,13 @@ function FileChipIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
+function CopyMessageButton({text}: {text: string}) {
+  const {copy, isCopied} = useClipboard({announce: 'Message copied'});
+  return <Button label="Copy message" size="sm" variant="ghost"
+    icon={<Icon icon={isCopied ? 'check' : 'copy'} size="sm" />}
+    onClick={() => void copy(text)} />;
+}
+
 const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
   Transcript['messages'][number] & {
     sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
@@ -231,7 +239,9 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
     );
   }
   if (role === 'assistant') {
-    return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
+    return <ChatMessage sender="assistant" metadata={text ? <CopyMessageButton text={text} /> : undefined}>
+      <MessageContent sessionId={sessionId} role={role} text={text} />
+    </ChatMessage>;
   }
   return <MessageContent role={role} text={text} activity={activity} autoExpandPreview={autoExpandPreview} working={working} />;
 });
