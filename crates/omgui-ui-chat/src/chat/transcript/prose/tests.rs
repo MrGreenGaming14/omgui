@@ -20,6 +20,52 @@ fn prose_in_table_cells_wraps_inside_the_transcript_width() {
 }
 
 #[test]
+fn wide_markdown_table_opens_file_link_and_copies_to_cell_edge() {
+    let source = "[prose link](w3-note.txt)\n\n\
+                  | A | B | C | D | E | F | G | H |\n\
+                  |---|---|---|---|---|---|---|---|\n\
+                  | alpha | beta | gamma | [note](w3-note.txt) | epsilon | zeta | eta | theta |\n";
+    let folder = tempfile::tempdir().unwrap();
+    let note = folder.path().join("w3-note.txt");
+    std::fs::write(&note, "a local note").unwrap();
+    let streamed = Streamed::new(source);
+    let look = Look::new(&tokens());
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(700.0, 400.0),
+        view(&streamed, source, look, Some(folder.path())));
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let copy = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Character("c".into()), modified_key: keyboard::Key::Character("c".into()),
+        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard, modifiers: keyboard::Modifiers::COMMAND, repeat: false, text: None,
+    });
+
+    ui.click("prose link").unwrap();
+    let link = ui.find("note").unwrap().bounds();
+    ui.point_at(Point::new(link.x + link.width * 0.98, link.center().y));
+    ui.simulate([press.clone(), release.clone(), copy.clone()]);
+
+    let alpha = ui.find("alpha").unwrap().bounds();
+    let gamma = ui.find("gamma").unwrap().bounds();
+    ui.point_at(Point::new(alpha.x + alpha.width * 0.05, alpha.center().y));
+    ui.simulate([press]);
+    ui.point_at(gamma.center());
+    ui.simulate([Event::Mouse(mouse::Event::CursorMoved { position: gamma.center() })]);
+    ui.point_at(Point::new(gamma.x + gamma.width, gamma.center().y));
+    ui.simulate([release, copy]);
+
+    let mut messages = ui.into_messages();
+    for label in ["prose link", "table link"] {
+        let Some(Message::Link(uri)) = messages.next() else { panic!("{label} did not open") };
+        let (file, in_session) = crate::chat::transcript::file_link(&uri, Some(folder.path())).unwrap().unwrap();
+        assert_eq!(file.path, omgui_util::fs::canonicalize(&note).unwrap(), "{label}");
+        assert!(in_session);
+    }
+    assert_eq!(messages.next(), Some(Message::Copy("alpha\n\nbeta\n\ngamma".into())));
+    assert_eq!(messages.next(), None);
+}
+
+#[test]
 fn code_selection_and_copy_exclude_line_numbers() {
     let raw = "fn main() {\n    let café = \"🦀 Unicode and trailing spaces remain intact while this long string makes the code block scroll horizontally beside its fixed gutter\";  \n\n    println!(\"{café}\");\n}\n";
     let look = Look::new(&omgui_ui_kit::theme::builtin_tokens(omgui_ui_kit::theme::Variant::Dark));

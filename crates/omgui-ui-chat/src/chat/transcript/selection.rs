@@ -41,6 +41,15 @@ impl State {
         self.paragraph.buffer().hit(at.x, at.y).map(|c| Cursor::new(c.line, c.index))
     }
 
+    fn link_at(&self, at: Point) -> Option<usize> {
+        // Links are hit on glyphs, not caret stops. The trailing half of
+        // the last glyph still belongs to the link, not past the line.
+        let run = self.paragraph.buffer().layout_runs()
+            .find(|run| at.y >= run.line_top && at.y < run.line_top + run.line_height)?;
+        let glyph = run.glyphs.iter().find(|glyph| at.x >= glyph.x && at.x < glyph.x + glyph.w)?;
+        self.spans.get(glyph.metadata)?.link.as_ref().map(|_| glyph.metadata)
+    }
+
     fn end(&self) -> Cursor { Cursor::new(self.lines.len(), 0) }
 
     fn slice(&self, start: Cursor, end: Cursor) -> Option<&str> {
@@ -109,32 +118,38 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor,
         _: &Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_mut::<State>();
+        let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
         let inside = || cursor.position_in(bounds).filter(|_| cursor.is_over(*viewport));
-        let at = || cursor.land().position_from(bounds.position());
-        let in_block = |p: Point| p.y >= 0.0 && p.y < bounds.height && cursor.land().is_over(*viewport)
-            && (!self.table_cell || (p.x >= 0.0 && p.x < bounds.width));
+        let drag = || {
+            let Some(point) = cursor.land().position() else { return };
+            let at = Point::new(point.x - bounds.x, point.y - bounds.y);
+            // A table cell owns its terminal caret at its right edge, but
+            // must not claim points farther along the row in another cell.
+            let in_block = at.y >= 0.0 && at.y < bounds.height && viewport.contains(point)
+                && (!self.table_cell || (point.x >= bounds.x && point.x <= bounds.x + bounds.width));
+            self.drag(state, at, in_block);
+        };
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if !shell.is_event_captured() && let Some(at) = inside() && let Some(caret) = state.hit(at) {
                     let endpoint = Endpoint { block: self.block, caret };
-                    let link = state.paragraph.hit_span(at).filter(|&i| self.spans.get(i).is_some_and(|s| s.link.is_some()));
+                    let link = state.link_at(at);
                     self.group.set(Gesture { anchor: Some(endpoint), end: Some(endpoint), press: Some(Press { at, link, dragged: false }) });
                     shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if self.group.gesture().press.is_some() => {
-                if let Some(at) = at() { self.drag(state, at, in_block(at)); }
+                drag();
                 shell.request_redraw();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if self.group.gesture().press.is_some() => {
-                if let Some(at) = at() { self.drag(state, at, in_block(at)); }
+                drag();
                 let gesture = self.group.gesture();
                 if gesture.anchor.is_some_and(|a| a.block == self.block)
                     && let Some(press) = gesture.press.filter(|p| !p.dragged)
                     && let Some(index) = press.link
-                    && inside().and_then(|at| state.paragraph.hit_span(at)) == Some(index)
+                    && inside().and_then(|at| state.link_at(at)) == Some(index)
                     && let Some(link) = self.spans.get(index).and_then(|s| s.link.clone()) {
                     shell.publish(Message::Link(link));
                 }
@@ -156,7 +171,7 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             return mouse::Interaction::None;
         };
         let state = tree.state.downcast_ref::<State>();
-        if state.paragraph.hit_span(at).and_then(|i| self.spans.get(i)).is_some_and(|s| s.link.is_some()) {
+        if state.link_at(at).is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::Text

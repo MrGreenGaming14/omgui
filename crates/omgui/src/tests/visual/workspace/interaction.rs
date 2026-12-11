@@ -80,19 +80,29 @@ const WORKSPACE_SIZE: Size = Size::new(1600., 1000.);
 fn frame(
     test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
 ) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
+    input_frame(test, renderer, cache, events, WORKSPACE_SIZE, mouse::Cursor::Unavailable, &mut clipboard::Null)
+}
+
+fn input_frame(
+    test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
+    size: Size, cursor: mouse::Cursor, clipboard: &mut dyn clipboard::Clipboard,
+) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
     use iced::event::Status;
     use iced_runtime::Action;
     let main = test.app.shell.windows.main.unwrap();
-    let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+    let mut ui = UserInterface::build(test.app.view_window(main), size, cache, renderer);
     let mut messages = Vec::new();
-    let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+    let (state, statuses) = ui.update(events, cursor, renderer, clipboard, &mut messages);
     // Match the desktop subscriptions for window events and ignored key presses.
     messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
         (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
         (Event::Window(event @ (window::Event::Focused | window::Event::Resized(_))), _) => Some(Message::Window(main, event.clone())),
         _ => None,
     }));
+    // The headless fixture supplies the text clipboard; don't probe the host's image clipboard.
+    messages.retain(|message| !matches!(message.feature::<chat::Msg>(),
+        Some(chat::Msg::Composer(_, chat::composer::Message::PasteImage))));
     let mut stale = matches!(state, iced_runtime::user_interface::State::Outdated);
     while stale || !messages.is_empty() {
         stale = false;
@@ -101,14 +111,17 @@ fn frame(
             let _entered = test.runtime.enter();
             iced::Task::batch(messages.drain(..).map(|message| test.app.update(message)))
         };
-        ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+        ui = UserInterface::build(test.app.view_window(main), size, cache, renderer);
         if let Some(mut stream) = iced_runtime::task::into_stream(task) {
             futures::executor::block_on(async {
                 while let Some(action) = stream.next().await {
                     match action {
                         Action::Output(message) => messages.push(message),
                         Action::Window(iced_runtime::window::Action::GetSize(id, reply)) if id == main => {
-                            reply.send(WORKSPACE_SIZE).expect("the window size request is still pending");
+                            reply.send(size).expect("the window size request is still pending");
+                        }
+                        Action::Clipboard(iced_runtime::clipboard::Action::Write { target, contents }) => {
+                            clipboard.write(target, contents);
                         }
                         action => apply_widget_action(action, &mut ui, renderer),
                     }
@@ -126,6 +139,187 @@ fn chord(key: &str, modifiers: iced::keyboard::Modifiers) -> [Event; 2] {
     let key = iced::keyboard::Key::Character(key.into());
     let Message::Key(pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
     [Event::Keyboard(pressed), iced_test::simulator::release_key(key)]
+}
+
+#[derive(Default)]
+struct TextClipboard(Option<String>);
+
+impl clipboard::Clipboard for TextClipboard {
+    fn read(&self, kind: clipboard::Kind) -> Option<String> {
+        match kind {
+            clipboard::Kind::Standard => self.0.clone(),
+            clipboard::Kind::Primary => None,
+        }
+    }
+
+    fn write(&mut self, kind: clipboard::Kind, contents: String) {
+        if kind == clipboard::Kind::Standard { self.0 = Some(contents); }
+    }
+}
+
+const TABLE_SIZE: Size = Size::new(620., 800.);
+
+struct TableReplay {
+    test: TestApp,
+    renderer: Renderer,
+    cache: Cache,
+    clipboard: TextClipboard,
+}
+
+impl TableReplay {
+    fn input(&mut self, point: Option<iced::Point>, events: &[Event]) {
+        let cursor = point.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+        self.cache = input_frame(
+            &mut self.test, &mut self.renderer, std::mem::take(&mut self.cache), events,
+            TABLE_SIZE, cursor, &mut self.clipboard,
+        ).0;
+    }
+
+    fn find<S: iced_test::Selector + Send>(&mut self, selector: S) -> S::Output
+    where S::Output: Clone + Send {
+        use iced::advanced::widget::{Operation as _, operation::Outcome};
+        let description = selector.description();
+        let mut find = selector.find();
+        let main = self.test.app.shell.windows.main.unwrap();
+        let mut ui = UserInterface::build(self.test.app.view_window(main), TABLE_SIZE, std::mem::take(&mut self.cache), &mut self.renderer);
+        ui.operate(&self.renderer, &mut operation::black_box(&mut find));
+        self.cache = ui.into_cache();
+        let Outcome::Some(Some(found)) = find.finish() else { panic!("missing {description}") };
+        found
+    }
+
+    fn text(&mut self, label: &str) -> iced::Rectangle {
+        let target = self.find(|candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, .. } if content == label => Some(Target::from(candidate)),
+            _ => None,
+        });
+        let visible = target.visible_bounds().unwrap_or_else(|| panic!("{label:?} is clipped"));
+        assert!((visible.width - target.bounds().width).abs() < 0.01, "{label:?} must be fully visible: {target:?}");
+        visible
+    }
+
+    fn capture(&mut self, dir: Option<&Path>, variant: Variant, name: &str) {
+        let Some(dir) = dir else { return };
+        self.input(None, &[Event::Window(window::Event::RedrawRequested(Instant::now()))]);
+        let theme = builtin_tokens(variant).theme();
+        let base = theme.base();
+        let main = self.test.app.shell.windows.main.unwrap();
+        let mut ui = UserInterface::build(self.test.app.view_window(main), TABLE_SIZE, std::mem::take(&mut self.cache), &mut self.renderer);
+        ui.draw(&mut self.renderer, &theme, &renderer::Style { text_color: base.text_color }, mouse::Cursor::Unavailable);
+        self.cache = ui.into_cache();
+        let physical = Size::new(TABLE_SIZE.width as u32, TABLE_SIZE.height as u32);
+        let rgba = self.renderer.screenshot(physical, 1., base.background_color);
+        let file = fs::File::create(dir.join(format!("{}-{name}.png", variant.as_str()))).unwrap();
+        PngEncoder::new(file).write_image(&rgba, physical.width, physical.height, ExtendedColorType::Rgba8).unwrap();
+    }
+}
+
+#[test]
+fn markdown_table_link_click_and_drag_copy_in_workspace() {
+    use iced::Point;
+    use omgui_ui_surfaces::editor::{self, StateAccess as _};
+
+    const REPLY: &str = "\
+| A | B | C | D | Supplemental figures | Archived references | Historical comparisons | Investigation context |
+| - | - | - | - | - | - | - | - |
+| alpha | beta | gamma | [note](w3-note.txt) | delta | epsilon | zeta | eta |
+
+[prose note](w3-note.txt)";
+    const EXPECTED: &str = "alpha\n\nbeta\n\ngamma";
+    let capture = env::var_os("OMGUI_TABLE_CAPTURE_DIR").map(PathBuf::from);
+    if let Some(dir) = &capture { fs::create_dir_all(dir).unwrap(); }
+
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let movement = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    for variant in [Variant::Light, Variant::Dark] {
+        let mut test = workspace();
+        let cwd = test.dir.path().join("table-session");
+        fs::create_dir(&cwd).unwrap();
+        let file = cwd.join("w3-note.txt");
+        fs::write(&file, "Table link fixture\n").unwrap();
+        let file = omgui_util::fs::canonicalize(file).unwrap();
+        let editor_id = editor::tab_id(&file);
+        test.app.shell.workspace.cwd = cwd;
+        let session = test.session("Review the eight columns.");
+        let session = omgui_bus::SessionId::from(session);
+        let s = test.app.sessions().active().unwrap();
+        let turn = sessions::turns(&s.dom).last().unwrap().id;
+        let reply = s.dom.children_of_kind(turn, K::Message).last().unwrap().id;
+        DomWriter::new(s.writer.as_deref().unwrap()).set_text(reply, REPLY).unwrap();
+        test.until("the table reply reaches the workspace", |app| {
+            app.sessions().active().unwrap().dom.get(reply).is_some_and(|node| node.text == REPLY)
+        });
+        set_active((*builtin_tokens(variant)).clone());
+        let main = window::Id::unique();
+        test.app.shell.windows.main = Some(main);
+        let primary = test.app.shell.keymap.platform().primary();
+        let mut replay = TableReplay { test, renderer: tiny_skia(), cache: Cache::new(), clipboard: TextClipboard::default() };
+        replay.input(None, &[
+            Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(TABLE_SIZE)),
+            Event::Window(window::Event::RedrawRequested(Instant::now())),
+        ]);
+
+        let opened = |replay: &TableReplay| {
+            assert!(replay.test.app.shell.tiles.rendered(&editor_id), "{}: {editor_id} is not displayed", variant.as_str());
+            assert_eq!(replay.test.app.editor().docs[&editor_id].path, file);
+        };
+        let close = |replay: &mut TableReplay| {
+            let (pane, index) = replay.test.app.shell.tiles.find(&editor_id).unwrap();
+            replay.test.send(Message::Shell(shell_state::Msg::Tiles(shell_state::tiles::Msg::Close(pane, index))));
+            assert!(!replay.test.app.shell.tiles.holds(&editor_id));
+        };
+        let prose = replay.text("prose note").center();
+        replay.input(Some(prose), &[movement(prose), press.clone(), release.clone()]);
+        opened(&replay);
+        replay.capture(capture.as_deref(), variant, "prose-link-open");
+        close(&mut replay);
+
+        let table = |candidate: Candidate<'_>| match candidate {
+            Candidate::Scrollable { bounds, content_bounds, .. } if content_bounds.width > bounds.width => Some(Target::from(candidate)),
+            _ => None,
+        };
+        let Target::Scrollable { bounds, content_bounds, .. } = replay.find(table) else { unreachable!() };
+        let note = replay.text("note").center();
+        replay.input(Some(note), &[Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: -4., y: 0. } })]);
+        let Target::Scrollable { translation, .. } = replay.find(table) else { unreachable!() };
+        assert!(translation.x > 0., "the link is clicked in the scrolled table");
+        let note = replay.text("note");
+        // Aim at the trailing half of the final glyph, not the center of the link.
+        let link = Point::new(note.x + note.width * 0.95, note.center_y());
+        eprintln!("{}: viewport={bounds:?}, content={content_bounds:?}, translation={translation:?}, note={note:?}, click={link:?}", variant.as_str());
+        // Try copying before dispatching the click's open-editor message. The
+        // newly opened tile must not be what prevents copying a stray selection.
+        let [copy, copy_release] = chord("c", primary);
+        replay.input(Some(link), &[movement(link), press.clone(), release.clone(), copy, copy_release]);
+        assert_eq!(replay.clipboard.0, None, "a link click must not select any text");
+        opened(&replay);
+        replay.capture(capture.as_deref(), variant, "table-link-open");
+        close(&mut replay);
+
+        let alpha = replay.text("alpha");
+        let beta = replay.text("beta").center();
+        let gamma = replay.text("gamma");
+        let start = Point::new(alpha.x + 0.5, alpha.center_y());
+        // Just inside the visual edge survives the round trip through the
+        // scrollable's floating-point coordinates and still hits the end caret.
+        let end = Point::new(gamma.x + gamma.width - 0.5, gamma.center_y());
+        eprintln!("{}: alpha={alpha:?}, gamma={gamma:?}, drag={start:?} to {end:?} via {beta:?}", variant.as_str());
+        replay.input(Some(start), &[movement(start), press.clone()]);
+        replay.input(Some(beta), &[movement(beta)]);
+        replay.input(Some(end), &[movement(end), release.clone()]);
+        assert!(!replay.test.app.shell.tiles.holds(&editor_id), "selection must not reopen the file");
+        replay.capture(capture.as_deref(), variant, "table-selection");
+
+        replay.input(None, &chord("c", primary));
+        replay.input(None, &chord("l", primary));
+        replay.input(None, &chord("v", primary));
+        let draft = chat::draft_text(&replay.test.app, Some(&session));
+        eprintln!("{}: copied={:?}, unsent={draft:?}", variant.as_str(), replay.clipboard.0);
+        replay.capture(capture.as_deref(), variant, "table-selection-paste");
+        assert_eq!(replay.clipboard.0.as_deref(), Some(EXPECTED));
+        assert_eq!(draft, EXPECTED, "paste must stop at the end of the third cell");
+    }
 }
 
 fn composer_typing(
