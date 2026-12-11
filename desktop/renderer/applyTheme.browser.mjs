@@ -61,6 +61,20 @@ if (process.versions.electron) {
     debuggerApi.attach();
     await debuggerApi.sendCommand('DOM.enable');
     await debuggerApi.sendCommand('CSS.enable');
+    await run(`document.fonts.load('16px "OMGUI Emoji"', '0🙂')`);
+    await run('document.fonts.ready');
+    const platformFonts = async selector => {
+      const {root} = await debuggerApi.sendCommand('DOM.getDocument');
+      const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector});
+      return (await debuggerApi.sendCommand('CSS.getPlatformFontsForNode', {nodeId})).fonts;
+    };
+    const asciiFonts = await platformFonts('.ascii-fallback-probe');
+    assert.ok(asciiFonts.length > 0 && asciiFonts.every(font => !/emoji/i.test(font.familyName)),
+      'ASCII digits and punctuation must use a text font even when the emoji face is the first fallback');
+    const emojiFonts = await platformFonts('.emoji-fallback-probe');
+    assert.ok(emojiFonts.some(font => /emoji/i.test(font.familyName)), 'actual emoji must still use the emoji face');
+    const keycapFonts = await platformFonts('.keycap-fallback-probe');
+    assert.ok(keycapFonts.some(font => /emoji/i.test(font.familyName)), 'keycap emoji must still render as emoji');
     const {root} = await debuggerApi.sendCommand('DOM.getDocument');
     const {nodeId} = await debuggerApi.sendCommand('DOM.querySelector', {nodeId: root.nodeId, selector: '.tile-tab'});
     await debuggerApi.sendCommand('CSS.forcePseudoState', {nodeId, forcedPseudoClasses: ['hover']});
@@ -135,6 +149,9 @@ if (process.versions.electron) {
               value={'Check @"a path/ultrathink" for me'} className="composer-input" readOnly />} />
           </section>
           <section className="chat-layout"><ChatMessageList>Message</ChatMessageList></section>
+          <code className="ascii-fallback-probe" style={{fontFamily: "'OMGUI Emoji', monospace"}}>c0f180de #* 123</code>
+          <span className="emoji-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>🙂</span>
+          <span className="keycap-fallback-probe" style={{fontFamily: "'OMGUI Emoji', sans-serif"}}>1️⃣</span>
           <Button label="Go" variant="primary" icon={<Icon icon="search" />} />
           <Button label="Updates" endContent={<Badge label={4} variant="warning" className="updates-count" />} />
           <Badge label="Neutral" className="plain-badge" />
@@ -188,7 +205,7 @@ if (process.versions.electron) {
     });
     const file = join(dir, 'fixture.html');
     await writeFile(file, `<!doctype html><html lang="en" data-astryx-theme="neutral" data-theme="dark"><head>
-      <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src data:">
+      <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; font-src 'self' data:">
       <link rel="stylesheet" href="fixture.css"><script defer src="fixture.js"></script></head><body><section id="root"></section></body></html>`);
     const result = spawnSync(executable, ['--disable-background-networking', fileURLToPath(import.meta.url), file], {stdio: 'inherit', timeout: 15000});
     if (result.error) throw result.error;

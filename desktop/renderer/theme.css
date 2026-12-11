@@ -6,6 +6,8 @@
   font-family: 'OMGUI Emoji';
   src: url('@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2') format('woff2');
   font-display: swap;
+  /* The bundled emoji face includes #, * and 0–9; keep ASCII in text fonts. */
+  unicode-range: U+0080-10FFFF;
 }
 
 [data-astryx-theme='neutral'] {
