@@ -9,15 +9,15 @@ use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{icon_button, label, text_button};
 use omgui_ui_kit::icons::Icon;
 
-use crate::app::Message;
+use omgui_ui_core::app::Message;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Field {
-    ProjectDir, Model, Effort, ProgramTimeout, Concurrency, MaxLive, MaxDepth, DigestItems, FirstPromptTitles,
+    ProjectDir, Model, Effort, ProgramTimeout, Concurrency, MaxLive, MaxDepth, DigestItems, DigestInterval, FirstPromptTitles,
 }
 
 impl Field {
-    const ALL: [Self; 9] = [Self::ProjectDir, Self::Model, Self::Effort, Self::ProgramTimeout, Self::Concurrency, Self::MaxLive, Self::MaxDepth, Self::DigestItems, Self::FirstPromptTitles];
+    const ALL: [Self; 10] = [Self::ProjectDir, Self::Model, Self::Effort, Self::ProgramTimeout, Self::Concurrency, Self::MaxLive, Self::MaxDepth, Self::DigestItems, Self::DigestInterval, Self::FirstPromptTitles];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -29,6 +29,7 @@ impl Field {
             Self::MaxLive => "omgui-jam-max-live",
             Self::MaxDepth => "omgui-jam-max-depth",
             Self::DigestItems => "omgui-jam-digest-items",
+            Self::DigestInterval => "omgui-jam-digest-interval",
             Self::FirstPromptTitles => "omgui-jam-first-prompt-titles",
         }
     }
@@ -43,6 +44,7 @@ impl Field {
             Self::MaxLive => "Per-run live node cap",
             Self::MaxDepth => "Graph nesting depth",
             Self::DigestItems => "Unread items per notice",
+            Self::DigestInterval => "Lead digest interval (seconds)",
             Self::FirstPromptTitles => "Board titles in first prompt",
         }
     }
@@ -57,6 +59,7 @@ impl Field {
             Self::MaxLive => "Always capped by the app's global Interop live limit.",
             Self::MaxDepth => "Maximum depth for nested graphs (1–8).",
             Self::DigestItems => "Items listed before the notice shows a remaining count (1–50).",
+            Self::DigestInterval => "Time between full unread digests for the lead (1–86400).",
             Self::FirstPromptTitles => "Titles sent to an agent when it starts (0–100).",
         }
     }
@@ -129,6 +132,7 @@ impl Draft {
             max_live: number(MaxLive, input(MaxLive))?,
             max_depth: number(MaxDepth, input(MaxDepth))?,
             digest_items: number(DigestItems, input(DigestItems))?,
+            digest_interval_secs: number(DigestInterval, input(DigestInterval))?,
             first_prompt_titles: number(FirstPromptTitles, input(FirstPromptTitles))?,
         })
     }
@@ -142,7 +146,7 @@ impl Draft {
         }
         keep!(project_dir: ProjectDir, model: Model, effort: Effort, program_timeout_secs: ProgramTimeout,
             concurrency: Concurrency, max_live: MaxLive, max_depth: MaxDepth, digest_items: DigestItems,
-            first_prompt_titles: FirstPromptTitles);
+            digest_interval_secs: DigestInterval, first_prompt_titles: FirstPromptTitles);
         if self.graph_dirs.is_none() { changes.graph_dirs.clone_from(&current.graph_dirs); }
         changes.validate().map_err(|error| error.to_string())?;
         Ok(changes)
@@ -161,7 +165,8 @@ impl Draft {
         set!(project_dir: ProjectDir => defaults.project_dir, model: Model, effort: Effort,
             program_timeout_secs: ProgramTimeout => defaults.program_timeout_secs,
             concurrency: Concurrency, max_live: MaxLive, max_depth: MaxDepth => defaults.max_depth,
-            digest_items: DigestItems => defaults.digest_items, first_prompt_titles: FirstPromptTitles => defaults.first_prompt_titles);
+            digest_items: DigestItems => defaults.digest_items, digest_interval_secs: DigestInterval => defaults.digest_interval_secs,
+            first_prompt_titles: FirstPromptTitles => defaults.first_prompt_titles);
         if self.graph_dirs.is_some() { current.graph_dirs = changes.graph_dirs.unwrap_or_default(); }
         Ok(())
     }
@@ -193,6 +198,7 @@ impl<'a> Current<'a> {
             Field::MaxLive => number(optional!(max_live)),
             Field::MaxDepth => number(required!(max_depth)),
             Field::DigestItems => number(required!(digest_items)),
+            Field::DigestInterval => number(required!(digest_interval_secs)),
             Field::FirstPromptTitles => number(required!(first_prompt_titles)),
         }
     }

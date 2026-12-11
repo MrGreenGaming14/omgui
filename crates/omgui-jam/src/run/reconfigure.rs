@@ -11,6 +11,7 @@ impl Run {
 
     pub fn reconfigure_by(&mut self, loaded: Loaded, by: &str) -> Result<Vec<Action>, String> {
         if self.status == RunStatus::Cancelled { return Err("A cancelled jam run cannot be changed.".into()) }
+        self.graph_revision = self.graph_revision.checked_add(1).ok_or("Jam graph revision exhausted.")?;
         let previous = std::mem::replace(&mut self.loaded, loaded);
         self.log(None, format!("Graph edited by {by}"));
         if self.scopes.is_empty() {

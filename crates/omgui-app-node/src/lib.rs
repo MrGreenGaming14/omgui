@@ -23,6 +23,7 @@ mod theme;
 
 use std::fmt::Display;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
@@ -67,16 +68,57 @@ async fn list_sessions(data_dir: String) -> Result<String> {
 }
 
 #[napi]
-async fn jam_snapshot(data_dir: String, session_id: String, known: Option<String>) -> Result<String> {
+async fn jam_snapshot(
+    data_dir: String,
+    session_id: String,
+    known: Option<String>,
+    detail: Option<String>,
+    wait_ms: Option<u32>,
+) -> Result<String> {
     validate_session_id(&session_id)?;
-    Lease::acquire(data_dir).await?.history(move |app| {
+    if let Some(detail) = &detail {
+        validate_session_id(detail)?;
+    }
+
+    let wait = Duration::from_millis(u64::from(wait_ms.unwrap_or(0).min(30_000)));
+    let lease = Lease::acquire(data_dir.clone()).await?;
+    let changes = if !wait.is_zero() && known.is_some() {
+        lease.app().map(Application::jam_changes).transpose()
+            .map_err(|error| operation_error("Watch Jam", error))?
+    } else {
+        None
+    };
+
+    let read = move |app: Option<&Application>| {
         let snapshot = match app {
-            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref())
-                .map_err(|error| operation_error("Read jam", error))?,
-            None => Some(omgui_app::jam::JamSnapshot::default()),
+            Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref(), detail.as_deref())
+                .map_err(|error| operation_error("Read Jam", error))?,
+            None => (known.as_deref() != Some("")).then(omgui_app::jam::JamSnapshot::default),
         };
-        serde_json::to_string(&snapshot).map_err(|error| operation_error("Serialize jam", error))
-    }).await
+        snapshot.map(|snapshot| serde_json::to_string(&snapshot)
+            .map_err(|error| operation_error("Serialize Jam", error))).transpose()
+    };
+    // The first history read consumes the lease. Only the receivers and request
+    // arguments survive into the wait, so workspace shutdown cannot be blocked.
+    let (snapshot, read) = lease.history(move |app| Ok((read(app)?, read))).await?;
+    if let Some(snapshot) = snapshot {
+        return Ok(snapshot);
+    }
+    if wait.is_zero() {
+        return Ok("null".into());
+    }
+    let Some((mut board, mut runs)) = changes else {
+        tokio::time::sleep(wait).await;
+        return Ok("null".into());
+    };
+    let _ = tokio::time::timeout(wait, async {
+        tokio::select! {
+            _ = board.changed() => {},
+            _ = runs.changed() => {},
+        }
+    }).await;
+    let snapshot = Lease::acquire(data_dir).await?.history(read).await?;
+    Ok(snapshot.unwrap_or_else(|| "null".into()))
 }
 
 #[napi]

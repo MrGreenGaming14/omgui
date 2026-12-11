@@ -418,7 +418,7 @@ impl Mapper {
         let mut attrs: Attrs = vec![(attr::ROLE, Role::User.into()), (attr::STATUS, MessageStatus::Done.into()), (X_MESSAGE, message_id.into())];
         attrs.extend((!prompt.by.is_empty()).then(|| (attr::BY, prompt.by.as_str().into())));
         let message = w.commit(prompt.journal_message(turn, attrs)?)?;
-        self.bind = Some((message_id.to_owned(), message, prompt.text.clone()));
+        self.bind = Some((message_id.to_owned(), message, prompt.model_text().into_owned()));
         Ok(turn)
     }
 
@@ -1055,7 +1055,7 @@ impl Mapper {
                 K::Ext if node.str_attr(attr::TYPE) == Some(EXT_PART) => (node.str_attr(X_PART), node.str_attr(X_FILE).unwrap_or_default().to_owned(), PartKind::Ext { node: node.id, text: node.text.clone() }),
                 K::Message => {
                     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse).unwrap_or(MessageStatus::Done);
-                    (node.str_attr(attr::ID), oc, PartKind::Text { node: node.id, text: node.text.clone(), status })
+                    (node.str_attr(attr::ID), oc, PartKind::Text { node: node.id, text: Prompt::model_text_from_message(node).into_owned(), status })
                 }
                 K::Call => {
                     let Some(input) = dom.children_of_kind(node.id, K::Input).next() else { continue };

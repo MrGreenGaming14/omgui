@@ -1,4 +1,3 @@
-pub mod jam;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]

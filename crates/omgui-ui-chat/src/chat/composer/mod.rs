@@ -1361,7 +1361,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let compact = matches!(layout, ComposerLayout::Compact);
     let selectors = move || row![].push(harness::chip(app, compact)).push(sessions::plan::chip(app, compact))
-        .push(sessions::goal::chip(app)).push((session_hooks::jam(app).chip)(app))
+        .push(sessions::goal::chip(app))
         .spacing(sp(Sp::Xs)).align_y(Center).width(Length::Fill);
     let dictation = key.and_then(|id| app.sessions().get(id.as_str())).and_then(|session| session.dictation.as_ref());
     let dictation_ready = local && dictation_live(app, key);

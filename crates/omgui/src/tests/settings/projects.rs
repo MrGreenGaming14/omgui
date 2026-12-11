@@ -14,7 +14,8 @@ fn jam_settings_save_app_defaults_and_keep_project_overrides_local() {
     use iced::{Event, Point, Size, mouse};
     use iced::widget::Id;
     use omgui_ui_core::app::App;
-    use omgui_ui_core::shell::{self, sidebar, windows::{self, SettingsTab, jams}};
+    use omgui_ui_core::shell::{self, sidebar, windows::{self, SettingsTab}};
+    use omgui_ui_settings::settings::jams;
 
     const VIEWPORT: Size = Size::new(1280.0, 800.0);
 

@@ -7,8 +7,6 @@ use omgui_settings::app::{InteropSettings, SessionHook};
 
 use omgui_ui_kit::theme::{Backdrop, ChromePaint};
 
-pub mod jams;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigsTab { Models, Tools, Agents, Skills, Rules }
 
@@ -148,7 +146,6 @@ pub struct Windows {
     pub interop_inject_pending: Option<String>,
     pub interop_caller_pending: bool,
     pub interop_hook_pending: Option<SessionHook>,
-    pub jam_draft: jams::Draft,
     pub main: Option<window::Id>,
     pub focused: Option<window::Id>,
     pub detached: Vec<(window::Id, Detached)>,
@@ -301,9 +298,6 @@ pub enum Msg {
     InteropHookAnswer { hook: SessionHook, confirmed: bool },
     EditInteropLimit(InteropLimit, String),
     SaveInteropLimits,
-    EditJam(jams::Edit),
-    SaveJams,
-    RevertJams,
     CloseOverlay,
     Detach(String),
     Show(String),

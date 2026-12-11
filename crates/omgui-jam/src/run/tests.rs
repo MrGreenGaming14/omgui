@@ -31,6 +31,121 @@ fn run(top: Graph, children: Vec<Graph>, limit: u32) -> Run {
     Run::new("run", Loaded { root, graphs, targets: BTreeMap::new(), args: BTreeMap::new() }, limit)
 }
 
+fn round_trip(run: &Run) -> Run {
+    Run::from_parts(&run.to_state(), run.loaded.clone()).unwrap()
+}
+
+fn legacy_record(run: &Run) -> serde_json::Value {
+    let mut record = serde_json::to_value(run).unwrap();
+    record.as_object_mut().unwrap().remove("graph_revision");
+    record["loaded"] = serde_json::to_value(&run.loaded).unwrap();
+    record
+}
+
+#[test]
+fn run_state_excludes_the_graph_and_round_trips() {
+    let top = graph("top", vec![agent("a", "first prompt", &["ok"]), agent("b", "unlaunched prompt", &["ok"])], vec![]);
+    let mut run = run(top, vec![], 1);
+    assert_eq!(paths(&run.start()), ["a"]);
+    let state = run.to_state();
+    assert!(!state.contains("\"loaded\""));
+    assert!(!state.contains("unlaunched prompt"));
+    assert_eq!(Run::from_parts(&state, run.loaded.clone()).unwrap(), run);
+}
+
+#[test]
+fn legacy_record_splits() {
+    let top = graph("top", vec![agent("review", "Review this.", &["ok"])], vec![]);
+    let mut run = run(top, vec![], 1);
+    run.start();
+    run.started("review", "old-worker", None, None);
+    let record = legacy_record(&run);
+    let restored = Run::from_legacy_record(&record.to_string()).unwrap();
+    assert_eq!(restored, run);
+    assert!(Run::from_legacy_record(&restored.to_state()).is_err());
+}
+
+#[test]
+fn run_store_keeps_graph_revisions_separate_from_state_and_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    let other = RunStore::open(dir.path().join(".")).unwrap();
+    let mut changes = other.changes();
+    let top = graph("top", vec![agent("review", "old prompt", &["ok"])], vec![]);
+    let mut run = run(top, vec![], 1);
+    let run_dir = dir.path().join("lead/run");
+    let old_graph_path = run_dir.join("graph-0.json");
+
+    assert!(store.save("lead", &run).unwrap());
+    assert!(changes.has_changed().unwrap());
+    drop(changes.borrow_and_update());
+    assert!(!other.save("lead", &run).unwrap());
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(store.revision("lead"), 1);
+    let (_, old_graph) = other.read("lead", "run").unwrap().unwrap();
+    assert!(old_graph.contains("old prompt"));
+
+    run.start();
+    assert!(store.save("lead", &run).unwrap());
+    assert!(!run_dir.join("graph-1.json").exists());
+    let new_graph = revised(&run, |top| {
+        let NodeKind::Agent(agent) = &mut top.nodes[0].kind else { unreachable!() };
+        agent.prompt = "new prompt".into();
+    });
+    run.reconfigure(new_graph).unwrap();
+    assert!(store.save("lead", &run).unwrap());
+    assert_eq!(std::fs::read_to_string(old_graph_path).unwrap(), old_graph);
+    let (state, graph) = other.read("lead", "run").unwrap().unwrap();
+    assert!(graph.contains("new prompt"));
+    assert!(run_dir.join("graph-1.json").is_file());
+    assert_eq!(other.load("lead", "run").unwrap(), run);
+    assert_eq!(other.revision("lead"), 3);
+
+    let layout = r#"{"review":[42,1]}"#;
+    store.save_layout("lead", "run", layout).unwrap();
+    assert_eq!(other.layout("lead", "run").unwrap().as_deref(), Some(layout));
+    assert_eq!(other.read("lead", "run").unwrap().unwrap().0, state);
+    drop((store, other, changes));
+    let reopened = RunStore::open(dir.path()).unwrap();
+    assert_eq!(reopened.revision("lead"), 4);
+    assert_eq!(reopened.load("lead", "run").unwrap(), run);
+}
+
+#[test]
+fn run_store_leaves_state_unchanged_if_the_new_graph_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    let top = graph("top", vec![agent("review", "Review this.", &["ok"])], vec![]);
+    let mut run = run(top, vec![], 1);
+    store.save("lead", &run).unwrap();
+    let previous = store.load("lead", "run").unwrap();
+    let graph = revised(&run, |top| top.description = "Edited".into());
+    run.reconfigure(graph).unwrap();
+    let graph_path = dir.path().join("lead/run/graph-1.json");
+    std::fs::create_dir(&graph_path).unwrap();
+    assert!(store.save("lead", &run).is_err());
+    assert_eq!(store.revision("lead"), 1);
+    assert_eq!(store.load("lead", "run").unwrap(), previous);
+    std::fs::remove_dir(graph_path).unwrap();
+    assert!(store.save("lead", &run).unwrap());
+    assert_eq!(store.load("lead", "run").unwrap(), run);
+}
+
+#[test]
+fn run_store_rejects_invalid_path_components() {
+    use omgui_util::error::Errc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = RunStore::open(dir.path()).unwrap();
+    let too_long = "a".repeat(129);
+    for invalid in ["", ".", "..", "../outside", r"root\run", "é", too_long.as_str()] {
+        assert_eq!(store.read(invalid, "run").unwrap_err().code, Errc::InvalidArgument);
+        assert_eq!(store.save_layout("lead", invalid, "{}").unwrap_err().code, Errc::InvalidArgument);
+        assert!(!store.exists("lead", invalid));
+    }
+    assert_eq!(store.read("lead", "missing").unwrap(), None);
+}
+
 fn paths(actions: &[Action]) -> Vec<&str> {
     actions.iter().map(|action| match action {
         Action::Start(start) => start.path.as_str(),
@@ -45,7 +160,7 @@ fn default_concurrency_limits_graphs_without_an_explicit_limit() {
         top.concurrency = explicit;
         let mut run = run(top, Vec::new(), 2);
         run.defaults.concurrency = Some(1);
-        let mut run = Run::from_record(&run.to_record()).unwrap();
+        let mut run = round_trip(&run);
         assert_eq!(paths(&run.start()), expected);
         assert_eq!(paths(&finish(&mut run, "a", "ok", "", &[])), if explicit.is_some() { ["c"] } else { ["b"] });
     }
@@ -72,7 +187,7 @@ fn native_intent_and_ack_round_trip_for_reconciliation_even_while_paused() {
     assert!(!run.session_fallback("b", "unexpected late refusal"));
     run.control(Control::Pause, "operator");
 
-    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    let mut recovered = round_trip(&run);
     assert_eq!(recovered.member_id("b"), run.member_id("b"));
     assert_ne!(recovered.member_id("a"), recovered.member_id("b"));
     assert_eq!(recovered.path_of("lead"), None);
@@ -126,7 +241,7 @@ fn fallback_binding_survives_restart_without_affecting_later_visits() {
     let first_member = run.member_id("step");
     assert!(run.native_intent("step", "lead", "first"));
     assert!(run.session_fallback("step", "native execution unsupported"));
-    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    let mut recovered = round_trip(&run);
     assert!(matches!(&recovered.restarted()[..], [Action::Start(start)] if start.execution == Execution::Session));
     assert_eq!(recovered.nodes[1].execution, Some(ExecutionBinding::Session {
         fallback_reason: Some("native execution unsupported".into()),
@@ -139,8 +254,11 @@ fn fallback_binding_survives_restart_without_affecting_later_visits() {
     assert_ne!(recovered.member_id("step@2"), first_member);
     assert!(recovered.native_intent("step@2", "lead", "second"));
     assert!(recovered.native_started("step@2", "second", "worker", None, None));
-    assert_eq!(recovered.ended("step@2"), [Action::Finished(RunStatus::Failed)]);
-    assert_eq!(recovered.failure.as_deref(), Some("step@2: Native worker exited without reporting an outcome"));
+    assert_eq!(recovered.ended("step@2"), [Action::Incident { id: 1 }]);
+    let [incident] = recovered.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.path, "step@2");
+    assert_eq!(incident.visit, 2);
+    assert_eq!(incident.kind, FaultKind::NoOutcome);
 }
 
 #[test]
@@ -153,10 +271,13 @@ fn independent_strict_native_is_refused_without_starting_a_session() {
     assert!(matches!(&run.start()[..], [Action::Start(start)] if start.execution == Execution::Native && start.independent));
     assert!(!run.native_intent("step", "lead", "attempt"));
     assert!(!run.session_fallback("step", "independent lifetime required"));
-    assert_eq!(run.launch_refused("step", "independent lifetime required"), [Action::Finished(RunStatus::Failed)]);
-    let recovered = Run::from_record(&run.to_record()).unwrap();
+    assert_eq!(run.launch_refused("step", "independent lifetime required"), [Action::Incident { id: 1 }]);
+    let recovered = round_trip(&run);
     assert_eq!(recovered.nodes[0].execution, Some(ExecutionBinding::Refused { reason: "independent lifetime required".into() }));
-    assert_eq!(recovered.failure.as_deref(), Some("step: independent lifetime required"));
+    let [incident] = recovered.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::LaunchRefused);
+    assert_eq!(incident.detail, "independent lifetime required");
+    assert_eq!(incident.resolution, None);
 }
 
 #[test]
@@ -164,7 +285,7 @@ fn legacy_agent_run_restarts_and_launches_queued_visits_as_sessions() {
     let mut run = run(graph("top", vec![agent("a", "", &["ok"]), agent("b", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["a"]);
     run.started("a", "old-session", None, None);
-    let mut json: serde_json::Value = serde_json::from_str(&run.to_record()).unwrap();
+    let mut json = legacy_record(&run);
     for node in json["loaded"]["graphs"]["top"]["nodes"].as_array_mut().unwrap() {
         let agent = node["kind"]["Agent"].as_object_mut().unwrap();
         agent.remove("execution");
@@ -175,7 +296,7 @@ fn legacy_agent_run_restarts_and_launches_queued_visits_as_sessions() {
     start.remove("independent");
     json["nodes"][0].as_object_mut().unwrap().remove("execution");
 
-    let mut recovered = Run::from_record(&json.to_string()).unwrap();
+    let mut recovered = Run::from_legacy_record(&json.to_string()).unwrap();
     assert_eq!(recovered.path_of("old-session"), Some("a"));
     assert!(matches!(&recovered.restarted()[..], [Action::Start(start)] if start.path == "a" && start.execution == Execution::Session));
     recovered.started("a", "new-session", None, None);
@@ -184,13 +305,14 @@ fn legacy_agent_run_restarts_and_launches_queued_visits_as_sessions() {
 }
 
 #[test]
-fn a_refused_session_fallback_fails_the_visit_instead_of_leaving_it_running() {
+fn a_refused_session_fallback_faults_the_visit() {
     let mut run = run(graph("top", vec![agent("step", "", &["ok"])], vec![]), vec![], 1);
     assert_eq!(paths(&run.start()), ["step"]);
     assert!(run.session_fallback("step", "native worker unavailable"));
-    assert_eq!(run.launch_refused("step", "session launch denied"), [Action::Finished(RunStatus::Failed)]);
-    assert_eq!(run.nodes[0].state, NodeState::Failed);
-    assert_eq!(run.failure.as_deref(), Some("step: session launch denied"));
+    assert_eq!(run.launch_refused("step", "session launch denied"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.incidents[0].kind, FaultKind::LaunchRefused);
+    assert_eq!(run.incidents[0].detail, "session launch denied");
 }
 
 #[test]
@@ -284,20 +406,134 @@ fn asks_once_then_follows_the_failed_edge() {
     assert_eq!(paths(&run.ended("worker")), ["fallback"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
+    let [incident] = run.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::NoOutcome);
+    assert_eq!(incident.resolution, Some(Resolution::Graph));
     assert_eq!(finish(&mut run, "fallback", "recovered", "", &[]), finished("recovered"));
 }
 
 #[test]
-fn launch_failure_releases_capacity_and_follows_failed_branch_without_asking() {
+fn launch_fault_releases_capacity_and_follows_failed_branch_without_asking() {
     let top = graph("top", vec![agent("worker", "", &["ok"]), agent("recovery", "", &["saved"])],
         vec![edge("worker", "failed", "recovery")]);
     let mut run = run(top, vec![], 1);
     assert_eq!(paths(&run.start()), ["worker"]);
     assert_eq!(run.outcomes("worker"), Some(strings(&["ok"]).as_slice()));
-    assert_eq!(paths(&run.failed("worker")), ["recovery"]);
+    assert_eq!(paths(&run.fault("worker", FaultKind::LaunchFailed, "launch failed")), ["recovery"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.outcomes("worker"), None);
+    let [incident] = run.incidents.as_slice() else { panic!("expected one incident") };
+    assert_eq!(incident.kind, FaultKind::LaunchFailed);
+    assert_eq!(incident.resolution, Some(Resolution::Graph));
     assert_eq!(finish(&mut run, "recovery", "saved", "", &[]), finished("saved"));
+}
+
+#[test]
+fn unhandled_fault_frees_a_slot_without_finishing_its_run_or_child_scope() {
+    let mut child = graph("slice", vec![
+        agent("worker", "", &["pass"]), agent("sibling", "", &["done"]), agent("downstream", "", &["approved"]),
+    ], vec![edge("worker", "pass", "downstream")]);
+    child.interface = Some(Interface { args: BTreeMap::new(), outcomes: strings(&["approved"]), items: None });
+    let mut run = run(graph("top", vec![instance("uart")], vec![]), vec![child], 1);
+    assert_eq!(paths(&run.start()), ["uart/worker"]);
+    run.started("uart/worker", "old-session", None, None);
+    run.set_clock(10);
+
+    assert!(matches!(&run.fault("uart/worker", FaultKind::Exited, "worker closed")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "uart/sibling"));
+    assert!(finish(&mut run, "uart/sibling", "done", "", &[]).is_empty());
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Running);
+    assert_eq!(run.nodes[1].state, NodeState::Faulted);
+    assert_eq!(run.incidents, [Incident {
+        id: 1, path: "uart/worker".into(), visit: 1, kind: FaultKind::Exited,
+        detail: "worker closed".into(), session: Some("old-session".into()), at: 10, resolution: None, card: None,
+    }]);
+}
+
+#[test]
+fn cancelling_faulted_rows_resolves_incidents_without_stopping_old_workers() {
+    let mut run = program_run(r#"
+[[node]]
+id = "worker"
+prompt = ""
+[[node]]
+id = "check"
+run = ["check"]
+"#, &[], 2);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 2 }]);
+    run.set_clock(15);
+
+    assert_eq!(run.control(Control::Cancel, "operator"), [Action::Finished(RunStatus::Cancelled)]);
+    assert!(run.nodes.iter().all(|node| node.state == NodeState::Cancelled));
+    let resolution = Some(Resolution::Cancelled { by: "operator".into(), at: 15 });
+    assert_eq!(run.incidents[0].resolution, resolution);
+    assert_eq!(run.incidents[1].resolution, resolution);
+}
+
+#[test]
+fn retry_relaunches_the_same_row_with_a_new_visit_even_when_the_slot_is_taken() {
+    let mut top = graph("top", vec![agent("worker", "", &["ok"]), agent("sibling", "", &["ok"]),
+        agent("queued", "", &["ok"])], vec![]);
+    top.concurrency = Some(1);
+    let mut run = run(top, vec![], 1);
+    run.set_clock(5);
+    assert_eq!(paths(&run.start()), ["worker"]);
+    run.started("worker", "old-session", None, None);
+    run.fault("worker", FaultKind::Exited, "worker closed");
+    run.set_clock(20);
+
+    assert_eq!(paths(&run.resolve(1, Resolve::Retry, "operator").unwrap()), ["worker"]);
+    let node = &run.nodes[0];
+    assert_eq!(node.state, NodeState::Running);
+    assert_eq!(node.session, None);
+    assert_eq!(node.execution, None);
+    assert!(matches!(node.visits.as_slice(), [Visit { n: 1, started: 5, .. }, Visit { n: 2, started: 20, .. }]));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Retried { by: "operator".into(), at: 20 }));
+    assert!(run.resolve(1, Resolve::Retry, "operator").is_err());
+    assert!(finish(&mut run, "sibling", "ok", "", &[]).is_empty());
+    assert_eq!(paths(&finish(&mut run, "worker", "ok", "", &[])), ["queued"]);
+}
+
+#[test]
+fn explicitly_failing_an_incident_finishes_the_run_as_failed() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["ok"])], vec![]), vec![], 1);
+    run.start();
+    run.fault("worker", FaultKind::LaunchFailed, "launcher unavailable");
+    run.set_clock(18);
+
+    assert_eq!(run.resolve(1, Resolve::Fail, "operator").unwrap(), [Action::Finished(RunStatus::Failed)]);
+    assert_eq!(run.failure.as_deref(), Some("worker: launcher unavailable"));
+    assert_eq!(run.ended, Some(18));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Failed { by: "operator".into(), at: 18 }));
+}
+
+#[test]
+fn a_faulted_worker_cannot_complete_through_a_late_report() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["ok"])], vec![]), vec![], 1);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+
+    assert_eq!(run.outcomes("worker"), None);
+    assert!(run.done("worker", "ok", "late report", vec![]).is_err());
+    assert!(run.ended("worker").is_empty());
+    assert!(run.fault("worker", FaultKind::Exited, "late close event").is_empty());
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert_eq!(run.nodes[0].outcome, None);
+    assert_eq!(run.incidents.len(), 1);
+}
+
+#[test]
+fn a_reported_failed_outcome_does_not_raise_an_incident() {
+    let mut run = run(graph("top", vec![agent("worker", "", &["failed"]), agent("recovery", "", &["saved"])],
+        vec![edge("worker", "failed", "recovery")]), vec![], 1);
+    assert_eq!(paths(&run.start()), ["worker"]);
+    assert_eq!(paths(&finish(&mut run, "worker", "failed", "", &[])), ["recovery"]);
+    assert!(run.incidents.is_empty());
 }
 
 #[test]
@@ -337,7 +573,7 @@ fn instances_share_no_state_scope_channels_and_transport_interface_outputs() {
     collect.for_each = Some("uart.items".into());
     let top = graph("top", vec![instance("uart"), instance("dma"), collect], vec![edge("uart", "approved", "collect")]);
     let run = run(top, vec![child], 3);
-    let mut run = Run::from_record(&run.to_record()).unwrap();
+    let mut run = round_trip(&run);
     assert_eq!(paths(&run.start()), ["uart/plan", "dma/plan"]);
     assert_eq!(run.channel_origin("uart/plan", "#uart-main"), Some("uart"));
     let actions = finish(&mut run, "uart/plan", "ready", "", &["rx", "tx"]);
@@ -394,8 +630,7 @@ to = "last"
         crate::graph::load_source(&source, &roots, BTreeMap::new()).unwrap()
     };
     for order in [["a", "b"], ["b", "a"]] {
-        let record = Run::new("run", load(order), 2).to_record();
-        let mut run = Run::from_record(&record).unwrap();
+        let mut run = round_trip(&Run::new("run", load(order), 2));
         let actions = run.start();
         for (action, bundle) in actions.iter().zip(order) {
             assert!(matches!(action, Action::Start(start)
@@ -403,7 +638,7 @@ to = "last"
         }
         assert_eq!(actions.len(), order.len());
 
-        let mut recovered = Run::from_record(&run.to_record()).unwrap();
+        let mut recovered = round_trip(&run);
         assert_eq!(recovered.restarted(), actions);
         assert!(recovered.reconfigure(load([order[1], order[0]])).unwrap().is_empty());
         for bundle in order {
@@ -427,7 +662,7 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     run.started("b", "old-b", None, None);
     assert_eq!(paths(&finish(&mut run, "a", "ok", "kept", &[])), ["c"]);
     assert!(matches!(&run.ended("b")[..], [Action::Ask { .. }]));
-    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    let mut recovered = round_trip(&run);
     assert_eq!(recovered, run);
     let actions = recovered.restarted();
     assert_eq!(paths(&actions), ["b", "c"]);
@@ -436,8 +671,10 @@ fn restart_round_trip_restarts_only_unfinished_agents_and_preserves_queue() {
     assert_eq!(recovered.nodes[0].summary.as_deref(), Some("kept"));
     recovered.started("b", "new-b", None, None);
     assert_eq!(recovered.ended("b"), [Action::Ask { path: "b".into(), session: "new-b".into() }]);
-    assert_eq!(paths(&recovered.ended("b")), ["d"]);
-    assert_eq!(recovered.nodes[1].state, NodeState::Failed);
+    assert!(matches!(&recovered.ended("b")[..],
+        [Action::Start(start), Action::Incident { id: 1 }] if start.path == "d"));
+    assert_eq!(recovered.nodes[1].state, NodeState::Faulted);
+    assert_eq!(recovered.incidents[0].kind, FaultKind::NoOutcome);
 }
 
 #[test]
@@ -457,15 +694,13 @@ fn standalone_role_stays_unbundled_but_legacy_records_use_the_current_scope() {
     run.folder_agent_settings.insert(folder.clone(), BTreeMap::from([
         ("reviewer".into(), AgentSettings { model: Some("test/bundle".into()), effort: Some("high".into()) }),
     ]));
-    let record = run.to_record();
-    let mut legacy: serde_json::Value = serde_json::from_str(&record).unwrap();
+    let mut legacy = legacy_record(&run);
     legacy["agents"]["0"].as_object_mut().unwrap().remove("role_origin");
 
-    for (text, expected_folder, model, effort) in [
-        (record, None, "test/project", None),
-        (legacy.to_string(), Some(folder.as_path()), "test/bundle", Some("high")),
+    for (mut restored, expected_folder, model, effort) in [
+        (round_trip(&run), None, "test/project", None),
+        (Run::from_legacy_record(&legacy.to_string()).unwrap(), Some(folder.as_path()), "test/bundle", Some("high")),
     ] {
-        let mut restored = Run::from_record(&text).unwrap();
         let actions = restored.restarted();
         let [Action::Start(start)] = actions.as_slice() else { panic!("expected a restarted agent") };
         let folder = restored.agent_role_folder(&start.path);
@@ -510,7 +745,7 @@ fn restart_of_paused_run_waits_for_resume() {
     assert_eq!(paths(&run.start()), ["a"]);
     run.started("a", "old", None, None);
     run.control(Control::Pause, "lead");
-    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    let mut recovered = round_trip(&run);
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.path_of("old"), None);
     assert_eq!(paths(&recovered.control(Control::Resume, "user")), ["a"]);
@@ -609,11 +844,12 @@ const CHECK: &str = r#"
 [[node]]
 id = "check"
 run = ["check-tool"]
-outcomes = ["pass", "fail"]
+outcomes = ["pass", "fail", "failed"]
 exit = { "7" = "pass", "*" = "fail" }
 [[node]]
 id = "ok"
 prompt = "Continue"
+outcomes = ["done"]
 [[node]]
 id = "fix"
 prompt = "Repair"
@@ -626,6 +862,62 @@ from = "check"
 on = "fail"
 to = "fix"
 "#;
+
+#[test]
+fn skipping_a_faulted_program_routes_the_chosen_outcome() {
+    let mut run = program_run(CHECK, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 1 }]);
+    for invalid in ["unknown", "failed"] {
+        assert!(run.resolve(1, Resolve::Skip { outcome: invalid.into() }, "operator").is_err());
+        assert_eq!(run.incidents[0].resolution, None);
+    }
+    run.set_clock(12);
+
+    assert_eq!(paths(&run.resolve(1, Resolve::Skip { outcome: "pass".into() }, "operator").unwrap()), ["ok"]);
+    assert_eq!(run.nodes[0].summary.as_deref(), Some("Skipped by @operator"));
+    assert_eq!(run.incidents[0].resolution,
+        Some(Resolution::Skipped { by: "operator".into(), at: 12, outcome: "pass".into() }));
+    assert_eq!(finish(&mut run, "ok", "done", "", &[]), finished("done"));
+}
+
+#[test]
+fn restart_does_not_relaunch_or_recover_faulted_rows() {
+    let mut run = program_run(r#"
+[[node]]
+id = "worker"
+prompt = ""
+execution = "session"
+[[node]]
+id = "native"
+prompt = ""
+execution = "native"
+[[node]]
+id = "check"
+run = ["check"]
+[[node]]
+id = "healthy"
+prompt = ""
+outcomes = ["done"]
+execution = "session"
+"#, &[], 4);
+    run.start();
+    run.started("worker", "old-session", None, None);
+    assert!(run.native_intent("native", "lead", "attempt"));
+    assert!(run.native_started("native", "attempt", "native-worker", None, None));
+    run.started("healthy", "healthy-session", None, None);
+    assert_eq!(run.fault("worker", FaultKind::Exited, "worker closed"), [Action::Incident { id: 1 }]);
+    assert_eq!(run.native_failed("native", "native_worker_owner_lost"), [Action::Incident { id: 2 }]);
+    assert_eq!(run.fault("check", FaultKind::ProgramDidNotStart, "missing executable"), [Action::Incident { id: 3 }]);
+    assert_eq!(run.incidents[1].kind, FaultKind::Disconnected);
+
+    let mut recovered = round_trip(&run);
+    assert_eq!(paths(&recovered.restarted()), ["healthy"]);
+    assert_eq!(recovered.incidents, run.incidents);
+    assert_eq!(recovered.nodes[..3], run.nodes[..3]);
+    assert!(finish(&mut recovered, "healthy", "done", "", &[]).is_empty());
+    assert_eq!(recovered.status, RunStatus::Running);
+}
 
 #[test]
 fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
@@ -645,9 +937,7 @@ fn program_output_branches_on_exact_exit_wildcard_or_stdout_json() {
     }
 }
 
-#[test]
-fn program_timeout_uses_failed_even_if_stdout_looks_successful() {
-    let mut run = program_run(r#"
+const CHECK_WITH_RECOVERY: &str = r#"
 [[node]]
 id = "check"
 run = "check"
@@ -659,13 +949,30 @@ prompt = ""
 from = "check"
 on = "failed"
 to = "recover"
-"#, &[], 1);
+"#;
+
+#[test]
+fn a_program_fault_routes_a_failed_edge_and_keeps_the_diagnostic() {
+    let mut run = program_run(CHECK_WITH_RECOVERY, &[], 1);
+    assert_eq!(only_exec(&run.start()).path, "check");
+    assert_eq!(paths(&run.fault("check", FaultKind::ProgramDidNotStart, "missing executable")), ["recover"]);
+    let node = &run.nodes[0];
+    assert_eq!(node.state, NodeState::Failed);
+    assert_eq!(node.outcome.as_deref(), Some("failed"));
+    assert_eq!(node.visits[0].output.as_deref(), Some("missing executable"));
+    assert_eq!(run.incidents[0].resolution, Some(Resolution::Graph));
+}
+
+#[test]
+fn program_timeout_uses_failed_even_if_stdout_looks_successful() {
+    let mut run = program_run(CHECK_WITH_RECOVERY, &[], 1);
     run.start();
     let stderr = format!("{}\n{}", "x\n".repeat(30), "é".repeat(2500));
     assert_eq!(paths(&run.exited_with_stderr("check", None, r#"{"outcome":"pass"}"#, &stderr)), ["recover"]);
     assert_eq!(run.nodes[0].state, NodeState::Failed);
     assert_eq!(run.nodes[0].outcome.as_deref(), Some("failed"));
     assert_eq!(run.nodes[0].summary.as_deref(), Some("é".repeat(2048).as_str()));
+    assert!(run.incidents.is_empty());
 }
 
 #[test]
@@ -674,7 +981,7 @@ fn held_program_survives_restart_and_keeps_exact_command_on_release() {
     let initial = only_exec(&run.start()).clone();
     run.hold("check", &initial.resolve(Path::new("/project")));
     assert_eq!(run.nodes[0].state, NodeState::Held);
-    let mut recovered = Run::from_record(&run.to_record()).unwrap();
+    let mut recovered = round_trip(&run);
     assert!(recovered.restarted().is_empty());
     assert_eq!(recovered.held_exec("check"), Some(&initial));
     assert_eq!(only_exec(&recovered.release("check")), &initial);
@@ -912,7 +1219,7 @@ fn approval_key_tracks_argument_boundaries_and_distinguishes_environment_from_ja
 fn legacy_record_without_metadata_can_finish_a_live_visit() {
     let mut run = program_run(CHECK, &[], 1);
     run.start();
-    let mut json: serde_json::Value = serde_json::from_str(&run.to_record()).unwrap();
+    let mut json = legacy_record(&run);
     let object = json.as_object_mut().unwrap();
     for field in ["config", "started", "ended", "paused", "cancelled_by", "failure", "activity",
         "clock", "initial_author", "terminal_failure"] {
@@ -926,7 +1233,7 @@ fn legacy_record_without_metadata_can_finish_a_live_visit() {
     for field in ["visits", "pending", "invocation", "added_by", "added_at", "approval", "approval_at"] {
         object["nodes"][0].as_object_mut().unwrap().remove(field);
     }
-    let mut recovered = Run::from_record(&json.to_string()).unwrap();
+    let mut recovered = Run::from_legacy_record(&json.to_string()).unwrap();
     recovered.set_clock(110);
     assert_eq!(paths(&recovered.exited("check", Some(7), "ok")), ["ok"]);
     assert_eq!(recovered.nodes[0].visits[0].ended, Some(110));

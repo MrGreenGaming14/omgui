@@ -110,7 +110,7 @@
 .jam-graph [data-state='asked'] { --jam-state: var(--color-text-accent, var(--jam-accent)); }
 .jam-graph [data-state='held'] { --jam-state: var(--color-text-warning); }
 .jam-graph [data-state='done'] { --jam-state: var(--color-text-success); }
-.jam-graph [data-state='failed'] { --jam-state: var(--color-text-error); }
+.jam-graph :is([data-state='failed'], [data-state='faulted']) { --jam-state: var(--color-text-error); }
 
 .jam-graph-node {
   position: absolute;
@@ -129,13 +129,13 @@
   cursor: grab;
 }
 
-.jam-graph-node:is([data-state='running'], [data-state='asked'], [data-state='held'], [data-state='failed']) {
+.jam-graph-node:is([data-state='running'], [data-state='asked'], [data-state='held'], [data-state='failed'], [data-state='faulted']) {
   border-color: var(--jam-state);
 }
 
 .jam-graph-node:is([data-state='asked'], [data-state='cancelled']) { border-style: dashed; }
 
-.jam-graph-node:is([data-state='held'], [data-state='failed']) {
+.jam-graph-node:is([data-state='held'], [data-state='failed'], [data-state='faulted']) {
   background: color-mix(in srgb, var(--jam-node-surface), var(--jam-state) 9%);
 }
 

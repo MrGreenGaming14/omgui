@@ -1,11 +1,13 @@
 use iced::widget::{column, row, rule, text_input};
 use iced::{Alignment, Element, Fill, Task};
 use omgui_settings::app::{InteropSettings, SessionHook};
-use omgui_ui_core::app::{App, Message};
-use omgui_ui_core::shell::{self, windows::{InteropLimit, Msg, Overlay, SettingsTab, jams, parse_limit}};
+use omgui_ui_core::app::{App, FeatureMsg, Message};
+use omgui_ui_core::shell::{self, windows::{InteropLimit, Msg, Overlay, SettingsTab, parse_limit}};
 use omgui_ui_kit::style::{self, ButtonKind, Tone};
 use omgui_ui_kit::theme::{SpaceRole, TextRole, sp, tokens};
 use omgui_ui_kit::widgets::{confirm, label, scrollable, text_button};
+
+use super::jams;
 
 fn own(msg: Msg) -> Message { Message::Shell(shell::Msg::Window(msg)) }
 
@@ -103,32 +105,34 @@ pub fn save_interop_limits(app: &mut App) -> Task<Message> {
     Task::none()
 }
 
-pub fn edit_jam(app: &mut App, edit: jams::Edit) -> Task<Message> {
-    if matches!(edit, jams::Edit::Field(..) | jams::Edit::InheritGraphDirs(_)) {
-        app.shell.windows.jam_draft.edit(edit, &[]);
-    } else if let Some(config) = app.read_config("Jam settings") {
-        app.shell.windows.jam_draft.edit(edit, &config.jam.graph_dirs);
-    }
-    Task::none()
-}
+#[derive(Debug, Clone)]
+enum JamSettingsMsg { Edit(jams::Edit), Save, Revert }
 
-pub fn save_jams(app: &mut App) -> Task<Message> {
-    if app.shell.windows.jam_draft.is_dirty() {
-        let draft = std::mem::take(&mut app.shell.windows.jam_draft);
-        match app.edit_config("Jam settings", |config| draft.apply_app(&mut config.jam)) {
-            Some(Ok(())) => {}
-            result => {
-                if let Some(Err(error)) = result { app.notify(error); }
-                app.shell.windows.jam_draft = draft;
+impl FeatureMsg for JamSettingsMsg {
+    fn update(self, app: &mut App) -> Task<Message> {
+        match self {
+            Self::Edit(edit) => {
+                if matches!(edit, jams::Edit::Field(..) | jams::Edit::InheritGraphDirs(_)) {
+                    app.state_mut::<jams::Draft>().edit(edit, &[]);
+                } else if let Some(config) = app.read_config("Jam settings") {
+                    app.state_mut::<jams::Draft>().edit(edit, &config.jam.graph_dirs);
+                }
             }
+            Self::Save if app.state::<jams::Draft>().is_dirty() => {
+                let draft = std::mem::take(app.state_mut::<jams::Draft>());
+                match app.edit_config("Jam settings", |config| draft.apply_app(&mut config.jam)) {
+                    Some(Ok(())) => {}
+                    result => {
+                        if let Some(Err(error)) = result { app.notify(error); }
+                        *app.state_mut::<jams::Draft>() = draft;
+                    }
+                }
+            }
+            Self::Save => {}
+            Self::Revert => *app.state_mut::<jams::Draft>() = Default::default(),
         }
+        Task::none()
     }
-    Task::none()
-}
-
-pub fn revert_jams(app: &mut App) -> Task<Message> {
-    app.shell.windows.jam_draft = Default::default();
-    Task::none()
 }
 
 /// Harnesses that stay out of interop until the user turns them on and run on the
@@ -242,13 +246,13 @@ pub fn view_jams(app: &App) -> Element<'_, Message> {
     let Ok(config) = app.services.config.load() else {
         return label("Jam settings could not be read.", TextRole::Body, Tone::Muted).into();
     };
-    let draft = &app.shell.windows.jam_draft;
-    let fields = jams::view_app(draft, &config.jam, |edit| own(Msg::EditJam(edit)));
+    let draft = app.state::<jams::Draft>();
+    let fields = jams::view_app(draft, &config.jam, |edit| JamSettingsMsg::Edit(edit).into());
     let error = draft.error();
     let help = label("Defaults for new runs. Projects and sessions can override these settings.", TextRole::Caption, Tone::Muted);
     let actions = row![
-        text_button("Revert", ButtonKind::Ghost, draft.is_dirty().then(|| own(Msg::RevertJams))),
-        text_button("Save", ButtonKind::Primary, (draft.is_dirty() && error.is_none()).then(|| own(Msg::SaveJams))),
+        text_button("Revert", ButtonKind::Ghost, draft.is_dirty().then(|| JamSettingsMsg::Revert.into())),
+        text_button("Save", ButtonKind::Primary, (draft.is_dirty() && error.is_none()).then(|| JamSettingsMsg::Save.into())),
     ].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let error = error.map(|error| label(error, TextRole::Caption, Tone::Danger));
     column![help, scrollable(fields).height(Fill), error, actions].spacing(sp(SpaceRole::M)).into()

@@ -87,9 +87,10 @@ impl Application {
     }
 
     pub fn jam_run(&self, root: &str, run: &str) -> Result<Run, String> {
-        let board = self.orchestration_boards()?.load(root).map_err(|error| error.to_string())?;
+        let services = self.orchestration_services()?;
+        let board = services.boards.load(root).map_err(|error| error.to_string())?;
         let entry = board.runs.iter().find(|entry| entry.id == run).ok_or_else(|| format!("No jam run with ID {run:?}."))?;
-        Run::from_record(&entry.record)
+        services.run_store.load(root, &entry.id).map_err(|error| error.to_string())
     }
 
     pub fn validate_jam_graph(&self, root: &str, run: &Run, source: &str) -> Vec<LoadError> {

@@ -6,14 +6,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use omgui_bus::{SessionId, SessionWriter};
 use omgui_contracts_base::tools::{ToolSpec, supports_session_subagent};
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, Prompt, SessionConfig};
+use omgui_contracts_harness::{Adapter, Answer, AvailabilityStatus, Capabilities, Prompt, SessionConfig};
 use omgui_core::{JobStatus, NodeId, TurnStatus, attr};
 use omgui_jam::board::Boards;
+use omgui_jam::run::RunStore;
 use omgui_mcp::{HttpHost, ToolServer};
 use omgui_settings::app::ConfigStore;
 use omgui_util::{LockExt, error::{Errc, Error}};
 use tokio::runtime::Handle;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::{AppEvent, Application, jam};
 use super::{Delegate, DelegatedSend, Interop, Operation, Outcome, Reply, Request, admission, child_decisions, launch_review, sessions};
@@ -61,6 +62,7 @@ impl Default for Orchestration {
 pub(crate) struct Services {
     pub config: ConfigStore,
     pub boards: Boards,
+    pub run_store: RunStore,
     pub home: PathBuf,
 }
 
@@ -167,19 +169,29 @@ impl Effects {
 
 impl Application {
     pub fn use_orchestration_boards(&self, boards: Boards, home: PathBuf) {
-        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, home });
+        let run_store = match RunStore::open(self.data_dir().join("jam-runs")) {
+            Ok(store) => store,
+            Err(error) => { self.orchestration_notice(error.to_string()); return; }
+        };
+        let _ = self.0.orchestration.services.set(Services { config: self.config().clone(), boards, run_store, home });
     }
 
     pub fn orchestration_boards(&self) -> Result<Boards, String> {
         self.orchestration_services().map(|services| services.boards.clone())
     }
 
-    fn orchestration_services(&self) -> Result<&Services, String> {
+    pub fn jam_changes(&self) -> Result<(watch::Receiver<u64>, watch::Receiver<u64>), String> {
+        let services = self.orchestration_services()?;
+        Ok((services.boards.changes(), services.run_store.changes()))
+    }
+
+    pub(crate) fn orchestration_services(&self) -> Result<&Services, String> {
         let services = &self.0.orchestration.services;
         if let Some(services) = services.get() { return Ok(services); }
         let boards = Boards::open(&self.data_dir().join("boards")).map_err(|error| error.to_string())?;
+        let run_store = RunStore::open(self.data_dir().join("jam-runs")).map_err(|error| error.to_string())?;
         Ok(services.get_or_init(|| Services {
-            config: self.config().clone(), boards,
+            config: self.config().clone(), boards, run_store,
             home: omgui_util::fs::home().unwrap_or_else(|| PathBuf::from(".")),
         }))
     }
@@ -360,7 +372,7 @@ impl Application {
     pub fn handle_interop(&self, request: Request) {
         self.start_orchestration();
         self.with_orchestration(|runtime| {
-            let effects = super::handle(runtime, request);
+            let effects = super::handle(runtime, request, true);
             runtime.launch(effects);
         });
     }
@@ -385,12 +397,14 @@ impl Application {
             let id = SessionId::from(id);
             launch_review::answer_card(runtime, &id, decision, answer)
                 .or_else(|| child_decisions::answer_card(runtime, &id, decision, answer))
+                .or_else(|| jam::incidents::answer_card(runtime, &id, decision, answer))
         }) {
             Ok(result) => result,
             Err(error) => {
                 let dom = self.snapshot(id).ok()?;
                 let owned = dom.get(decision).and_then(|node| node.str_attr(attr::REQUEST_ID))
-                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST));
+                    .is_some_and(|request| matches!(request, launch_review::REQUEST | child_decisions::QUESTION_REQUEST)
+                        || request.starts_with(jam::incidents::REQUEST_PREFIX));
                 owned.then_some(Err(error))
             }
         }
@@ -482,7 +496,7 @@ impl Application {
 
     pub fn prepare_orchestrated_prompt(&self, id: &str, prompt: &mut Prompt) {
         self.start_orchestration();
-        self.with_orchestration(|runtime| jam::before_send(runtime, &SessionId::from(id), prompt));
+        self.with_orchestration(|runtime| jam::prepare_send(runtime, &SessionId::from(id), prompt));
     }
 
     pub fn delegation_status(&self, parent: &str, child: &str) -> Result<serde_json::Value, &'static str> {
@@ -501,10 +515,11 @@ fn changed(runtime: &mut Runtime<'_>, change: Change) {
 }
 
 fn release(runtime: &mut Runtime<'_>, id: &SessionId) {
+    let incident = jam::incidents::release(runtime, id);
     let result = super::release_ready(runtime, id);
     let notice = jam::runner::release(runtime, id).unwrap_or_else(|| jam::release(runtime, id));
     let pings = jam::pings::release_blocked(runtime, id);
-    runtime.launch(Effects::batch([result, notice, pings]));
+    runtime.launch(Effects::batch([incident, result, notice, pings]));
 }
 
 impl Application {
@@ -534,7 +549,8 @@ impl Application {
 impl Application {
     pub(crate) fn forget_delegation_target(&self, id: &str) { self.0.orchestration.state.locked().targets.remove(id); }
 
-    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) {
+    /// Returns false if a current adapter's availability could not be determined.
+    pub(crate) async fn probe_delegation_targets(&self, target: Option<&str>) -> bool {
         let _probe = self.0.orchestration.target_probe.lock().await;
         let candidates = {
             let state = self.0.orchestration.state.locked();
@@ -548,14 +564,20 @@ impl Application {
             (id, adapter, availability)
         })).await;
         let mut state = self.0.orchestration.state.locked();
+        let mut complete = true;
         for (id, adapter, availability) in availability {
             if self.adapter(id).is_none_or(|current| !Arc::ptr_eq(&current, &adapter)) { continue; }
             if state.targets.get(id).is_some_and(|target| target.is_current(&adapter)) { continue; }
+            if availability.status == AvailabilityStatus::Unknown {
+                complete = false;
+                continue;
+            }
             state.targets.insert(id.to_owned(), TargetInfo {
                 label: id.to_owned(),
                 available: availability.is_ready(), executable: availability.executable,
                 models: Vec::new(), adapter: Arc::downgrade(&adapter),
             });
         }
+        complete
     }
 }

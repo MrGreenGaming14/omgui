@@ -34,7 +34,6 @@ map    omgui-ui-core     omgui
 map    omgui-ui-session  omgui
 map    omgui-ui-lifecycle omgui
 map    omgui-ui-decisions omgui
-map    omgui-ui-jam       omgui
 map    omgui-ui-chat     omgui
 map    omgui-ui-terminal omgui
 map    omgui-ui-sandbox  omgui
