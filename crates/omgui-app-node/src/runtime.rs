@@ -176,16 +176,29 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T>
 }
 
 async fn workspace(data_dir: String) -> Result<(PathBuf, Slot)> {
-    blocking(move || {
-        let path = Path::new(&data_dir);
-        if !path.is_absolute() {
-            return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
-        }
-        let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
-        let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = workspaces.entry(path.clone()).or_default().clone();
-        Ok((path, slot))
-    }).await
+    blocking(move || workspace_at(Path::new(&data_dir))).await
+}
+
+fn workspace_at(path: &Path) -> Result<(PathBuf, Slot)> {
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, "The workspace data directory must be absolute"));
+    }
+    let path = canonical_dir(path).map_err(|error| operation_error("Resolve workspace data directory", error))?;
+    let mut workspaces = WORKSPACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slot = workspaces.entry(path.clone()).or_default().clone();
+    Ok((path, slot))
+}
+
+/// The workspace's shared tool runtime, for launch hooks that hold only a data directory.
+/// They add servers to the same registry the Tools tile and session launches already use.
+pub(crate) async fn tools_runtime(data_dir: &Path) -> Result<Arc<crate::tools::Runtime>> {
+    let path = data_dir.to_path_buf();
+    let (_, slot) = blocking(move || workspace_at(&path)).await?;
+    let state = slot.read_owned().await;
+    if state.closed {
+        return Err(Error::from_reason("The desktop workspace has shut down"));
+    }
+    Ok(Arc::clone(&state.tools))
 }
 
 // Resolve aliases without creating a fresh data directory just to read history.

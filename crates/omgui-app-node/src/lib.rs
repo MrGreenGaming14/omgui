@@ -29,6 +29,7 @@ mod sidebar_projects;
 mod surfaces;
 mod theme;
 mod tools;
+mod session_tools;
 mod sandbox;
 mod workloads;
 mod peers;

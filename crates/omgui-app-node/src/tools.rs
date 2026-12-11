@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use omgui_app::{host_prompts, Application};
+use omgui_remote::{Prompt, PromptView};
 use napi::{Error, Result, Status as NapiStatus};
 use napi_derive::napi;
 use omgui_contracts_account::McpTransport;
@@ -52,10 +54,12 @@ enum OmpTools {
 /// One harness listing, kept for the workspace it was read in so details and previews resolve the same rows.
 type Listings = HashMap<(&'static str, bool), (PathBuf, Listing)>;
 
-/// Tile state that outlives one request: the MCP registry, cached listings and the planned plugin action.
+/// Tile state that outlives one request: the MCP registry, the SSH service, cached listings and the planned plugin action.
 #[derive(Default)]
 pub(crate) struct Runtime {
     registry: OnceCell<std::result::Result<Arc<Registry>, String>>,
+    remote: std::sync::OnceLock<std::result::Result<Arc<omgui_remote::RemoteService>, String>>,
+    remote_http: OnceCell<std::result::Result<Arc<omgui_remote::RemoteHttp>, String>>,
     remote_tools: std::sync::OnceLock<Vec<(String, String)>>,
     omp_tools: Mutex<OmpTools>,
     sandbox: Mutex<Option<Vec<ProviderStatus>>>,
@@ -67,12 +71,70 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    async fn registry(&self, data_dir: &Path) -> std::result::Result<Arc<Registry>, String> {
+    /// The one MCP registry a workspace has. The Tools tile and every session launch share it,
+    /// so a stored server starts once and its process is shut down once.
+    pub(crate) async fn mcp_registry(&self, data_dir: &Path) -> std::result::Result<Arc<Registry>, String> {
         let store = ConfigStore::in_dir(data_dir);
         self.registry.get_or_init(|| async move {
             let manager = Manager::new(Options::default()).map_err(|e| format!("Can't set up the MCP client: {e}"))?;
             Registry::open(store, manager).await.map(Arc::new).map_err(|e| format!("Can't load the MCP servers: {e}"))
         }).await.clone()
+    }
+
+    /// The registry's client, for callers that only need to list or call its servers.
+    pub(crate) async fn mcp_manager(&self, data_dir: &Path) -> std::result::Result<Manager, String> {
+        self.mcp_registry(data_dir).await.map(|registry| registry.manager().clone())
+    }
+
+    /// The one audited SSH service a workspace has. It goes through the application so remote
+    /// approvals use the same prompt queue and decision cards as a native harness decision.
+    /// The run falls back to an in-memory audit log when the database can't be opened; it never
+    /// weakens an approval or skips the audit.
+    pub(crate) fn remote_service(&self, data_dir: &Path, app: &Application) -> std::result::Result<Arc<omgui_remote::RemoteService>, String> {
+        self.remote.get_or_init(|| {
+            let path = data_dir.join("remote-audit.db");
+            let audit = omgui_remote::Audit::open(&path).unwrap_or_else(|error| {
+                eprintln!("Can't open the remote audit log {} ({error}); this run logs in memory", path.display());
+                omgui_remote::Audit::memory()
+            });
+            let home = omgui_util::fs::home().ok_or_else(|| "Can't find the home folder".to_owned())?;
+            Ok(app.configure_ssh(audit, omgui_remote::RemoteServiceConfig::from_home(&home), None))
+        }).clone()
+    }
+
+    /// Whether the SSH service exists yet; the first launch loads the saved hosts into it.
+    pub(crate) fn has_remote_service(&self) -> bool { self.remote.get().is_some() }
+
+    /// Teach the shared service the hosts and limits saved in the app config. Called before a
+    /// session launch and after an edit, so a live session never keeps stale limits. Returns
+    /// the hosts the SSH configuration can't resolve, for the caller to show or log.
+    pub(crate) fn refresh_hosts(&self, entries: &BTreeMap<String, RemoteHost>) -> Vec<String> {
+        match ssh() {
+            Ok(ssh) => {
+                let (hosts, failed) = omgui_remote::load(entries, &ssh);
+                if let Some(Ok(service)) = self.remote.get() {
+                    service.hosts().replace_all(hosts);
+                }
+                failed.into_iter().map(|(name, error)| format!("{name}: {error}")).collect()
+            }
+            Err(error) => vec![format!("ssh: {}", error.reason)],
+        }
+    }
+
+    /// Start the localhost MCP endpoint that carries the same remote tools to harnesses that
+    /// take MCP servers instead of in-process host tools. One endpoint serves every session.
+    pub(crate) async fn remote_http(&self, service: &Arc<omgui_remote::RemoteService>) -> std::result::Result<Arc<omgui_remote::RemoteHttp>, String> {
+        self.remote_http.get_or_init(|| async {
+            omgui_remote::RemoteHttp::start(omgui_remote::tools(Arc::clone(service))).await
+                .map(Arc::new).map_err(|e| format!("Can't serve remote MCP tools: {e}"))
+        }).await.clone()
+    }
+
+    /// Drop a deleted session's endpoint token so it can't call remote tools afterwards.
+    pub(crate) fn forget_session(&self, session: &str) {
+        if let Some(Ok(http)) = self.remote_http.get() {
+            http.forget(session);
+        }
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -339,9 +401,19 @@ fn harness_group(runtime: &Runtime, settings: &ProjectTools, harness: Option<&st
 }
 
 fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> {
-    const NOTE: Option<&str> = Some("The app serves this to its own sessions; desktop sessions don't use it yet.");
+    const BRIDGE_NOTE: Option<&str> = Some("The app serves this to its own sessions; desktop sessions don't use it yet.");
     let remote = runtime.remote_tools.get_or_init(remote_tools).iter()
         .map(|(name, about)| tool_row(settings, omgui_remote::SERVER_NAME, name.clone(), about.clone())).collect();
+    let (transport, status, error) = match runtime.remote_http.get() {
+        Some(Ok(http)) => (http.url(), "running", None),
+        Some(Err(error)) => (String::new(), "error", Some(error.clone())),
+        // Without the MCP endpoint the service still reaches harnesses that take host tools.
+        None => match runtime.remote.get() {
+            Some(Ok(_)) => (String::new(), "running", None),
+            Some(Err(error)) => (String::new(), "error", Some(error.clone())),
+            None => (String::new(), "stopped", None),
+        },
+    };
     let (omp_status, omp_error, described) = match &*runtime.omp_tools.locked() {
         OmpTools::Ready(_, Ok(tools)) => ("running", None, tools.clone()),
         OmpTools::Ready(_, Err(error)) => ("error", Some(error.clone()), Vec::new()),
@@ -353,8 +425,12 @@ fn hosted_servers(runtime: &Runtime, settings: &ProjectTools) -> Vec<ServerRow> 
         tool_row(settings, bridge, (*name).to_owned(), about)
     }).collect();
     vec![
-        ServerRow { name: omgui_remote::SERVER_NAME.to_owned(), transport: String::new(), status: "stopped", error: None, hosted: true, surface: false, note: NOTE, tools: remote },
-        ServerRow { name: bridge.to_owned(), transport: "omgui omp-bridge".to_owned(), status: omp_status, error: omp_error, hosted: true, surface: false, note: NOTE, tools: omp_tools },
+        ServerRow {
+            name: omgui_remote::SERVER_NAME.to_owned(), transport, status, error, hosted: true, surface: false,
+            note: Some("Served to sessions that can take remote tools; every call still follows the host's limits and asks you."),
+            tools: remote,
+        },
+        ServerRow { name: bridge.to_owned(), transport: "omgui omp-bridge".to_owned(), status: omp_status, error: omp_error, hosted: true, surface: false, note: BRIDGE_NOTE, tools: omp_tools },
     ]
 }
 
@@ -369,7 +445,7 @@ pub(crate) async fn tools_snapshot(data_dir: String, project: String, harness: O
     if let Some(id) = &harness && find(id).is_none() { return Err(invalid("Unknown harness")); }
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
-    let registry = runtime.registry(lease.data_dir()).await;
+    let registry = runtime.mcp_registry(lease.data_dir()).await;
     if harness.as_deref() == Some(OMP) {
         let config = load_config(lease.data_dir())?;
         load_omp_tools(&runtime, &config, lease.data_dir());
@@ -448,7 +524,7 @@ pub(crate) async fn tools_set_enabled(data_dir: String, project: String, tools: 
 pub(crate) async fn tools_server_action(data_dir: String, name: String, action: String) -> Result<()> {
     omgui_mcp::validate_name(&name).map_err(|e| invalid(e.msg))?;
     let lease = Lease::acquire(data_dir).await?;
-    let registry = lease.tools().registry(lease.data_dir()).await.map_err(Error::from_reason)?;
+    let registry = lease.tools().mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     drop(lease);
     let result = match action.as_str() {
         "start" => registry.set_enabled(&name, true).await,
@@ -492,7 +568,7 @@ pub(crate) async fn tools_add_server(data_dir: String, form: String, apply: bool
     let form: ServerForm = decode(&form)?;
     if form.name.len() > 255 || form.command.len() > 16 * 1024 || form.url.len() > 4096 { return Err(invalid("Server fields are too long")); }
     let lease = Lease::acquire(data_dir).await?;
-    let registry = lease.tools().registry(lease.data_dir()).await.map_err(Error::from_reason)?;
+    let registry = lease.tools().mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     drop(lease);
     let spec = match server_spec(&form, &registry.specs().await) {
         Ok(spec) => spec,
@@ -523,7 +599,7 @@ fn app_label(app: import::App) -> &'static str {
 pub(crate) async fn tools_import_scan(data_dir: String, project: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
-    let registry = runtime.registry(lease.data_dir()).await.map_err(Error::from_reason)?;
+    let registry = runtime.mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     let names: BTreeSet<String> = registry.specs().await.into_iter().map(|spec| spec.name).collect();
     let (found, errors) = blocking(move || {
         let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
@@ -549,7 +625,7 @@ struct ImportResult { index: usize, outcome: &'static str, detail: String }
 pub(crate) async fn tools_import_submit(data_dir: String, scan: u32, indices: Vec<u32>) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
     let runtime = lease.tools();
-    let registry = runtime.registry(lease.data_dir()).await.map_err(Error::from_reason)?;
+    let registry = runtime.mcp_registry(lease.data_dir()).await.map_err(Error::from_reason)?;
     drop(lease);
     let picked: Vec<(usize, Found)> = {
         let imports = runtime.imports.locked();
@@ -607,20 +683,30 @@ fn host_entry(form: &HostForm, existing: &BTreeMap<String, RemoteHost>) -> std::
     Ok((alias.to_owned(), host))
 }
 
-fn ssh() -> Result<omgui_remote::OpenSshCli> {
+/// The workspace's shared MCP registry, for launch hooks that hold only a data directory.
+/// They must add or call servers here so a stored server never starts twice.
+#[allow(dead_code)] // The surfaces launch hook is integrated separately.
+pub(crate) async fn mcp_registry(data_dir: &Path) -> Result<Arc<Registry>> {
+    crate::runtime::tools_runtime(data_dir).await?.mcp_registry(data_dir).await.map_err(Error::from_reason)
+}
+
+/// The registry's client for a launch hook that only needs to list or call servers.
+#[allow(dead_code)] // The surfaces launch hook is integrated separately.
+pub(crate) async fn mcp_manager(data_dir: &Path) -> Result<Manager> {
+    crate::runtime::tools_runtime(data_dir).await?.mcp_manager(data_dir).await.map_err(Error::from_reason)
+}
+
+pub(crate) fn ssh() -> Result<omgui_remote::OpenSshCli> {
     let home = omgui_util::fs::home().ok_or_else(|| Error::from_reason("Can't find the home folder"))?;
     Ok(omgui_remote::OpenSshCli::new(home.join(".ssh").join("config")))
 }
 
 /// Edit the hosts, then report any that the SSH config can't resolve, as the app does after each edit.
-fn edit_hosts(data_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, RemoteHost>) -> std::result::Result<Option<String>, String>) -> Result<Option<String>> {
+fn edit_hosts(runtime: &Runtime, data_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, RemoteHost>) -> std::result::Result<Option<String>, String>) -> Result<Option<String>> {
     let notice = crate::preferences::edit_app_config(data_dir, |config| change(&mut config.remote_hosts))?.map_err(Error::from_reason)?;
     let entries = load_config(data_dir)?.remote_hosts;
-    let (_, failed) = omgui_remote::load(&entries, &ssh()?);
-    let failed = (!failed.is_empty()).then(|| {
-        let failed: Vec<String> = failed.iter().map(|(name, error)| format!("{name}: {error}")).collect();
-        format!("Some Remote hosts can't be reached as configured: {}", failed.join("; "))
-    });
+    let failed = runtime.refresh_hosts(&entries);
+    let failed = (!failed.is_empty()).then(|| format!("Some Remote hosts can't be reached as configured: {}", failed.join("; ")));
     Ok(match (notice, failed) {
         (Some(notice), Some(failed)) => Some(format!("{notice}. {failed}")),
         (notice, failed) => notice.or(failed),
@@ -631,11 +717,12 @@ fn edit_hosts(data_dir: &Path, change: impl FnOnce(&mut BTreeMap<String, RemoteH
 pub(crate) async fn tools_add_host(data_dir: String, form: String) -> Result<String> {
     let form: HostForm = decode(&form)?;
     let lease = Lease::acquire(data_dir).await?;
+    let runtime = lease.tools();
     blocking(move || {
         if let Err(errors) = host_entry(&form, &load_config(lease.data_dir())?.remote_hosts) {
             return encode(FormResult { errors, ..FormResult::default() });
         }
-        let notice = edit_hosts(lease.data_dir(), |hosts| {
+        let notice = edit_hosts(&runtime, lease.data_dir(), |hosts| {
             let (alias, host) = host_entry(&form, hosts).map_err(|errors| errors.into_values().collect::<Vec<_>>().join("; "))?;
             hosts.insert(alias, host);
             Ok(None)
@@ -647,9 +734,10 @@ pub(crate) async fn tools_add_host(data_dir: String, form: String) -> Result<Str
 #[napi]
 pub(crate) async fn tools_import_ssh_hosts(data_dir: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
+    let runtime = lease.tools();
     blocking(move || {
         let ssh = ssh()?;
-        let notice = edit_hosts(lease.data_dir(), |hosts| Ok(Some(match omgui_remote::import_aliases(hosts, &ssh).len() {
+        let notice = edit_hosts(&runtime, lease.data_dir(), |hosts| Ok(Some(match omgui_remote::import_aliases(hosts, &ssh).len() {
             0 => "No new hosts in ~/.ssh/config".to_owned(),
             n => format!("Imported {n} hosts from ~/.ssh/config, read only until you open their limits"),
         })))?;
@@ -663,9 +751,14 @@ fn valid_alias(alias: &str) -> Result<()> { if word(alias, 255) { Ok(()) } else 
 pub(crate) async fn tools_remove_host(data_dir: String, alias: String) -> Result<()> {
     valid_alias(&alias)?;
     let lease = Lease::acquire(data_dir).await?;
+    let runtime = lease.tools();
     blocking(move || {
         crate::preferences::edit_app_config(lease.data_dir(), |config| config.remote_hosts.remove(&alias))?
-            .map(drop).ok_or_else(|| Error::from_reason(format!("{alias} isn't a Remote host")))
+            .map(drop).ok_or_else(|| Error::from_reason(format!("{alias} isn't a Remote host")))?;
+        for warning in runtime.refresh_hosts(&load_config(lease.data_dir())?.remote_hosts) {
+            eprintln!("A Remote host is unavailable: {warning}");
+        }
+        Ok(())
     }).await
 }
 
@@ -690,7 +783,8 @@ pub(crate) async fn tools_save_limits(data_dir: String, alias: String, limits: S
     let limits: Limits = decode(&limits)?;
     check_paths(&limits.allowed_paths).map_err(invalid)?;
     let lease = Lease::acquire(data_dir).await?;
-    blocking(move || edit_hosts(lease.data_dir(), |hosts| {
+    let runtime = lease.tools();
+    blocking(move || edit_hosts(&runtime, lease.data_dir(), |hosts| {
         let entry = hosts.get_mut(&alias).ok_or_else(|| format!("{alias} isn't a Remote host"))?;
         (entry.allowed_paths, entry.read_only, entry.commands, entry.auto_approve) = (limits.allowed_paths, limits.read_only, limits.commands, limits.auto_approve);
         Ok(None)
@@ -713,6 +807,52 @@ pub(crate) async fn tools_audit(data_dir: String, alias: String) -> Result<Strin
             outcome: row.outcome.as_str(), detail: row.detail,
         }).collect::<Vec<_>>())
     }).await
+}
+
+// ---- SSH host key trust ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptCard { id: u64, title: String, body: String, options: Vec<&'static str> }
+
+/// Only host-key questions become cards here. Approving a command, write or edit stays in the
+/// session's own decision card, where the requesting session is known.
+fn host_prompt_cards(prompts: Vec<PromptView>) -> Vec<PromptCard> {
+    prompts.into_iter().filter(|entry| matches!(&entry.prompt, Prompt::HostKey(_))).map(|entry| PromptCard {
+        id: entry.id,
+        title: prompt_text(host_prompts::title(&entry.prompt)),
+        body: prompt_text(host_prompts::body(&entry.prompt)),
+        options: host_prompts::options(&entry.prompt).to_vec(),
+    }).collect()
+}
+
+/// Keep line breaks but drop controls, bidi overrides and other invisible characters, so a
+/// hostile key comment can't disguise the host or fingerprint on the trust card.
+fn prompt_text(value: String) -> String {
+    value.chars().filter(|c| *c == '\n'
+        || !(c.is_control() || matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{2028}' | '\u{2029}')))
+        .collect()
+}
+
+/// SSH host-key questions waiting for the operator. Listing never answers one.
+#[napi]
+pub(crate) async fn tools_host_prompts(data_dir: String) -> Result<String> {
+    let lease = Lease::acquire(data_dir).await?;
+    encode(lease.app().map_or_else(Vec::new, |app| host_prompt_cards(app.pending_host_prompts())))
+}
+
+/// Answer one live host-key question. The caller has to name the exact choice; anything else,
+/// and any prompt that is no longer waiting, is refused.
+#[napi]
+pub(crate) async fn tools_answer_host_prompt(data_dir: String, id: String, value: String) -> Result<()> {
+    let id: u64 = id.parse().ok().filter(|id| *id > 0).ok_or_else(|| invalid("Invalid host question"))?;
+    if value != host_prompts::TRUST && value != host_prompts::REJECT { return Err(invalid("Invalid host question answer")); }
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.app().ok_or_else(|| Error::from_reason("This host question is no longer waiting"))?;
+    if !app.pending_host_prompts().iter().any(|entry| entry.id == id && matches!(&entry.prompt, Prompt::HostKey(_))) {
+        return Err(Error::from_reason("This host question is no longer waiting"));
+    }
+    app.answer_host_prompt(id, &value).await.map_err(|error| operation_error("Answer host question", error))
 }
 
 // ---- Plugins ----

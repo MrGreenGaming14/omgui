@@ -77,6 +77,35 @@ fn server(name: &str, tools: &[&str]) -> ServerRow {
 }
 
 #[test]
+fn host_cards_show_only_host_key_questions_and_offer_only_trust_or_reject() {
+    use omgui_remote::{Action, ApprovalRequest, HostKeyChange, HostKeyPrompt};
+
+    let host = PromptView {
+        id: 7,
+        prompt: Prompt::HostKey(HostKeyPrompt {
+            host: "build".into(), hostname: "build.internal".into(), port: 2222,
+            key_type: "ssh-ed25519".into(), fingerprint: "SHA256:\u{202e}abc".into(), change: HostKeyChange::New,
+        }),
+    };
+    let approval = PromptView {
+        id: 8,
+        prompt: Prompt::Approval(ApprovalRequest {
+            session_id: "s".into(), host: "build".into(), action: Action::Command, target: "ls".into(), detail: String::new(),
+        }),
+    };
+    let cards = host_prompt_cards(vec![host, approval]);
+    assert_eq!(cards.len(), 1, "a tool approval must stay in its session's decision card");
+    let card = &cards[0];
+    assert_eq!(card.id, 7);
+    assert_eq!(card.title, "Trust the host key of build?");
+    assert_eq!(card.options, ["Trust", "Reject"]);
+    assert!(card.body.contains("[build.internal]:2222"));
+    assert!(card.body.contains("SHA256:abc"));
+    assert!(!card.body.contains('\u{202e}'), "a bidi override must not reach the card");
+    assert!(card.body.contains("No key is on file"));
+}
+
+#[test]
 fn peers_see_only_tools_their_live_grants_cover() {
     let drive = Scope::new(Resource::Session { id: "s".into() }, [Right::Drive]).unwrap();
     let read_build = Scope::new(Resource::Ssh { host: "build".into() }, [Right::Read]).unwrap();

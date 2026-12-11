@@ -35,6 +35,9 @@ export interface RemoteHostRow {
   autoApprove: boolean;
 }
 export interface PeerRow {key: string; name: string; builtin: boolean; tools: [string, string][]}
+/** An SSH host-key question waiting for the operator; approving a tool call never appears here. */
+export interface HostPrompt {id: number; title: string; body: string; options: string[]}
+export type HostPromptAnswer = 'Trust' | 'Reject';
 export interface ToolsSnapshot {
   project: string;
   projects: string[];
@@ -107,6 +110,10 @@ export interface ToolsApi {
   toolsRemoveHost(alias: string): Promise<void>;
   toolsSaveLimits(alias: string, limits: HostLimits): Promise<string | null>;
   toolsAudit(alias: string): Promise<AuditRow[]>;
+  /** Live SSH host-key questions. Listing them never answers one. */
+  toolsHostPrompts(): Promise<HostPrompt[]>;
+  /** Resolves only after the host confirms a trust change; a question that stopped waiting is refused. */
+  toolsAnswerHostPrompt(id: number, value: HostPromptAnswer): Promise<void>;
   toolsPlugins(harness: PluginHarness, project: string, available: boolean): Promise<PluginListing>;
   toolsPluginDetails(harness: PluginHarness, project: string, plugin: string, scope: string | null): Promise<PluginDetails>;
   toolsPluginPreview(project: string, action: PluginAction): Promise<PluginPreview>;
@@ -258,6 +265,16 @@ function serverAction(value: unknown): ServerAction {
   return value;
 }
 
+function promptId(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new TypeError('Invalid host question');
+  return value;
+}
+
+export function hostPromptAnswer(value: unknown): HostPromptAnswer {
+  if (value !== 'Trust' && value !== 'Reject') throw new TypeError('Invalid host question answer');
+  return value;
+}
+
 function indices(value: unknown): number[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1024) throw new TypeError('Invalid import selection');
   return value.map(item => index(item, 'import selection'));
@@ -276,6 +293,9 @@ export const toolsRequests = {
   toolsRemoveHost: request('toolsRemoveHost', 1, ([name]): [string] => [alias(name)]),
   toolsSaveLimits: request('toolsSaveLimits', 2, ([name, limits]): [string, HostLimits] => [alias(name), parseHostLimits(limits)]),
   toolsAudit: request('toolsAudit', 1, ([name]): [string] => [alias(name)]),
+  toolsHostPrompts: request('toolsHostPrompts', 0, (): [] => []),
+  toolsAnswerHostPrompt: request('toolsAnswerHostPrompt', 2, ([id, value]): [number, HostPromptAnswer] =>
+    [promptId(id), hostPromptAnswer(value)]),
   toolsPlugins: request('toolsPlugins', 3, ([id, project, available]): [PluginHarness, string, boolean] =>
     [parsePluginHarness(id), parseToolsProject(project), bool(available, 'catalog choice')]),
   toolsPluginDetails: request('toolsPluginDetails', 4, ([id, project, plugin, scope]): [PluginHarness, string, string, string | null] =>

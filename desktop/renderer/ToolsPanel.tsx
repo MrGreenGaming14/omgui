@@ -6,7 +6,7 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {
   PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
-  type AuditRow, type Capability, type HostForm, type HostLimits, type ImportResult, type ImportRow, type ImportScan,
+  type AuditRow, type Capability, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
   type PluginAction, type PluginActionKind, type PluginDetails, type PluginHarness, type PluginListing, type PluginOutcome,
   type PluginPreview, type PluginRow, type ProviderStatus, type RemoteHostRow, type SandboxSettings, type SandboxSnapshot,
   type ServerForm, type ServerRow, type ToolId, type ToolRow, type ToolsSnapshot,
@@ -674,6 +674,42 @@ function HostsSection({hosts, query, busy, onChanged}: {hosts: RemoteHostRow[]; 
   </>;
 }
 
+function HostPrompts({prompts, busy, onAnswered}: {prompts: HostPrompt[]; busy: boolean; onAnswered: () => void}) {
+  const [working, setWorking] = useState<number>();
+  const [error, setError] = useState<string>();
+
+  async function answer(prompt: HostPrompt, value: 'Trust' | 'Reject') {
+    if (working !== undefined) return;
+    setWorking(prompt.id);
+    setError(undefined);
+    try {
+      // The host confirms a trust change itself; declining leaves the question waiting.
+      await window.omgui.toolsAnswerHostPrompt(prompt.id, value);
+      onAnswered();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setWorking(undefined);
+    }
+  }
+
+  return <>
+    <Card title="SSH host keys">
+      <Note>These connections are waiting for you. A tool approval still appears in its own session.</Note>
+      {error && <Alert>{error}</Alert>}
+    </Card>
+    <div className="tools-grid">{prompts.map(prompt => <Card key={prompt.id} title={prompt.title}>
+      <Text type="supporting" color="secondary" className="tools-code">{prompt.body}</Text>
+      <div className="tools-actions">
+        <Button size="sm" variant="primary" label="Trust key" isDisabled={busy || working !== undefined}
+          onClick={() => void answer(prompt, 'Trust')} />
+        <Button size="sm" variant="ghost" label="Reject" isDisabled={busy || working !== undefined}
+          onClick={() => void answer(prompt, 'Reject')} />
+      </div>
+    </Card>)}</div>
+  </>;
+}
+
 function PeersSection({snapshot, query}: {snapshot: ToolsSnapshot; query: string}) {
   const [filter, setFilter] = useState<string | null>(null);
   const builtin = useMemo(() => [...new Set(snapshot.groups.flatMap(group => group.tools.map(tool => tool.name)))], [snapshot.groups]);
@@ -1140,6 +1176,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
   const [section, setSection] = useState<ToolsSection>('builtin');
   const [query, setQuery] = useState('');
   const [snapshot, setSnapshot] = useState<Load<ToolsSnapshot>>({});
+  const [prompts, setPrompts] = useState<HostPrompt[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const request = useRef(0);
@@ -1147,8 +1184,11 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
   const load = useCallback(async (quiet: boolean) => {
     const current = ++request.current;
     try {
-      const next = await window.omgui.toolsSnapshot(project, harness);
-      if (current === request.current) setSnapshot({value: next});
+      const [next, waiting] = await Promise.all([window.omgui.toolsSnapshot(project, harness), window.omgui.toolsHostPrompts()]);
+      if (current === request.current) {
+        setSnapshot({value: next});
+        setPrompts(waiting);
+      }
     } catch (cause) {
       if (current !== request.current) return;
       if (quiet) setSnapshot(current => current.value ? current : {error: String(cause)});
@@ -1228,6 +1268,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     <Text type="supporting">Built in tools, MCP servers and remote hosts the harness may call. Credentials and command arguments aren&apos;t shown here.</Text>
     {snapshot.error ? <Alert>{snapshot.error}</Alert> : <p role="status">Loading…</p>}
     {snapshot.error && <Button size="sm" label="Retry" onClick={() => void load(false)} />}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
   </>;
 
   const value = snapshot.value;
@@ -1256,6 +1297,7 @@ export function ToolsPanel({shown = true, detached = false}: {shown?: boolean; d
     </div>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     {error && <Alert>{error}</Alert>}
+    {prompts.length > 0 && <HostPrompts prompts={prompts} busy={busy} onAnswered={() => void load(true)} />}
     {section === 'builtin' && <BuiltinSection groups={value.groups} query={query} visible={shown} detached={detached}
       onToggle={(tools, enabled) => void toggle(tools, enabled)} busy={busy} />}
     {section === 'servers' && <ServersSection servers={value.servers} serversError={value.serversError} project={project} query={query}

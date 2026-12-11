@@ -379,8 +379,7 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
 
 pub(crate) async fn start(lease: &Lease, harness: &str, mut config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
-    let session = config.session_id.clone();
-    crate::surfaces::contribute_config(&app, lease.data_dir(), harness, &session, &mut config).await;
+    crate::session_tools::contribute(lease, app, harness, &mut config).await;
     launch(installation(lease, harness).await?, config, |config| app.start(harness, config)).await
         .map(drop).map_err(|e| operation_error("Start session", e))
 }
@@ -392,21 +391,24 @@ pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Re
         let app = app.clone();
         move || Ok(app.snapshot(&id).ok().and_then(|dom| {
             let root = dom.root()?;
-            Some((root.str_attr(attr::HARNESS)?.to_owned(), root.attr(attr::DELEGATED_ACCESS).is_some()))
+            Some((root.str_attr(attr::HARNESS).map(str::to_owned)?, root.str_attr(attr::PROJECT).map(str::to_owned)))
         }))
     }).await?;
-    let managed = match target.as_ref() {
-        Some((harness, delegated)) => {
+    let (managed, config) = match target {
+        Some((harness, project)) => {
             let mut config = config;
-            if !delegated && app.binding(id).is_none() {
-                crate::surfaces::contribute_config(&app, lease.data_dir(), harness, id, &mut config).await;
-            }
-            launch(installation(lease, harness).await?, config, |config| app.resume(id, config)).await
+            // The contribution reads the project's filters; resume itself then takes the
+            // recorded location and project back from the journal.
+            if config.session_id.is_empty() { config.session_id = id.to_owned(); }
+            config.project = project;
+            crate::session_tools::contribute(lease, app, &harness, &mut config).await;
+            (installation(lease, &harness).await?, config)
         }
         // Resume reports the actual missing/invalid journal error.
-        None => launch(None, config, |config| app.resume(id, config)).await,
+        None => (None, config),
     };
-    managed.map(drop).map_err(|e| operation_error("Resume session", e))
+    launch(managed, config, |config| app.resume(id, config)).await
+        .map(drop).map_err(|e| operation_error("Resume session", e))
 }
 
 #[cfg(test)]

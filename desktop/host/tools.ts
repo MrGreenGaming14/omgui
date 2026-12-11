@@ -1,6 +1,6 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {
-  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type ImportResult, type ImportScan,
+  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type HostPrompt, type ImportResult, type ImportScan,
   type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxSettings, type SandboxSnapshot,
   type ToolsSnapshot,
 } from '../shared/tools';
@@ -21,6 +21,8 @@ export interface ToolsNative {
   toolsRemoveHost(dataDir: string, alias: string): Promise<void>;
   toolsSaveLimits(dataDir: string, alias: string, limits: string): Promise<string | null | undefined>;
   toolsAudit(dataDir: string, alias: string): Promise<string>;
+  toolsHostPrompts(dataDir: string): Promise<string>;
+  toolsAnswerHostPrompt(dataDir: string, id: string, value: string): Promise<void>;
   toolsPlugins(dataDir: string, harness: string, project: string, available: boolean): Promise<string>;
   toolsPluginDetails(dataDir: string, harness: string, project: string, plugin: string, scope?: string): Promise<string>;
   toolsPluginPreview(dataDir: string, project: string, action: string): Promise<string>;
@@ -32,7 +34,8 @@ export interface ToolsNative {
 
 export const TOOLS_NATIVE_EXPORTS = [
   'toolsSnapshot', 'toolsSetEnabled', 'toolsServerAction', 'toolsAddServer', 'toolsImportScan', 'toolsImportSubmit',
-  'toolsAddHost', 'toolsImportSshHosts', 'toolsRemoveHost', 'toolsSaveLimits', 'toolsAudit', 'toolsPlugins',
+  'toolsAddHost', 'toolsImportSshHosts', 'toolsRemoveHost', 'toolsSaveLimits', 'toolsAudit', 'toolsHostPrompts',
+  'toolsAnswerHostPrompt', 'toolsPlugins',
   'toolsPluginDetails', 'toolsPluginPreview', 'toolsPluginCancel', 'toolsPluginRun', 'sandboxSnapshot', 'sandboxSave',
 ] as const satisfies readonly (keyof ToolsNative)[];
 
@@ -60,6 +63,16 @@ export function serverStartConfirmation(name: string): Confirmation {
     message: `Start “${dialogText(name)}” now?`,
     detail: 'If this server is a local command, Oh My GUI runs that program now and every time the server starts. Only start servers you trust.',
     button: 'Start',
+  };
+}
+
+/** Trusting or replacing an SSH host key is a permission change; the native dialog shows the real fingerprint. */
+export function hostKeyConfirmation(prompt: Pick<HostPrompt, 'title' | 'body'>): Confirmation {
+  return {
+    title: 'Trust this SSH host key?',
+    message: dialogText(prompt.title),
+    detail: `${dialogText(prompt.body)}\n\nTrusting saves this key for later connections and lets remote tools reach this host. Only continue if you expected this host.`,
+    button: 'Trust key',
   };
 }
 
@@ -170,6 +183,15 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
     return (await native.toolsSaveLimits(dataDir, alias, JSON.stringify(limits))) ?? null;
   });
   handle(requests.toolsAudit, async (_window, alias) => json<AuditRow[]>(await native.toolsAudit(dataDir, alias)));
+  handle(requests.toolsHostPrompts, async () => json<HostPrompt[]>(await native.toolsHostPrompts(dataDir)));
+  handle(requests.toolsAnswerHostPrompt, async (window, id, value) => {
+    // Confirm against the host's own copy of the question, never renderer-supplied text.
+    const prompts = json<HostPrompt[]>(await native.toolsHostPrompts(dataDir));
+    const prompt = prompts.find(entry => entry.id === id);
+    if (!prompt) throw new Error('This host question is no longer waiting');
+    if (value === 'Trust' && !await confirm(window, hostKeyConfirmation(prompt))) return;
+    await native.toolsAnswerHostPrompt(dataDir, String(id), value);
+  });
   handle(requests.toolsPlugins, async (_window, harness, project, available) =>
     json<PluginListing>(await native.toolsPlugins(dataDir, harness, project, available)));
   handle(requests.toolsPluginDetails, async (_window, harness, project, plugin, scope) =>
