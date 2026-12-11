@@ -422,6 +422,8 @@ body,
 
 .transcript-activity > .transcript-activity-trigger {
   align-self: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   min-block-size: var(--spacing-6);
   padding-block: var(--spacing-0);
   padding-inline: var(--spacing-2);
@@ -444,17 +446,28 @@ body,
 
 .transcript-activity-preview-input,
 .transcript-activity-preview-output {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   margin: 0;
   padding: var(--spacing-2);
   max-block-size: 18rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  white-space: normal;
   tab-size: 4;
+  border-radius: var(--radius-element);
+  background: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 7%);
 }
 
-.transcript-activity-preview-input {
-  background: var(--color-background-surface);
+.transcript-activity-preview > pre > code {
+  display: block;
+  min-block-size: 1lh;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
 }
 
 .transcript-activity-preview [data-diff='added'] {

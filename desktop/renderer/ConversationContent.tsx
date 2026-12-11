@@ -1,14 +1,15 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useContext, useEffect, useId, useLayoutEffect, useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {Text} from '@astryxdesign/core/Text';
-import type {TranscriptActivity, TranscriptActivityPreview} from '../shared/api';
+import type {TranscriptActivity} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
+import {ToolPreview} from './ToolPreview';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const unavailable = {
@@ -184,39 +185,6 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
   return clock && clock.startedAt === startedAt ? formatDuration(clock.ms) : null;
 }
 
-function PreviewText({text, label, part, diff}: {
-  text: string; label: string; part: 'input' | 'output'; diff: boolean;
-}) {
-  const ref = useRef<HTMLPreElement>(null);
-  const follows = useRef(true);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element && follows.current) element.scrollTop = element.scrollHeight;
-  }, [text]);
-  const content = useMemo(() => {
-    if (!diff) return text;
-    return text.split('\n').map((line, index) => {
-      const tone = line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
-        : line.startsWith('-') && !line.startsWith('--- ') ? 'removed' : undefined;
-      return <code key={index} data-diff={tone}>{index === 0 ? line : `\n${line}`}</code>;
-    });
-  }, [diff, text]);
-
-  return <pre ref={ref} className={`transcript-activity-preview-${part}`} aria-label={label} role="region"
-    tabIndex={0} onScroll={event => {
-      const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
-      follows.current = scrollHeight - scrollTop - clientHeight <= 1;
-    }}>{content}</pre>;
-}
-
-const ToolPreview = memo(function ToolPreview({kind, input, output}: TranscriptActivityPreview) {
-  const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
-  return <VStack gap={1} className="transcript-activity-preview">
-    {input && <PreviewText text={input} label={label} part="input" diff={kind === 'edit'} />}
-    {output && <PreviewText text={output} label="Tool output" part="output" diff={kind === 'edit'} />}
-  </VStack>;
-});
-
 function ActivityRow({activity, text, autoExpandPreview, working}: {
   activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
 }) {
@@ -224,6 +192,7 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();
   const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
+  const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
   const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
     : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
@@ -245,7 +214,8 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
-      {expanded && (preview ? <ToolPreview {...preview} /> : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
+        : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
     </section>
   </VStack>;
 }
