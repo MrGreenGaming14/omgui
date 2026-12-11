@@ -1429,12 +1429,21 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     popover(column![slot(queue), bar, frame].spacing(sp(Sp::S)), popup).into()
 }
 
+fn submit_button_size() -> f32 { 2.0 * ts(T::Body) }
+
+fn submit_controls_width() -> f32 { 2.0 * submit_button_size() + sp(Sp::Xs) + sp(Sp::L) }
+
 fn submit_button<'a>(state: &State, stopping: bool, own: &impl Fn(Message) -> AppMessage) -> Element<'a, AppMessage> {
     let (glyph, size, on_press, hint) = if stopping { (Icon::Square, ts(T::Caption), Some(own(Message::Interrupt)), STOP_LABEL) } else { (Icon::ArrowUp, ts(T::Heading), state.can_send().then(|| own(Message::Send)), SEND_LABEL) };
     let tint = kit::tint(if on_press.is_some() { Tone::OnAccent } else { Tone::Faint });
-    let action = button(icon(glyph, size).style(tint)).width(2.0 * ts(T::Body)).height(2.0 * ts(T::Body)).padding(kit::button_padding(ButtonKind::Accent, ts(T::Body) - size / 2.0));
+    let side = submit_button_size();
+    let action = button(icon(glyph, size).style(tint)).width(side).height(side).padding(kit::button_padding(ButtonKind::Accent, (side - size) / 2.0));
     let action = container(action.style(kit::button(ButtonKind::Accent)).on_press_maybe(on_press)).id("composer.action");
-    container(tip(action, hint, Top)).padding(iced::Padding::ZERO.right(sp(Sp::L)).bottom(sp(Sp::L))).into()
+    let action = tip(action, hint, Top);
+    // Keep both positions reserved so a second press at Send cannot hit Stop.
+    let empty = space().width(side).height(side);
+    let actions = if stopping { row![action, empty] } else { row![empty, action] };
+    container(actions.spacing(sp(Sp::Xs))).padding(Padding::ZERO.right(sp(Sp::L)).bottom(sp(Sp::L))).into()
 }
 
 fn alternative_hint<'a>(count: usize) -> iced::widget::Text<'a> {

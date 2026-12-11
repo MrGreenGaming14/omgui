@@ -796,6 +796,66 @@ fn composer_action_row_keeps_send_and_stop_reachable() {
     check(&welcome, Size::new(1440.0, 900.0), false);
 }
 
+#[test]
+fn composer_double_click_send_does_not_interrupt() {
+    use iced::{Event, Point, mouse};
+    use omgui_settings::app::TilePresentation;
+
+    fn render(test: &TestApp, size: Size) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app))
+    }
+
+    fn click_at(ui: &mut iced_test::Simulator<'_, Message>, position: Point) {
+        ui.point_at(position);
+        ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+    }
+
+    let action = || iced::widget::Id::new("composer.action");
+    for (style, size, prompt) in [
+        (TilePresentation::Compact, Size::new(480.0, 360.0), "Review the changes"),
+        (TilePresentation::Detailed, Size::new(1280.0, 800.0), "Check the results"),
+    ] {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let harness = ScriptedAdapter::new("omp").with_question();
+        let mut test = TestApp::open(Arc::new(runtime), harness, "testhost", tempfile::tempdir().unwrap(), Arc::new(NoBrowser));
+        test.app.profiles_mut().profile.composer_style = style;
+        test.command("session.new");
+        test.type_text(prompt);
+
+        let mut ui = render(&test, size);
+        let send_position = ui.find(action()).unwrap().bounds().center();
+        click_at(&mut ui, send_position);
+        let messages: Vec<_> = ui.into_messages().collect();
+        for message in messages { test.send(message); }
+        assert_eq!(test.harness.seen().prompts, [prompt], "the Send click at {size:?} dispatches the prompt");
+        test.until("the scripted turn waits for an answer", |app| {
+            app.sessions().active().and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting")
+        });
+
+        let mut ui = render(&test, size);
+        click_at(&mut ui, send_position);
+        let messages: Vec<_> = ui.into_messages().collect();
+        for message in messages {
+            assert!(!matches!(message.feature::<chat::Msg>(),
+                Some(chat::Msg::Composer(_, composer::Message::Send | composer::Message::Submit | composer::Message::Interrupt))),
+                "the second click at {send_position:?} in {size:?} dispatched {message:?}");
+            test.send(message);
+        }
+        assert_eq!(test.harness.seen().interrupts, 0);
+
+        let mut ui = render(&test, size);
+        ui.click(action()).unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        for message in messages { test.send(message); }
+        let seen = test.harness.seen();
+        assert_eq!(seen.interrupts, 1, "a deliberate Stop click at {size:?} reaches the harness");
+        assert_eq!(seen.prompts, [prompt]);
+    }
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");

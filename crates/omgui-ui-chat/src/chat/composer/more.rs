@@ -5,7 +5,7 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{button, column, container, operation, row, text};
 use iced::{Element, Event, Fill, Renderer, Size, Task, Theme};
 
-use super::{DictationAction, Key as DraftKey, Message, State, alternative_hint, attachment_picker, composer, local, submit_button};
+use super::{DictationAction, Key as DraftKey, Message, State, alternative_hint, attachment_picker, composer, local, submit_button, submit_controls_width};
 use crate::chat::{StateAccess as _, compact_composer};
 use omgui_ui_core::app::{App, Message as AppMessage};
 use omgui_ui_core::shell::{self, Msg, button_bars, palette::CommandId, picker::{self, Choice}};
@@ -127,7 +127,7 @@ pub(super) fn controls<'a>(app: &'a App, state: &'a State, local: bool, busy: bo
         let pad = kit::button_padding(ButtonKind::Ghost, gap);
         let effort = if local { (hooks::configuration(app).effort_dropdown)(app) } else { None };
         let effort_space = if effort.is_some() { 8.0 * ts(T::Caption) + gap } else { 0.0 };
-        let fixed = ts(T::Heading) * tokens().icon.scale + 2.0 * ts(T::Body) + 2.0 * (pad.left + pad.right) + 5.0 * gap
+        let fixed = ts(T::Heading) * tokens().icon.scale + submit_controls_width() + 2.0 * (pad.left + pad.right) + 5.0 * gap
             + measure_text_width("More", ts(T::Caption), tokens().font(T::Caption));
         let selector_width = (available - fixed - effort_space) / 2.0;
         let inline = local && selector_width >= 10.0 * ts(T::Label);
