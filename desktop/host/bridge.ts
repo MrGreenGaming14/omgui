@@ -88,6 +88,10 @@ export function createOmguiBridge(
       if (Object.hasOwn(gesturePeerActions, name) && !hasGesture(name)) {
         return Promise.reject(new Error(gesturePeerActions[name]));
       }
+      if ((name === 'toolsAddServer' || name === 'toolsImportSubmit' || name === 'toolsServerAction' ||
+          name === 'toolsPluginRun' || name === 'toolsOpenAgyMarketplace') && !hasUserActivation()) {
+        return Promise.reject(new Error('Changing tools requires a user gesture.'));
+      }
       if (name === 'importSession' && !hasUserActivation()) {
         return Promise.reject(new Error('Importing a session requires a user gesture.'));
       }

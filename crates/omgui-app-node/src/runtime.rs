@@ -25,6 +25,7 @@ struct State {
     netd: omgui_p2p::NetdSlot,
     peers: Arc<peers::Slot>,
     remote_shells: Arc<remote_shell::Slot>,
+    tools: Arc<crate::tools::Runtime>,
     closed: bool,
 }
 
@@ -76,6 +77,10 @@ impl Lease {
 
     pub(crate) fn remote_shells(&self) -> &Arc<remote_shell::Slot> {
         &self.state.remote_shells
+    }
+
+    pub(crate) fn tools(&self) -> Arc<crate::tools::Runtime> {
+        Arc::clone(&self.state.tools)
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
@@ -155,6 +160,7 @@ pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     let mut state = slot.write().await;
     state.closed = true;
     crate::surfaces::shutdown(&path).await;
+    state.tools.shutdown().await;
     state.remote_shells.close_all().await;
     state.peers.stop().await;
     let shut = match state.app.take() {

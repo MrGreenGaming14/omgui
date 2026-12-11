@@ -28,6 +28,8 @@ mod sidebar_sessions;
 mod sidebar_projects;
 mod surfaces;
 mod theme;
+mod tools;
+mod sandbox;
 mod workloads;
 mod peers;
 mod remote_shell;

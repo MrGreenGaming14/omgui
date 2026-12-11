@@ -33,6 +33,7 @@ import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {SandboxPanel, ToolsPanel} from './ToolsPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
@@ -885,6 +886,10 @@ function Workspace() {
             ? <PeersTile screen shown={visible.has(tile)} onSessionForked={selectFromRail} />
           : tile === 'remote-shell'
             ? <RemoteShellPanel shown={visible.has(tile)} />
+          : tile === 'tools'
+            ? <section className="standalone-tools" aria-label="Tools"><ToolsPanel shown={visible.has(tile)} detached={detached} /></section>
+          : tile === 'sandbox'
+            ? <section className="standalone-sandbox" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
