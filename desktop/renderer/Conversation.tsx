@@ -27,6 +27,7 @@ import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
 import {commandSuggestions, completionInsertion, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from './composerMentions';
 import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
 import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
@@ -416,7 +417,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 }
 
 type ComposerProps = {
-  options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
+  options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
     | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
@@ -438,7 +439,7 @@ type ComposerProps = {
 };
 
 function Composer({options, todos, commands, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
-  const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
+  const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
   draftSession.current = id;
@@ -446,36 +447,69 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
-  const [completion, setCompletion] = useState<{session: string; token: CompletionToken} | null>(null);
+  type ActiveCompletion = CompletionToken & {kind: 'commands' | 'files'};
+  const [completion, setCompletion] = useState<{session: string; token: ActiveCompletion} | null>(null);
   const composingCompletion = useRef(false);
-  const slash = completion?.session === id && harness === 'omp' && !isNonlocal ? completion.token : null;
-  const query = slash?.query;
-  const suggestionRows = useMemo(() => commands && query !== undefined ? commandSuggestions(commands, query) : [], [commands, query]);
+  const canMention = !!id && !!project && !isNonlocal;
+  const active = completion?.session === id && !isNonlocal ? completion.token : null;
+  const slashQuery = active?.kind === 'commands' && harness === 'omp' ? active.query : undefined;
+  const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
+  const commandRows = useMemo(() => commands && slashQuery !== undefined ? commandSuggestions(commands, slashQuery) : [], [commands, slashQuery]);
+  const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
+  function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
+    if (!id || isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const mention = canMention ? mentionCompletion(value, start, end) : null;
+    if (mention) return {...mention, kind: 'files'};
+    const slash = harness === 'omp' ? slashCompletion(value, start, end) : null;
+    return slash && {...slash, kind: 'commands'};
+  }
   function readCompletion(input: HTMLTextAreaElement) {
-    const token = id && harness === 'omp' && !isNonlocal && !composingCompletion.current && input.ownerDocument.activeElement === input
-      ? slashCompletion(input.value, input.selectionStart, input.selectionEnd) : null;
+    const token = completionAt(input);
     setCompletion(current => id && token
-      ? current?.session === id && sameCompletion(current.token, token) ? current : {session: id, token}
+      ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
       : null);
+  }
+  function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
+    input.setSelectionRange(start, end);
+    // Use Chromium's editor operation so the replacement participates in Undo.
+    if (!input.ownerDocument.execCommand('insertText', false, value)) {
+      input.setRangeText(value, start, end, 'end');
+      updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
+    }
   }
   function acceptCompletion(row: ComposerSuggestion) {
     const input = editor.current;
-    if (!input || !slash) return;
-    const token = slashCompletion(input.value, input.selectionStart, input.selectionEnd);
-    if (!token || !sameCompletion(slash, token)) return;
-    const insert = completionInsertion(input.value, token, row.label);
+    if (!input || !active) return;
+    const token = completionAt(input);
+    if (!token || token.kind !== active.kind || !sameCompletion(active, token)) return;
+    const value = token.kind === 'files' ? projectMention(row.key) : row.label;
+    if (!value) return;
+    const insert = completionInsertion(input.value, token, value);
     const following = input.value[token.end];
     const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
-    const replacement = end === token.end ? insert : insert + following;
-    input.setSelectionRange(token.start, end);
-    if (!input.ownerDocument.execCommand('insertText', false, replacement)) {
-      input.setRangeText(replacement, token.start, end, 'end');
-      updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
-    }
+    replaceDraftText(input, token.start, end, end === token.end ? insert : insert + following);
     setCompletion(null);
   }
-  const suggestions = useComposerSuggestions({rows: suggestionRows, popup: suggestionRows.length ? 'commands' : null,
-    accept: acceptCompletion, dismiss: () => setCompletion(null)});
+  function startMention() {
+    const input = editor.current;
+    if (!input) return;
+    input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (draftSession.current !== id || editor.current !== input) return;
+      input.focus({preventScroll: true});
+      const {value, selectionStart: start, selectionEnd: end} = input;
+      if (!mentionCompletion(value, start, end)) {
+        const edit = mentionTrigger(value, start, end);
+        replaceDraftText(input, start, end, edit.value);
+        input.setSelectionRange(edit.caret, edit.caret);
+      }
+      readCompletion(input);
+    });
+  }
+  const mentioning = mentionQuery !== undefined;
+  const suggestions = useComposerSuggestions({rows: mentioning ? fileSuggestions.rows : commandRows,
+    popup: mentioning ? 'files' : commandRows.length ? 'commands' : null,
+    status: mentioning ? fileSuggestions.status : undefined, accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -669,7 +703,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
         }
         footerActions={(
           <>
-            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
+            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />

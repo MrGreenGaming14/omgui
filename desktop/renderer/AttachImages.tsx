@@ -9,9 +9,10 @@ import {Text} from '@astryxdesign/core/Text';
 import {MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
 import {PlusIcon} from './SidebarIcons';
 
-export function AttachFiles({isNonlocal = false, insert}: {
+export function AttachFiles({isNonlocal = false, insert, mention}: {
   isNonlocal?: boolean;
   insert: (files: File[]) => Promise<string | undefined>;
+  mention?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
@@ -42,6 +43,8 @@ export function AttachFiles({isNonlocal = false, insert}: {
             description="Remote sessions cannot access local file references. Switch to a local session to attach files." />
         )}
         {error && <Banner status="error" role="alert" title={error} />}
+        {mention && <Button label="@ Mention a project file" size="sm" variant="secondary"
+          onClick={() => { setOpen(false); mention(); }} />}
         <FileInput
           label="Files"
           value={files}
