@@ -98,9 +98,10 @@ Issues #78, #82, #83. The keymap lives in `omgui_ui_palette::Keymap::defaults`; 
 | Ctrl/Cmd+B | Toggle the right panel |
 | Ctrl/Cmd+L | Focus the composer (closes a screen first) |
 | Ctrl/Cmd+Shift+F | Focus the session search |
-| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, and tile tabs |
+| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, tile tabs, and visible transcript copy buttons |
 | Esc | Close the palette, dismiss the focused prompt card, close a screen, else interrupt the turn |
 | 1…9, Enter | Pick and confirm on the focused prompt card |
+| Enter, Space | Activate the focused **Copy message** or **Copy code block** button |
 | Enter, Shift+Enter, Ctrl/Cmd+Z / Shift+Z | Composer: send, new line, undo, redo |
 
 The composer editor leaves Ctrl/Cmd+letter chords other than copy, cut, paste, select all, undo and redo uncaptured, so the shortcuts work while typing (tested in `app::keys::tests::keys_reach_the_app_while_the_composer_has_focus`). The palette is modal: while it shows, only its own keys apply.
@@ -111,7 +112,7 @@ Icon-only buttons carry their label as a tooltip next to the code: the panel tog
 
 ### What iced 0.14 can't do
 
-- Native iced buttons don't participate in focus traversal. The app implements focus and Enter/Space activation for New session and tile tabs. Other button actions still rely on shortcuts or palette commands rather than a universal button focus ring.
+- Native iced buttons don't participate in focus traversal. The app implements focus and Enter/Space activation for New session, tile tabs, and the transcript's copy buttons. Scroll older messages into view to reach their copy buttons. Other button actions still rely on shortcuts or palette commands rather than a universal button focus ring.
 - No accessibility tree: labels, roles, the selected tab and the waiting state can't reach a screen reader. Widget ids are stable (`omgui-composer-editor`, `omgui-sidebar-search`, `omgui-palette-search`, `omgui-palette-list`) so AccessKit nodes can key off them later.
 - Tooltips show on hover only; they are not announced and don't show on keyboard focus.
 - The terminal (`iced_term` canvas) and pixel surfaces (canvas) take keys only when clicked and expose nothing.

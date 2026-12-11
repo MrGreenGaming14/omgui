@@ -6,6 +6,8 @@ use iced::keyboard::key::Named;
 use iced_test::selector::{Candidate, Target};
 use omgui_contracts_harness::DraftAttachments;
 
+mod copy_controls;
+
 fn widget_actions(
     task: iced::Task<Message>,
     ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>,
@@ -81,12 +83,28 @@ fn frame(
     test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
 ) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
+    replay_frame(test, renderer, cache, events, mouse::Cursor::Unavailable, &mut clipboard::Null, |ui, renderer| {
+        let mut focused = operation::focusable::find_focused();
+        ui.operate(renderer, &mut operation::black_box(&mut focused));
+        if let Outcome::Some(id) = focused.finish() { Some(id) } else { None }
+    })
+}
+
+fn replay_frame<T>(
+    test: &mut TestApp,
+    renderer: &mut Renderer,
+    cache: Cache,
+    events: &[Event],
+    cursor: mouse::Cursor,
+    clipboard: &mut dyn clipboard::Clipboard,
+    inspect: impl FnOnce(&mut UserInterface<'_, Message, iced::Theme, Renderer>, &mut Renderer) -> T,
+) -> (Cache, T, Vec<iced::event::Status>) {
     use iced::event::Status;
     use iced_runtime::Action;
     let main = test.app.shell.windows.main.unwrap();
     let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
     let mut messages = Vec::new();
-    let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+    let (state, statuses) = ui.update(events, cursor, renderer, clipboard, &mut messages);
     // Match the desktop subscriptions for window events and ignored key presses.
     messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
         (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
@@ -110,16 +128,20 @@ fn frame(
                         Action::Window(iced_runtime::window::Action::GetSize(id, reply)) if id == main => {
                             reply.send(WORKSPACE_SIZE).expect("the window size request is still pending");
                         }
+                        Action::Clipboard(iced_runtime::clipboard::Action::Read { target, channel }) => {
+                            let _ = channel.send(clipboard.read(target));
+                        }
+                        Action::Clipboard(iced_runtime::clipboard::Action::Write { target, contents }) => {
+                            clipboard.write(target, contents);
+                        }
                         action => apply_widget_action(action, &mut ui, renderer),
                     }
                 }
             });
         }
     }
-    let mut focused = operation::focusable::find_focused();
-    ui.operate(renderer, &mut operation::black_box(&mut focused));
-    let id = if let Outcome::Some(id) = focused.finish() { Some(id) } else { None };
-    (ui.into_cache(), id, statuses)
+    let result = inspect(&mut ui, renderer);
+    (ui.into_cache(), result, statuses)
 }
 
 fn chord(key: &str, modifiers: iced::keyboard::Modifiers) -> [Event; 2] {

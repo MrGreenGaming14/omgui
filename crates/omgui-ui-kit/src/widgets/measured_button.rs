@@ -1,9 +1,9 @@
 use super::geometry::paint_button;
-use super::{plain, tip_if_cut, width_responsive};
+use super::{NativeElement, plain, tip_if_cut, width_responsive};
 use crate::icons::{Icon, inherited, scaled};
 use crate::style::{self, ButtonKind};
 use crate::text::{EllipsisMode, ellipsize_text, measure_text_width};
-use crate::theme::{ColorRole, Corners, SpaceRole as Sp, StyleState, TextRole as T, builtin_tokens, for_theme, sp, tokens};
+use crate::theme::{ColorRole, Corners, SpaceRole as Sp, StyleState, TextRole as T, TokenSet, builtin_tokens, for_theme, sp, tokens};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::operation::Focusable;
@@ -13,6 +13,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{button::Status, row, text};
 use iced::{Alignment, Element, Event, Fill, Length, Padding, Rectangle, Renderer, Size, Theme, Vector, mouse, touch, window};
 use std::cell::Cell;
+use std::sync::Arc;
 
 /// The sidebar's New session surface. The hint is optional and is dropped before truncating the title.
 pub fn new_session<'a, M: Clone + 'a>(hint: Option<String>, on: Option<M>) -> Element<'a, M> {
@@ -42,6 +43,31 @@ pub fn new_session<'a, M: Clone + 'a>(hint: Option<String>, on: Option<M>) -> El
     Element::new(MeasuredButton::new(content, kind, padding.into(), on))
 }
 
+/// A caption action for native compound widgets that builds its message only on activation.
+pub fn native_action_with<'a, M: Clone + 'a>(
+    content: impl Into<NativeElement<'a, M>>,
+    kind: ButtonKind,
+    padding: impl Into<Padding>,
+    id: Id,
+    on_press: impl Fn() -> M + 'a,
+) -> NativeElement<'a, M> {
+    Element::new(MeasuredButton::with_theme(content.into(), kind, padding.into(), Some(Press::With(Box::new(on_press))), |_| tokens()).id(Some(id)))
+}
+
+enum Press<'a, M> {
+    Message(M),
+    With(Box<dyn Fn() -> M + 'a>),
+}
+
+impl<M: Clone> Press<'_, M> {
+    fn message(&self) -> M {
+        match self {
+            Self::Message(message) => message.clone(),
+            Self::With(build) => build(),
+        }
+    }
+}
+
 pub(super) struct Track<M> {
     pub press: M,
     pub enter: M,
@@ -51,19 +77,26 @@ pub(super) struct Track<M> {
 // Accessibility: role button (tile tab when selecting a tile); its text supplies
 // the label. The rectangular target includes the cut. Focus traversal plus
 // Enter/Space work independently of the mouse/touch drag tracker.
-pub(super) struct MeasuredButton<'a, M> {
-    content: Element<'a, M>,
+pub(super) struct MeasuredButton<'a, M, WTheme = Theme> {
+    content: Element<'a, M, WTheme>,
     kind: ButtonKind,
     padding: Padding,
     cut: Corners<f32>,
     size: Size<Length>,
-    on: Option<M>,
+    on: Option<Press<'a, M>>,
     track: Option<Track<M>>,
     id: Option<Id>,
+    draw_tokens: fn(&WTheme) -> Arc<TokenSet>,
 }
 
 impl<'a, M> MeasuredButton<'a, M> {
     pub(super) fn new(content: Element<'a, M>, kind: ButtonKind, default: Padding, on: Option<M>) -> Self {
+        Self::with_theme(content, kind, default, on.map(Press::Message), for_theme)
+    }
+}
+
+impl<'a, M, WTheme> MeasuredButton<'a, M, WTheme> {
+    fn with_theme(content: Element<'a, M, WTheme>, kind: ButtonKind, default: Padding, on: Option<Press<'a, M>>, draw_tokens: fn(&WTheme) -> Arc<TokenSet>) -> Self {
         let t = tokens();
         let key = kind.key();
         let padding = t.look_with(key, style::button_state(kind, Status::Active)).padding(default);
@@ -77,7 +110,7 @@ impl<'a, M> MeasuredButton<'a, M> {
             }
         }
         let size = content.as_widget().size_hint();
-        Self { content, kind, padding, cut, size: Size::new(size.width.fluid(), size.height.fluid()), on, track: None, id: None }
+        Self { content, kind, padding, cut, size: Size::new(size.width.fluid(), size.height.fluid()), on, track: None, id: None, draw_tokens }
     }
 
     pub(super) fn track(mut self, track: Option<Track<M>>) -> Self { self.track = track; self }
@@ -126,7 +159,7 @@ impl Focusable for State {
     fn unfocus(&mut self) { self.focused = false; self.key = None; }
 }
 
-impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
+impl<M: Clone, WTheme> Widget<M, WTheme, Renderer> for MeasuredButton<'_, M, WTheme> {
     fn tag(&self) -> tree::Tag { tree::Tag::of::<State>() }
     fn state(&self) -> tree::State { tree::State::new(State { id: self.id.clone(), ..State::default() }) }
     fn children(&self) -> Vec<Tree> { vec![Tree::new(&self.content)] }
@@ -180,6 +213,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
         }
         if let Some(pointer) = pointer_press(event) {
             if !over { state.unfocus(); }
+            // Pointer activation does not acquire keyboard focus; Tab owns focus traversal.
             if !shell.is_event_captured() && self.on.is_some() && over && state.pointer.is_none() {
                 state.pointer = Some(pointer);
                 if let Some(track) = &self.track { shell.publish(track.press.clone()); }
@@ -192,7 +226,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
             state.pointer = None;
             // The drag tracker owns release for tracked tabs, including drops outside this pill.
             if self.track.is_none() && activate && !shell.is_event_captured() {
-                if over && let Some(on) = &self.on { shell.publish(on.clone()); }
+                if over && let Some(on) = &self.on { shell.publish(on.message()); }
                 shell.capture_event();
             }
         }
@@ -207,7 +241,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
                 Event::Keyboard(keyboard::Event::KeyReleased { key: Key::Named(key), modifiers, .. }) if state.key == Some(*key) => {
                     state.key = None;
                     if state.focused && modifiers.is_empty() && !shell.is_event_captured() {
-                        shell.publish(on.clone());
+                        shell.publish(on.message());
                         shell.capture_event();
                     }
                 }
@@ -227,13 +261,13 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
         }
     }
 
-    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, _: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+    fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &WTheme, _: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let state = tree.state.downcast_ref::<State>();
         let bounds = layout.bounds();
         let visible = bounds.intersection(viewport);
         state.hidden.set(visible.is_none());
         let Some(visible) = visible else { return };
-        let t = for_theme(theme);
+        let t = (self.draw_tokens)(theme);
         let status = if self.on.is_none() { Status::Disabled }
             else if state.key.is_some() || (state.pointer.is_some() && state.hovered) { Status::Pressed }
             else if state.hovered { Status::Hovered }
@@ -277,7 +311,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for MeasuredButton<'_, M> {
         }
     }
 
-    fn overlay<'a>(&'a mut self, tree: &'a mut Tree, layout: Layout<'a>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'a, M, Theme, Renderer>> {
+    fn overlay<'a>(&'a mut self, tree: &'a mut Tree, layout: Layout<'a>, renderer: &Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'a, M, WTheme, Renderer>> {
         self.content.as_widget_mut().overlay(&mut tree.children[0], layout.children().next().unwrap(), renderer, viewport, translation)
     }
 }

@@ -10,7 +10,7 @@ use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harness_root_todo, schema::TEXT};
 use omgui_ui_kit::style::{self as kit, ButtonKind};
-use omgui_ui_kit::widgets::{Heights, VirtualList, plain, scrollable};
+use omgui_ui_kit::widgets::{Heights, NativeElement, VirtualList, native_action_with, plain, scrollable, typed_plain};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
 use prose::Streamed;
 use rows::RowCtx;
@@ -72,6 +72,22 @@ struct AssistantView {
 }
 
 fn newline_count(text: &str) -> usize { text.bytes().filter(|&b| b == b'\n').count() }
+
+#[derive(Clone, Copy)]
+struct CopyScope<'a> {
+    surface: &'a widget::Id,
+    node: NodeId,
+}
+
+impl CopyScope<'_> {
+    fn id(self, action: impl std::fmt::Display) -> widget::Id {
+        format!("omgui-transcript-copy-{:?}-{}-{action}", self.surface, self.node.0).into()
+    }
+}
+
+fn copy_button<'a>(label: &'static str, id: widget::Id, value: impl Fn() -> String + 'a) -> NativeElement<'a, Message> {
+    native_action_with(typed_plain(label, T::Caption), ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)], id, move || Message::Copy(value()))
+}
 
 #[derive(Default)]
 struct ActivityView {
@@ -343,7 +359,8 @@ impl State {
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
         let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
-        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
+        let copy = CopyScope { surface: &self.scroll_id, node: node.id };
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root, copy })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.

@@ -1,13 +1,13 @@
 use super::math;
 use super::selection::Group;
 use super::table::{Width, Wrap};
-use super::Message;
+use super::{CopyScope, Message, copy_button};
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
-use iced::widget::{button, checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span};
+use iced::widget::{checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span};
 use iced::{Color, Element, Fill, Padding};
-use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
+use omgui_ui_kit::style::{self as kit, Surface, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
 use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
 use std::cell::Cell;
@@ -89,10 +89,16 @@ impl Look {
     }
 }
 
-/// Renders assistant markdown; with a `root`, file references inside it become links.
-pub fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub(super) root: Option<&'a std::path::Path>,
+    pub(super) copy: CopyScope<'a>,
+}
+
+/// Renders assistant markdown in its transcript row, or as stand-alone prose.
+pub(super) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, context: Option<Context<'a>>) -> Element<'a, Message> {
     let selection = Group::default();
-    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, cell_cap: None };
+    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, context, cell_cap: None };
     selection.wrap(NativeTheme::wrap(markdown::view_with(streamed.items(), look.markdown, &prose)))
 }
 
@@ -101,7 +107,7 @@ struct Prose<'a> {
     source: &'a str,
     code_index: Cell<usize>,
     text_color: Color,
-    root: Option<&'a std::path::Path>,
+    context: Option<Context<'a>>,
     cell_cap: Option<Rc<Cell<f32>>>,
 }
 
@@ -132,7 +138,7 @@ fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option
 impl<'a> Prose<'a> {
     fn inline_text(&self, settings: Settings, text: &Text, size: iced::Pixels, line_height: LineHeight) -> NativeElement<'a, Message> {
         let spans = text.spans(settings.style);
-        let spans = match self.root {
+        let spans = match self.context.and_then(|cx| cx.root) {
             Some(root) => super::links::link_spans(&spans, root, settings.style.link_color),
             None => spans.to_vec(),
         };
@@ -188,7 +194,7 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
 
     fn table(&self, settings: Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> NativeElement<'a, Message> {
         let cap = Rc::new(Cell::new(f32::INFINITY));
-        let cells = Prose { selection: self.selection.clone(), source: self.source, code_index: Cell::new(0), text_color: self.text_color, root: self.root, cell_cap: Some(Rc::clone(&cap)) };
+        let cells = Prose { selection: self.selection.clone(), source: self.source, code_index: Cell::new(0), text_color: self.text_color, context: self.context, cell_cap: Some(Rc::clone(&cap)) };
         let element = markdown::table(&cells, settings, columns, rows);
         NativeElement::new(Wrap {
             element,
@@ -246,12 +252,11 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
-        let copy = button(typed_plain("Copy code block", T::Caption)).class(ButtonKind::Ghost)
-            .padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)]))
-            .on_press_with(move || {
-                let mut index = index;
-                Message::Copy(take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code)))
-            });
+        let id = self.context.map_or_else(|| format!("omgui-prose-copy-code-{index}").into(), |cx| cx.copy.id(format_args!("code-{index}")));
+        let copy = copy_button("Copy code block", id, move || {
+            let mut index = index;
+            take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code))
+        });
         let language = typed_plain(language.unwrap_or("text"), T::Caption).class(Some(Tone::Muted));
         let header = row![language, space::horizontal(), copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
         container(column![header, body]).width(Fill).class(Some(Surface::Well)).into()

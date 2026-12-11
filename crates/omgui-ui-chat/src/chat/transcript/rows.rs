@@ -1,6 +1,6 @@
 use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
-use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
+use super::{CopyScope, Item, ItemKind, LINE, Message, PADDING, ROW, copy_button};
 use iced::alignment::Vertical;
 use iced::widget::{Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
@@ -9,7 +9,7 @@ use omgui_ui_kit::icons::{self, Icon};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::text::{format_bytes, format_clock, format_duration};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, line, pad_x, sp, text_size as ts, tokens};
-use omgui_ui_kit::widgets::{code, label, plain};
+use omgui_ui_kit::widgets::{NativeTheme, code, label, plain};
 use std::collections::{HashMap, HashSet};
 
 const MAX_LINES: usize = 40;
@@ -34,6 +34,7 @@ pub struct RowCtx<'a> {
     pub(super) expand_activity: bool,
     /// The session's folder; file references inside it become links.
     pub root: Option<&'a std::path::Path>,
+    pub(super) copy: CopyScope<'a>,
 }
 
 impl RowCtx<'_> {
@@ -399,10 +400,6 @@ fn trailing(text: &str) -> (&str, usize) {
     (&text[start..], start)
 }
 
-pub(super) fn copy_button<'a>(label: &'static str, value: impl Fn() -> String + 'a) -> Element<'a, Message> {
-    button(plain(label, T::Caption)).style(kit::button(ButtonKind::Ghost)).padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)])).on_press_with(move || Message::Copy(value())).into()
-}
-
 fn muted<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> { label(content, T::Body, Tone::Muted) }
 fn danger<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> { label(content, T::Body, Tone::Danger).into() }
 fn glyph<'a>(icon: Icon, failed: bool) -> Element<'a, Message> { icons::tinted(icon, T::Body, if failed { Tone::Danger } else { Tone::Muted }).into() }
@@ -439,7 +436,7 @@ pub(super) fn user<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message> {
     let bubble = container(body).padding(kit::surface_padding(Surface::Raised, [sp(Sp::S), sp(Sp::M)])).style(kit::container(Surface::Raised));
     let actions = (!quiet || cx.expanded).then(|| row![
         cx.rewind.then(|| button(plain("Rewind", T::Caption)).style(kit::button(ButtonKind::Row { selected: false })).on_press(Message::Rewind(cx.node.id))),
-        copy_button("Copy message", move || value.to_owned()),
+        NativeTheme::wrap(copy_button("Copy message", cx.copy.id("message"), move || value.to_owned())),
     ].spacing(sp(Sp::Xs)));
     let message = column![quiet.then(|| author("You", cx)), bubble, actions].align_x(iced::Alignment::End).spacing(sp(Sp::Xs));
     if cx.wide {
@@ -453,11 +450,11 @@ pub(super) fn assistant<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed, value, cx.look, cx.root),
+        Some(streamed) => prose::view(streamed, value, cx.look, Some(prose::Context { root: cx.root, copy: cx.copy })),
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![quiet.then(|| author("Assistant", cx)), body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));
-    let actions = (!quiet || cx.expanded).then(|| row![clock(started_at(cx.node)), (!value.is_empty()).then(|| copy_button("Copy message", move || value.to_owned()))]
+    let actions = (!quiet || cx.expanded).then(|| row![clock(started_at(cx.node)), (!value.is_empty()).then(|| NativeTheme::wrap(copy_button("Copy message", cx.copy.id("message"), move || value.to_owned())))]
         .spacing(sp(Sp::S)).align_y(Vertical::Center));
     col.push(actions).push((status == Some(MessageStatus::Error)).then(|| label("Failed", T::Label, Tone::Danger))).into()
 }

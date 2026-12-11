@@ -10,7 +10,7 @@ mod virtual_list;
 pub use controls::{checkbox, editor_field, input, input_bare, radio, scrollable, select, toggler};
 pub use form::{Field, Form, action, check, confirm, dot, editor, errors, field, form_view, labeled, list_editor, move_item, pick, reorder, scroll, section, status};
 pub use geometry::sidebar_list;
-pub use measured_button::new_session;
+pub use measured_button::{native_action_with, new_session};
 pub use native::{NativeElement, NativeTheme, markdown_view};
 pub use popover::popover;
 pub use spinner::{Spinner, spinner};
