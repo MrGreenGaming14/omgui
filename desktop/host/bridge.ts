@@ -60,6 +60,18 @@ export function createOmguiBridge(
       if (name === 'setProjectFolder' && !hasUserActivation()) {
         return Promise.reject(new Error('Changing a project folder requires a user gesture.'));
       }
+      if (name === 'profilesExport' && !hasUserActivation()) {
+        return Promise.reject(new Error('Exporting a profile requires a user gesture.'));
+      }
+      if (name === 'profilesImport' && !hasUserActivation()) {
+        return Promise.reject(new Error('Importing a profile requires a user gesture.'));
+      }
+      if (name === 'profilesOpenFolder' && !hasUserActivation()) {
+        return Promise.reject(new Error('Opening the profile folder requires a user gesture.'));
+      }
+      if (name === 'profilesDelete' && !hasUserActivation()) {
+        return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),

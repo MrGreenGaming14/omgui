@@ -252,3 +252,26 @@ test('session import/export and project folder dialogs require a user gesture an
   await api.setProjectFolder('Orchard');
   assert.equal(invoke.mock.callCount(), 4);
 });
+
+test('profile file dialogs and deletion require a user gesture and never take a path from the renderer', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+
+  await assert.rejects(api.profilesExport('work'), /requires a user gesture/);
+  await assert.rejects(api.profilesImport(), /requires a user gesture/);
+  await assert.rejects(api.profilesOpenFolder(), /requires a user gesture/);
+  await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await assert.rejects(api.profilesExport('../work'), /Invalid profile slug/);
+  await assert.rejects(api.profilesDelete('con'), /Invalid profile slug/);
+  await assert.rejects(Reflect.apply(api.profilesImport, undefined, ['C:/evil.omgui-profile']), /expects 0 arguments/);
+  await assert.rejects(Reflect.apply(api.profilesExport, undefined, ['work', '/tmp/out.omgui-profile']), /expects 1 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  await api.profilesExport('work');
+  await api.profilesImport();
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:profilesExport', 'work'], ['omgui:profilesImport']]);
+});

@@ -22,6 +22,7 @@ import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
+import {registerProfiles, type ProfilesNative} from './profiles';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
@@ -33,7 +34,7 @@ import {registerSurfaces, type SurfacesNative} from './surfaces';
 import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -161,6 +162,8 @@ async function start(): Promise<void> {
     "renameProject", "deleteProject",
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
+    "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
+    "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
@@ -262,6 +265,10 @@ async function start(): Promise<void> {
   });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
+    showSaveDialog: (window, options) => dialog.showSaveDialog(window, options),
+    showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+  }, () => quitState !== "running");
   registerProcessManager(handle, native, dataDir);
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);

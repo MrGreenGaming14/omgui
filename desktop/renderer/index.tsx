@@ -11,6 +11,7 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
+import {ToastViewport} from '@astryxdesign/core/Toast';
 import {PlusIcon} from './SidebarIcons';
 import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
@@ -24,10 +25,10 @@ import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
-import {emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
-import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
+import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
@@ -40,12 +41,20 @@ import {ProcessManagerTile} from './ProcessManagerTile';
 import {SurfacesTile} from './SurfacesTile';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
-import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
+import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
+import {electronLayoutToProfileLayout, profileLayoutToElectronLayout} from './tiling/model';
+import type {ProfileLayout} from '../shared/profiles';
+import {ProfilesPanel} from './ProfilesPanel';
+import {ButtonsPanel} from './ButtonsPanel';
+import {ProfileButtonBar, useButtonRunner} from './ProfileButtons';
+import {buttonShortcuts, type RendererActionHost} from './buttonActions';
+import {placedButtons} from './profilesModel';
+import {profilesStore, useProfiles} from './profilesStore';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
 import './theme.css';
-import {attachTheme} from './liveTheme';
+import {attachTheme, editTheme, refreshTheme} from './liveTheme';
 
 type SessionKey = string | null;
 type SendFeedback = {message: string; failed?: boolean};
@@ -339,48 +348,93 @@ function Workspace() {
 
   const dialogOpen = Boolean(picker || page || tileAuthor || shortcutsOpen);
 
+  const workbench = useRef<TileWorkbenchCommands>(null);
+  const activeProfile = useProfiles().snapshot?.active ?? null;
+  useEffect(() => {
+    const reload = () => void profilesStore().refresh();
+    reload();
+    window.addEventListener('focus', reload);
+    return () => window.removeEventListener('focus', reload);
+  }, []);
+  const applyProfileLayout = useCallback((layout: ProfileLayout) => {
+    workbench.current?.applyLayout(profileLayoutToElectronLayout(layout));
+  }, []);
+  const currentProfileLayout = useCallback(() => {
+    const layout = workbench.current?.getLayout();
+    return layout && electronLayoutToProfileLayout(layout);
+  }, []);
+  // Like the Rust app, switching saves the outgoing layout first and then applies the new profile.
+  const switchProfile = useCallback(async (slug: string) => {
+    if (profilesStore().getState().snapshot?.activeSlug === slug) return;
+    const outgoing = workbench.current?.getLayout();
+    if (outgoing) await window.omgui.profilesSaveLayout(electronLayoutToProfileLayout(outgoing));
+    const next = await window.omgui.profilesSwitch(slug);
+    profilesStore().set(next);
+    refreshTheme();
+    if (next.active) applyProfileLayout(next.active.layout);
+  }, [applyProfileLayout]);
+
+  const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
+    switch (command) {
+      case 'session.new':
+        select(null);
+        break;
+      case 'session.next': {
+        const next = nextVisibleSession(sections, id);
+        if (next !== undefined) select(next);
+        break;
+      }
+      case 'session.previous': {
+        const previous = previousVisibleSession(sections, id);
+        if (previous !== undefined) select(previous);
+        break;
+      }
+      case 'project.next': {
+        const next = stepProjectSession(sections, id, true);
+        if (next !== undefined) select(next);
+        break;
+      }
+      case 'project.previous': {
+        const previous = stepProjectSession(sections, id, false);
+        if (previous !== undefined) select(previous);
+        break;
+      }
+      case 'sidebar.search':
+        if (compact) showPicker();
+        else setRevealSidebarRequest(request => request + 1);
+        setSearchFocusRequest(request => request + 1);
+        break;
+      case 'keymap.show':
+        setShortcutsOpen(true);
+        break;
+    }
+  }, [compact, id, sections, select, showPicker]);
+
+  const actionHost = useRef<Omit<RendererActionHost, 'notify'>>(null!);
+  const getActionHost = useCallback(() => actionHost.current, []);
+  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.origin);
+  const buttonBindings = useMemo(() => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform).bindings, [activeProfile]);
+  const topbarButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'topbar') : [], [activeProfile]);
+  const composerButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'composer') : [], [activeProfile]);
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const match = matchShortcut(event, {platform: navigator.platform, dialogOpen});
-      if (!match || match.scope !== 'workspace') return;
-      event.preventDefault();
-      switch (match.id) {
-        case 'session.new':
-          select(null);
-          break;
-        case 'session.next': {
-          const next = nextVisibleSession(sections, id);
-          if (next !== undefined) select(next);
-          break;
-        }
-        case 'session.previous': {
-          const previous = previousVisibleSession(sections, id);
-          if (previous !== undefined) select(previous);
-          break;
-        }
-        case 'project.next': {
-          const next = stepProjectSession(sections, id, true);
-          if (next !== undefined) select(next);
-          break;
-        }
-        case 'project.previous': {
-          const previous = stepProjectSession(sections, id, false);
-          if (previous !== undefined) select(previous);
-          break;
-        }
-        case 'sidebar.search':
-          if (compact) showPicker();
-          else setRevealSidebarRequest(request => request + 1);
-          setSearchFocusRequest(request => request + 1);
-          break;
-        case 'keymap.show':
-          setShortcutsOpen(true);
-          break;
+      const options = {platform: navigator.platform, dialogOpen};
+      const match = matchShortcut(event, options);
+      if (match) {
+        if (match.scope !== 'workspace') return;
+        event.preventDefault();
+        runWorkspaceCommand(match.id);
+        return;
       }
+      const button = matchCustomShortcut(event, buttonBindings, options);
+      if (!button) return;
+      event.preventDefault();
+      runButton(button);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [compact, dialogOpen, id, sections, select, showPicker]);
+  }, [buttonBindings, dialogOpen, runButton, runWorkspaceCommand]);
 
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
@@ -556,6 +610,43 @@ function Workspace() {
     }
   }
 
+  // Profile buttons run through the same renderer actions as the workspace's own controls.
+  actionHost.current = {
+    openTile: tile => workbench.current?.openTile(tile),
+    closeTile: tile => workbench.current?.closeTile(tile),
+    focusTile: tile => { workbench.current?.focusTile(tile); },
+    closeActiveTile: () => workbench.current?.closeActiveTile(),
+    maximizeActivePane: () => workbench.current?.maximizeActivePane(),
+    resetLayout: () => workbench.current?.resetLayout(),
+    runLayoutCommand: command => workbench.current?.runLayoutCommand(command),
+    newSession: () => runWorkspaceCommand('session.new'),
+    stepSession: direction => runWorkspaceCommand(direction === 'next' ? 'session.next' : 'session.previous'),
+    stepProject: direction => runWorkspaceCommand(direction === 'next' ? 'project.next' : 'project.previous'),
+    focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
+    toggleSessionPin: async () => {
+      if (!id) throw new Error('No active session to pin.');
+      await changePin('session', id, !pins?.has(id));
+    },
+    showKeymap: () => runWorkspaceCommand('keymap.show'),
+    openPage,
+    insertDraft: text => {
+      if (!text) return;
+      const {draft} = drafts.getSnapshot(id);
+      updateDraft(id, changeDraftText(draft, draft.text + text));
+      focusEditor();
+    },
+    sendPrompt: async text => {
+      if (id) return send(id, {...emptyDraft, text});
+      if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
+      updateDraft(null, {...emptyDraft, text});
+      await start(true);
+    },
+    selectTheme: theme => editTheme({kind: 'select', id: theme}),
+    setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),
+    switchProfile,
+    copyText: text => navigator.clipboard.writeText(text),
+  };
+
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
     selection: id, newSessionIcon, searchFocusRequest,
@@ -640,6 +731,8 @@ function Workspace() {
     },
     retry: () => { if (id) invalidate(id); },
     onSettled: refreshHistory,
+    topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
+    composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     compactNav: compact && (
       <>
         <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
@@ -659,7 +752,7 @@ function Workspace() {
 
   return (
     <div className="workspace">
-      <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+      <TileWorkbench compact={compact} definitions={tileCatalog.definitions} commandsRef={workbench}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
@@ -729,6 +822,19 @@ function Workspace() {
             ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
           : tile === 'harnesses'
             ? <HarnessesPanel shown={visible.has(tile)} />
+          : tile === 'profiles'
+            ? (
+              <ProfilesPanel
+                shown={visible.has(tile)}
+                switchProfile={switchProfile}
+                applyLayout={applyProfileLayout}
+                currentLayout={currentProfileLayout}
+                openTile={target => workbench.current?.openTile(target)}
+                toggleLayoutLock={() => workbench.current?.runLayoutCommand('layout.lock.toggle')}
+              />
+            )
+          : tile === 'buttons'
+            ? <ButtonsPanel shown={visible.has(tile)} run={runButton} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
@@ -768,10 +874,11 @@ function Workspace() {
       </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
         initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
+      {buttonDialog}
       {conversation.portals}
     </div>
   );
 }
 
 attachTheme(document.documentElement);
-createRoot(document.getElementById('root')!).render(<Workspace />);
+createRoot(document.getElementById('root')!).render(<ToastViewport position="bottomEnd"><Workspace /></ToastViewport>);

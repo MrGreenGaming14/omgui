@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode} from 'react';
+import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
@@ -51,6 +51,7 @@ function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
 function useLayout() {
   const [layout, setLayout] = useState<LayoutState>();
   const sent = useRef<LayoutState>(undefined);
+  const replaced = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,7 +62,8 @@ function useLayout() {
       } catch {
         loaded = defaultLayout();
       }
-      if (!cancelled) {
+      // A profile layout applied before the saved layout arrived wins.
+      if (!cancelled && !replaced.current) {
         sent.current = loaded;
         setLayout(loaded);
       }
@@ -90,7 +92,11 @@ function useLayout() {
         : reducer(current, {type: 'open', pane: current.focus, tile});
     });
   }, []);
-  return {layout, dispatch, restoreTile};
+  const replaceLayout = useCallback((next: LayoutState) => {
+    replaced.current = true;
+    setLayout(next);
+  }, []);
+  return {layout, dispatch, restoreTile, replaceLayout};
 }
 
 function Glyph({name}: {name: GlyphName}) {
@@ -438,6 +444,18 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
   return {pane: pane.id, zone};
 }
 
+export interface TileWorkbenchCommands {
+  openTile(tile: Tile): void;
+  closeTile(tile: Tile): void;
+  focusTile(tile: Tile): boolean;
+  closeActiveTile(): void;
+  maximizeActivePane(): void;
+  resetLayout(): void;
+  runLayoutCommand(command: LayoutShortcutId): void;
+  applyLayout(next: LayoutState): void;
+  getLayout(): LayoutState | undefined;
+}
+
 type WorkbenchProps = {
   renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
@@ -446,10 +464,11 @@ type WorkbenchProps = {
   compact: boolean;
   revealSidebarRequest?: number;
   dialogOpen?: boolean;
+  commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, author, compact, revealSidebarRequest, dialogOpen}: WorkbenchProps) {
-  const {layout, dispatch, restoreTile} = useLayout();
+export function TileWorkbench({renderTile, renderUserTile, definitions, author, compact, revealSidebarRequest, dialogOpen, commandsRef}: WorkbenchProps) {
+  const {layout, dispatch, restoreTile, replaceLayout} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
   // Stable portal containers follow tiles between panes and detached windows.
@@ -663,6 +682,63 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dialogOpen, handleLayoutCommand]);
+
+  useLayoutEffect(() => {
+    if (!commandsRef) return;
+    commandsRef.current = {
+      openTile(tile) {
+        if (windows.has(tile)) showWindow(tile);
+        else restoreTile(tile);
+      },
+      closeTile(tile) {
+        if (locked || !canClose) return;
+        if (windows.has(tile)) redock(tile);
+        dispatch({type: 'close', tile});
+        refocusTab();
+      },
+      focusTile(tile) {
+        if (windows.has(tile)) {
+          showWindow(tile);
+          return true;
+        }
+        const pane = allPanes.find(candidate => candidate.tabs.includes(tile));
+        if (!pane) return false;
+        dispatch({type: 'select', pane: pane.id, tile});
+        return true;
+      },
+      closeActiveTile() {
+        if (!layout || locked || !canClose) return;
+        const pane = allPanes.find(candidate => candidate.id === layout.focus);
+        if (!pane) return;
+        if (windows.has(pane.active)) redock(pane.active);
+        dispatch({type: 'close', tile: pane.active});
+        refocusTab();
+      },
+      maximizeActivePane() {
+        if (!layout || locked) return;
+        if (allPanes.length > 1 || layout.maximized) {
+          dispatch({type: 'maximize', pane: layout.focus});
+          refocusTab();
+        }
+      },
+      resetLayout() {
+        if (locked) return;
+        closeAll();
+        setDetachError(undefined);
+        dispatch({type: 'reset'});
+      },
+      runLayoutCommand: handleLayoutCommand,
+      applyLayout(next) {
+        closeAll();
+        setDetachError(undefined);
+        replaceLayout(next);
+      },
+      getLayout() {
+        return layout;
+      },
+    };
+    return () => { commandsRef.current = null; };
+  }, [allPanes, canClose, closeAll, commandsRef, dispatch, handleLayoutCommand, layout, locked, redock, replaceLayout, restoreTile, showWindow, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 

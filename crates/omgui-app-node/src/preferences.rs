@@ -528,6 +528,19 @@ pub(crate) fn set_harness_executable(data_dir: &Path, id: &str, executable: Opti
     write_setting(snapshot, &["harness", "executables", id], item)
 }
 
+pub(crate) fn set_active_profile(data_dir: &Path, slug: &str) -> Result<()> {
+    if !omgui_settings::app::valid_slug(slug) || slug.len() > 128 {
+        return Err(Error::from_reason("Invalid profile slug"));
+    }
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    if load(&store)?.profile == slug {
+        return Ok(());
+    }
+    write_setting(snapshot, &["profile"], Some(value(slug)))
+}
+
 #[napi]
 pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;

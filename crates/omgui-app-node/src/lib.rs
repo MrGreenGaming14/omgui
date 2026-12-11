@@ -15,6 +15,7 @@ mod session_activity;
 mod voice;
 mod accounts;
 mod preferences;
+mod profiles;
 mod usage;
 mod updates;
 mod notes;
