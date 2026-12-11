@@ -318,9 +318,10 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       }
       const busy = await native.startSession(data, 'codex', stationDir);
       await native.send(data, busy, busyText);
-      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')]);
+      const {activeTurn} = JSON.parse(await native.transcript(data, busy));
+      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer', undefined, String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
-      assert.match(rejected.message, /turn is already running/);
+      assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -1024,15 +1025,19 @@ test('general file attachments stage privately, keep PNG attachments separate, p
       assert.equal(view.messages[0].files[6].kind, 'Excel spreadsheet (.xlsx)');
       assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
 
-      // Busy Codex rejects an unqueued send, and its staged files must be cleaned up.
+      // A steer targeting a different turn must reject and release only its own files.
       assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
-      const rejected = await native.send(data, id, 'Should reject', undefined, undefined, [files[0]]);
+      const {activeTurn} = JSON.parse(await native.transcript(data, id));
+      const rejected = await native.send(data, id, 'Should reject', undefined, 'steer', [files[0]], String(BigInt(activeTurn) + 1n));
       assert.equal(rejected.state, 'rejected');
+      assert.match(rejected.message, /selected turn has already ended/);
       assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
 
-      // Withdrawn queued prompt with files also cleans up its staged directory.
-      const queued = await native.send(data, id, '', undefined, 'queue', [files[2]]);
+      // Normal Send during a busy turn retains the file until the follow-up is withdrawn.
+      const queued = await native.send(data, id, '', undefined, undefined, [files[2]]);
       assert.equal(queued.state, 'queued');
+      const [queuedBatch] = (await readdir(sessionDir)).filter(name => name.startsWith('files-') && !fileBatches.includes(name));
+      assert.deepEqual(await readFile(join(sessionDir, queuedBatch, '1', files[2].name)), files[2].bytes);
       const queuedView = JSON.parse(await native.transcript(data, id));
       assert.equal(queuedView.messages.find(m => m.role === 'queued').text, '1 file attachment');
       await native.withdrawQueuedMessage(data, id, queued.rowId);
