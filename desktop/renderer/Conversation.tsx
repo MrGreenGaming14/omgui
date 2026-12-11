@@ -1,4 +1,4 @@
-import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
+import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
@@ -21,6 +21,7 @@ import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, type Draft} from './promptDraft';
+import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
 import {AttachFiles} from './AttachImages';
@@ -284,15 +285,13 @@ interface ConversationOptions extends QueuedControls {
   openRules: () => void;
   harness?: string | null;
   waiting: boolean;
-  draft: Draft;
-  updateDraft: (draft: Draft) => void;
-  pasteError: (message: string | undefined) => void;
+  drafts: DraftStore;
+  updateDraft: (session: string | null, draft: Draft) => void;
   focusRequest: number;
   revision: number;
   sending: boolean;
   interrupting: boolean;
   reconnecting: boolean;
-  error?: string;
   sendFeedback?: {message: string; failed?: boolean};
   newSession: NewSession;
   compactNav?: ReactNode;
@@ -308,8 +307,8 @@ interface ConversationOptions extends QueuedControls {
 }
 
 type ComposerProps = {
-  options: Pick<ConversationOptions, 'id' | 'harness' | 'draft' | 'updateDraft'
-    | 'project' | 'openRules' | 'pasteError' | 'error' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
+  options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
+    | 'project' | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
   voice: ReactNode;
   canStart: boolean;
@@ -325,12 +324,14 @@ type ComposerProps = {
 };
 
 function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
-  const {id, harness, draft, updateDraft, error, newSession, send, interrupt, pasteError} = options;
+  const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
-  const draftRef = useRef(draft);
   const draftSession = useRef(id);
-  draftRef.current = draft;
   draftSession.current = id;
+  // Only the composer subscribes. Workspace reads the current draft at action time.
+  const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
+  const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
+  const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -381,19 +382,19 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     // A Chromium editing command keeps deletion/replacement in native undo.
     input.ownerDocument.execCommand(edit.inserted ? 'insertText' : 'delete', false, edit.inserted);
     input.setSelectionRange(edit.selectionStart, edit.selectionEnd, selectionDirection);
-    pasteError(undefined);
+    drafts.setError(id, undefined);
   }
 
   function removeAttachedFile(fileId: number) {
-    updateDraft(removeFile(draftRef.current, fileId));
-    pasteError(undefined);
+    updateDraft(id, removeFile(getSnapshot().draft, fileId));
+    drafts.setError(id, undefined);
   }
 
   async function attachFiles(selected: File[]): Promise<string | undefined> {
     if (!selected.length) return undefined;
     if (isNonlocal) {
       const message = 'File attachments are only supported in local sessions.';
-      pasteError(message);
+      drafts.setError(id, message);
       return message;
     }
     const input = editor.current;
@@ -403,28 +404,28 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     if (draftSession.current !== id || editor.current !== input) return 'The conversation changed. Attach the files again.';
     const pngs = classified.filter(entry => entry.isPng).map(entry => entry.file);
     const others = classified.filter(entry => !entry.isPng).map(entry => entry.file);
-    const currentDraft = draftRef.current;
+    const currentDraft = getSnapshot().draft;
     if (pngs.length && (value !== input.value || start !== input.selectionStart || end !== input.selectionEnd)) {
       const message = 'The draft or selection changed. Attach the images again.';
-      pasteError(message);
+      drafts.setError(id, message);
       return message;
     }
     const imageResult = pngs.length ? pasteImages(currentDraft, pngs, start, end) : {draft: currentDraft, inserted: ''};
     if (imageResult.warning || !imageResult.draft) {
-      pasteError(imageResult.warning);
+      drafts.setError(id, imageResult.warning);
       return imageResult.warning;
     }
     const fileResult = others.length ? addFiles(imageResult.draft, others) : {draft: imageResult.draft};
     if (fileResult.warning || !fileResult.draft) {
-      pasteError(fileResult.warning);
+      drafts.setError(id, fileResult.warning);
       return fileResult.warning;
     }
-    pasteError(undefined);
+    drafts.setError(id, undefined);
     input.focus({preventScroll: true});
     if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
       input.setRangeText(imageResult.inserted, start, end, 'end');
     }
-    updateDraft(fileResult.draft);
+    updateDraft(id, fileResult.draft);
     return undefined;
   }
 
@@ -494,7 +495,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               enterKeyHint="send"
               rows={2}
               value={draft.text}
-              onChange={event => updateDraft(changeDraftText(draft, event.target.value))}
+              onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
               onPaste={event => {
                 const files = Array.from(event.clipboardData.files);
                 if (!files.length) return; // Ordinary clipboard text stays native.
@@ -739,7 +740,7 @@ function usePaneSlot(onAttach?: () => void) {
 }
 
 export function useConversationTiles(options: ConversationOptions) {
-  const {id, revision, sending, waiting, newSession, draft, focusRequest, answer, onSettled} = options;
+  const {id, revision, sending, waiting, newSession, focusRequest, answer, onSettled} = options;
   const read = useTranscript(id, revision, sending);
   // Per-workspace and in memory only; no transcript data is retained here.
   const [positions] = useState(() => new Map<string, number>());

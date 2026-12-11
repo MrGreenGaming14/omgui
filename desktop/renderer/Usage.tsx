@@ -54,11 +54,14 @@ function refresh(mode: UsageMode, force = false) {
       result = {generatedAt: null, providers: [], showSummary: snapshot[mode].current?.showSummary ?? true, reportError: 'Could not read usage.'};
     }
     const previous = snapshot[mode];
-    update({[mode]: {
-      loading: false, current: result,
-      lastGood: result.reportError ? previous.lastGood : result,
-      receivedAt: Date.now(),
-    }});
+    // A failed omp report can still carry providers read independently (Antigravity): keep the
+    // last good report and refresh just those providers in it.
+    const fresh = result.reportError ? result.providers : [];
+    const lastGood = !result.reportError ? result : fresh.length === 0 ? previous.lastGood : {
+      ...(previous.lastGood ?? result), reportError: null,
+      providers: [...(previous.lastGood?.providers ?? []).filter(old => !fresh.some(provider => provider.id === old.id)), ...fresh],
+    };
+    update({[mode]: {loading: false, current: result, lastGood, receivedAt: Date.now()}});
   };
   const pending = work().finally(() => { delete inFlight[mode]; });
   inFlight[mode] = pending;

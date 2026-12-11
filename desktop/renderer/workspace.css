@@ -39,7 +39,9 @@ body,
 .standalone-decisions,
 .standalone-usage,
 .standalone-updates,
-.standalone-appearance {
+.standalone-appearance,
+.standalone-sessions,
+.standalone-projects {
   inline-size: 100%;
   block-size: 100%;
   min-inline-size: 0;

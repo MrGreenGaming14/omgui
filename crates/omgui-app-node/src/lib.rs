@@ -11,6 +11,7 @@ mod transcript;
 mod user_tile_store;
 mod user_tiles;
 mod session_controls;
+mod session_activity;
 mod voice;
 mod accounts;
 mod preferences;
@@ -22,6 +23,7 @@ mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
 mod theme;
+mod workloads;
 
 use std::fmt::Display;
 use std::path::PathBuf;
