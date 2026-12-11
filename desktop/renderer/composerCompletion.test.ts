@@ -8,6 +8,7 @@ test('command browse and alias filtering retain rows beyond the historic cap', (
   assert.deepEqual(commandSuggestions(commands, 'run73').map(row => row.label), ['/task73']);
   assert.deepEqual(commandSuggestions([{name: 'resume'}, {name: 'branch'}, {name: 'branching'}, {name: 'two words'}], '')
     .map(row => row.label), ['/branching']);
+  assert.deepEqual(commandSuggestions([{name: 'resume-project'}], 'resume'), []);
 });
 
 test('completion replaces only the leading command token, not its arguments or a path', () => {

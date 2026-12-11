@@ -1,5 +1,6 @@
 import type {ComposerCommand} from '../shared/api';
 import type {ComposerSuggestion} from './ComposerSuggestions';
+import {unavailableOmpSessionCommand} from './promptDraft';
 
 export interface CompletionToken {
   start: number;
@@ -34,12 +35,14 @@ export function commandSuggestions(commands: readonly ComposerCommand[], query: 
   const needle = query.toLowerCase();
   const seen = new Set<string>();
   const rows: ComposerSuggestion[] = [];
-  if (needle === 'resume' || needle === 'branch') return rows;
+  if (unavailableOmpSessionCommand(`/${needle}`)) return rows;
   for (const {name, aliases, description} of commands) {
-    if (name === 'resume' || name === 'branch' || name.startsWith('/') || !commandName.test(name) || seen.has(name)) continue;
+    if (name.startsWith('/') || !commandName.test(name) || seen.has(name)) continue;
     if (!name.toLowerCase().startsWith(needle) && !aliases?.some(alias => alias.toLowerCase().startsWith(needle))) continue;
+    const label = `/${name}`;
+    if (unavailableOmpSessionCommand(label)) continue;
     seen.add(name);
-    rows.push({key: name, label: `/${name}`, description});
+    rows.push({key: name, label, description});
   }
   return rows;
 }
