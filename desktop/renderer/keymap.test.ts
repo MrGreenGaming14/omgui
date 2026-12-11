@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {formatShortcut, isMacPlatform, KEYMAP, matchShortcut, type ShortcutEvent, type ShortcutTarget} from './keymap';
+
+function keyEvent(overrides: Partial<ShortcutEvent> = {}): ShortcutEvent {
+  return {
+    key: '',
+    code: '',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    isComposing: false,
+    defaultPrevented: false,
+    ...overrides,
+  };
+}
+
+function mockTarget(opts: {
+  tagName?: string;
+  isContentEditable?: boolean;
+  closestMatches?: string[];
+  docQueryMatches?: string[];
+  docRendered?: boolean;
+} = {}): ShortcutTarget {
+  const closestSet = opts.closestMatches ?? [];
+  const docSet = opts.docQueryMatches ?? [];
+  const rects = opts.docRendered === false ? [] : [{}];
+  return {
+    tagName: opts.tagName ?? 'DIV',
+    isContentEditable: opts.isContentEditable ?? false,
+    closest(selector: string) {
+      return closestSet.some(token => selector.includes(token)) ? {} : null;
+    },
+    ownerDocument: {
+      querySelector(selector: string) {
+        return docSet.some(token => selector.includes(token)) ? {} : null;
+      },
+      querySelectorAll(selector: string) {
+        return docSet.some(token => selector.includes(token)) ? [{getClientRects: () => rects}] : [];
+      },
+    },
+  };
+}
+
+test('KEYMAP entries have unique IDs, non-empty labels, and unique key chords', () => {
+  const ids = new Set<string>();
+  const chords = new Set<string>();
+  for (const entry of KEYMAP) {
+    assert.ok(!ids.has(entry.id), `duplicate shortcut id ${entry.id}`);
+    ids.add(entry.id);
+    assert.ok(entry.label.trim().length > 0, `empty label for ${entry.id}`);
+    const chordKey = `${[...entry.keys.modifiers].sort().join('+')}+${entry.keys.key}`;
+    assert.ok(!chords.has(chordKey), `duplicate key chord ${chordKey}`);
+    chords.add(chordKey);
+  }
+});
+
+test('isMacPlatform and formatShortcut use platform-appropriate modifiers and labels', () => {
+  assert.equal(isMacPlatform('MacIntel'), true);
+  assert.equal(isMacPlatform('darwin'), true);
+  assert.equal(isMacPlatform('Win32'), false);
+  assert.equal(isMacPlatform('Linux x86_64'), false);
+
+  const byId = new Map(KEYMAP.map(entry => [entry.id, entry]));
+  assert.equal(formatShortcut(byId.get('session.new')!.keys, 'Win32'), 'Ctrl+N');
+  assert.equal(formatShortcut(byId.get('session.new')!.keys, 'MacIntel'), '⌘N');
+  assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'Linux x86_64'), 'Ctrl+Shift+L');
+  assert.equal(formatShortcut(byId.get('layout.lock.toggle')!.keys, 'MacIntel'), '⇧⌘L');
+  assert.equal(formatShortcut(byId.get('session.next')!.keys, 'Win32'), 'Ctrl+Tab');
+  assert.equal(formatShortcut(byId.get('session.next')!.keys, 'MacIntel'), '⌃⇥');
+  assert.equal(formatShortcut(byId.get('session.previous')!.keys, 'MacIntel'), '⌃⇧⇥');
+  assert.equal(formatShortcut(byId.get('tile.focus.left')!.keys, 'Win32'), 'Ctrl+Alt+Left');
+  assert.equal(formatShortcut(byId.get('tile.focus.left')!.keys, 'MacIntel'), '⌃⌥←');
+  assert.equal(formatShortcut(byId.get('keymap.show')!.keys, 'Win32'), 'Ctrl+/');
+  assert.equal(formatShortcut(byId.get('keymap.show')!.keys, 'MacIntel'), '⌘/');
+});
+
+test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platforms', () => {
+  // primary+N -> Ctrl+N on Win/Linux, Cmd+N on macOS
+  assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true}), {platform: 'Win32'})?.id, 'session.new');
+  assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', metaKey: true}), {platform: 'Win32'}), null);
+  assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', metaKey: true}), {platform: 'MacIntel'})?.id, 'session.new');
+  assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true}), {platform: 'MacIntel'}), null);
+
+  // Ctrl+Tab and Ctrl+Shift+Tab always use Ctrl even on macOS
+  assert.equal(matchShortcut(keyEvent({key: 'Tab', code: 'Tab', ctrlKey: true}), {platform: 'MacIntel'})?.id, 'session.next');
+  assert.equal(matchShortcut(keyEvent({key: 'Tab', code: 'Tab', metaKey: true}), {platform: 'MacIntel'}), null);
+  assert.equal(
+    matchShortcut(keyEvent({key: 'Tab', code: 'Tab', ctrlKey: true, shiftKey: true}), {platform: 'MacIntel'})?.id,
+    'session.previous',
+  );
+
+  // Ctrl+Alt+Arrow always uses Ctrl+Alt even on macOS
+  assert.equal(
+    matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true}), {platform: 'MacIntel'})?.id,
+    'tile.focus.right',
+  );
+  assert.equal(
+    matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', metaKey: true, altKey: true}), {platform: 'MacIntel'}),
+    null,
+  );
+
+  // Non-Latin layout still matches via event.code
+  assert.equal(matchShortcut(keyEvent({key: 'и', code: 'KeyB', ctrlKey: true}), {platform: 'Linux x86_64'})?.id, 'sidebar.toggle');
+
+  // primary+PageDown / PageUp, primary+Shift+F, primary+/
+  assert.equal(matchShortcut(keyEvent({key: 'PageDown', code: 'PageDown', ctrlKey: true}), {platform: 'Win32'})?.id, 'project.next');
+  assert.equal(matchShortcut(keyEvent({key: 'PageUp', code: 'PageUp', metaKey: true}), {platform: 'MacIntel'})?.id, 'project.previous');
+  assert.equal(
+    matchShortcut(keyEvent({key: 'F', code: 'KeyF', ctrlKey: true, shiftKey: true}), {platform: 'Win32'})?.id,
+    'sidebar.search',
+  );
+  assert.equal(matchShortcut(keyEvent({key: '/', code: 'Slash', metaKey: true}), {platform: 'MacIntel'})?.id, 'keymap.show');
+});
+
+test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picker, and input/terminal guards', () => {
+  const newSession = {key: 'n', code: 'KeyN', ctrlKey: true};
+  assert.equal(matchShortcut(keyEvent({...newSession, defaultPrevented: true}), {platform: 'Win32'}), null);
+  assert.equal(matchShortcut(keyEvent({...newSession, isComposing: true}), {platform: 'Win32'}), null);
+  assert.equal(matchShortcut(keyEvent({...newSession, keyCode: 229}), {platform: 'Win32'}), null);
+  assert.equal(matchShortcut(keyEvent({...newSession, repeat: true}), {platform: 'Win32'}), null);
+
+  // Open dialog/picker blocks even global shortcuts
+  assert.equal(matchShortcut(keyEvent(newSession), {platform: 'Win32', dialogOpen: true}), null);
+  assert.equal(
+    matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[role="dialog"]']})}), {platform: 'Win32'}),
+    null,
+  );
+  assert.equal(
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['dialog[open]']})}), {platform: 'Win32'}),
+    null,
+  );
+  assert.equal(
+    matchShortcut(keyEvent({...newSession, target: mockTarget({closestMatches: ['[popover]:popover-open']})}), {platform: 'Win32'}),
+    null,
+  );
+  // Astryx keeps closed pickers in the DOM; an unrendered one must not block shortcuts.
+  assert.equal(
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['.astryx-popover'], docRendered: false})}), {platform: 'Win32'})?.id,
+    'session.new',
+  );
+  assert.equal(
+    matchShortcut(keyEvent({...newSession, target: mockTarget({docQueryMatches: ['.astryx-popover']})}), {platform: 'Win32'}),
+    null,
+  );
+
+  // Editable inputs and terminal block non-global shortcuts (primary+Arrow)
+  const splitRight = {key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true};
+  assert.equal(matchShortcut(keyEvent({...splitRight, target: mockTarget()}), {platform: 'Win32'})?.id, 'tile.split.right');
+  for (const target of [
+    mockTarget({tagName: 'INPUT'}),
+    mockTarget({tagName: 'TEXTAREA'}),
+    mockTarget({tagName: 'SELECT'}),
+    mockTarget({isContentEditable: true}),
+    mockTarget({closestMatches: ['[contenteditable="true"]']}),
+    mockTarget({closestMatches: ['.terminal-output']}),
+    mockTarget({closestMatches: ['.terminal-command']}),
+    mockTarget({closestMatches: ['.xterm']}),
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...splitRight, target}), {platform: 'Win32'}), null);
+    // Explicitly global shortcuts still fire in editable inputs / terminal
+    assert.equal(matchShortcut(keyEvent({...newSession, target}), {platform: 'Win32'})?.id, 'session.new');
+    assert.equal(
+      matchShortcut(keyEvent({key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true, target}), {platform: 'Win32'})?.id,
+      'tile.focus.right',
+    );
+  }
+});

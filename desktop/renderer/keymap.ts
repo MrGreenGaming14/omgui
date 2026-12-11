@@ -1,0 +1,296 @@
+export type KeyModifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
+export type ShortcutScope = 'workspace' | 'layout';
+
+export interface KeyChord {
+  readonly key: string;
+  readonly code?: string;
+  readonly modifiers: readonly KeyModifier[];
+}
+
+export interface KeymapEntry<Id extends string = string, Scope extends ShortcutScope = ShortcutScope> {
+  readonly id: Id;
+  readonly label: string;
+  readonly keys: KeyChord;
+  readonly scope: Scope;
+  /** True when the shortcut should still fire while an editable input or terminal is focused. */
+  readonly global: boolean;
+}
+
+export const KEYMAP = [
+  // Workspace commands (dispatched in index.tsx)
+  {
+    id: 'session.new',
+    label: 'New session',
+    keys: {key: 'n', code: 'KeyN', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'session.next',
+    label: 'Next session',
+    keys: {key: 'Tab', code: 'Tab', modifiers: ['ctrl']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'session.previous',
+    label: 'Previous session',
+    keys: {key: 'Tab', code: 'Tab', modifiers: ['ctrl', 'shift']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'project.next',
+    label: 'First session in next project',
+    keys: {key: 'PageDown', code: 'PageDown', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'project.previous',
+    label: 'First session in previous project',
+    keys: {key: 'PageUp', code: 'PageUp', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'sidebar.search',
+    label: 'Search sessions',
+    keys: {key: 'f', code: 'KeyF', modifiers: ['primary', 'shift']},
+    scope: 'workspace',
+    global: true,
+  },
+  {
+    id: 'keymap.show',
+    label: 'Keyboard shortcuts',
+    keys: {key: '/', code: 'Slash', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
+  // Layout commands (dispatched in TileWorkbench including detached windows)
+  {
+    id: 'layout.lock.toggle',
+    label: 'Lock or unlock tile layout',
+    keys: {key: 'l', code: 'KeyL', modifiers: ['primary', 'shift']},
+    scope: 'layout',
+    global: true,
+  },
+  {
+    id: 'sidebar.toggle',
+    label: 'Hide or show sidebar',
+    keys: {key: 'b', code: 'KeyB', modifiers: ['primary']},
+    scope: 'layout',
+    global: true,
+  },
+  {
+    id: 'tile.split.left',
+    label: 'Split focused pane left',
+    keys: {key: 'ArrowLeft', code: 'ArrowLeft', modifiers: ['primary']},
+    scope: 'layout',
+    global: false,
+  },
+  {
+    id: 'tile.split.right',
+    label: 'Split focused pane right',
+    keys: {key: 'ArrowRight', code: 'ArrowRight', modifiers: ['primary']},
+    scope: 'layout',
+    global: false,
+  },
+  {
+    id: 'tile.split.up',
+    label: 'Split focused pane up',
+    keys: {key: 'ArrowUp', code: 'ArrowUp', modifiers: ['primary']},
+    scope: 'layout',
+    global: false,
+  },
+  {
+    id: 'tile.split.down',
+    label: 'Split focused pane down',
+    keys: {key: 'ArrowDown', code: 'ArrowDown', modifiers: ['primary']},
+    scope: 'layout',
+    global: false,
+  },
+  {
+    id: 'tile.focus.left',
+    label: 'Focus pane to the left',
+    keys: {key: 'ArrowLeft', code: 'ArrowLeft', modifiers: ['ctrl', 'alt']},
+    scope: 'layout',
+    global: true,
+  },
+  {
+    id: 'tile.focus.right',
+    label: 'Focus pane to the right',
+    keys: {key: 'ArrowRight', code: 'ArrowRight', modifiers: ['ctrl', 'alt']},
+    scope: 'layout',
+    global: true,
+  },
+  {
+    id: 'tile.focus.up',
+    label: 'Focus pane above',
+    keys: {key: 'ArrowUp', code: 'ArrowUp', modifiers: ['ctrl', 'alt']},
+    scope: 'layout',
+    global: true,
+  },
+  {
+    id: 'tile.focus.down',
+    label: 'Focus pane below',
+    keys: {key: 'ArrowDown', code: 'ArrowDown', modifiers: ['ctrl', 'alt']},
+    scope: 'layout',
+    global: true,
+  },
+] as const satisfies readonly KeymapEntry[];
+
+// Deferred Rust shortcuts not yet implemented in the Electron renderer:
+// - Alt+A (panel.agents: Open Live Agents tab)
+// - primary+K (palette.toggle: Command palette)
+// - primary+Shift+P (panel.catalog: Open panel chooser)
+// Note: Tab / Shift+Tab focus traversal (focus.next / focus.previous) is handled natively by the browser.
+
+export type ShortcutEntry = (typeof KEYMAP)[number];
+export type ShortcutId = ShortcutEntry['id'];
+export type WorkspaceShortcutId = Extract<ShortcutEntry, {scope: 'workspace'}>['id'];
+export type LayoutShortcutId = Extract<ShortcutEntry, {scope: 'layout'}>['id'];
+
+/** The parts of a DOM document the dialog guard reads; tests supply plain objects. */
+export interface ShortcutDocument {
+  querySelector?(selector: string): unknown;
+  querySelectorAll?(selector: string): ArrayLike<{getClientRects?(): {readonly length: number}}>;
+}
+
+export interface ShortcutTarget extends ShortcutDocument {
+  readonly tagName?: string;
+  readonly isContentEditable?: boolean;
+  readonly nodeType?: number;
+  closest?(selector: string): unknown;
+  readonly ownerDocument?: ShortcutDocument | null;
+}
+
+export interface ShortcutEvent {
+  readonly key: string;
+  readonly code?: string;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly repeat: boolean;
+  readonly isComposing: boolean;
+  readonly defaultPrevented: boolean;
+  readonly keyCode?: number;
+  readonly target?: EventTarget | ShortcutTarget | null;
+}
+
+export interface MatchShortcutOptions {
+  readonly platform?: string;
+  readonly dialogOpen?: boolean;
+}
+
+export function isMacPlatform(platform: string): boolean {
+  return /^(?:mac|darwin)/i.test(platform);
+}
+
+const keyLabels: Record<string, readonly [other: string, mac: string]> = {
+  ArrowUp: ['Up', '↑'],
+  ArrowDown: ['Down', '↓'],
+  ArrowLeft: ['Left', '←'],
+  ArrowRight: ['Right', '→'],
+  PageUp: ['PageUp', '⇞'],
+  PageDown: ['PageDown', '⇟'],
+  Tab: ['Tab', '⇥'],
+};
+
+/** Formats a shortcut chord for display in the current platform's notation. */
+export function formatShortcut(keys: KeyChord, platform = ''): string {
+  const mac = isMacPlatform(platform);
+  const ctrl = keys.modifiers.includes('ctrl') || (!mac && keys.modifiers.includes('primary'));
+  const alt = keys.modifiers.includes('alt');
+  const shift = keys.modifiers.includes('shift');
+  const meta = keys.modifiers.includes('meta') || (mac && keys.modifiers.includes('primary'));
+
+  let out = '';
+  if (ctrl) out += mac ? '⌃' : 'Ctrl+';
+  if (alt) out += mac ? '⌥' : 'Alt+';
+  if (shift) out += mac ? '⇧' : 'Shift+';
+  if (meta) out += mac ? '⌘' : 'Super+';
+
+  const named = keyLabels[keys.key];
+  if (named) return out + (mac ? named[1] : named[0]);
+  return out + (keys.key.length === 1 ? keys.key.toUpperCase() : keys.key);
+}
+
+const targetDialogSelector = 'dialog, [role="dialog"], [role="alertdialog"], .astryx-dialog, .astryx-popover:not(.astryx-tooltip)';
+// Astryx keeps closed popups (e.g. the composer's model and role pickers) in the DOM without any
+// attribute marking them closed, so a document match only counts when the element is rendered.
+const documentDialogSelector =
+  'dialog[open], [role="dialog"]:not([popover]):not([hidden]):not([aria-hidden="true"]), ' +
+  '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]), ' +
+  '.astryx-popover:not(.astryx-tooltip):not([hidden]):not([aria-hidden="true"])';
+const editableOrTerminalSelector =
+  '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], ' +
+  '.terminal-output, .terminal-command, [data-terminal], .xterm';
+
+function asShortcutTarget(target: ShortcutEvent['target']): ShortcutTarget | null {
+  return target && typeof target === 'object' ? (target as ShortcutTarget) : null;
+}
+
+function openDialogIn(doc: ShortcutDocument): boolean {
+  if (doc.querySelector?.('[popover]:popover-open')) return true;
+  // A candidate without layout information (a test double) counts as open.
+  return Array.from(doc.querySelectorAll?.(documentDialogSelector) ?? [])
+    .some(node => (node.getClientRects?.().length ?? 1) > 0);
+}
+
+function isDialogOrPickerOpen(target: ShortcutEvent['target'], dialogOpen?: boolean): boolean {
+  if (dialogOpen) return true;
+  const element = asShortcutTarget(target);
+  if (!element) return false;
+  if (typeof element.closest === 'function' && element.closest(`[popover]:popover-open, ${targetDialogSelector}`)) return true;
+  const doc = element.ownerDocument ?? (typeof element.querySelector === 'function' ? element : null);
+  return doc ? openDialogIn(doc) : false;
+}
+
+function isEditableOrTerminalTarget(target: ShortcutEvent['target']): boolean {
+  const element = asShortcutTarget(target);
+  if (!element) return false;
+  const tag = element.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable) {
+    return true;
+  }
+  return typeof element.closest === 'function' && Boolean(element.closest(editableOrTerminalSelector));
+}
+
+function matchesChord(event: ShortcutEvent, chord: KeyChord, platform: string): boolean {
+  const mac = isMacPlatform(platform);
+  const expectedCtrl = chord.modifiers.includes('ctrl') || (!mac && chord.modifiers.includes('primary'));
+  const expectedMeta = chord.modifiers.includes('meta') || (mac && chord.modifiers.includes('primary'));
+  const expectedAlt = chord.modifiers.includes('alt');
+  const expectedShift = chord.modifiers.includes('shift');
+
+  if (
+    event.ctrlKey !== expectedCtrl ||
+    event.metaKey !== expectedMeta ||
+    event.altKey !== expectedAlt ||
+    event.shiftKey !== expectedShift
+  ) {
+    return false;
+  }
+  if (chord.code && event.code === chord.code) return true;
+  if (chord.key.length === 1) return event.key.toLowerCase() === chord.key.toLowerCase();
+  return event.key === chord.key;
+}
+
+/** Matches a keyboard event against the unified keymap, enforcing composition, dialog, and input/terminal guards. */
+export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOptions = {}): ShortcutEntry | null {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
+    return null;
+  }
+  if (isDialogOrPickerOpen(event.target, options.dialogOpen)) {
+    return null;
+  }
+  const platform = options.platform ?? '';
+  const restrictedTarget = isEditableOrTerminalTarget(event.target);
+  for (const entry of KEYMAP) {
+    if (restrictedTarget && !entry.global) continue;
+    if (matchesChord(event, entry.keys, platform)) return entry;
+  }
+  return null;
+}

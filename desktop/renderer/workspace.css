@@ -36,7 +36,10 @@ body,
 }
 
 .standalone-composer,
-.standalone-decisions {
+.standalone-decisions,
+.standalone-usage,
+.standalone-updates,
+.standalone-appearance {
   inline-size: 100%;
   block-size: 100%;
   min-inline-size: 0;

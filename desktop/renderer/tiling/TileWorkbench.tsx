@@ -7,9 +7,12 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {parseUserTileInstance, type UserTileDef, type UserTileInstance} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
-import {BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG} from './model';
-import type {BuiltinTile, LayoutAction, LayoutState, Pane, Split, Tile, TileIcon, Tree} from './model';
-import {isLayoutLockShortcut} from './shortcut';
+import {matchShortcut, type LayoutShortcutId} from '../keymap';
+import {
+  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO,
+  MIN_RATIO, reducer, TILE_CATALOG,
+} from './model';
+import type {BuiltinTile, LayoutAction, LayoutState, Pane, PaneDirection, Split, Tile, TileIcon, Tree} from './model';
 import './tiling.css';
 
 type GlyphName = TileIcon | 'plus' | 'maximize' | 'restore' | 'lock';
@@ -180,16 +183,51 @@ function AddMenu({id, pane, available, reveal, hidden, canAdd, titleFor, dispatc
   </section>;
 }
 
-type Arrangement = 'right' | 'bottom' | 'add' | 'move' | 'replace' | 'swap' | 'restore';
+type SplitZone = 'left' | 'right' | 'top' | 'bottom';
+type Arrangement = SplitZone | 'add' | 'move' | 'replace' | 'swap' | 'restore';
+type SplitRequest = {pane: string; side: SplitZone; nonce: number};
+
+const splitCommandSides: Partial<Record<LayoutShortcutId, SplitZone>> = {
+  'tile.split.left': 'left',
+  'tile.split.right': 'right',
+  'tile.split.up': 'top',
+  'tile.split.down': 'bottom',
+};
+
+const focusCommandDirections: Partial<Record<LayoutShortcutId, PaneDirection>> = {
+  'tile.focus.left': 'left',
+  'tile.focus.right': 'right',
+  'tile.focus.up': 'up',
+  'tile.focus.down': 'down',
+};
+
 function ArrangeMenu({id, pane, panes, available, reveal, hidden, locked, canAdd, canClose, windowLabel, maximizeLabel,
-  dispatch, closeDetached, onClose, onWindow, reset, titleFor, choiceFor, author, editDefinition}: {
+  dispatch, closeDetached, onClose, onWindow, reset, titleFor, choiceFor, author, editDefinition, splitRequest}: {
   id: string; pane: Pane; panes: readonly Pane[]; available: readonly TileChoice[]; reveal: readonly TileChoice[]; hidden: readonly Pane[];
   locked: boolean; canAdd: boolean; canClose: boolean; windowLabel: string; maximizeLabel?: string; dispatch: Dispatch;
   closeDetached: (tile: Tile) => void; onClose: (tile: Tile) => void; onWindow: () => void; reset: () => void;
   titleFor: (tile: Tile) => string; choiceFor: (tile: Tile) => TileChoice; author: AuthorControls; editDefinition?: string;
+  splitRequest?: SplitRequest;
 }) {
   const [mode, setMode] = useState<Arrangement | null>(null);
   const popover = useRef<HTMLElement>(null);
+  const lastSplitNonce = useRef(0);
+  useLayoutEffect(() => {
+    if (!splitRequest || locked || splitRequest.nonce === lastSplitNonce.current) return;
+    lastSplitNonce.current = splitRequest.nonce;
+    setMode(splitRequest.side);
+    const element = popover.current;
+    if (!element || element.matches(':popover-open')) return;
+    // Anchor to the pane's menu button so position-area places it there. Chromium supports
+    // showPopover({source}); TypeScript's DOM lib doesn't declare the option yet.
+    const invoker = element.closest('[data-pane]')?.querySelector<HTMLElement>('.tile-bar [popovertarget]');
+    const show = element.showPopover as (options?: {source?: HTMLElement}) => void;
+    try {
+      show.call(element, invoker ? {source: invoker} : undefined);
+    } catch {
+      // Ignore if disconnected or the popover API is unavailable.
+    }
+  }, [locked, splitRequest]);
   useLayoutEffect(() => {
     if (popover.current?.matches(':popover-open')) popover.current.querySelector('button')?.focus();
   }, [mode]);
@@ -206,7 +244,7 @@ function ArrangeMenu({id, pane, panes, available, reveal, hidden, locked, canAdd
   const choices = mode === 'add' ? (canAdd ? [...available, ...reveal] : reveal)
     : mode === 'move' ? others.flatMap(other => other.tabs.map(choiceFor))
     : mode === 'replace' ? [...available, ...hidden.flatMap(other => other.tabs.map(choiceFor))]
-    : mode === 'right' || mode === 'bottom' ? [
+    : mode === 'left' || mode === 'right' || mode === 'top' || mode === 'bottom' ? [
       ...(canAdd ? available : []),
       ...hidden.flatMap(other => other.tabs.map(choiceFor)),
       ...others.flatMap(other => other.tabs.map(choiceFor)),
@@ -355,6 +393,7 @@ function SplitView({split, locked, dispatch, children}: {
     setPreview(undefined);
   }
   function resizeKey(event: KeyboardEvent<HTMLElement>) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     const {size, start: current} = dimensions(event.currentTarget);
     const step = event.shiftKey ? .1 : .05;
     const next = event.key === (row ? 'ArrowLeft' : 'ArrowUp') ? current - step
@@ -405,9 +444,11 @@ type WorkbenchProps = {
   definitions: readonly UserTileDef[];
   author: AuthorControls;
   compact: boolean;
+  revealSidebarRequest?: number;
+  dialogOpen?: boolean;
 };
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, author, compact}: WorkbenchProps) {
+export function TileWorkbench({renderTile, renderUserTile, definitions, author, compact, revealSidebarRequest, dialogOpen}: WorkbenchProps) {
   const {layout, dispatch, restoreTile} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
@@ -426,6 +467,8 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
   const drag = useRef<Dragged | null>(null);
   const [drop, setDrop] = useState<DropTarget>();
   const [detachError, setDetachError] = useState<Tile>();
+  const [splitRequest, setSplitRequest] = useState<SplitRequest>();
+  const lastRevealSidebar = useRef(0);
 
   const root = layout?.root;
   const allPanes = useMemo(() => root ? panesIn(root) : [], [root]);
@@ -450,9 +493,9 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     const id = instanceIds.get(tile)!;
     return definitionsById.get(id)?.title ?? id;
   }, [definitionsById, instanceIds]);
-  function choiceFor(tile: Tile): TileChoice {
+  const choiceFor = useCallback((tile: Tile): TileChoice => {
     return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? icons[tile] : 'script', value: tile};
-  }
+  }, [titleFor]);
   const maximized = allPanes.find(pane => pane.id === layout?.maximized);
   const visible = useMemo(() => {
     const active = new Set(windows.keys());
@@ -539,31 +582,89 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     for (const [tile, record] of windows) record.root.ownerDocument.title = `${titleFor(tile)} — Oh My GUI`;
   }, [titleFor, windows]);
 
+  const canClose = layout ? allPanes.length > 1 || allPanes[0].tabs.length > 1 : false;
+  const canAdd = placed.size < MAX_LAYOUT_TILES;
+  const available = useMemo(() => {
+    const list = BUILTIN_TILES.filter(tile => !placed.has(tile)).map(choiceFor);
+    if (author.status === 'ready') {
+      for (const definition of definitions) {
+        if (definition.multiple || !usedDefinitionIds.has(definition.id)) {
+          list.push({key: `definition:${definition.id}`, label: definition.title, icon: 'script', value: definition});
+        }
+      }
+    }
+    return list;
+  }, [author.status, choiceFor, definitions, placed, usedDefinitionIds]);
+
   const toggleLock = useCallback(() => {
     dispatch({type: 'lock'});
   }, [dispatch]);
 
+  useLayoutEffect(() => {
+    if (!revealSidebarRequest || revealSidebarRequest === lastRevealSidebar.current) return;
+    lastRevealSidebar.current = revealSidebarRequest;
+    if (windows.has('sidebar')) showWindow('sidebar');
+    else restoreTile('sidebar');
+  }, [revealSidebarRequest, restoreTile, showWindow, windows]);
+
+  const handleLayoutCommand = useCallback((command: LayoutShortcutId) => {
+    if (command === 'layout.lock.toggle') {
+      toggleLock();
+      return;
+    }
+    if (!layout || compact) return;
+    if (command === 'sidebar.toggle') {
+      if (windows.has('sidebar')) {
+        showWindow('sidebar');
+        return;
+      }
+      const sidebarPane = allPanes.find(pane => pane.tabs.includes('sidebar'));
+      const sidebarShownInline = Boolean(
+        sidebarPane && sidebarPane.active === 'sidebar' && (!maximized || maximized.id === sidebarPane.id),
+      );
+      if (sidebarShownInline) {
+        if (!locked && allPanes.length > 1) {
+          dispatch({type: 'hide', pane: sidebarPane!.id});
+          refocusTab();
+        }
+      } else {
+        restoreTile('sidebar');
+      }
+      return;
+    }
+    const splitSide = splitCommandSides[command];
+    if (splitSide) {
+      if (locked) return;
+      const focusedPane = allPanes.find(pane => pane.id === layout.focus);
+      if (!focusedPane) return;
+      const others = allPanes.filter(other => other.id !== focusedPane.id);
+      const canSplit = (canAdd && available.length > 0) || hidden.length > 0 || others.length > 0 || focusedPane.tabs.length > 1;
+      if (!canSplit) return;
+      setSplitRequest(current => ({pane: focusedPane.id, side: splitSide, nonce: (current?.nonce ?? 0) + 1}));
+      return;
+    }
+    const focusDirection = focusCommandDirections[command];
+    if (focusDirection) {
+      const targetPane = adjacentPaneInDirection(maximized ?? layout.root, layout.focus, focusDirection);
+      if (targetPane) {
+        dispatch({type: 'focus', pane: targetPane});
+        refocusTab();
+      }
+    }
+  }, [allPanes, available.length, canAdd, compact, dispatch, hidden.length, layout, locked, maximized, restoreTile, showWindow, toggleLock, windows]);
+
   useEffect(() => {
     function onKeyDown(event: globalThis.KeyboardEvent) {
-      if (!isLayoutLockShortcut(event, navigator.platform)) return;
+      const match = matchShortcut(event, {platform: navigator.platform, dialogOpen});
+      if (!match || match.scope !== 'layout') return;
       event.preventDefault();
-      toggleLock();
+      handleLayoutCommand(match.id);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleLock]);
+  }, [dialogOpen, handleLayoutCommand]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
-  const canClose = allPanes.length > 1 || allPanes[0].tabs.length > 1;
-  const canAdd = placed.size < MAX_LAYOUT_TILES;
-  const available = BUILTIN_TILES.filter(tile => !placed.has(tile)).map(choiceFor);
-  if (author.status === 'ready') {
-    for (const definition of definitions) {
-      if (definition.multiple || !usedDefinitionIds.has(definition.id)) {
-        available.push({key: `definition:${definition.id}`, label: definition.title, icon: 'script', value: definition});
-      }
-    }
-  }
 
   function closeDetached(tile: Tile) {
     if (windows.has(tile)) redock(tile);
@@ -589,6 +690,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     event.dataTransfer.setData('application/x-omgui-tile', tile ?? pane);
   }
   function selectWithKey(event: KeyboardEvent<HTMLButtonElement>, pane: Pane, index: number) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'Delete' && canClose && !locked) {
       event.preventDefault();
       closeTile(pane.tabs[index]);
@@ -692,6 +794,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
       <ArrangeMenu id={arrangeId} pane={pane} panes={allPanes} available={available} reveal={reveal} hidden={hidden}
         locked={locked} canAdd={canAdd} canClose={canClose} dispatch={dispatch} windowLabel={windowLabel} maximizeLabel={maximizeLabel}
         titleFor={titleFor} choiceFor={choiceFor} author={author} editDefinition={editDefinition}
+        splitRequest={splitRequest?.pane === pane.id ? splitRequest : undefined}
         closeDetached={closeDetached} onClose={closeTile} onWindow={toggleWindow} reset={() => {
           closeAll();
           setDetachError(undefined);
@@ -711,7 +814,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     {Array.from(windows, ([tile, record]) => {
       const title = titleFor(tile);
       return <DetachedTile key={tile} tile={tile} window={title === record.title ? record : {...record, title}} mount={mountFor(tile)}
-        onReturn={() => redock(tile)} onToggleLock={toggleLock} locked={locked} />;
+        onReturn={() => redock(tile)} onLayoutCommand={handleLayoutCommand} locked={locked} />;
     })}
     {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible, windows.has(tile)), mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}

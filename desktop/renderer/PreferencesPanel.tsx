@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState, type FormEvent, type ReactNode} from '
 import {Button} from '@astryxdesign/core/Button';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {AccountsPanel} from './AccountsPanel';
 import {ThemeAppearance} from './ThemeAppearance';
 import {CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, MAX_RULE_BYTES, type BusySendMode, type DocumentKey, type DocumentRow,
   type DocumentTab, type ModelRole, type PreferencesDocument, type PreferencesProject, type PreferencesSettings,
@@ -13,8 +14,10 @@ let preferencesRevision = 0;
 let chosenProject: PreferencesProject | null = null;
 
 const busyMessageModeChanged = 'omgui-busy-message-mode-changed';
+const preferencesChanged = 'omgui-preferences-changed';
 
-function applyPreferences({reduceMotion, chatLineLength, busyMessageMode}: PreferencesSettings) {
+function applyPreferences(settings: PreferencesSettings) {
+  const {reduceMotion, chatLineLength, busyMessageMode} = settings;
   preferencesRevision++;
   const root = document.documentElement;
   if (reduceMotion === null) delete root.dataset.omguiReduceMotion;
@@ -22,6 +25,7 @@ function applyPreferences({reduceMotion, chatLineLength, busyMessageMode}: Prefe
   if (chatLineLength === null) root.style.removeProperty('--omgui-chat-width');
   else root.style.setProperty('--omgui-chat-width', `${chatLineLength}ch`);
   window.dispatchEvent(new CustomEvent(busyMessageModeChanged, {detail: busyMessageMode}));
+  window.dispatchEvent(new CustomEvent(preferencesChanged, {detail: settings}));
 }
 
 export function useDesktopPreferences() {
@@ -318,17 +322,25 @@ function Tools() {
   </>;
 }
 
-const settingsTabs = ['General', 'Appearance', 'Interop'] as const;
-type SettingsTab = typeof settingsTabs[number];
+const settingsTabs = ['General', 'Appearance', 'Accounts', 'Interop'] as const;
+export type SettingsTab = typeof settingsTabs[number];
 
-function Settings({tab}: {tab: SettingsTab}) {
+function useSettingsEditor() {
   const fetch = useCallback(() => window.omgui.preferencesSettings(), []);
   const {value, setValue, error, reload} = useResource(fetch);
-  const [lengthDraft, setLengthDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [saveError, setSaveError] = useState<string>();
-  async function save(edit: SettingEdit) {
+
+  useEffect(() => {
+    const sync = (event: Event) => {
+      setValue((event as CustomEvent<PreferencesSettings>).detail);
+    };
+    window.addEventListener(preferencesChanged, sync);
+    return () => window.removeEventListener(preferencesChanged, sync);
+  }, [setValue]);
+
+  async function save(edit: SettingEdit, onSaved?: () => void) {
     if (busy) return;
     setBusy(true);
     setNotice(undefined);
@@ -339,8 +351,8 @@ function Settings({tab}: {tab: SettingsTab}) {
         setValue(saved);
         applyPreferences(saved);
         setNotice('Setting saved.');
-        if (edit.kind === 'chatLineLength') setLengthDraft(undefined);
         if (edit.kind === 'defaultHarness') window.dispatchEvent(new Event('omgui-default-harness-changed'));
+        onSaved?.();
       }
     } catch (cause) {
       setSaveError(String(cause));
@@ -348,14 +360,53 @@ function Settings({tab}: {tab: SettingsTab}) {
       setBusy(false);
     }
   }
-  if (!value) return <LoadState error={error} reload={reload} />;
+
+  return {value, error, reload, busy, notice, saveError, save};
+}
+
+/** Appearance preferences and live theme controls for both Settings modal and standalone tile. */
+export function AppearanceSettings() {
+  const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
+  const [lengthDraft, setLengthDraft] = useState<string>();
+  if (!value) {
+    return <div className="preferences-panel appearance-settings"><LoadState error={error} reload={reload} /></div>;
+  }
   const length = lengthDraft === undefined ? value.chatLineLength?.toString() ?? '' : lengthDraft;
   const lengthValue = length === '' ? null : Number(length);
   const validLength = lengthValue === null || /^\d+$/.test(length) && lengthValue >= CHAT_LINE_LENGTH_MIN && lengthValue <= CHAT_LINE_LENGTH_MAX;
 
+  return <div className="preferences-panel appearance-settings">
+    <div className="preferences-content">
+      <Heading level={2}>Appearance</Heading>
+      <ThemeAppearance />
+      <div className="preferences-fields" aria-busy={busy}>
+        <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}
+          onChange={event => void save({kind: 'reduceMotion', value: event.currentTarget.value === 'system' ? null : event.currentTarget.value === 'true'})}>
+          <option value="system">Follow system</option><option value="true">Always reduce</option><option value="false">Don’t reduce</option>
+        </select></label>
+        <form className="preferences-fields" onSubmit={event => {
+          event.preventDefault();
+          if (validLength) void save({kind: 'chatLineLength', value: lengthValue}, () => setLengthDraft(undefined));
+        }}>
+          <label>Chat line length<input inputMode="numeric" value={length} placeholder="Theme default" disabled={busy}
+            onChange={event => setLengthDraft(event.currentTarget.value)} aria-invalid={!validLength} /></label>
+          <Text type="supporting">Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Leave empty for the theme default.</Text>
+          <Actions><Button type="submit" size="sm" variant="primary" label="Apply line length" isDisabled={busy || !validLength || lengthValue === value.chatLineLength} />
+            <Button type="button" size="sm" variant="ghost" label="Reset line length" isDisabled={busy || lengthValue === null && value.chatLineLength === null}
+              onClick={() => void save({kind: 'chatLineLength', value: null}, () => setLengthDraft(undefined))} /></Actions>
+        </form>
+      </div>
+      <Notice message={notice} error={saveError} />
+    </div>
+  </div>;
+}
+
+function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
+  const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
+  if (!value) return <LoadState error={error} reload={reload} />;
+
   return <>
     <Heading level={2}>{tab}</Heading>
-    {tab === 'Appearance' && <ThemeAppearance />}
     <div className="preferences-fields" aria-busy={busy}>
       {tab === 'General' && <>
         <label>Default harness<select value={value.defaultHarness} disabled={busy}
@@ -374,20 +425,6 @@ function Settings({tab}: {tab: SettingsTab}) {
         </SegmentedControl>
         <Text type="supporting">Both wait for the current turn to finish. Queue goes after earlier messages; Steer goes ahead of queued followups. Ctrl+Enter uses the other mode for one message.</Text>
       </>}
-      {tab === 'Appearance' && <>
-        <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}
-          onChange={event => void save({kind: 'reduceMotion', value: event.currentTarget.value === 'system' ? null : event.currentTarget.value === 'true'})}>
-          <option value="system">Follow system</option><option value="true">Always reduce</option><option value="false">Don’t reduce</option>
-        </select></label>
-        <form className="preferences-fields" onSubmit={event => {event.preventDefault(); if (validLength) void save({kind: 'chatLineLength', value: lengthValue});}}>
-          <label>Chat line length<input inputMode="numeric" value={length} placeholder="Theme default" disabled={busy}
-            onChange={event => setLengthDraft(event.currentTarget.value)} aria-invalid={!validLength} /></label>
-          <Text type="supporting">Approximate characters per line ({CHAT_LINE_LENGTH_MIN}–{CHAT_LINE_LENGTH_MAX}). Leave empty for the theme default.</Text>
-          <Actions><Button type="submit" size="sm" variant="primary" label="Apply line length" isDisabled={busy || !validLength || lengthValue === value.chatLineLength} />
-            <Button type="button" size="sm" variant="ghost" label="Reset line length" isDisabled={busy || lengthValue === null && value.chatLineLength === null}
-              onClick={() => void save({kind: 'chatLineLength', value: null})} /></Actions>
-        </form>
-      </>}
       {tab === 'Interop' && <>
         <label className="preferences-checkbox"><input type="checkbox" checked={value.interopEnabled} disabled={busy}
           onChange={event => void save({kind: 'interopEnabled', value: event.currentTarget.checked})} />Enable session interop</label>
@@ -403,12 +440,20 @@ function Settings({tab}: {tab: SettingsTab}) {
   </>;
 }
 
+function Settings({tab}: {tab: SettingsTab}) {
+  if (tab === 'Appearance') return <AppearanceSettings />;
+  if (tab === 'Accounts') return <AccountsPanel />;
+  return <GeneralOrInteropSettings tab={tab} />;
+}
+
 const configsTabs = ['Model roles', 'Agents', 'Skills', 'Tools & MCP', 'Rules'] as const;
 type ConfigsTab = typeof configsTabs[number];
 
-export function PreferencesPanel({page, initialConfig = 'Model roles'}: {page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab}) {
+export function PreferencesPanel({page, initialConfig = 'Model roles', initialSettings = 'General'}: {
+  page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab;
+}) {
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
-  const [settings, setSettings] = useState<SettingsTab>('General');
+  const [settings, setSettings] = useState<SettingsTab>(initialSettings);
   return <div className="preferences-panel">
     <nav className="preferences-actions" aria-label={`${page} sections`}>
       {page === 'Configs' ? configsTabs.map(tab => <Button key={tab} size="sm" label={tab} aria-pressed={config === tab}

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, reducer,
-  TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
+  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES,
+  parseLayout, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
 } from './model';
 
 function pane(tree: Tree): Pane {
@@ -275,8 +275,11 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(TILE_CATALOG.length, 11);
+  assert.equal(TILE_CATALOG.length, 14);
   assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
+  for (const requiredId of ['usage', 'screen.updates', 'appearance']) {
+    assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
+  }
   const ids = new Set<string>();
   for (const entry of TILE_CATALOG) {
     assert.ok(!ids.has(entry.id), `duplicate catalog id: ${entry.id}`);
@@ -574,4 +577,63 @@ test('persistence accepts four nested panes but rejects deep or cyclic untrusted
   cycle.first = cycle;
   assert.equal(parseLayout({...state, root: cycle}), null);
   assert.deepEqual(decodeLayout({...state, root: cycle}), state);
+});
+
+test('adjacentPaneInDirection navigates split geometry without wrapping', () => {
+  const single: Tree = {type: 'pane', id: 'only', tabs: ['chat'], active: 'chat'};
+  for (const direction of ['left', 'right', 'up', 'down'] as const) {
+    assert.equal(adjacentPaneInDirection(single, 'only', direction), null, direction);
+  }
+  assert.equal(adjacentPaneInDirection(defaultLayout().root, 'missing', 'right'), null);
+
+  // Default 2-pane horizontal split: sidebar | chat
+  const twoPane = defaultLayout().root;
+  assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'right'), 'chat');
+  assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'left'), null);
+  assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'up'), null);
+  assert.equal(adjacentPaneInDirection(twoPane, 'sidebar', 'down'), null);
+  assert.equal(adjacentPaneInDirection(twoPane, 'chat', 'left'), 'sidebar');
+  assert.equal(adjacentPaneInDirection(twoPane, 'chat', 'right'), null);
+
+  // Asymmetric 4-pane layout:
+  //   tl [0..0.5, 0..0.2] | tr [0.5..1, 0..0.6]
+  //   bl [0..0.5, 0.2..1] | br [0.5..1, 0.6..1]
+  const asymmetric: Tree = {
+    type: 'split',
+    id: 'root',
+    axis: 'row',
+    ratio: 0.5,
+    first: {
+      type: 'split',
+      id: 'left-col',
+      axis: 'column',
+      ratio: 0.2,
+      first: {type: 'pane', id: 'tl', tabs: ['sidebar'], active: 'sidebar'},
+      second: {type: 'pane', id: 'bl', tabs: ['notes'], active: 'notes'},
+    },
+    second: {
+      type: 'split',
+      id: 'right-col',
+      axis: 'column',
+      ratio: 0.6,
+      first: {type: 'pane', id: 'tr', tabs: ['chat'], active: 'chat'},
+      second: {type: 'pane', id: 'br', tabs: ['files'], active: 'files'},
+    },
+  };
+  // tl only overlaps tr vertically
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'right'), 'tr');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'down'), 'bl');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'up'), null);
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tl', 'left'), null);
+
+  // bl [0.2..1.0] overlaps tr [0..0.6] by 0.4 and br [0.6..1.0] by 0.4; br center (0.8) is closer to bl center (0.6) than tr (0.3)
+  assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'right'), 'br');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'up'), 'tl');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'bl', 'down'), null);
+
+  // tr [0..0.6] overlaps tl [0..0.2] by 0.2 and bl [0.2..1.0] by 0.4; bl wins by larger overlap
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tr', 'left'), 'bl');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'tr', 'down'), 'br');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'br', 'left'), 'bl');
+  assert.equal(adjacentPaneInDirection(asymmetric, 'br', 'up'), 'tr');
 });

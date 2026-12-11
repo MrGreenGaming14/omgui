@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import type {SessionRow} from '../shared/api';
+import {groupSessions, sessionSections} from './history';
+import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
+
+const baseRow: SessionRow = {
+  id: 'session-id',
+  title: 'Example session',
+  project: null,
+  harness: null,
+  node: 'local',
+  waiting: false,
+  bound: false,
+  updated: 0,
+};
+
+test('nextVisibleSession steps forward across pinned, open projects, and recents and wraps', () => {
+  const pin = {...baseRow, id: 'pin', title: 'Pinned'};
+  const shown = {...baseRow, id: 'shown', title: 'Shown', project: 'A'};
+  const hidden = {...baseRow, id: 'hidden', title: 'Hidden', project: 'B'};
+  const recent = {...baseRow, id: 'recent', title: 'Recent'};
+  const groups = groupSessions([recent, shown, hidden, pin], [], new Set([pin.id]));
+  const expanded = new Map([['A', true], ['B', false]]);
+  const sections = sessionSections(groups, false, expanded, pin.id);
+
+  assert.equal(nextVisibleSession(sections, pin.id), shown.id);
+  assert.equal(nextVisibleSession(sections, shown.id), recent.id);
+  assert.equal(nextVisibleSession(sections, recent.id), pin.id);
+  // Selection null or hidden starts at the first visible session
+  assert.equal(nextVisibleSession(sections, null), pin.id);
+  assert.equal(nextVisibleSession(sections, hidden.id), pin.id);
+
+  const single = sessionSections(groupSessions([recent], [], null), false, expanded, recent.id);
+  assert.equal(nextVisibleSession(single, recent.id), undefined);
+  const empty = sessionSections(groupSessions([], [], null), false, expanded, null);
+  assert.equal(nextVisibleSession(empty, null), undefined);
+});
+
+test('stepProjectSession selects the first session of the next or previous non-empty project group', () => {
+  const a1 = {...baseRow, id: 'a1', project: 'Alpha'};
+  const a2 = {...baseRow, id: 'a2', project: 'Alpha'};
+  const c1 = {...baseRow, id: 'c1', project: 'Gamma'};
+  const c2 = {...baseRow, id: 'c2', project: 'Gamma'};
+  const groups = groupSessions([a1, a2, c1, c2], [], null);
+  // Add an empty project group in the middle
+  groups.projects.set('Beta', []);
+  const ordered = new Map([
+    ['Alpha', groups.projects.get('Alpha')!],
+    ['Beta', groups.projects.get('Beta')!],
+    ['Gamma', groups.projects.get('Gamma')!],
+  ]);
+  groups.projects = ordered;
+
+  const atA2 = sessionSections(groups, false, new Map(), a2.id);
+  assert.equal(stepProjectSession(atA2, a2.id, true), c1.id);
+  assert.equal(stepProjectSession(atA2, a2.id, false), c1.id);
+
+  const atC1 = sessionSections(groups, false, new Map(), c1.id);
+  assert.equal(stepProjectSession(atC1, c1.id, true), a1.id);
+  assert.equal(stepProjectSession(atC1, c1.id, false), a1.id);
+
+  // When no project is active, forward picks first project and backward picks last project
+  const noneActive = sessionSections(groups, false, new Map(), null);
+  assert.equal(stepProjectSession(noneActive, null, true), a1.id);
+  assert.equal(stepProjectSession(noneActive, null, false), c1.id);
+
+  // Single non-empty project: selects first session if on another session, undefined if already on first
+  const singleProject = sessionSections(groupSessions([a1, a2], [], null), false, new Map(), a2.id);
+  assert.equal(stepProjectSession(singleProject, a2.id, true), a1.id);
+  assert.equal(stepProjectSession(singleProject, a1.id, true), undefined);
+
+  // No project groups or only empty projects
+  const onlyEmpty = sessionSections({pinned: [], projects: new Map([['Empty', []]]), recent: []}, false, new Map(), null);
+  assert.equal(stepProjectSession(onlyEmpty, null, true), undefined);
+  assert.equal(stepProjectSession(onlyEmpty, null, false), undefined);
+});

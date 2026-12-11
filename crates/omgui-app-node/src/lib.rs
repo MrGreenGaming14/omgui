@@ -11,6 +11,7 @@ mod user_tile_store;
 mod user_tiles;
 mod session_controls;
 mod voice;
+mod accounts;
 mod preferences;
 mod usage;
 mod updates;
