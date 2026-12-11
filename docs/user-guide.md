@@ -29,7 +29,7 @@ In the desktop sidebar, select **Usage** for an overview, or expand a provider a
 
 ## Process Manager
 
-Choose **Open Process Manager tab** in the command palette or **Process Manager** from a pane’s **+** menu. The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills.
+Choose **Open Process Manager tab** in the command palette or **Add tile → Process Manager** from a pane’s **+** menu (or **Arrange layout**). The tile shows CPU, memory and process/thread counts by managed session, terminal or job, and reports task-limit hits, memory throttling and OOM kills. In the desktop workbench, the tile refreshes while visible (including when detached into its own window) and supports filtering by workload kind and sorting by CPU, memory, tasks, group or name.
 
 On Linux with cgroup v2 and systemd user delegation, protection starts with the app and stays active when the tile is closed. Local workloads share one CPU, memory and task budget per app instance; the desktop is outside that budget. Cargo’s default parallelism follows the CPU quota without overriding user job settings. The kernel can kill workload processes at the hard memory limit.
 

@@ -21,13 +21,14 @@ import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
+import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -250,6 +251,7 @@ async function start(): Promise<void> {
   });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  registerProcessManager(handle, native, dataDir);
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
   const bindProjectTools = registerProjectTools(handle, native, dataDir);

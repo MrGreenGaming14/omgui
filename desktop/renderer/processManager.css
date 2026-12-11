@@ -1,0 +1,33 @@
+.process-manager-tile {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.process-manager-summary {
+  padding: var(--spacing-3);
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-card);
+}
+
+.process-manager-toolbar {
+  min-inline-size: 0;
+}
+
+.process-manager-tone-ok {
+  color: var(--color-text-success);
+}
+
+.process-manager-tone-warn {
+  color: var(--color-text-warning);
+}
+
+.process-manager-tone-danger {
+  color: var(--color-text-error);
+}
+
+.process-manager-tone-muted {
+  color: var(--color-text-secondary);
+}

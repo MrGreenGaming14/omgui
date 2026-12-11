@@ -35,6 +35,11 @@ export function createOmguiBridge(
       if (name === 'accountsSignOut' && !hasUserActivation()) {
         return Promise.reject(new Error('Signing out requires a user gesture.'));
       }
+      if ((name === 'processManagerInterrupt' || name === 'processManagerPause' ||
+          name === 'processManagerResume' || name === 'processManagerRequestStop' ||
+          name === 'processManagerConfirmStop') && !hasUserActivation()) {
+        return Promise.reject(new Error('Controlling a workload requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),
