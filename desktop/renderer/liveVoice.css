@@ -8,8 +8,21 @@
 }
 
 .live-voice meter {
+  appearance: none;
+  block-size: var(--spacing-1);
   inline-size: 3rem;
-  accent-color: var(--color-text-primary);
+}
+
+.live-voice meter::-webkit-meter-bar {
+  background: var(--color-border-emphasized);
+  border: 0;
+  border-radius: var(--radius-full);
+  grid-row: 1 / -1;
+}
+
+.live-voice meter::-webkit-meter-optimum-value {
+  background: var(--color-text-success);
+  border-radius: var(--radius-full);
 }
 
 .voice-message-text {
