@@ -143,7 +143,7 @@ async fn jam_action(data_dir: String, session_id: String, action: String) -> Res
 /// The host supplies only a journal ID. Neither a renderer path nor a path
 /// recorded by a harness is authority to inspect the local filesystem.
 #[napi]
-async fn session_project_root(data_dir: String, id: String) -> Result<String> {
+async fn session_project_root(data_dir: String, id: String, protect_data: Option<bool>) -> Result<String> {
     use omgui_core::attr;
 
     validate_session_id(&id)?;
@@ -170,6 +170,14 @@ async fn session_project_root(data_dir: String, id: String) -> Result<String> {
             || omgui_util::fs::canonicalize(&folder).ok().as_ref() != Some(&folder)
         {
             return Err(unavailable());
+        }
+        if protect_data == Some(true) {
+            // A user can register a broad root like their home folder. Do not let a
+            // recursive search enumerate the application's own workspace data.
+            let data = omgui_util::fs::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
+            if data.starts_with(&folder) || folder.starts_with(&data) {
+                return Err(unavailable());
+            }
         }
         folder.into_os_string().into_string().map_err(|_| unavailable())
     }).await

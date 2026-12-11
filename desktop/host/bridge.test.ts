@@ -97,6 +97,9 @@ test('project tools reject paths, extra arguments and implicit shell actions bef
   await assert.rejects(Reflect.apply(api.projectDiff, null, ['harbor', '/tmp']));
   await assert.rejects(api.readProjectFile('harbor', []));
   await assert.rejects(api.listProjectFiles('harbor', ['..']));
+  await assert.rejects(api.searchProjectFiles('/tmp', 'calc.py'));
+  await assert.rejects(api.searchProjectFiles('harbor', 'src/../calc.py'));
+  await assert.rejects(Reflect.apply(api.searchProjectFiles, null, ['harbor', 'calc.py', '/tmp']));
   assert.equal(invoke.mock.callCount(), 0);
 });
 

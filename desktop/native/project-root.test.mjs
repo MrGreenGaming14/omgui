@@ -33,6 +33,7 @@ test('a session grants access only to its registered local project, never its re
       const a = await native.startSession(data, 'codex', orchard);
       const b = await native.startSession(data, 'codex', station);
       assert.equal(await native.sessionProjectRoot(data, a), orchard);
+      assert.equal(await native.sessionProjectRoot(data, a, true), orchard);
       await assert.rejects(native.sessionProjectRoot(data, b), /unavailable/);
       await assert.rejects(native.sessionProjectRoot(data, '../orchard'), /Invalid local session id/);
       await rename(orchard, orchard + '.moved');
@@ -40,6 +41,10 @@ test('a session grants access only to its registered local project, never its re
       await symlink(station, orchard, 'dir');
       await assert.rejects(native.sessionProjectRoot(data, a), /unavailable/);
       await rm(orchard);
+      await native.registerNoteFolder(data, root);
+      const broad = await native.startSession(data, 'codex', root);
+      assert.equal(await native.sessionProjectRoot(data, broad), root);
+      await assert.rejects(native.sessionProjectRoot(data, broad, true), /unavailable/);
       await rename(orchard + '.moved', orchard);
       await native.send(data, a, 'Plan the orchard pilot');
       await native.shutdown(data);

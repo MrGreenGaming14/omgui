@@ -6,8 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 
-const {projectFiles} = createRequire(import.meta.url)('./omgui_app.node');
+const {projectFiles, searchProjectFiles} = createRequire(import.meta.url)('./omgui_app.node');
 const inspect = async (root, path = [], read = false) => JSON.parse(await projectFiles(root, path, read));
+const search = async (root, query) => JSON.parse(await searchProjectFiles(root, query));
 const supported = process.platform === 'linux' || process.platform === 'win32';
 
 async function fixture(t) {
@@ -38,11 +39,35 @@ test('browse nested project files and switch roots without carrying over a previ
   assert.deepEqual(await inspect(second, ['docs', 'departures.txt'], true), {status: 'unavailable'});
 });
 
+test('search ranks nested files by basename and relative path without browsing or reading content', {skip: !supported}, async t => {
+  const root = await fixture(t);
+  await mkdir(join(root, 'src'));
+  await mkdir(join(root, 'tests'));
+  await writeFile(join(root, 'tests', 'test_calc.py'), '');
+  await writeFile(join(root, 'src', 'calc.py'), Buffer.from([0, 0xff]));
+  await writeFile(join(root, 'README'), 'calc.py');
+  assert.deepEqual(await search(root, 'CALC.PY'), {status: 'complete', paths: ['src/calc.py', 'tests/test_calc.py']});
+  assert.deepEqual(await search(root, 'src/cal'), {status: 'complete', paths: ['src/calc.py']});
+  assert.deepEqual(await search(root, ''), {status: 'complete', paths: ['README', 'src/calc.py', 'tests/test_calc.py']});
+  assert.deepEqual(await search(join(root, 'missing'), 'calc'), {status: 'unavailable'});
+});
+
+test('search ranks before applying its explicit result limit', {skip: !supported}, async t => {
+  const root = await fixture(t);
+  const files = Array.from({length: 65}, (_, i) => `a-${String(i).padStart(2, '0')}-calc.py`);
+  await Promise.all([...files, 'calc.py'].map(name => writeFile(join(root, name), '')));
+  assert.deepEqual(await search(root, 'calc.py'), {status: 'partial', paths: ['calc.py', ...files.slice(0, 63)]});
+});
+
 test('project names cannot smuggle traversals, absolute paths or stream names to native lookup', async t => {
   const root = await fixture(t);
   for (const path of [[], ['..', 'outside.txt'], ['.'], ['../outside.txt'], ['..\\outside.txt'],
     ['C:', 'outside.txt'], ['/outside.txt'], ['\\\\host\\share'], ['file:stream'], ['a\0b'], ['a'.repeat(256)]]) {
     await assert.rejects(projectFiles(root, path, true), /Invalid project file path/);
+  }
+  for (const query of ['../outside.txt', 'src/../outside.txt', '/outside.txt', '..\\outside.txt',
+    'C:/outside.txt', 'name\0.txt', 'ü'.repeat(513)]) {
+    await assert.rejects(searchProjectFiles(root, query), /Invalid project file search query/);
   }
 });
 
@@ -64,10 +89,12 @@ test('a directory or root replaced with a link cannot expose an outside file', {
   assert.deepEqual(await inspect(root, ['docs', 'departures.txt'], true), {status: 'inaccessible'});
   const listing = await inspect(root);
   assert.deepEqual(listing.entries, [{name: 'parked', kind: 'directory'}]);
+  assert.deepEqual(await search(root, 'departures'), {status: 'complete', paths: ['parked/departures.txt']});
 
   await rename(root, join(folder, 'renamed'));
   await symlink(outside, root, linkKind);
   assert.deepEqual(await inspect(root, ['departures.txt'], true), {status: 'unavailable'});
+  assert.deepEqual(await search(root, 'departures'), {status: 'unavailable'});
 });
 
 test('preview returns literal UTF-8 and refuses binary and oversized contents', {skip: !supported}, async t => {
@@ -92,4 +119,5 @@ test('Linux refuses FIFOs and direct file symlinks without opening their data', 
   assert.deepEqual(listing.entries, [{name: 'regular.txt', kind: 'file'}]);
   assert.deepEqual(await inspect(root, ['linked.txt'], true), {status: 'inaccessible'});
   assert.deepEqual(await inspect(root, ['pipe.txt'], true), {status: 'inaccessible'});
+  assert.deepEqual(await search(root, '.txt'), {status: 'complete', paths: ['regular.txt']});
 });
