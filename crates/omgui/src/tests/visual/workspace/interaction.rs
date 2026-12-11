@@ -80,13 +80,20 @@ const WORKSPACE_SIZE: Size = Size::new(1600., 1000.);
 fn frame(
     test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
 ) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
+    frame_at(test, renderer, cache, events, mouse::Cursor::Unavailable, |_| {})
+}
+
+fn frame_at(
+    test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
+    cursor: mouse::Cursor, mut observe: impl FnMut(&Message),
+) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
     use iced::event::Status;
     use iced_runtime::Action;
     let main = test.app.shell.windows.main.unwrap();
     let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
     let mut messages = Vec::new();
-    let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+    let (state, statuses) = ui.update(events, cursor, renderer, &mut clipboard::Null, &mut messages);
     // Match the desktop subscriptions for window events and ignored key presses.
     messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
         (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
@@ -99,7 +106,10 @@ fn frame(
         let cache = ui.into_cache();
         let task = {
             let _entered = test.runtime.enter();
-            iced::Task::batch(messages.drain(..).map(|message| test.app.update(message)))
+            iced::Task::batch(messages.drain(..).map(|message| {
+                observe(&message);
+                test.app.update(message)
+            }))
         };
         ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
         if let Some(mut stream) = iced_runtime::task::into_stream(task) {
@@ -321,6 +331,178 @@ fn workspace_escape_returns_typing_to_search_or_composer_after_palette() {
             assert_eq!(chat::draft_text(&test.app, Some(&session)), "beforeprobefocusprobe");
         }
         assert_eq!(after, Some(before), "the focused field should survive one Escape");
+    }
+}
+
+#[test]
+fn workspace_markdown_links_open_by_keyboard_and_mouse() {
+    use iced::advanced::widget::{Operation as _, operation::Outcome};
+    use iced::keyboard::{Key, Modifiers};
+    use iced_test::{Selector as _, simulator::release_key};
+    use omgui_ui_surfaces::editor;
+
+    const REPLY: &str = "[Orchard notes](orchard.txt) [Harbor plan](harbor.txt)";
+    const DRAFT: &str = "Keep this unsent.";
+    let capture = env::var_os("OMGUI_CHAT_LINK_FOCUS_CAPTURE_DIR").map(PathBuf::from);
+    if let Some(dir) = &capture { fs::create_dir_all(dir).unwrap(); }
+    let tap = |key, modifiers| {
+        let key = Key::Named(key);
+        let Message::Key(mut pressed) = shortcut(key.clone(), modifiers) else { unreachable!() };
+        if let iced::keyboard::Event::KeyPressed { key: Key::Named(Named::Space), text, .. } = &mut pressed {
+            *text = Some(" ".into());
+        }
+        [Event::Keyboard(pressed), release_key(key)]
+    };
+    let tab = tap(Named::Tab, Modifiers::empty());
+    let shift_tab = tap(Named::Tab, Modifiers::SHIFT);
+    let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let mut renderer = tiny_skia();
+
+    for variant in [Variant::Light, Variant::Dark] {
+        let mut test = workspace();
+        let tabs = ["orchard.txt", "harbor.txt"].map(|name| {
+            let path = test.dir.path().join(name);
+            fs::write(&path, format!("Contents of {name}.\n")).unwrap();
+            editor::tab_id(&omgui_util::fs::canonicalize(path).unwrap())
+        });
+        test.session("Review both files.");
+        let session = test.app.sessions().active.clone().unwrap();
+        let reply = {
+            let s = test.app.sessions().active().unwrap();
+            let writer = DomWriter::new(s.writer.as_deref().unwrap());
+            writer.set(s.dom.root().unwrap().id, attr::CWD, test.dir.path().to_str().unwrap()).unwrap();
+            let turn = sessions::turns(&s.dom).last().unwrap().id;
+            let reply = s.dom.children_of_kind(turn, K::Message).last().unwrap().id;
+            writer.set_text(reply, REPLY).unwrap();
+            reply
+        };
+        test.until("the Markdown reply appears in Chat", |app| {
+            app.sessions().active().unwrap().dom.get(reply).is_some_and(|n| n.text == REPLY)
+        });
+        drop(chat::unsent(&mut test.app, Some(&session), DRAFT));
+        let tokens = builtin_tokens(variant);
+        set_active((*tokens).clone());
+        test.app.shell.theme = tokens.theme();
+        let main = window::Id::unique();
+        test.app.shell.windows.main = Some(main);
+
+        let start = |test: &mut TestApp, renderer: &mut Renderer| {
+            let (cache, _, _) = frame(test, renderer, Cache::new(), &[
+                Event::Window(window::Event::Focused), Event::Window(window::Event::Resized(WORKSPACE_SIZE)), redraw(),
+            ]);
+            let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+            let mut bounds = |label: &str| {
+                let mut find = iced_test::Selector::find(label);
+                ui.operate(renderer, &mut operation::black_box(&mut find));
+                let Outcome::Some(Some(target)) = find.finish() else { panic!("missing prose link {label}") };
+                target.visible_bounds().expect("the prose link is visible")
+            };
+            let first = bounds("Orchard notes");
+            bounds("Harbor plan");
+            (ui.into_cache(), first)
+        };
+        let reach_prose = |test: &mut TestApp, renderer: &mut Renderer, mut cache: Cache, prose: iced::Rectangle| {
+            // Follow ordinary traversal without pinning how many outer shell controls precede Chat.
+            for _ in 0..32 {
+                let (next, focused, _) = frame(test, renderer, cache, &tab);
+                cache = next;
+                if let Some(id) = focused {
+                    let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+                    let mut find = id.clone().find();
+                    ui.operate(renderer, &mut operation::black_box(&mut find));
+                    cache = ui.into_cache();
+                    if let Outcome::Some(Some(target)) = find.finish()
+                        && target.visible_bounds().is_some_and(|bounds| bounds.intersects(&prose))
+                    {
+                        return (cache, id);
+                    }
+                }
+            }
+            panic!("Tab never reached a visible prose link in {}", variant.as_str());
+        };
+        let physical = Size::new(WORKSPACE_SIZE.width as u32, WORKSPACE_SIZE.height as u32);
+        let draw = |test: &TestApp, renderer: &mut Renderer, cache: Cache| {
+            let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
+            let theme = &test.app.shell.theme;
+            let base = theme.base();
+            ui.draw(renderer, theme, &renderer::Style { text_color: base.text_color }, mouse::Cursor::Unavailable);
+            (ui.into_cache(), renderer.screenshot(physical, 1., base.background_color))
+        };
+        let activate = |test: &mut TestApp, renderer: &mut Renderer, cache, cursor, events: &[Event], target: usize| {
+            let mut activations = 0;
+            let _ = frame_at(test, renderer, cache, events, cursor, |message| match message.feature::<chat::Msg>() {
+                Some(chat::Msg::Transcript(_, chat::transcript::Message::Link(_))) => activations += 1,
+                Some(chat::Msg::Composer(_, chat::composer::Message::Submit)) => panic!("link input submitted the composer"),
+                _ => {}
+            });
+            let tiles = &test.app.shell.tiles;
+            assert_eq!(activations, 1, "one input gesture should open exactly one link");
+            assert!(tiles.rendered(&tabs[target]), "the intended file should be open: {}", tabs[target]);
+            assert!(!tiles.holds(&tabs[1 - target]), "the other file should stay closed");
+            assert_eq!(chat::draft_text(&test.app, Some(&session)), DRAFT);
+            let (pane, index) = tiles.find(&tabs[target]).unwrap();
+            test.send(Message::Shell(shell_state::Msg::Tiles(shell_state::tiles::Msg::Close(pane, index))));
+        };
+
+        let (cache, prose) = start(&mut test, &mut renderer);
+        let (cache, first) = reach_prose(&mut test, &mut renderer, cache, prose);
+        let (cache, first_image) = draw(&test, &mut renderer, cache);
+        let (cache, second, _) = frame(&mut test, &mut renderer, cache, &tab);
+        assert_ne!(second.as_ref(), Some(&first), "forward Tab should leave the first link");
+        let (cache, second_image) = draw(&test, &mut renderer, cache);
+        let stride = physical.width as usize * 4;
+        let left = (prose.x - 4.).floor().max(0.) as usize * 4;
+        let right = (prose.x + prose.width + 4.).ceil().min(WORKSPACE_SIZE.width) as usize * 4;
+        let top = (prose.y - 4.).floor().max(0.) as usize;
+        let bottom = (prose.y + prose.height + 4.).ceil().min(WORKSPACE_SIZE.height) as usize;
+        let changed: usize = (top..bottom).map(|y| {
+            let range = y * stride + left..y * stride + right;
+            first_image[range.clone()].chunks_exact(4).zip(second_image[range].chunks_exact(4))
+                .filter(|(first, second)| first != second).count()
+        }).sum();
+        assert!(changed >= 8, "moving link focus should visibly change the prose in {}", variant.as_str());
+        if let Some(dir) = &capture {
+            let file = fs::File::create(dir.join(format!("chat-link-focus-{}.png", variant.as_str()))).unwrap();
+            PngEncoder::new(file).write_image(&first_image, physical.width, physical.height, ExtendedColorType::Rgba8).unwrap();
+        }
+        let (cache, back, _) = frame(&mut test, &mut renderer, cache, &shift_tab);
+        assert_eq!(back, Some(first), "Shift+Tab should return to the first link");
+        activate(&mut test, &mut renderer, cache, mouse::Cursor::Unavailable, &tap(Named::Enter, Modifiers::empty()), 0);
+
+        let (cache, prose) = start(&mut test, &mut renderer);
+        let (cache, _) = reach_prose(&mut test, &mut renderer, cache, prose);
+        let (cache, _, _) = frame(&mut test, &mut renderer, cache, &tab);
+        activate(&mut test, &mut renderer, cache, mouse::Cursor::Unavailable, &tap(Named::Space, Modifiers::empty()), 1);
+
+        let (cache, prose) = start(&mut test, &mut renderer);
+        // The first link starts the paragraph, so this lands on it even when the text operation
+        // reports the whole paragraph's bounds.
+        let cursor = mouse::Cursor::Available(iced::Point::new(prose.x + 5., prose.center().y));
+        activate(&mut test, &mut renderer, cache, cursor, &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ], 0);
+
+        let (cache, prose) = start(&mut test, &mut renderer);
+        let primary = test.app.shell.keymap.platform().primary();
+        let (cache, editor, _) = frame(&mut test, &mut renderer, cache, &chord("l", primary));
+        let editor = editor.expect("Ctrl+L focuses the composer editor");
+        let (cache, _) = reach_prose(&mut test, &mut renderer, cache, prose);
+        let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, &mut renderer);
+        let mut find = editor.clone().find();
+        ui.operate(&mut renderer, &mut operation::black_box(&mut find));
+        let Outcome::Some(Some(target)) = find.finish() else { panic!("composer editor is not visible") };
+        let cursor = mouse::Cursor::Available(target.visible_bounds().unwrap().center());
+        let cache = ui.into_cache();
+        let (cache, focused, _) = frame_at(&mut test, &mut renderer, cache, &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ], cursor, |_| {});
+        assert_eq!(focused, Some(editor), "pressing the editor releases the link's focus");
+        let mut reject_link = |msg: &Message| {
+            assert!(!matches!(msg.feature::<chat::Msg>(), Some(chat::Msg::Transcript(_, chat::transcript::Message::Link(_)))));
+        };
+        frame_at(&mut test, &mut renderer, cache, &tap(Named::Space, Modifiers::empty()), cursor, &mut reject_link);
+        assert_eq!(chat::draft_text(&test.app, Some(&session)), format!("{DRAFT} "));
     }
 }
 

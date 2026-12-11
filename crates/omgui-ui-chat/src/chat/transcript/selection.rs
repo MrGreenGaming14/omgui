@@ -5,10 +5,14 @@ use group::{Endpoint, Gesture, Press};
 use super::Message;
 use iced::advanced::graphics::text::{Paragraph, cosmic_text::{BidiParagraphs, Cursor}};
 use iced::advanced::text::{self, Difference, Paragraph as _, Renderer as _};
+use iced::advanced::widget::operation::Focusable;
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, renderer};
-use iced::widget::{markdown::Uri, text::Span};
-use iced::{Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, mouse};
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{Id, markdown::Uri, text::Span};
+use iced::{Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Vector, mouse, window};
+use omgui_ui_kit::theme::{ColorRole, tokens};
+use std::{cell::Cell, ops::Range};
 
 pub(super) fn selectable<'a>(
     spans: Vec<Span<'a, Uri>>, size: Pixels, line_height: text::LineHeight, font: Font,
@@ -28,12 +32,52 @@ struct Selectable<'a> {
     group: Group,
 }
 
+struct Link {
+    id: Id,
+    spans: Range<usize>,
+    regions: Vec<Rectangle>,
+    focused: bool,
+    key: Option<Named>,
+}
+
+impl Focusable for Link {
+    fn is_focused(&self) -> bool { self.focused }
+    fn focus(&mut self) { self.focused = true; }
+    fn unfocus(&mut self) { self.focused = false; self.key = None; }
+}
+
+impl Link {
+    fn layout(&mut self, paragraph: &Paragraph) {
+        self.regions.clear();
+        for region in self.spans.clone().flat_map(|i| paragraph.span_bounds(i)) {
+            if let Some(last) = self.regions.last_mut()
+                && last.y == region.y
+                && last.x <= region.x + region.width + 0.1
+                && region.x <= last.x + last.width + 0.1
+            {
+                let x = last.x.min(region.x);
+                last.width = (last.x + last.width).max(region.x + region.width) - x;
+                last.x = x;
+                last.height = last.height.max(region.height);
+            } else {
+                self.regions.push(region);
+            }
+        }
+    }
+
+    fn visible_regions(&self, origin: Vector, clip: Rectangle) -> impl Iterator<Item = Rectangle> + '_ {
+        self.regions.iter().filter_map(move |region| (*region + origin).intersection(&clip))
+    }
+}
+
 #[derive(Default)]
 struct State {
     paragraph: Paragraph,
     spans: Vec<Span<'static, Uri>>,
     source: String,
     lines: Vec<usize>,
+    links: Vec<Link>,
+    link_viewport: Cell<Rectangle>,
 }
 
 impl State {
@@ -46,6 +90,54 @@ impl State {
     fn slice(&self, start: Cursor, end: Cursor) -> Option<&str> {
         let offset = |c: Cursor| self.lines.get(c.line).copied().unwrap_or(self.source.len()) + c.index;
         self.source.get(offset(start)..offset(end))
+    }
+
+    fn rebuild_links(&mut self) {
+        // Iced's Markdown spans retain the destination, not an opening-tag id.
+        // Adjacent formatting fragments with the same destination form one stop.
+        self.links.clear();
+        let mut start = 0;
+        for spans in self.spans.chunk_by(|a, b| a.link == b.link) {
+            let end = start + spans.len();
+            if spans[0].link.is_some() {
+                self.links.push(Link { id: Id::unique(), spans: start..end, regions: Vec::new(), focused: false, key: None });
+            }
+            start = end;
+        }
+    }
+
+    fn update_link_focus(&mut self, event: &Event, bounds: Rectangle, viewport: Rectangle, shell: &mut Shell<'_, Message>) {
+        self.link_viewport.set(viewport);
+        let Some(link) = self.links.iter_mut().find(|link| link.focused) else { return };
+        let origin = bounds.position() - Point::ORIGIN;
+        // The floating composer can consume the press while leaving release to the transcript.
+        let pointer = matches!(event, Event::Mouse(
+            mouse::Event::ButtonPressed(mouse::Button::Left) | mouse::Event::ButtonReleased(mouse::Button::Left)
+        ));
+        if pointer || matches!(event, Event::Window(window::Event::Unfocused))
+            || bounds.intersection(&viewport).is_none_or(|clip| link.visible_regions(origin, clip).next().is_none())
+        {
+            link.unfocus();
+            if !matches!(event, Event::Window(window::Event::RedrawRequested(_))) { shell.request_redraw(); }
+            return;
+        }
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(key @ (Named::Enter | Named::Space)), modifiers, repeat, .. })
+                if modifiers.is_empty() && !shell.is_event_captured() =>
+            {
+                if !repeat && link.key.is_none() { link.key = Some(*key); }
+                shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key: Key::Named(key), modifiers, .. }) if link.key == Some(*key) => {
+                link.key = None;
+                if modifiers.is_empty() && !shell.is_event_captured() {
+                    let target = self.spans[link.spans.start].link.clone().expect("link span has a destination");
+                    shell.publish(Message::Link(target));
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -79,7 +171,7 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             font: self.font, align_x: text::Alignment::Left, align_y: iced::alignment::Vertical::Top,
             wrapping: text::Wrapping::WordOrGlyph, shaping: text::Shaping::Advanced,
         };
-        if state.spans != self.spans {
+        let reshape = if state.spans != self.spans {
             let source: String = self.spans.iter().map(|s| s.text.as_ref()).collect();
             if !source.starts_with(&state.source) {
                 self.group.set(Gesture::default());
@@ -90,19 +182,36 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             state.source = source;
             state.spans = self.spans.iter().cloned().map(Span::to_static).collect();
             state.paragraph = Paragraph::with_spans(spec);
+            state.rebuild_links();
+            true
         } else {
             match state.paragraph.compare(spec.with_content(())) {
-                Difference::None => {}
-                Difference::Bounds => state.paragraph.resize(limits.max()),
-                Difference::Shape => state.paragraph = Paragraph::with_spans(spec),
+                Difference::None => false,
+                Difference::Bounds => { state.paragraph.resize(limits.max()); true }
+                Difference::Shape => { state.paragraph = Paragraph::with_spans(spec); true }
             }
+        };
+        if reshape {
+            for link in &mut state.links { link.layout(&state.paragraph); }
         }
         layout::Node::new(limits.resolve(Length::Shrink, Length::Shrink, state.paragraph.min_bounds()))
     }
 
-    fn operate(&mut self, _: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, _: &Renderer, operation: &mut dyn Operation) {
+        let bounds = layout.bounds();
         for span in &self.spans {
-            operation.text(None, layout.bounds(), &span.text);
+            operation.text(None, bounds, &span.text);
+        }
+        let state = tree.state.downcast_mut::<State>();
+        let clip = bounds.intersection(&state.link_viewport.get());
+        let origin = bounds.position() - Point::ORIGIN;
+        for link in &mut state.links {
+            if let Some(visible) = clip.and_then(|clip| link.visible_regions(origin, clip).next()) {
+                let id = link.id.clone();
+                operation.focusable(Some(&id), visible, link);
+            } else if link.focused {
+                link.unfocus();
+            }
         }
     }
 
@@ -111,6 +220,10 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        if !state.links.is_empty() {
+            let link_viewport = if self.table_cell { self.group.table_viewport(*viewport) } else { *viewport };
+            state.update_link_focus(event, bounds, link_viewport, shell);
+        }
         let inside = || cursor.position_in(bounds).filter(|_| cursor.is_over(*viewport));
         let at = || cursor.land().position_from(bounds.position());
         let in_block = |p: Point| p.y >= 0.0 && p.y < bounds.height && cursor.land().is_over(*viewport)
@@ -167,8 +280,9 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
         layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        if !bounds.intersects(viewport) { return }
+        let Some(visible) = bounds.intersection(viewport) else { return };
         let state = tree.state.downcast_ref::<State>();
+        if !state.links.is_empty() { state.link_viewport.set(*viewport); }
         let origin = bounds.position() - Point::ORIGIN;
         for (i, span) in self.spans.iter().enumerate().filter(|(_, s)| s.highlight.is_some() || s.link.is_some() || s.underline || s.strikethrough) {
             for region in state.paragraph.span_bounds(i) {
@@ -217,5 +331,11 @@ impl<T> Widget<Message, T, Renderer> for Selectable<'_> {
             }
         }
         renderer.fill_paragraph(&state.paragraph, bounds.position(), style.text_color, *viewport);
+        if let Some(link) = state.links.iter().find(|link| link.focused) {
+            let border = Border { color: tokens().color(ColorRole::Focus), width: 1.0, ..Border::default() };
+            for bounds in link.visible_regions(origin, visible) {
+                renderer.fill_quad(renderer::Quad { bounds, border, ..Default::default() }, Color::TRANSPARENT); // lint:allow draw only the focus outline
+            }
+        }
     }
 }

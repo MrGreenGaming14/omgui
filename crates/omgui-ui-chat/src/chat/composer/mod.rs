@@ -995,7 +995,8 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         Message::Focus => return composer(app, &key).map_or_else(Task::none, |state| state.focus()),
         _ => {}
     }
-    let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
+    // The editor takes pointer focus itself; run the shared operation too so an inline link loses focus.
+    let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed | Message::Edit(Action::Click(_)));
     let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
         omgui_ui_core::shell::picker::close(app);

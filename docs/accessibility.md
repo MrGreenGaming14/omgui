@@ -98,7 +98,8 @@ Issues #78, #82, #83. The keymap lives in `omgui_ui_palette::Keymap::defaults`; 
 | Ctrl/Cmd+B | Toggle the right panel |
 | Ctrl/Cmd+L | Focus the composer (closes a screen first) |
 | Ctrl/Cmd+Shift+F | Focus the session search |
-| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, and tile tabs |
+| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, tile tabs and visible Markdown links in Chat replies |
+| Enter, Space on a focused Markdown link | Open the link as with a mouse click |
 | Esc | Close the palette, dismiss the focused prompt card, close a screen, else interrupt the turn |
 | 1…9, Enter | Pick and confirm on the focused prompt card |
 | Enter, Shift+Enter, Ctrl/Cmd+Z / Shift+Z | Composer: send, new line, undo, redo |

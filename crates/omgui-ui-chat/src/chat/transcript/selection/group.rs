@@ -14,6 +14,7 @@ pub(in crate::chat::transcript) struct Group(Rc<Shared>);
 struct Shared {
     next: Cell<usize>,
     gesture: Cell<Gesture>,
+    viewport: Cell<Rectangle>,
     copying: Cell<bool>,
     copied: RefCell<String>,
 }
@@ -62,6 +63,13 @@ impl Group {
     pub(super) fn set(&self, gesture: Gesture) { self.0.gesture.set(gesture); }
     pub(super) fn is_single(&self) -> bool { self.0.next.get() == 1 }
 
+    pub(super) fn table_viewport(&self, viewport: Rectangle) -> Rectangle {
+        // Iced's horizontal table scrollable forwards its own viewport during
+        // update. Keep the transcript's vertical clip, in the same y coordinates.
+        let transcript = self.0.viewport.get();
+        viewport.intersection(&Rectangle { y: transcript.y, height: transcript.height, ..viewport }).unwrap_or_default()
+    }
+
     pub(super) fn copy(&self, text: &str) {
         if !self.0.copying.get() || text.is_empty() { return; }
         let mut out = self.0.copied.borrow_mut();
@@ -99,6 +107,7 @@ impl Widget<Message, Theme, Renderer> for SelectionArea<'_> {
         renderer: &Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle,
     ) {
         let stored = tree.state.downcast_mut::<Gesture>();
+        self.group.0.viewport.set(*viewport);
         let reset = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) | Event::Window(iced::window::Event::Unfocused));
         if reset && stored.anchor.is_some() { shell.request_redraw(); }
         self.group.set(if reset { Gesture::default() } else { *stored });
