@@ -17,7 +17,7 @@ use tokio::process::Command;
 
 pub(crate) mod policy;
 mod rate;
-pub(crate) mod usage;
+pub mod usage;
 
 pub use rate::{RateGuard, default_dir};
 

@@ -12,7 +12,7 @@ import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../smoke-codex.
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
 const {
-  answer, grantUserTile, interrupt, listSessions, reviewUserTile, runUserTile,
+  answer, grantUserTile, interrupt, jamSnapshot, listSessions, reviewUserTile, runUserTile,
   saveUserTile, send, sentImage, shutdown, startSession, transcript, userTilePreview, userTiles,
 } = binding;
 const journals = new URL('../../crates/omgui-bus/tests/fixtures/journal/', import.meta.url);
@@ -30,6 +30,18 @@ test('listSessions returns no sessions without initializing a fresh data directo
   const json = await pending;
   assert.equal(typeof json, 'string');
   assert.deepEqual(JSON.parse(json), []);
+  assert.deepEqual(await readdir(dataDir), []);
+});
+
+test('Jam history returns an empty snapshot once and waits on its empty revision', async t => {
+  const dataDir = await temporaryDataDir(t);
+  const snapshot = JSON.parse(await jamSnapshot(dataDir, 's', null, null, 0));
+  assert.deepEqual(snapshot, {root: null, revision: '', channels: [], members: [], posts: [], runs: []});
+  assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 0)), null);
+  const started = performance.now();
+  assert.equal(JSON.parse(await jamSnapshot(dataDir, 's', snapshot.revision, null, 50)), null);
+  assert.ok(performance.now() - started >= 40, 'history poll returned before its wait elapsed');
+  await assert.rejects(jamSnapshot(dataDir, 's', null, '../other-run', 0), /Invalid local session id/);
   assert.deepEqual(await readdir(dataDir), []);
 });
 

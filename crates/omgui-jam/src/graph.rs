@@ -186,7 +186,7 @@ pub struct Edge {
 }
 
 /// A graph and every graph it instantiates, checked together. New loads use resolved file paths as keys.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Loaded {
     pub root: PathBuf,
     pub graphs: BTreeMap<PathBuf, Graph>,

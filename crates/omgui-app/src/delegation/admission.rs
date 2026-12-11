@@ -3,11 +3,15 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use omgui_core::NodeId;
 use omgui_jam::run::{Exec, Start};
-use omgui_util::workload::{PressureState, PressureStatus, pressure_status};
+use omgui_util::workload::{PressureState, PressureStatus, TaskBudget, pressure_status, task_budget};
 use serde_json::{Value as Json, json};
 
 use super::{Delegate, Effects, Runtime, jam, launch_review};
 use crate::Application;
+
+pub(crate) const SESSION_TASKS: u64 = 128;
+pub(crate) const PROGRAM_TASKS: u64 = 16;
+const TASK_HEADROOM: u64 = 64;
 
 pub(crate) type JamKey = (String, String);
 
@@ -49,6 +53,8 @@ pub(crate) struct Queue {
     pub stopped: bool,
     #[cfg(test)]
     reading: Option<PressureStatus>,
+    #[cfg(test)]
+    task_reading: Option<Option<TaskBudget>>,
 }
 
 impl Queue {
@@ -56,6 +62,21 @@ impl Queue {
         #[cfg(test)]
         if let Some(reading) = self.reading { return reading; }
         pressure_status()
+    }
+
+    fn task_reading(&self) -> Option<TaskBudget> {
+        #[cfg(test)]
+        if let Some(reading) = self.task_reading { return reading; }
+        task_budget()
+    }
+
+    pub(crate) fn has_task_room(&self, need: u64) -> bool {
+        let Some(budget) = self.task_reading() else { return true; };
+        // If even an empty cgroup couldn't fit this reservation, defer to the kernel cap.
+        let Some(remaining) = need.checked_add(TASK_HEADROOM).and_then(|required| budget.limit.checked_sub(required)) else {
+            return true;
+        };
+        budget.current <= remaining
     }
 
     fn blocked(&mut self, reading: PressureStatus) -> bool {

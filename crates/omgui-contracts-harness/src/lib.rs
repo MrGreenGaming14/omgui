@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use omgui_core::{Dom, Draft, Node, NodeId, PatchSink, SessionMode, TodoState, attr, is_harness_root_todo};
 use omgui_util::error::{Errc, Error, Result};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -283,12 +284,27 @@ pub fn mention(path: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prompt {
     pub text: String,
+    /// App-supplied information for the model, separate from authored text.
+    pub context: Option<String>,
     pub attachments: Vec<Attachment>,
     /// Ordered keys for app-managed images. Only written to the local journal.
     pub sent_images: Vec<String>,
     /// Local editor references used to compose this prompt, preserved on its journal message.
     pub editor_files: DraftAttachments,
     pub by: String,
+}
+
+impl Prompt {
+    pub fn model_text(&self) -> Cow<'_, str> {
+        model_text_with_context(&self.text, self.context.as_deref())
+    }
+}
+
+fn model_text_with_context<'a>(text: &'a str, context: Option<&str>) -> Cow<'a, str> {
+    match context {
+        None => Cow::Borrowed(text),
+        Some(context) => Cow::Owned(format!("{text}\n\n<app-context source=\"omgui\">\n{context}\n</app-context>")),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

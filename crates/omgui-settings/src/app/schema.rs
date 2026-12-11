@@ -17,6 +17,7 @@ pub const JAM_MAX_DEPTH: usize = 8;
 const JAM_PROJECT_DIR: &str = ".omp/jams";
 const JAM_PERMISSIONS: &str = "ask";
 const JAM_DIGEST_ITEMS: usize = 10;
+const JAM_DIGEST_INTERVAL_SECS: u64 = 600;
 const JAM_FIRST_PROMPT_TITLES: usize = 20;
 
 macro_rules! serde_default {
@@ -146,6 +147,7 @@ pub struct JamSettings {
     pub max_live: Option<usize>,
     pub max_depth: usize,
     pub digest_items: usize,
+    pub digest_interval_secs: u64,
     pub first_prompt_titles: usize,
 }
 
@@ -162,6 +164,7 @@ impl Default for JamSettings {
             max_live: None,
             max_depth: Self::DEFAULT_MAX_DEPTH,
             digest_items: JAM_DIGEST_ITEMS,
+            digest_interval_secs: JAM_DIGEST_INTERVAL_SECS,
             first_prompt_titles: JAM_FIRST_PROMPT_TITLES,
         }
     }
@@ -176,6 +179,7 @@ impl JamSettings {
             && self.graph_dirs.is_empty() && self.model.is_none() && self.effort.is_none()
             && self.program_timeout_secs == Self::DEFAULT_PROGRAM_TIMEOUT_SECS && self.concurrency.is_none() && self.max_live.is_none()
             && self.max_depth == Self::DEFAULT_MAX_DEPTH && self.digest_items == JAM_DIGEST_ITEMS && self.first_prompt_titles == JAM_FIRST_PROMPT_TITLES
+            && self.digest_interval_secs == JAM_DIGEST_INTERVAL_SECS
     }
 
     pub fn with(&self, overrides: &JamOverrides) -> Self {
@@ -190,6 +194,7 @@ impl JamSettings {
             max_live: overrides.max_live.or(self.max_live),
             max_depth: overrides.max_depth.unwrap_or(self.max_depth),
             digest_items: overrides.digest_items.unwrap_or(self.digest_items),
+            digest_interval_secs: overrides.digest_interval_secs.unwrap_or(self.digest_interval_secs),
             first_prompt_titles: overrides.first_prompt_titles.unwrap_or(self.first_prompt_titles),
         }
     }
@@ -216,6 +221,8 @@ pub struct JamOverrides {
     pub max_depth: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest_items: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest_interval_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_prompt_titles: Option<usize>,
 }

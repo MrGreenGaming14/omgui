@@ -161,6 +161,10 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
     let mut state = slot.state.locked();
     let Some(bound) = state.bound.as_mut().filter(|bound| Arc::ptr_eq(&bound.running, &running)) else { return; };
     bound.prompts.task = None;
+    if running.state() == SessionState::Closed {
+        bound.prompts.reject_undelivered(&bound.writer);
+        return;
+    }
     let count = bound.prompts.reject(result);
     let writer = bound.writer.clone();
     drop(state);

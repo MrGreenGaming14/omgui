@@ -1,43 +1,17 @@
-use std::{path::Path, sync::Arc, time::Duration};
+mod common;
+
+use common::{application, start, until};
+use std::{sync::Arc, time::Duration};
 
 use omgui_app::{Application, delegation::{Delegate, Operation, Reply, task_job, terminal}};
-use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+use omgui_bus::NodeKey;
 use omgui_contracts_base::delegation::AccessLevel;
 use omgui_contracts_base::tools::{CallCtx, call};
 use omgui_contracts_harness::{Answer, Capabilities, LaunchReviewFile, SessionConfig};
-use omgui_core::{CallStatus, DecisionKind, Dom, Draft, ElementKind, PatchSink, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, Draft, ElementKind, PatchSink, TurnStatus, Value, answer, attr};
 use omgui_harness::testing::ScriptedAdapter;
 use omgui_mcp::{Manager, Options, ServerSpec, Status, allow_all, to_output};
-use omgui_session::library::Library;
-use omgui_util::error::{Errc, Result, fail};
 use serde_json::json;
-
-struct LocalOnly;
-impl Authorize for LocalOnly {
-    fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { fail(Errc::PermissionDenied, "local only") }
-}
-
-fn application(directory: &Path) -> Application {
-    let store = Store::new(directory.join("sessions"), JournalOptions::default()).unwrap();
-    let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(LocalOnly)));
-    let app = Application::new(library, directory.to_owned(), "test-node".into());
-    let parent = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build());
-    app.register_adapter(Arc::new(parent), &["always-ask"]);
-    app
-}
-
-async fn start(app: &Application, cwd: &Path, id: &str) {
-    app.start("omp", SessionConfig { session_id: id.into(), cwd: cwd.into(), approval_mode: Some("always-ask".into()), ..Default::default() }).await.unwrap();
-}
-
-async fn until<T>(mut condition: impl FnMut() -> Option<T>) -> T {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            if let Some(value) = condition() { return value; }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }).await.expect("the orchestrated action settles")
-}
 
 #[tokio::test]
 async fn delegated_launch_requires_user_review_and_parent_can_answer_the_child_question() {
@@ -84,6 +58,44 @@ fn running_call(app: &Application, session: &str, tool: &str, args: &serde_json:
     let call = writer.commit(Draft::insert(turn, ElementKind::Call, [(attr::TOOL, tool), (attr::STATUS, CallStatus::Running.as_str())], "")).unwrap().node;
     writer.commit(Draft::insert(call, ElementKind::Input, [(attr::FORMAT, "json")], args.to_string())).unwrap();
     call
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unknown_delegation_target_is_probed_again_on_the_next_request() {
+    use omgui_harness::{omp::{OmpAdapter, OmpAdapterConfig}, registry::OMP_APPROVAL_MODES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = application(dir.path());
+    start(&app, dir.path(), "parent").await;
+
+    let executable = dir.path().join("omp");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.4.1' ;;
+    --help)
+        if [ ! -f "${0%/*}/probe-ready" ]; then
+            printf '%s\n' 'help temporarily unavailable' >&2
+            exit 1
+        fi
+        printf '%s\n' '  --no-tools    load no MCP, extensions or custom tools'
+        ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let config = OmpAdapterConfig { executable, ..OmpAdapterConfig::new("test-node", dir.path().join("state")) };
+    app.register_adapter(Arc::new(OmpAdapter::new(config)), OMP_APPROVAL_MODES);
+    let capabilities = || async {
+        match tokio::time::timeout(Duration::from_secs(4), app.interop("parent", Operation::Capabilities)).await.unwrap() {
+            Some(Reply::Capabilities(reply)) => reply,
+            other => panic!("expected delegation capabilities, got {other:?}"),
+        }
+    };
+
+    assert_eq!(capabilities().await["targets"], json!([]));
+    std::fs::write(dir.path().join("probe-ready"), "").unwrap();
+    assert_eq!(capabilities().await["targets"], json!([{"harness":"omp", "access":["read-only"], "models":[]}]));
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -180,7 +192,7 @@ async fn subagent_host_tools_require_a_registered_non_omp_caller_and_matching_ca
 #[tokio::test]
 async fn jam_snapshot_projects_the_local_human_board_and_archived_graphs() {
     use omgui_app::delegation::record_lineage;
-    use omgui_jam::{USER, board::AutoState, graph::{Roots, load_source}, run::{Action, Run}};
+    use omgui_jam::{USER, board::AutoState, graph::{Roots, load_source}, run::{Action, Run, RunStore}};
 
     let directory = tempfile::tempdir().unwrap();
     let app = application(directory.path());
@@ -194,8 +206,10 @@ async fn jam_snapshot_projects_the_local_human_board_and_archived_graphs() {
 
     let root = app.open_jam("lead").unwrap();
     let boards = app.orchestration_boards().unwrap();
+    let runs = RunStore::open(app.data_dir().join("jam-runs")).unwrap();
     boards.join(&root, "member", "worker").unwrap();
-    boards.status(&root, "member", Some("Reviewing the draft"), Some(AutoState::Working)).unwrap();
+    boards.status(&root, "member", "Reviewing the draft").unwrap();
+    boards.set_presence(&root, "member", AutoState::Working);
     boards.channel(&root, "lead", "#private", &["member".into()]).unwrap();
     let private = boards.post(&root, "member", Some("#private"), "Private post", "Private body @user").unwrap();
     let private_reply = boards.reply(&root, "lead", &private, "Private reply").unwrap();
@@ -285,8 +299,9 @@ max_visits = 2
     let pending_scan = scan.resolve(directory.path());
     run.hold(&scan.path, &pending_scan);
     run.started("review", "member", None, None);
-    boards.save_run(&root, &run.id, "Release review", &run.to_record()).unwrap();
-    boards.save_layout(&root, &run.id, r#"{"review":[17.5,-25],"checks/report":[100,200]}"#).unwrap();
+    runs.save(&root, &run).unwrap();
+    boards.index_run(&root, &run.id, "Release review", run.status.as_str()).unwrap();
+    runs.save_layout(&root, &run.id, r#"{"review":[17.5,-25],"checks/report":[100,200]}"#).unwrap();
 
     let loaded = load_source(r#"
 [[node]]
@@ -325,14 +340,17 @@ outcomes = ["released"]
     let mut revised = finished.loaded.clone();
     revised.graphs.get_mut(&revised.root).unwrap().nodes.retain(|node| node.id != "verify");
     finished.reconfigure(revised).unwrap();
-    boards.save_run(&root, &finished.id, "Shipping", &finished.to_record()).unwrap();
-    boards.save_layout(&root, &finished.id, r#"{"ship":"not a position"}"#).unwrap();
+    runs.save(&root, &finished).unwrap();
+    boards.index_run(&root, &finished.id, "Shipping", finished.status.as_str()).unwrap();
+    runs.save_layout(&root, &finished.id, r#"{"ship":"not a position"}"#).unwrap();
 
     let snapshot = |app: &Application, id: &str| serde_json::to_value(app.session_jam_snapshot(id).unwrap()).unwrap();
     let expected = snapshot(&app, "lead");
     let revision = expected["revision"].as_str().unwrap();
     assert!(revision.starts_with("lead:"));
-    assert!(app.session_jam_snapshot_since("member", Some(revision)).unwrap().is_none());
+    assert_eq!(revision.split(':').count(), 3);
+    assert!(app.session_jam_snapshot_since("member", Some(revision), None).unwrap().is_none());
+    assert!(app.session_jam_snapshot_since("member", Some(""), None).unwrap().is_some());
     assert_eq!(expected["root"], "lead");
     assert_eq!(expected["channels"], json!([
         { "name": "#main", "private": false },
@@ -368,10 +386,16 @@ outcomes = ["released"]
     assert!(latest["replies"][1]["created"].as_i64().unwrap() > 0);
     assert_eq!(latest["replies"][2]["id"], followup);
 
-    let [finished, run] = expected["runs"].as_array().unwrap().as_slice() else { panic!("expected both saved runs") };
+    let [finished_summary, run] = expected["runs"].as_array().unwrap().as_slice() else { panic!("expected both saved runs") };
+    assert_eq!(finished_summary, &json!({
+        "id": "finished-run", "title": "Shipping", "state": "finished", "outcome": "released",
+        "openIncidents": 0, "detailed": false,
+    }));
+    let requested = serde_json::to_value(app.session_jam_snapshot_since("lead", None, Some("finished-run")).unwrap().unwrap()).unwrap();
+    let finished = &requested["runs"][0];
     assert_eq!(finished["id"], "finished-run");
-    assert_eq!(finished["state"], "finished");
-    assert_eq!(finished["outcome"], "released");
+    assert_eq!(finished["detailed"], true);
+    assert_eq!(&requested["runs"][1], run);
     assert_eq!(finished["positions"], json!({}));
     let finished_nodes = finished["nodes"].as_array().unwrap();
     let finished_node = |id: &str| finished_nodes.iter().find(|node| node["id"] == id).unwrap();
@@ -404,6 +428,7 @@ outcomes = ["released"]
     assert_eq!(run["id"], "release-run");
     assert_eq!(run["title"], "Release review");
     assert_eq!(run["state"], "running");
+    assert_eq!(run["detailed"], true);
     assert!(run["outcome"].is_null());
     assert_eq!(run["activity"][0], json!({"at": 1234, "text": "Run started"}));
     assert_eq!(run["positions"], json!({"review": [17.5, -25.0], "checks/report": [100.0, 200.0]}));
@@ -454,21 +479,95 @@ outcomes = ["released"]
     assert!(edges.contains(&json!({"from": "review", "to": "checks", "label": "check", "maxVisits": 2})));
     assert!(edges.contains(&json!({"from": "checks/inspect", "to": "checks/report", "label": "ready"})));
     boards.mark_read(&root, USER, std::slice::from_ref(&followup)).unwrap();
-    let updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(revision)).unwrap().unwrap()).unwrap();
+    let updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(revision), None).unwrap().unwrap()).unwrap();
     assert_ne!(updated["revision"], revision);
     assert_eq!(updated["posts"][0]["unreadCount"], 1);
+
+    let read_revision = updated["revision"].as_str().unwrap();
+    assert!(boards.set_presence(&root, "member", AutoState::Waiting));
+    let mut updated = serde_json::to_value(app.session_jam_snapshot_since("lead", Some(read_revision), None).unwrap().unwrap()).unwrap();
+    assert_ne!(updated["revision"], read_revision);
+    assert_eq!(updated["revision"].as_str().unwrap().rsplit_once(':').unwrap().1, read_revision.rsplit_once(':').unwrap().1);
+    let worker = updated["members"].as_array().unwrap().iter().find(|m| m["id"] == "member").unwrap();
+    assert_eq!(worker["state"], AutoState::Waiting.as_str());
+    assert!(app.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().is_none());
     app.shutdown().await.unwrap();
     drop(boards);
     drop(app);
 
     let history = Application::open_local(directory.path().into(), NodeKey([1; 32]), "test-node".into()).unwrap();
-    assert_eq!(snapshot(&history, "member"), updated);
+    let worker = updated["members"].as_array_mut().unwrap().iter_mut().find(|m| m["id"] == "member").unwrap();
+    worker["state"] = json!("idle");
+    let reopened = snapshot(&history, "member");
+    assert_ne!(reopened["revision"], updated["revision"]);
+    updated["revision"] = reopened["revision"].clone();
+    assert_eq!(reopened, updated);
     assert_eq!(snapshot(&history, "lead"), updated);
-    assert!(history.session_jam_snapshot_since("lead", updated["revision"].as_str()).unwrap().is_none());
+    assert!(history.session_jam_snapshot_since("lead", updated["revision"].as_str(), None).unwrap().is_none());
     let empty = json!({ "root": null, "revision": "", "channels": [], "members": [], "posts": [], "runs": [] });
     assert_eq!(snapshot(&history, "unrelated"), empty);
-    assert!(history.session_jam_snapshot_since("unrelated", Some("")).unwrap().is_none());
+    assert!(history.session_jam_snapshot_since("unrelated", Some(""), None).unwrap().is_none());
     assert_eq!(snapshot(&history, "unknown"), empty);
+}
+
+#[tokio::test]
+async fn jam_snapshot_updates_after_run_only_save_and_defaults_to_the_newest_without_a_live_run() {
+    use omgui_jam::{USER, graph::{Roots, load_source}, run::{Control, Run, RunStore}};
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = application(directory.path());
+    start(&app, directory.path(), "lead").await;
+    let root = app.open_jam("lead").unwrap();
+    let boards = app.orchestration_boards().unwrap();
+    let runs = RunStore::open(app.data_dir().join("jam-runs")).unwrap();
+    let loaded = load_source("[[node]]\nid='work'\nprompt='Do the work'\noutcomes=['ok']", &Roots::default(), Default::default()).unwrap();
+    let mut older = Run::new("older", loaded.clone(), 1);
+    older.start();
+    let mut newest = Run::new("newest", loaded, 1);
+    newest.control(Control::Cancel, USER);
+    for run in [&older, &newest] {
+        runs.save(&root, run).unwrap();
+        boards.index_run(&root, &run.id, "Work", run.status.as_str()).unwrap();
+    }
+
+    let snapshot = |known: Option<&str>, detail: Option<&str>| {
+        app.session_jam_snapshot_since("lead", known, detail).unwrap().map(|value| serde_json::to_value(value).unwrap())
+    };
+    let initial = snapshot(None, None).unwrap();
+    assert_eq!(initial["runs"][0]["id"], "newest");
+    assert_eq!(initial["runs"][0]["detailed"], false);
+    assert_eq!(initial["runs"][1]["id"], "older");
+    assert_eq!(initial["runs"][1]["detailed"], true);
+    let revision = initial["revision"].as_str().unwrap();
+    assert!(snapshot(Some(revision), None).is_none());
+
+    assert!(older.set_waiting("work", Some("host capacity")));
+    assert!(runs.save(&root, &older).unwrap());
+    let updated = snapshot(Some(revision), None).unwrap();
+    let board_prefix = revision.rsplit_once(':').unwrap().0;
+    assert_eq!(updated["revision"], format!("{board_prefix}:{}", runs.revision(&root)));
+    assert_eq!(updated["runs"][1]["nodes"][0]["detail"], "Waiting for host capacity");
+    assert!(snapshot(updated["revision"].as_str(), None).is_none());
+
+    older.started("work", "worker", None, None);
+    older.done("work", "ok", "Work completed", Vec::new()).unwrap();
+    older.ended("work");
+    runs.save(&root, &older).unwrap();
+    boards.index_run(&root, &older.id, "Work", older.status.as_str()).unwrap();
+    let default = snapshot(updated["revision"].as_str(), None).unwrap();
+    assert_eq!(default["runs"][0]["id"], "newest");
+    assert_eq!(default["runs"][0]["detailed"], true);
+    assert_eq!(default["runs"][1], json!({
+        "id": "older", "title": "Work", "state": "finished", "outcome": "ok",
+        "openIncidents": 0, "detailed": false,
+    }));
+
+    let requested = snapshot(None, Some("older")).unwrap();
+    assert_eq!(requested["runs"][0], default["runs"][0]);
+    assert_eq!(requested["runs"][1]["id"], "older");
+    assert_eq!(requested["runs"][1]["detailed"], true);
+    assert_eq!(requested["runs"][1]["nodes"][0]["detail"], "ok — Work completed");
+    app.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]
@@ -550,6 +649,8 @@ jam < denied
 jam > {"type":"response","id":"{{start}}","command":"start_jam_worker","success":true,"data":{"workerId":"test-worker","state":"running"}}
 jam < cancel_jam_worker cancel
 jam > {"type":"response","id":"{{cancel}}","command":"cancel_jam_worker","success":true,"data":{"workerId":"test-worker","state":"cancelled"}}
+await-file exit-owner
+exit 1
 "#).unwrap();
     std::fs::write(d.join("version"), "omp/19.4.4\n").unwrap();
     let app = application(d);
@@ -589,5 +690,15 @@ outcomes = ['ok']
     let post = board.posts.iter().find(|post| post.title == "Before cancelling").unwrap();
     assert_ne!(post.author, root);
     assert!(!board.posts.iter().any(|post| post.title == "After cancelling"));
+    // An RPC process can exit without an Application::close request.
+    let mut events = app.subscribe();
+    std::fs::write(d.join("exit-owner"), b"").unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if matches!(events.recv().await.unwrap(), omgui_app::AppEvent::Closed { session } if session == root) { break; }
+        }
+    }).await.expect("process exit was observed");
+    assert!(app.binding(&root).is_none());
+    assert!(app.snapshot(&root).is_ok());
     tokio::time::timeout(Duration::from_secs(4), app.shutdown()).await.expect("stop the fake OMP lead").unwrap();
 }

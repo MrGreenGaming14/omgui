@@ -15,11 +15,17 @@ impl Authorize for Local {
     fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> Result<()> { fail(Errc::PermissionDenied, "local only") }
 }
 
-async fn application(cwd: &Path, review: bool) -> (Application, ScriptedAdapter) {
+fn test_app(cwd: &Path) -> Application {
     let store = Store::new(cwd.join("sessions"), JournalOptions::default()).unwrap();
     let app = Application::new(Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(Local))), cwd.to_owned(), "test-node".into());
+    task_sample(&app, None, false);
+    app
+}
+
+async fn application(cwd: &Path, review: bool) -> (Application, ScriptedAdapter) {
+    let app = test_app(cwd);
     let parent = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
-        .with_delegation_access(&[AccessLevel::ReadOnly]);
+        .with_delegation_access(&[AccessLevel::ReadOnly]).with_question();
     app.register_adapter(Arc::new(parent), &["always-ask"]);
     let child = ScriptedAdapter::new("claude").with_delegation_access(&[AccessLevel::ReadOnly]);
     let child = if review { child.with_launch_review(vec![LaunchReviewFile {
@@ -37,6 +43,16 @@ fn sample(app: &Application, state: PressureState, seq: u64, enforce: bool, wake
         reading.state = state;
         reading.enforce = enforce;
         reading.sample_seq = seq;
+        if wake {
+            let effects = drive(runtime);
+            runtime.launch(effects);
+        }
+    });
+}
+
+fn task_sample(app: &Application, reading: Option<TaskBudget>, wake: bool) {
+    app.with_orchestration(|runtime| {
+        runtime.state.admission.task_reading = Some(reading);
         if wake {
             let effects = drive(runtime);
             runtime.launch(effects);
@@ -237,5 +253,226 @@ async fn pressure_jam_agent_revision_cannot_launch_a_removed_node() {
     }).await;
     app.control_jam(&root, &id, Control::Cancel);
     assert_eq!(app.snapshot(&session).unwrap().root().unwrap().str_attr(attr::PARENT_SESSION), Some("parent"));
+    app.shutdown().await.unwrap();
+}
+
+#[test]
+fn task_budget_requires_exact_headroom_when_the_limit_can_fit_it() {
+    let mut queue = Queue { task_reading: Some(None), ..Default::default() };
+    assert!(queue.has_task_room(SESSION_TASKS));
+    queue.task_reading = Some(Some(TaskBudget { current: 576, limit: 768 }));
+    assert!(queue.has_task_room(SESSION_TASKS));
+    queue.task_reading = Some(Some(TaskBudget { current: 577, limit: 768 }));
+    assert!(!queue.has_task_room(SESSION_TASKS));
+    assert!(queue.has_task_room(PROGRAM_TASKS));
+    queue.task_reading = Some(Some(TaskBudget { current: 1, limit: 192 }));
+    assert!(!queue.has_task_room(SESSION_TASKS));
+}
+
+#[tokio::test]
+async fn task_budget_defers_auto_session_fallback_and_persists_waiting_until_launch() {
+    use omgui_jam::run::ExecutionBinding;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Hold, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let root = app.open_jam("parent").unwrap();
+    let source = "[[node]]\nid = 'worker'\nexecution = 'auto'\nprompt = 'Look around.'\noutcomes = ['ok']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, None).unwrap();
+    let run = until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        (run.nodes[0].waiting.as_deref() == Some("host capacity")).then_some(run)
+    }).await;
+    assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_agents"], 1);
+    assert!(run.nodes[0].session.is_none());
+    assert!(matches!(&run.nodes[0].execution, Some(ExecutionBinding::Session { fallback_reason: Some(_) })));
+    let revision = app.orchestration_services().unwrap().run_store.revision(&root);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), true);
+    assert_eq!(app.orchestration_services().unwrap().run_store.revision(&root), revision);
+
+    task_sample(&app, Some(TaskBudget { current: 100, limit: 768 }), true);
+    until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        assert!(run.nodes[0].waiting.is_none());
+        app.binding(run.nodes[0].session.as_deref()?)
+    }).await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_budget_leaves_a_session_reservation_that_cannot_fit_to_the_kernel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 0, limit: 100 }), false);
+    let root = app.open_jam("parent").unwrap();
+    let source = "[[node]]\nid = 'worker'\nexecution = 'session'\nprompt = 'Look around.'\noutcomes = ['ok']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, None).unwrap();
+    until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        app.binding(run.nodes[0].session.as_deref()?)
+    }).await;
+    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_budget_reports_host_capacity_while_a_delegate_is_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, adapter) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let (_, args) = delegate_call(&app, "capacity", "claude");
+    let queued = tool(&app, "delegate", args.clone()).await;
+    let id = queued["id"].as_str().unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["reason"], "host_capacity");
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), true);
+    assert_eq!(tool(&app, "delegate", args).await, queued);
+    assert_eq!(tool(&app, "task_status", json!({"id": id})).await, queued);
+    assert!(adapter.seen().configs.is_empty());
+
+    task_sample(&app, Some(TaskBudget { current: 100, limit: 768 }), true);
+    until(|| app.binding(id)).await;
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_budget_defers_a_reviewed_launch_after_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, adapter) = application(dir.path(), true).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    let (_, args) = delegate_call(&app, "review capacity", "claude");
+    let (id, mut updates, _) = app.delegate("parent", serde_json::from_value(args).unwrap()).await.unwrap();
+    let writer = app.library().live("parent").unwrap().writer;
+    let card = writer.with_dom(|dom| dom.iter().find(|node| node.is_waiting_approval() && node.text.contains("startup.md")).unwrap().id);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    app.answer("parent", card, Answer { values: vec![answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() }).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), updates.wait_for(|status| status["reason"] == "host_capacity")).await.unwrap().unwrap();
+    assert!(adapter.seen().configs.is_empty());
+
+    task_sample(&app, Some(TaskBudget { current: 100, limit: 768 }), true);
+    until(|| app.binding(&id)).await;
+    app.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn task_budget_defers_programs_until_their_smaller_reservation_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let root = app.open_jam("parent").unwrap();
+    app.set_jam_permissions(&root, "full");
+    let source = "[[node]]\nid = 'gate'\nrun = 'touch ran'\noutcomes = ['pass', 'fail']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
+    let output = dir.path().join("ran");
+    assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_programs"], 1);
+    assert_eq!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.as_deref(), Some("host capacity"));
+    assert!(!output.exists());
+
+    task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
+    until(|| output.exists().then_some(())).await;
+    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
+    app.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_program_that_cannot_start_holds_its_run() {
+    use omgui_jam::run::{FaultKind, NodeState, RunStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = application(dir.path(), false).await;
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let root = app.open_jam("parent").unwrap();
+    app.set_jam_permissions(&root, "full");
+    let source = "[[node]]\nid = 'gate'\nrun = ['./missing-jam-program']\noutcomes = ['pass']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, Some(&[])).unwrap();
+    let queued = app.jam_run(&root, &id).unwrap();
+    assert_eq!(queued.nodes[0].waiting.as_deref(), Some("host capacity"));
+    assert!(queued.incidents.is_empty());
+
+    task_sample(&app, Some(TaskBudget { current: 688, limit: 768 }), true);
+    let run = until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        (!run.incidents.is_empty()).then_some(run)
+    }).await;
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(run.nodes[0].state, NodeState::Faulted);
+    assert!(run.nodes[0].waiting.is_none());
+    assert_eq!(run.incidents[0].kind, FaultKind::ProgramDidNotStart);
+    assert!(run.incidents[0].detail.contains("missing-jam-program"));
+    assert!(run.incidents[0].resolution.is_none());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn task_budget_does_not_gate_native_workers() {
+    use omgui_contracts_harness::{Adapter, Availability, HarnessSession, NativeWorkerConfig, NativeWorkerState, NativeWorkerStatus, Prompt, SessionState};
+    use omgui_jam::run::{Control, ExecutionBinding};
+
+    struct NativeAdapter(ScriptedAdapter);
+    struct NativeOwner(Box<dyn HarnessSession>);
+
+    #[async_trait::async_trait]
+    impl Adapter for NativeAdapter {
+        fn harness(&self) -> &'static str { self.0.harness() }
+        fn capabilities(&self) -> Capabilities { Adapter::capabilities(&self.0) }
+        fn delegation_access(&self) -> &'static [AccessLevel] { self.0.delegation_access() }
+        async fn availability(&self) -> Availability { self.0.availability().await }
+        async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            Ok(Box::new(NativeOwner(self.0.start(config, sink).await?)))
+        }
+        async fn resume(&self, config: SessionConfig, dom: &Dom, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+            Ok(Box::new(NativeOwner(self.0.resume(config, dom, sink).await?)))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HarnessSession for NativeOwner {
+        fn harness(&self) -> &'static str { self.0.harness() }
+        fn state(&self) -> SessionState { self.0.state() }
+        fn delegation_approval_mode(&self) -> Option<String> { self.0.delegation_approval_mode() }
+        async fn send(&self, prompt: Prompt) -> Result<()> { self.0.send(prompt).await }
+        async fn interrupt(&self) -> Result<()> { self.0.interrupt().await }
+        async fn answer(&self, id: NodeId, answer: Answer) -> Result<()> { self.0.answer(id, answer).await }
+        async fn wait_idle(&self) -> Result<()> { self.0.wait_idle().await }
+        async fn shutdown(&self) -> Result<()> { self.0.shutdown().await }
+        fn native_worker_access(&self) -> &'static [AccessLevel] { &[AccessLevel::ReadOnly] }
+        async fn start_native_worker(&self, config: NativeWorkerConfig, _: Vec<tools::ToolSpec>) -> Result<NativeWorkerStatus> {
+            self.native_worker_status(&config.attempt_id).await
+        }
+        async fn native_worker_status(&self, _: &str) -> Result<NativeWorkerStatus> {
+            Ok(NativeWorkerStatus { worker_id: "native-worker".into(), state: NativeWorkerState::Running })
+        }
+        async fn cancel_native_worker(&self, _: &str) -> Result<NativeWorkerStatus> {
+            Ok(NativeWorkerStatus { worker_id: "native-worker".into(), state: NativeWorkerState::Cancelled })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_app(dir.path());
+    let harness = ScriptedAdapter::new("omp").capabilities(Capabilities::builder().host_tools().build())
+        .with_delegation_access(&[AccessLevel::ReadOnly]);
+    app.register_adapter(Arc::new(NativeAdapter(harness)), &["always-ask"]);
+    app.start("omp", SessionConfig { session_id: "parent".into(), cwd: dir.path().into(), approval_mode: Some("always-ask".into()), ..Default::default() }).await.unwrap();
+    sample(&app, PressureState::Normal, 1, false, false);
+    task_sample(&app, Some(TaskBudget { current: 700, limit: 768 }), false);
+    let root = app.open_jam("parent").unwrap();
+    let source = "[[node]]\nid = 'worker'\nexecution = 'native'\nprompt = 'Look around.'\noutcomes = ['ok']\n";
+    let id = app.apply_jam_graph(&root, None, source, false, None).unwrap();
+    until(|| {
+        let run = app.jam_run(&root, &id).unwrap();
+        match &run.nodes[0].execution {
+            Some(ExecutionBinding::Native { worker_id: Some(worker_id), .. }) if worker_id == "native-worker" => Some(()),
+            _ => None,
+        }
+    }).await;
+    assert!(app.jam_run(&root, &id).unwrap().nodes[0].waiting.is_none());
+    assert_eq!(tool(&app, "workload_status", json!({})).await["admission"]["queued"]["jam_agents"], 0);
+    app.control_jam(&root, &id, Control::Cancel);
     app.shutdown().await.unwrap();
 }

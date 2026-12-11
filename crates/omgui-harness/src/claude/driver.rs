@@ -1220,12 +1220,14 @@ impl ClaudeSession {
         }
         let mut pdf_bytes = *self.shared.pdf_bytes.locked();
         let previous_bytes = pdf_bytes;
-        let mut content = Value::String(prompt.text.clone());
-        if !prompt.attachments.is_empty() {
-            let mut blocks = vec![json!({"type": "text", "text": prompt.text})];
+        let text = prompt.model_text();
+        let content = if prompt.attachments.is_empty() {
+            Value::String(text.into_owned())
+        } else {
+            let mut blocks = vec![json!({"type": "text", "text": text})];
             blocks.extend(attachments::blocks(&prompt.attachments, &mut pdf_bytes).await.map_err(DeliveryError::Rejected)?);
-            content = Value::Array(blocks);
-        }
+            Value::Array(blocks)
+        };
         let message = json!({"role": "user", "content": content});
         if completion.is_some() && self.shared.mapper.locked().turn_open() {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "Wait for the current turn to finish before sending the recovered draft")));

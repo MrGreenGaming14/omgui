@@ -270,3 +270,113 @@ fn a_missing_conversation_database_is_skipped() {
     recorder.flush();
     assert!(lines(dir.path()).is_empty());
 }
+
+#[test]
+fn live_usage_parses_supplied_fixture_and_clamping() {
+    let fixture = r#"{"status":"SUCCESS","response":"tsv text","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"...","window":"weekly","remaining_fraction":0.7143301367759705,"reset_time":"2026-12-15T13:56:07Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"...","window":"5h","remaining_fraction":0.9484438896179199,"reset_time":"2026-12-11T05:45:25Z"}]}]}}}"#;
+
+    let parsed = parse_live(fixture);
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].label, "Gemini Models · 7d");
+    assert_eq!(parsed[0].window, "7d");
+    assert!((parsed[0].fraction - (1.0 - 0.7143301367759705) as f32).abs() < 1e-6);
+    assert_eq!(parsed[0].resets_at, Some(1_797_342_967_000));
+    assert_eq!(parsed[1].label, "Gemini Models · 5h");
+    assert_eq!(parsed[1].window, "5h");
+    assert!((parsed[1].fraction - (1.0 - 0.9484438896179199) as f32).abs() < 1e-6);
+    assert_eq!(parsed[1].resets_at, Some(1_796_967_925_000));
+
+    let clamped = json!({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "buckets": [
+                            {"window": "5h", "remaining_fraction": -0.25, "reset_time": "not-rfc3339"},
+                            {"window": "weekly", "remaining_fraction": 1.5}
+                        ]
+                    },
+                    {
+                        "name": "alice@example.org",
+                        "buckets": [
+                            {"window": "5h", "remaining_fraction": 0.0, "reset_time": "2026-01-02T05:04:05+02:00"}
+                        ]
+                    }
+                ]
+            }
+        }
+    })
+    .to_string();
+    assert_eq!(
+        parse_live(&clamped),
+        vec![
+            QuotaLimit { label: "5h".into(), window: "5h", fraction: 1.0, resets_at: None },
+            QuotaLimit { label: "7d".into(), window: "7d", fraction: 0.0, resets_at: None },
+            QuotaLimit { label: "5h".into(), window: "5h", fraction: 1.0, resets_at: Some(1_767_323_045_000) },
+        ]
+    );
+}
+
+#[test]
+fn live_usage_rejects_malformed_and_unknown_inputs() {
+    let malformed = [
+        "",
+        "   ",
+        "not json",
+        "null",
+        "[]",
+        "{}",
+        r#"{"reports":[{"provider":"anthropic","limits":[{"window":{"id":"5h"},"amount":{"usedFraction":0.5}}]}]}"#,
+        r#"{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.5}]}]}"#,
+        r#"{"status":"ERROR","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"plugin","data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":"bad"}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":"bad"}]}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"monthly","remaining_fraction":0.5},{"window":"1d","remaining_fraction":0.2}]}]}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"5h","remainingFraction":0.5,"resetTime":"2026-12-11T05:45:25Z"}]}]}}}"#,
+        r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"window":"5h"},{"window":"5h","remaining_fraction":"0.5"},{"window":"5h","remaining_fraction":null},{"window":"weekly","remaining_fraction":true}]}]}}}"#,
+    ];
+    for input in malformed {
+        assert!(parse_live(input).is_empty(), "expected no limits for {input}");
+    }
+}
+
+#[tokio::test]
+async fn live_usage_async_reader_runs_agy_usage_json_with_short_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = json!({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.4, "reset_time": "2026-01-02T03:04:05Z"}]}]
+            }
+        }
+    })
+    .to_string();
+    let ok_agy = crate::account_support::fake_program(
+        dir.path(),
+        "agy-ok",
+        &format!(
+            "[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 5\n\
+             [ \"$1\" = usage ] && [ \"$2\" = --json ] && [ \"$#\" -eq 2 ] || exit 6\n\
+             printf '%s\\n' '{payload}'"
+        ),
+    );
+    let parsed = fetch_live(&ok_agy).await.unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].window, "5h");
+    assert!((parsed[0].fraction - 0.6).abs() < 1e-6);
+    assert_eq!(parsed[0].resets_at, Some(1_767_323_045_000));
+
+    let bad_json = crate::account_support::fake_program(dir.path(), "agy-bad-json", "printf 'not-json\\n'");
+    assert!(fetch_live(&bad_json).await.unwrap().is_empty());
+
+    let failing = crate::account_support::fake_program(dir.path(), "agy-fail", "exit 2");
+    assert!(fetch_live(&failing).await.is_err());
+
+    let slow = crate::account_support::fake_program(dir.path(), "agy-slow", "sleep 2");
+    assert!(fetch_live_with_timeout(&slow, Duration::from_millis(50)).await.is_err());
+}

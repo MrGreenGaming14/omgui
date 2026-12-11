@@ -140,7 +140,7 @@ impl HarnessSession for ScriptedSession {
     fn delegation_approval_mode(&self) -> Option<String> { self.approval_mode.clone() }
 
     async fn send(&self, prompt: Prompt) -> Result<()> {
-        self.adapter.seen.locked().prompts.push(prompt.text.clone());
+        self.adapter.seen.locked().prompts.push(prompt.model_text().into_owned());
         let started: [(&str, Value); 2] = [(attr::STATUS, TurnStatus::Running.into()), (attr::STARTED, now_ms().into())];
         let turn = self.sink.commit(Draft::insert(self.root, ElementKind::Turn, started, ""))?.node;
         let by: [(&str, Value); 2] = [(attr::ROLE, Role::User.into()), (attr::BY, prompt.by.as_str().into())];

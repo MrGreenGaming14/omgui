@@ -1,8 +1,8 @@
-use super::Prompt;
-use omgui_core::{Draft, NodeId, attr};
+use super::{Prompt, model_text_with_context};
+use omgui_core::{Draft, Node, NodeId, attr};
 use omgui_util::error::Result;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftAttachments {
@@ -28,8 +28,16 @@ impl DraftAttachments {
 }
 
 impl Prompt {
+    /// Reconstruct sent text for matching a native transcript to its local journal entry.
+    pub fn model_text_from_message(node: &Node) -> Cow<'_, str> {
+        model_text_with_context(&node.text, node.str_attr(attr::APP_CONTEXT))
+    }
+
     pub fn journal_message(&self, turn: NodeId, attrs: impl omgui_core::IntoAttrs) -> Result<Draft> {
         let mut attrs = attrs.into_attrs();
+        if let Some(context) = &self.context {
+            attrs.insert(attr::APP_CONTEXT.into(), context.clone().into());
+        }
         if !self.editor_files.is_empty() {
             attrs.insert(attr::EDITOR_FILES.into(), serde_json::to_string(&self.editor_files)?.into());
         }

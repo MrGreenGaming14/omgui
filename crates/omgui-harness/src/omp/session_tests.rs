@@ -5,6 +5,83 @@ fn overlays(args: &[OsString]) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == "--config").map(|w| std::fs::read_to_string(&w[1]).unwrap()).collect()
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_access_probe_is_unknown_and_preserves_verified_support() {
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("omp");
+    let failed = dir.path().join("fail");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$1" in
+    --version) printf '%s\n' '19.4.1' ;;
+    --help)
+        if [ -f "${0%/*}/fail" ]; then
+            printf '%2048s%s' '' 'help probe stderr' >&2
+            exit 1
+        fi
+        printf '%s\n' '  --no-tools    load no MCP, extensions or custom tools'
+        ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig { executable: executable.clone(), ..OmpAdapterConfig::new("test", dir.path().join("state")) });
+    let ready = adapter.availability().await;
+    assert!(ready.is_ready());
+    assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly]);
+
+    std::fs::write(failed, "").unwrap();
+    let unknown = adapter.availability().await;
+    assert_eq!(unknown.status, AvailabilityStatus::Unknown);
+    assert_eq!(unknown.detail.as_deref(), Some("probe_failed: --help exit 1"));
+    assert_eq!(unknown.executable, ready.executable);
+    assert_eq!(unknown.version, ready.version);
+    assert_eq!(adapter.delegation_access(), &[AccessLevel::ReadOnly]);
+
+    let failure = access_probe(tokio::process::Command::new(&executable), "--help", &[]).await.unwrap_err();
+    assert_eq!(failure.stderr.len(), 2048);
+    assert!(failure.stderr.ends_with("help probe stderr"));
+
+    let config = SessionConfig {
+        cwd: dir.path().to_owned(), session_id: "child".into(), delegated_access: Some(AccessLevel::ReadOnly),
+        ..Default::default()
+    };
+    let error = adapter.start(config, Arc::new(MemorySink::new())).await.err().unwrap();
+    assert_eq!(error.msg, "probe_failed: --help exit 1");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delegated_launch_reports_target_and_source_config_probe_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    let executable = dir.path().join("omp");
+    omgui_util::exec::write_executable(&executable, r#"#!/bin/sh
+case "$*" in
+    --help) printf '%s\n' '  --approval-mode <value>    always-ask|always-ask-cached|write|yolo' '  --no-extensions' ;;
+    'config list --json') exec cat policy.json ;;
+    *) exit 88 ;;
+esac
+"#).unwrap();
+    let adapter = OmpAdapter::new(OmpAdapterConfig { executable, ..OmpAdapterConfig::new("test", dir.path().join("state")) });
+    let config = SessionConfig {
+        cwd: checkout.clone(), session_id: "child".into(), delegated_access: Some(AccessLevel::Edits),
+        delegation_source_cwd: Some(source.clone()), ..Default::default()
+    };
+    let launch_error = || async {
+        adapter.start(config.clone(), Arc::new(MemorySink::new())).await.err().unwrap().msg
+    };
+
+    // First the checkout probe fails, then the lead's probe fails.
+    assert_eq!(launch_error().await, "probe_failed: config exit 1");
+    std::fs::write(checkout.join("policy.json"), "{}").unwrap();
+    assert_eq!(launch_error().await, "probe_failed: config exit 1");
+    std::fs::write(source.join("policy.json"), "invalid JSON").unwrap();
+    assert_eq!(launch_error().await, "probe_failed: config JSON exit 0");
+}
+
 #[test]
 fn omp_memory_skips_context_and_refused_built_ins_are_dropped() {
     let dir = tempfile::tempdir().unwrap();
