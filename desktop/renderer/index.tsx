@@ -732,14 +732,23 @@ function Workspace() {
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
-      {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
-        onOpenChange={open => { if (!open) setPage(null); }}>
-        <div className="page-dialog-body">
-          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel />
-            : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} initialSettings={page.accounts ? 'Accounts' : undefined} />}
-        </div>
-        <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
-      </Dialog>}
+      {page && (page.name === 'Settings' || page.name === 'Configs' ? (
+        <Dialog aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
+            onOpenChange={open => { if (!open) setPage(null); }} />
+          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+            initialSettings={page.accounts ? 'Accounts' : undefined} />
+        </Dialog>
+      ) : (
+        <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <div className="page-dialog-body">
+            {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}
+          </div>
+          <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+        </Dialog>
+      ))}
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />

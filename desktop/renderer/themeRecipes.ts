@@ -43,7 +43,7 @@ const targets: RecipeTarget[] = [
   {part: 'container.tooltip', selector: '.astryx-tooltip'},
   {part: 'container.well', selector: '.astryx-code-block, .astryx-codeeditor, .terminal-output, .project-patch, pre.preferences-code'},
   {part: 'container.error', selector: '.action-error, .transcript-error, .preferences-error, .tile-error, .astryx-banner[data-status="error"]'},
-  {part: 'container.badge', selector: '.astryx-badge'},
+  {part: 'container.badge', selector: '.astryx-badge:not(.updates-count)'},
   {part: 'container.scrim', selector: '.astryx-overlay-scrim'},
   {part: 'input.field', selector: '.astryx-text-input, .session-search, .preferences-fields input:not([type="checkbox"])', focus: entry},
   {part: 'input.bare', selector: '.astryx-command-palette-input, .astryx-selector-search .astryx-text-input', focus: entry},

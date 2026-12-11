@@ -16,16 +16,196 @@
   justify-items: start;
 }
 
-.preferences-panel nav {
-  padding-block-end: var(--spacing-2);
-  border-block-end: thin solid var(--color-border);
-}
-
 .preferences-panel .preferences-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-2);
+}
+
+.preferences-dialog-header {
+  --layout-padding-own-outer-x: var(--spacing-4);
+  --layout-padding-own-outer-y: var(--spacing-4);
+  --layout-padding-inner-y: var(--spacing-4);
+}
+
+.astryx-dialog.preferences-dialog {
+  container: preferences-dialog / inline-size;
+}
+
+.preferences-dialog-header .astryx-dialog-header-close-icon {
+  color: var(--color-text-primary);
+}
+
+.preferences-panel.preferences-shell {
+  flex: 1 1 auto;
+  display: grid;
+  min-block-size: 0;
+  min-inline-size: 0;
+  block-size: min(40rem, 85dvh);
+  grid-template-columns: minmax(11rem, 13rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  overflow: hidden;
+}
+
+.preferences-panel .preferences-nav {
+  display: grid;
+  align-content: start;
+  gap: var(--spacing-4);
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--spacing-3) var(--spacing-2);
+  background: var(--color-background-body);
+  border-inline-end: thin solid var(--color-border);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.preferences-panel .preferences-nav-label {
+  padding: var(--spacing-1) var(--spacing-2);
+}
+
+.preferences-panel .preferences-nav-item {
+  justify-content: flex-start;
+  text-align: start;
+  border-radius: var(--radius-element);
+}
+
+.preferences-panel .preferences-nav-item[aria-current='page'] {
+  background-color: var(--color-accent-muted);
+  font-weight: var(--text-label-weight);
+}
+
+.preferences-panel.preferences-shell > .preferences-content {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--spacing-6);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  container: preferences-content / inline-size;
+}
+
+.preferences-panel.preferences-shell > .preferences-content:focus-visible {
+  outline: thin solid var(--color-info);
+  outline-offset: -1px;
+}
+
+.preferences-panel.preferences-shell > .preferences-content > :is(.accounts-panel, .preferences-groups) {
+  inline-size: 100%;
+}
+
+.preferences-panel .preferences-groups,
+.preferences-panel .preferences-group,
+.preferences-panel .preferences-setting-row,
+.preferences-panel .preferences-setting-copy {
+  min-inline-size: 0;
+}
+
+.preferences-panel .preferences-group {
+  padding-block-start: var(--spacing-3);
+}
+
+.preferences-panel .preferences-group > .astryx-heading {
+  inline-size: 100%;
+  padding-block-end: var(--spacing-2);
+  border-block-end: thin solid var(--color-border);
+}
+
+.preferences-panel .preferences-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--spacing-2) var(--spacing-4);
+}
+
+.preferences-panel .preferences-setting-copy > label {
+  font-family: var(--omgui-font-label, var(--font-family-body));
+  font-size: var(--text-label-size);
+  font-weight: var(--text-label-weight);
+  line-height: var(--text-label-leading);
+  color: var(--color-text-primary);
+}
+
+.preferences-panel .preferences-setting-control {
+  justify-self: end;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.preferences-panel .preferences-setting-control select {
+  inline-size: auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: var(--spacing-2);
+  border: thin solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-card);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.preferences-panel .preferences-setting-control select:focus-visible {
+  outline: thin solid var(--color-info);
+}
+
+.preferences-panel .preferences-switch-row {
+  padding-block-start: var(--spacing-2);
+  border-block-start: thin solid var(--color-border);
+}
+
+.preferences-panel .preferences-switch-row:first-child {
+  padding-block-start: 0;
+  border-block-start: none;
+}
+
+.preferences-panel .preferences-groups .astryx-switch-field {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.preferences-panel .preferences-groups .astryx-switch-field > div {
+  flex-wrap: wrap;
+}
+
+.preferences-panel .preferences-groups .astryx-switch-field > div > :first-child {
+  min-inline-size: 0;
+  flex: 1 1 12rem;
+}
+
+@container preferences-dialog (inline-size < 42rem) {
+  .preferences-panel.preferences-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(42%) minmax(0, 1fr);
+  }
+
+  .preferences-panel .preferences-nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(7.5rem, 100%), 1fr));
+    gap: var(--spacing-2);
+    padding: var(--spacing-2) var(--spacing-3);
+    border-inline-end: none;
+    border-block-end: thin solid var(--color-border);
+  }
+
+  .preferences-panel.preferences-shell > .preferences-content {
+    padding: var(--spacing-3);
+  }
+}
+
+@container preferences-content (width < 26rem) {
+  .preferences-panel .preferences-setting-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .preferences-panel .preferences-setting-control {
+    justify-self: start;
+  }
 }
 
 .preferences-panel .preferences-fields,
@@ -35,7 +215,7 @@
   inline-size: 100%;
 }
 
-.preferences-panel .preferences-fields label:not(.preferences-checkbox) {
+.preferences-panel .preferences-fields label {
   display: grid;
   gap: var(--spacing-1);
 }
@@ -73,12 +253,6 @@
 .preferences-panel pre.preferences-code {
   max-block-size: 22rem;
   overflow: auto;
-}
-
-.preferences-panel .preferences-checkbox {
-  display: flex;
-  align-items: baseline;
-  gap: var(--spacing-2);
 }
 
 .preferences-panel .preferences-list {
