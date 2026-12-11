@@ -503,9 +503,12 @@ async function exerciseFeedback(window) {
     /steer/i.test(main.querySelector('.action-error')?.textContent) && composer.value === 'Also compare weekend arrivals.');
   await screenshot(contents, 'send-error');
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'the unsent message in its own queued chat bubble while the tool runs', ({composer, main, transcript}) =>
-    !composer.value && /Queued · Not sent yet\s+Also compare weekend arrivals\./.test(transcript.querySelector('.queued-bubble')?.innerText) &&
-    /read/i.test(main.querySelector('.composer-status')?.innerText));
+  await expectPage(contents, 'the unsent message in its own queued chat bubble while the tool runs', ({composer, main, transcript}) => {
+    const bubble = transcript.querySelector('.queued-bubble');
+    return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
+      /Queued · Not sent yet\s+Also compare weekend arrivals\./.test(bubble.innerText) &&
+      /read/i.test(main.querySelector('.composer-status')?.innerText);
+  });
   await screenshot(contents, 'queued');
   await advance('retry-provider');
   await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');

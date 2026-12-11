@@ -346,8 +346,8 @@ body,
 }
 
 .user-bubble.queued-bubble {
-  border: var(--border-width) dashed var(--color-border-control);
-  background: transparent;
+  outline: var(--border-width) dashed currentColor;
+  outline-offset: calc(-1 * var(--border-width));
 }
 
 .conversation-composer {
