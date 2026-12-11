@@ -48,7 +48,7 @@ function revealMatch(range: Range, scroller: HTMLElement, view: Window) {
 }
 
 export function useConversationFind(enabled: boolean, detached: boolean,
-  list: RefObject<HTMLElement | null>, scroll: RefObject<HTMLElement | null>) {
+  list: RefObject<HTMLElement | null>, scroll: RefObject<HTMLElement | null>, revealHistory: () => void) {
   const [query, setQuery] = useState<string | null>(null);
   const [status, setStatus] = useState({index: 0, count: 0});
   const index = useRef(0);
@@ -71,8 +71,9 @@ export function useConversationFind(enabled: boolean, detached: boolean,
     const active = doc?.activeElement;
     returnFocus.current = view && active instanceof view.HTMLElement && active !== doc?.body ? active : null;
     index.current = 0;
+    revealHistory();
     setQuery('');
-  }, []);
+  }, [revealHistory]);
 
   function closeFind() {
     const prior = returnFocus.current;

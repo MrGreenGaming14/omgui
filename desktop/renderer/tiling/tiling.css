@@ -19,15 +19,17 @@
   min-inline-size: 0;
   min-block-size: 0;
   --tile-track-min: min(var(--tile-pane-min), calc((100% - var(--tile-divider)) / 2));
+  --tile-first-preview: initial;
+  --tile-second-preview: initial;
 }
 
 .tile-split[data-axis='row'] {
-  grid-template-columns: minmax(var(--tile-track-min), var(--tile-first)) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second));
+  grid-template-columns: minmax(var(--tile-track-min), var(--tile-first-preview, var(--tile-first))) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second-preview, var(--tile-second)));
   grid-template-rows: minmax(0, 1fr);
 }
 
 .tile-split[data-axis='column'] {
-  grid-template-rows: minmax(var(--tile-track-min), var(--tile-first)) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second));
+  grid-template-rows: minmax(var(--tile-track-min), var(--tile-first-preview, var(--tile-first))) var(--tile-divider) minmax(var(--tile-track-min), var(--tile-second-preview, var(--tile-second)));
   grid-template-columns: minmax(0, 1fr);
 }
 

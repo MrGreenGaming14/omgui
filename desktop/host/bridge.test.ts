@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import { mock, test } from 'node:test';
-import { RENDERER_URL_ARG } from '../shared/ipc';
-import { createOmguiBridge, shouldExposeOmguiBridge } from './bridge';
+import { RENDERER_URL_ARG, SESSION_CHANGES_CHANNEL } from '../shared/ipc';
+import { createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
 
 const rendererURL = 'file:///desktop/dist/renderer/index.html';
 const trustedArgv = [`${RENDERER_URL_ARG}${rendererURL}`];
@@ -126,6 +127,23 @@ test('Jam rejects renderer-supplied paths before privileged IPC', async () => {
   await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, action: 'cancel'}]), /Invalid Jam incident resolution/);
   for (const outcome of ['a'.repeat(257), 'a\0', null]) {
     await assert.rejects(Reflect.apply(api.jamAction, undefined, ['s', {...resolve, outcome}]), /Invalid Jam text/);
+  }
+});
+
+test('Jam saves, runs and reviews require user input and reject invalid targets', async () => {
+  const api = createOmguiBridge({
+    invoke: async () => assert.fail('Unsafe request reached the host'),
+    sendSync: () => assert.fail('Unexpected synchronous IPC'),
+  }, () => false);
+  const review = {kind: 'review', run: 'r1', path: 'gate', token: '0123456789abcdef', allow: true} as const;
+  await assert.rejects(api.jamAction('s', review), /user gesture/);
+  await assert.rejects(api.jamAction('s', {...review, allow: false}), /user gesture/);
+  await assert.rejects(api.jamAction('s', {...review, token: ''}), /Invalid Jam program review/);
+  await assert.rejects(Reflect.apply(api.jamAction, null, ['s', {...review, allow: 'no'}]), /Invalid Jam program review/);
+  await assert.rejects(api.jamLibrary('s', {kind: 'run', name: 'check', source: ''}), /user gesture/);
+  await assert.rejects(api.jamLibrary('s', {kind: 'save', name: 'copy', from: 'check', source: ''}), /user gesture/);
+  for (const name of ['../escape', 'C:\\\\test', '/other', '..']) {
+    await assert.rejects(api.jamLibrary('s', {kind: 'open', name}), /Invalid saved Jam name/);
   }
 });
 
@@ -418,4 +436,50 @@ test('preparing a profile button requires a user gesture, including the Buttons 
   await assert.rejects(api.profilesPrepareButton('Work', 'run', context), /Invalid profile slug/);
   await assert.rejects(Reflect.apply(api.profilesPrepareButton, undefined, ['work', 'run', context, '/tmp']),
     /expects 3 arguments/);
+});
+
+test('session subscriptions reconcile a push before the initial reply, then see failure and recovery', async () => {
+  const events = new EventEmitter();
+  const initial = Promise.resolve({revision: 0, changes: null});
+  const watch = createSessionChangesBridge({
+    invoke: () => initial, on: events.on.bind(events), removeListener: events.removeListener.bind(events),
+  });
+  const seen: unknown[] = [];
+  const stop = watch(changes => seen.push(changes));
+  const delta = {cursor: 'one', resync: false, changed: ['edited'], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 1, changes: delta});
+  await initial;
+  const baseline = {cursor: 'one', resync: true, changed: [], removed: []};
+  assert.deepEqual(seen, [baseline]);
+
+  const recovery = {cursor: 'two', resync: true, changed: [], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 2, changes: null});
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 3, changes: recovery});
+  assert.deepEqual(seen, [baseline, null, recovery]);
+
+  const latest = {cursor: 'three', resync: true, changed: [], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 5, changes: {...delta, cursor: 'three'}});
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 4, changes: null});
+  assert.deepEqual(seen, [baseline, null, recovery, latest]);
+
+  stop();
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 6, changes: delta});
+  assert.deepEqual(seen, [baseline, null, recovery, latest]);
+});
+
+test('disposing a session subscription suppresses its late initial reply', async () => {
+  const events = new EventEmitter();
+  const snapshot = {cursor: 'one', resync: true, changed: [], removed: []};
+  const initial = Promise.resolve({revision: 1, changes: snapshot});
+  const watch = createSessionChangesBridge({
+    invoke: () => initial, on: events.on.bind(events), removeListener: events.removeListener.bind(events),
+  });
+  const disposed: unknown[] = [];
+  watch(changes => disposed.push(changes))();
+  const seen: unknown[] = [];
+  const stop = watch(changes => seen.push(changes));
+  await initial;
+  assert.deepEqual(disposed, []);
+  assert.deepEqual(seen, [snapshot]);
+  stop();
 });

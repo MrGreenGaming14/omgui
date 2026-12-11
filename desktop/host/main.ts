@@ -9,17 +9,18 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
-import type {DeliveryOutcome, SendOutcome} from '../shared/api';
+import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  tileWindowPolicy, type Request,
+  SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
 import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
+import {startSessionChanges, type SessionChangesNative} from './sessionChanges';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
@@ -40,7 +41,7 @@ import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
 import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -164,7 +165,7 @@ async function start(): Promise<void> {
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
-    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
+    "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
@@ -206,12 +207,21 @@ async function start(): Promise<void> {
 
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
+  let mainWindow: BrowserWindow | undefined;
+  const sessionChanges = startSessionChanges(native, dataDir, message => {
+    if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
+    const contents = mainWindow.webContents;
+    if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
+      contents.send(SESSION_CHANGES_CHANNEL, message);
+    }
+  });
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
     if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
     quitState = "stopping";
+    sessionChanges.stop();
     void (async () => {
       try {
         await saved;
@@ -229,7 +239,6 @@ async function start(): Promise<void> {
     })();
   });
 
-  let mainWindow: BrowserWindow | undefined;
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -322,6 +331,7 @@ async function start(): Promise<void> {
     parseProjectNote(JSON.parse(await native.saveProjectNote(dataDir, project, revision, text, shared))));
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
+  handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
@@ -344,7 +354,9 @@ async function start(): Promise<void> {
     return {status: 'copied'};
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
-  handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
+  // Share only an in-flight probe; later calls must see settings and executable changes.
+  let harnesses: Promise<HarnessChoice[]> | undefined;
+  handle(requests.harnesses, () => harnesses ??= native.harnesses(dataDir).then(parseHarnesses).finally(() => { harnesses = undefined; }));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
   const deliveries = new WeakMap<BrowserWindow, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;

@@ -1,12 +1,18 @@
-import {jamRequests, type JamSnapshot} from '../shared/jam';
+import {jamRequests, type JamReviews, type JamSnapshot} from '../shared/jam';
+import type {JamLibraryResult} from '../shared/jamLibrary';
 import type {DesktopHandle} from './feature-host';
 
 export interface JamNative {
-  jamSnapshot(dataDir: string, sessionId: string, revision: string | null, detail: string | null, waitMs: number): Promise<string>;
+  jamLibrary(dataDir: string, sessionId: string, request: string): Promise<string>;
+  jamSnapshot(dataDir: string, sessionId: string, revision: string | null, detail: string | null, waitMs: number, reviewsOnly?: boolean): Promise<string>;
   jamAction(dataDir: string, sessionId: string, action: string): Promise<void>;
 }
 
 export function registerJam(handle: DesktopHandle, native: JamNative, dataDir: string): void {
+  handle(jamRequests.jamLibrary, async (_, sessionId, request) =>
+    JSON.parse(await native.jamLibrary(dataDir, sessionId, JSON.stringify(request))) as JamLibraryResult);
+  handle(jamRequests.jamReviews, async (_, sessionId, revision, waitMs) =>
+    JSON.parse(await native.jamSnapshot(dataDir, sessionId, revision, null, waitMs, true)) as JamReviews | null);
   handle(jamRequests.jamSnapshot, async (_, sessionId, revision, detail, waitMs) =>
     JSON.parse(await native.jamSnapshot(dataDir, sessionId, revision, detail, waitMs)) as JamSnapshot | null);
   handle(jamRequests.jamAction, (_, sessionId, action) =>

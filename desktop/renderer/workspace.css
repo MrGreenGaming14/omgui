@@ -206,6 +206,10 @@ body,
 }
 
 .session-entry .session-row {
+  /* Skip only the label's contents. A display lock around the entire row
+     forces layout for every offscreen button when a dialog records focus. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--spacing-6);
   flex: 1 1 0;
   align-self: stretch;
   min-inline-size: 0;
@@ -561,6 +565,13 @@ body,
   }
 }
 
+.transcript-irc {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+  background: var(--color-background-body);
+}
+
 .transcript-activity {
   min-inline-size: 0;
 }
@@ -686,6 +697,11 @@ body,
   scrollbar-width: none;
 }
 
+.transcript-activity-preview-content {
+  flex: none;
+  min-inline-size: 0;
+}
+
 .transcript-activity-preview-input,
 .transcript-activity-preview-output {
   box-sizing: border-box;
@@ -714,7 +730,7 @@ body,
   -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
 }
 
-.transcript-activity-preview > pre > code {
+.transcript-activity-preview-content > pre > code {
   display: block;
   padding-inline: var(--spacing-2);
   min-block-size: 1lh;

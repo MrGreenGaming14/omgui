@@ -9,16 +9,35 @@ import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
 // One lexical unit per tick in an ordinary batch. Large batches catch up in
 // at most eight ticks, before the next normal transcript poll.
 const revealIntervalMs = 42;
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const systemMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const motionPreference = 'data-omgui-reduce-motion';
+const motionListeners = new Set<() => void>();
+const notifyMotion = () => { for (const change of motionListeners) change(); };
+let motionObserver: MutationObserver | undefined;
 
 function subscribeReducedMotion(change: () => void) {
-  reducedMotion.addEventListener('change', change);
-  return () => reducedMotion.removeEventListener('change', change);
+  motionListeners.add(change);
+  if (motionListeners.size === 1) {
+    motionObserver = new MutationObserver(notifyMotion);
+    motionObserver.observe(document.documentElement, {attributes: true, attributeFilter: [motionPreference]});
+    systemMotion.addEventListener('change', notifyMotion);
+  }
+  return () => {
+    motionListeners.delete(change);
+    if (!motionListeners.size) {
+      motionObserver?.disconnect();
+      motionObserver = undefined;
+      systemMotion.removeEventListener('change', notifyMotion);
+    }
+  };
 }
 
 function readReducedMotion() {
-  return reducedMotion.matches;
+  const preference = document.documentElement.getAttribute(motionPreference);
+  return preference === null ? systemMotion.matches : preference === 'true';
 }
+const ignoreMotionChanges = () => () => {};
+const motionNotUsed = () => false;
 
 function usePreviewText(text: string, animate: boolean, animateInitially: boolean) {
   const [reveal, setReveal] = useState<PreviewReveal>(() => animateInitially
@@ -27,9 +46,17 @@ function usePreviewText(text: string, animate: boolean, animateInitially: boolea
   if (next !== reveal) setReveal(next);
 
   const {steps, end} = next;
+  const playback = useRef<{steps: NonNullable<PreviewReveal['steps']>; started: number}>(null);
   useEffect(() => {
-    if (!steps) return;
-    const started = performance.now();
+    if (!steps) {
+      playback.current = null;
+      return;
+    }
+    // Activity disconnects the timer while hidden. Resume on the same clock
+    // instead of replaying chunks the user has already read.
+    const running = playback.current?.steps === steps ? playback.current : {steps, started: performance.now()};
+    playback.current = running;
+    const {started} = running;
     const last = steps.length - 1;
     const tick = () => {
       const elapsed = performance.now() - started;
@@ -38,7 +65,8 @@ function usePreviewText(text: string, animate: boolean, animateInitially: boolea
         ? {...current, end: steps[index], steps: index === last ? undefined : steps} : current);
       if (index < last) timer = window.setTimeout(tick, Math.max(1, (index + 1) * revealIntervalMs - elapsed));
     };
-    let timer = window.setTimeout(tick, revealIntervalMs);
+    let timer: number | undefined;
+    tick();
     return () => window.clearTimeout(timer);
   }, [steps]);
 
@@ -208,30 +236,42 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, path,
   live: boolean; animateInitially: boolean;
 }) {
   const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
-  const reduceMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
+  const reduceMotion = useSyncExternalStore(live ? subscribeReducedMotion : ignoreMotionChanges,
+    live ? readReducedMotion : motionNotUsed);
   const animate = live && !reduceMotion;
   const inputEnd = usePreviewText(input, animate, animateInitially);
   const outputEnd = usePreviewText(output, animate, animateInitially);
   const language = fileLanguage(path);
-  const editPatch = kind === 'edit' && (!path || /^(?:\*{1,3}(?: |$)|\[[^\n]*#|diff --git |@@|[+-])/m.test(input));
+  const editPatch = useMemo(() => kind === 'edit' && (!path || /^(?:\*{1,3}(?: |$)|\[[^\n]*#|diff --git |@@|[+-])/m.test(input)),
+    [kind, path, input]);
   const showEditOutput = kind === 'edit' && output.length > 0;
   const outputLanguage = useMemo(() => showEditOutput ? language ?? patchLanguage(input) : undefined,
     [showEditOutput, language, input]);
   const viewport = useRef<HTMLDivElement>(null);
+  const contents = useRef<HTMLDivElement>(null);
   const follows = useRef(live);
   useLayoutEffect(() => {
-    const element = viewport.current;
-    if (element && follows.current) element.scrollTop = element.scrollHeight;
-  }, [input, inputEnd, output, outputEnd]);
+    const element = viewport.current!;
+    const resize = new ResizeObserver(() => {
+      // Already laid out. Don't read scrollHeight or scroll to the same row
+      // every time another token in that row is revealed.
+      if (follows.current) element.scrollTop = Number.MAX_SAFE_INTEGER;
+    });
+    resize.observe(contents.current!);
+    resize.observe(element);
+    return () => resize.disconnect();
+  }, []);
 
   return <VStack ref={viewport} gap={0} className="transcript-activity-preview" role="region"
     aria-label={label} tabIndex={0} onScroll={event => {
       const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
       follows.current = scrollHeight - scrollTop - clientHeight <= 1;
     }}>
-    <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
-      mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
-    <PreviewText text={output} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
-      mode={kind === 'edit' ? 'diff' : 'plain'} />
+    <VStack ref={contents} gap={0} className="transcript-activity-preview-content">
+      <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
+        mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
+      <PreviewText text={output} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
+        mode={kind === 'edit' ? 'diff' : 'plain'} />
+    </VStack>
   </VStack>;
 });
