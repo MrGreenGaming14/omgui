@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {cp, mkdir, mkdtemp, realpath, rm} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, readFile, realpath, rm} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -45,4 +45,35 @@ test('history session changes persist without launching a harness and deletion r
   assert.deepEqual(await native.listProjectPins(profile), [project]);
   await native.setProjectPinned(profile, project, false);
   assert.deepEqual(await native.listProjectPins(profile), []);
+});
+
+test('native session export and import round-trip without discovery', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-session-transfer-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const profile = join(root, 'profile');
+  await cp(journals, join(profile, 'sessions'), {recursive: true});
+
+  try {
+    assert.equal(await native.sessionExportExtension(profile, 's', false), 'jsonl');
+    assert.equal(await native.sessionExportExtension(profile, 's', true), 'xml');
+    await assert.rejects(native.exportSession(profile, 's', 'relative.jsonl', false), /absolute export file path/);
+    await assert.rejects(native.importSession(profile, 'relative.jsonl'), /absolute session file path/);
+
+    const jsonlOut = join(root, 'exports', 'session.jsonl');
+    const xmlOut = join(root, 'exports', 'session.xml');
+    await native.exportSession(profile, 's', jsonlOut, false);
+    await native.exportSession(profile, 's', xmlOut, true);
+
+    assert.match(await readFile(jsonlOut, 'utf8'), /"type":"session"/);
+    assert.match(await readFile(xmlOut, 'utf8'), /<session/);
+
+    const importedId = await native.importSession(profile, jsonlOut);
+    assert.notEqual(importedId, 's');
+    const rows = JSON.parse(await native.listSessions(profile));
+    const importedRow = rows.find(row => row.id === importedId);
+    assert.ok(importedRow);
+    assert.equal(importedRow.harness, 'omp');
+  } finally {
+    await native.shutdown(profile);
+  }
 });

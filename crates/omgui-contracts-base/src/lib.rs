@@ -1,6 +1,8 @@
 pub mod agent_run;
 pub mod delegation;
 pub mod session;
+pub mod session_activity;
+pub mod session_tree;
 pub mod surface;
 pub mod tools;
 

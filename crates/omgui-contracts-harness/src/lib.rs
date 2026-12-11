@@ -144,7 +144,7 @@ pub enum QueueKind {
     FollowUp,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BtwTurn {
     pub question: String,
@@ -153,7 +153,7 @@ pub struct BtwTurn {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BtwRecord {
     pub id: String,
