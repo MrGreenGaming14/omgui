@@ -438,6 +438,8 @@ body,
 
 .transcript-activity > .transcript-activity-trigger {
   align-self: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   min-block-size: var(--spacing-6);
   padding-block: var(--spacing-0);
   padding-inline: var(--spacing-2);
@@ -452,4 +454,154 @@ body,
   margin-inline-start: var(--spacing-8);
   padding-inline-start: var(--spacing-2);
   border-inline-start: thin solid var(--color-border);
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+.transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
+  --preview-add: var(--color-text-success);
+  --preview-remove: var(--color-text-error);
+  --preview-ink-shift: -0.035;
+  position: relative;
+  padding: var(--spacing-2) 0;
+  border: 0;
+  border-radius: var(--radius-container);
+  background: var(--preview-fill);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: var(--text-code-size);
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-ligatures: none;
+}
+
+[data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 16%);
+  --preview-ink-shift: 0.045;
+}
+
+.transcript-file-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+  margin-block-end: var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+/* Truncate the directory end first; keep the filename visible in narrow tiles. */
+.transcript-file-header samp {
+  direction: rtl;
+  text-align: start;
+  font: inherit;
+  color: var(--color-syntax-function);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transcript-file-counts {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-file-counts [data-count='added'] { color: var(--preview-add); }
+.transcript-file-counts [data-count='removed'] { color: var(--preview-remove); }
+
+.transcript-file-header + .transcript-activity-preview {
+  max-block-size: 9lh;
+}
+
+.transcript-activity-detail:has(.transcript-command-clock) {
+  margin-block-end: var(--spacing-2);
+}
+
+.transcript-command-clock {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: var(--spacing-3);
+  transform: translateY(50%);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-1);
+  border-radius: var(--radius-element);
+  background: var(--color-background-body);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-activity-preview {
+  min-inline-size: 0;
+  max-block-size: 10lh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  color: var(--color-text-primary);
+}
+
+[data-omgui-theme] .transcript-activity-detail .transcript-activity-preview {
+  /* Keep wheel, touch and keyboard scrolling without a blank scrollbar gutter. */
+  scrollbar-width: none;
+}
+
+.transcript-activity-preview-input,
+.transcript-activity-preview-output {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  min-block-size: 1lh;
+  flex: none;
+  overflow: visible;
+  white-space: normal;
+  tab-size: 4;
+}
+
+.transcript-activity-preview-input + .transcript-activity-preview-output {
+  margin-block-start: var(--spacing-1);
+}
+
+.transcript-activity .transcript-activity-detail .transcript-activity-preview :is(pre, code) {
+  font: inherit;
+}
+
+/* Adjust glyph paint only. Token hues still come from the active theme. */
+.transcript-activity-preview :is(code, [class^='astryx-token-']) {
+  -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
+}
+
+.transcript-activity-preview > pre > code {
+  display: block;
+  padding-inline: var(--spacing-2);
+  min-block-size: 1lh;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.transcript-activity-preview [data-diff='added'] {
+  --diff-ink: var(--preview-add);
+}
+
+.transcript-activity-preview [data-diff='removed'] {
+  --diff-ink: var(--preview-remove);
+}
+
+.transcript-activity-preview [data-diff] {
+  color: var(--diff-ink);
+  background: color-mix(in srgb, var(--diff-ink) 12%, transparent);
+}
+
+.transcript-activity-preview [data-diff-fragment] {
+  background: color-mix(in srgb, var(--diff-ink) 20%, transparent);
 }

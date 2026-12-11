@@ -9,6 +9,8 @@ import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivity} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
+import {ToolPreview} from './ToolPreview';
+import {filePreviewLineCounts} from './toolPreviewModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const unavailable = {
@@ -154,6 +156,12 @@ const activityIcons = {
   file: FileIcon, search: 'search', command: TerminalIcon, agent: 'info', tool: 'wrench', thought: 'moreHorizontal',
 } as const;
 
+const countTitles = {
+  write: 'Lines in the write content',
+  request: 'Line changes requested by the edit',
+  diff: 'Line changes shown in the tool output',
+};
+
 function formatDuration(ms: number) {
   if (ms < 1000) return `${ms}ms`;
   const seconds = Math.floor(ms / 1000);
@@ -163,41 +171,89 @@ function formatDuration(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function ActivityRow({activity, text}: {activity: TranscriptActivity; text: string}) {
-  const {kind, label, status, durationMs} = activity;
+function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean, commandFooter: boolean) {
+  const active = working && (status === 'running' || status === 'streaming');
+  const startedAt = active && durationMs === null ? preview?.startedAt : undefined;
+  const [clock, setClock] = useState<{startedAt: number; ms: number}>();
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const start = startedAt;
+    const interval = commandFooter ? 100 : 1000;
+    let timer: number;
+    function tick() {
+      const age = Math.max(0, Date.now() - start);
+      setClock({startedAt: start, ms: age - age % interval});
+      timer = window.setTimeout(tick, interval - age % interval);
+    }
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [startedAt, commandFooter]);
+
+  const elapsed = durationMs ?? (clock && clock.startedAt === startedAt ? clock.ms : null);
+  if (elapsed === null) return null;
+  return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
+}
+
+function ActivityRow({activity, text, autoExpandPreview, working}: {
+  activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
+}) {
+  const {kind, label, status, preview} = activity;
   const id = useId();
-  const [expanded, setExpanded] = useState(false);
-  const statusText = status === 'running' ? 'running…' : status === 'error' ? 'failed'
+  const [manualExpansion, setManualExpansion] = useState<boolean>();
+  const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
+  const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
+  const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+    : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;
-  const duration = durationMs === null ? null : formatDuration(durationMs);
+  const commandFooter = expanded && preview?.kind === 'command';
+  const duration = useActivityDuration(activity, working, commandFooter);
+  const headerDuration = !commandFooter && duration;
+  const filePreview = expanded && preview?.path && preview.kind !== 'command' ? preview : undefined;
+  const counts = filePreview && filePreviewLineCounts(filePreview, status);
 
-  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}>
+  return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}
+    data-preview-kind={preview?.kind}>
     <Button size="sm" variant="ghost" className="transcript-activity-trigger"
-      label={statusText ? `${label} · ${statusText}${duration ? ` · ${duration}` : ''}` : duration ? `${label} · ${duration}` : label}
-      aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)}
+      label={[label, statusText, headerDuration].filter(Boolean).join(' · ')}
+      aria-expanded={expanded} aria-controls={id} onClick={() => setManualExpansion(!expanded)}
       icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
       endContent={<HStack as="span" gap={2} vAlign="center">
         {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
-        {duration && <Text type="supporting" color="secondary" hasTabularNumbers>{duration}</Text>}
+        {headerDuration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
+          hasTabularNumbers>{headerDuration}</Text>}
         <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
       </HStack>}>
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
-      {expanded && <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />}
+      {filePreview && <header className="transcript-file-header">
+        <Icon icon={FileIcon} size="xsm" />
+        <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
+        <samp title={filePreview.path}><bdi>{filePreview.path}</bdi></samp>
+        {counts && (counts.added || counts.removed) ? <span className="transcript-file-counts" title={countTitles[counts.source]}>
+          {counts.added ? <span data-count="added">+{counts.added}</span> : null}
+          {counts.added && counts.removed ? ' ' : null}
+          {counts.removed ? <span data-count="removed">-{counts.removed}</span> : null}
+        </span> : null}
+      </header>}
+      {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
+        : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
+        execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>
+      </footer>}
     </section>
   </VStack>;
 }
 
-export const MessageContent = memo(function MessageContent({role, text, sessionId, activity}: {
-  role: string; text: string; sessionId?: string; activity?: TranscriptActivity;
+export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
+  role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') {
     return <SessionContext.Provider value={sessionId}>
       <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
     </SessionContext.Provider>;
   }
-  if (activity) return <ActivityRow activity={activity} text={text} />;
+  if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
 });
