@@ -533,15 +533,46 @@ async function exercise(window, BrowserWindow, consent) {
 
   await selectSession(contents, orchard, station);
   await viewport(window, 1280, 800, false);
-  await clickButton(contents, `Pin session: ${station.prompt}`, 'nav');
+  await expectPage(contents, 'the saved model named in the composer without an inline ID field', ({button, main, ready, visible}) =>
+    ready(button('Model: Offline Smoke', main)) && !visible(document.querySelector('input[name="model"]')) && !button('Set model'));
+  await clickButton(contents, 'Model: Offline Smoke', 'main');
+  await expectPage(contents, 'the model entry opens with keyboard focus', () => document.activeElement.matches('input[name="model"]'));
+  pressKey(contents, 'Escape');
+  await expectPage(contents, 'Escape dismisses model entry and returns focus to the model control', ({button, main, visible}) =>
+    document.activeElement === button('Model: Offline Smoke', main) && !visible(document.querySelector('input[name="model"]')));
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Enter reopens the focused model control', () => document.activeElement.matches('input[name="model"]'));
+  await contents.insertText('offline-alternate');
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'a typed model ID updates the compact control and closes the entry', ({button, main, ready, visible}) =>
+    ready(button('Model: Offline Alternate', main)) && !visible(document.querySelector('input[name="model"]')));
+  await clickButton(contents, 'Model: Offline Alternate', 'main');
+  await clickButton(contents, 'Undo change');
+  await expectPage(contents, 'cancel restores the saved model', ({button, main, ready}) => ready(button('Model: Offline Smoke', main)));
+  async function clickStationAction(action) {
+    const row = await expectPage(contents, 'the station session row', ({button, nav, point}, title) => {
+      const toggle = button(`Session actions: ${title}`, nav);
+      const disclosure = point(toggle);
+      if (disclosure) return {disclosure, expanded: toggle.getAttribute('aria-expanded') === 'true'};
+      const hover = point(button(title, nav));
+      return hover && {hover};
+    }, station.prompt);
+    if (row.disclosure) {
+      if (!row.expanded) mouseClick(contents, row.disclosure);
+    } else {
+      contents.sendInputEvent({type: 'mouseMove', ...row.hover});
+    }
+    await clickButton(contents, `${action}: ${station.prompt}`, 'nav');
+  }
+  await clickStationAction('Pin session');
   await expectPage(contents, 'the station chat in Pinned without changing the active chat',
     ({button, headingIs, nav}, pinned, active) =>
       headingIs(active) && !!button(pinned, nav.querySelector('section[aria-label="Pinned"]')),
     station.prompt, orchard.prompt);
-  await clickButton(contents, `Unpin session: ${station.prompt}`, 'nav');
+  await clickStationAction('Unpin session');
   await expectPage(contents, 'the station chat back in Recents', ({button, nav}, title) =>
     !!button(title, nav.querySelector('section[aria-label="Recents"]')), station.prompt);
-  await clickButton(contents, `Delete session: ${station.prompt}`, 'nav');
+  await clickStationAction('Delete session');
   await expectPage(contents, 'delete confirmation before touching history', ({button, point}) =>
     point(button('Cancel', document.querySelector('dialog[open][aria-label="Delete session"]'))));
   await clickButton(contents, 'Cancel');
@@ -648,24 +679,13 @@ async function exercise(window, BrowserWindow, consent) {
     ({sessionPicker}) => sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   await selectSession(contents, orchard, station);
   const beforeModelPick = await protocolFrames();
-  const picker = await expectPage(contents, 'available model controls for the saved session', ({main, point, sessionPicker}) => {
-    const field = point(main.querySelector('.session-controls input[name="model"]'));
-    const combo = point(sessionPicker('Model'));
-    return field ? {location: field, manual: true} : combo ? {location: combo, manual: false} : null;
-  });
-  mouseClick(contents, picker.location);
-  if (picker.manual) {
-    await contents.insertText('offline-alternate');
-    await clickButton(contents, 'Set model', 'main');
-  } else {
-    mouseClick(contents, await expectPage(contents, 'the alternate Codex model', ({point, visible}) =>
-      point([...document.querySelectorAll('[role="option"]')].find(option =>
-        visible(option) && option.innerText.includes('Alternate smoke model')))));
-  }
-  await expectPage(contents, 'the orchard model queued for its next launch', ({main}) => {
-    const controls = main.querySelector('.session-controls');
-    return controls?.innerText.includes('applies when this session resumes');
-  });
+  mouseClick(contents, await expectPage(contents, 'the model picker for the saved session',
+    ({point, sessionPicker}) => point(sessionPicker('Model'))));
+  mouseClick(contents, await expectPage(contents, 'the alternate Codex model', ({point, visible}) =>
+    point([...document.querySelectorAll('[role="option"]')].find(option =>
+      visible(option) && option.innerText.includes('Alternate smoke model')))));
+  await expectPage(contents, 'the orchard picker displays the pending model', ({sessionPicker}) =>
+    sessionPicker('Model')?.innerText.trim() === 'Alternate smoke model');
   mouseClick(contents, await expectPage(contents, 'the message composer after choosing a model', ({composer, point}) => point(composer)));
   assert.deepEqual(await protocolFrames(), beforeModelPick, 'Choosing a model for a saved session must not contact a harness');
 

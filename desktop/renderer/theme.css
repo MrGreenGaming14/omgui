@@ -128,7 +128,6 @@
 }
 [data-omgui-theme] .new-session :is(svg, .astryx-icon) { background: var(--omgui-icon-paint, transparent); color: inherit; }
 [data-omgui-theme] .sidebar-row-status { --color-text-success: var(--omgui-color-done, var(--color-success)); }
-[data-omgui-theme] .session-entry[data-active='true'] { background: none; }
 [data-omgui-theme] .session-search input { color: inherit; }
 [data-omgui-theme] .composer-keyword-field[data-highlights] .composer-input { color: transparent; }
 [data-omgui-theme] .composer-keyword-field :is(.composer-input, .composer-keyword-mirror) {

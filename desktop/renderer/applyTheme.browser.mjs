@@ -24,6 +24,10 @@ if (process.versions.electron) {
     await run('ready');
     assert.equal(await run(`paint('.tile-tab').backgroundColor`), 'rgb(71, 71, 71)');
     assert.equal(await run(`paint(${composer}).backgroundColor`), 'rgb(33, 43, 53)');
+    assert.equal(await run(`paint('.composer-keyword-field').backgroundColor`), 'rgba(0, 0, 0, 0)');
+    assert.equal(await run(`paint('.composer-keyword-field').borderTopWidth`), '0px');
+    await run(`document.querySelector('.composer-input').focus(); settle()`);
+    assert.equal(await run(`paint('.composer-keyword-field').borderTopColor`), 'rgb(202, 113, 52)', 'an explicit focus border still applies to the bare editor');
     assert.equal(await run(`paint('.session-sidebar').backgroundColor`), 'rgb(11, 21, 31)');
     await run('settle()');
     assert.equal(await run(`paint('.astryx-checkbox-indicator').backgroundColor`), 'rgb(40, 119, 119)');
@@ -131,7 +135,8 @@ if (process.versions.electron) {
           <CodeBlock code="const answer = 1;" language="javascript" />
           <Spinner aria-label="Working" />
         </main>));
-        const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {}, sources: {},
+        const snapshot = {revision: 'test', active: 't', variant: 'dark', choices: [], notices: [], overrides: {},
+          sources: {'style.input.field.base.bg': 'Built-in (dark)', 'style.input.field.base.border': 'Built-in (dark)', 'style.input.field.focused.border': 'Profile override'},
           values: {
             'color.ground': '#101010', 'color.syntax.keyword': '#178bab', 'radius.row': '9',
             'color.mention': '#1869bb', 'style.container.ground.base.bg': '#00000000',
@@ -145,6 +150,7 @@ if (process.versions.electron) {
             'style.container.ground.base.bg': '#101010', 'style.tile.tab.pressed.bg': '#4e620c',
             'style.button.primary.base.bg': '#006600', 'style.button.tab.hover.bg': '#aaaaaa',
             'style.button.tab.hover.border': '#c5b930', 'style.tile.tab.selected.bg': '#474747',
+            'style.input.field.base.bg': '#222222', 'style.input.field.base.border': '#464646',
             'style.input.field.base.padding_x': '13', 'style.input.field.focused.border': '#ca7134',
             'style.check.box.selected.bg': '#287777', 'style.slider.handle.base.bg': '#445566',
             'style.meter.danger.base.bg': '#d0647f',

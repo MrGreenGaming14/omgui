@@ -3,6 +3,7 @@
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {Popover} from '@astryxdesign/core/Popover';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
@@ -12,6 +13,7 @@ import {hasOmpModelChoice, isOmpModelId, missingOmpDefault} from './draftModel';
 import './sessionControls.css';
 
 const emptyChoice = '\0';
+const resetChoice = '\0reset-model';
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -86,10 +88,56 @@ function ControlPicker({label, icon, inheritedLabel, ...props}: PickerProps & {
   inheritedLabel?: string;
 }) {
   return <Selector {...props} label={label} isLabelHidden size="sm" variant="ghost" placement="above"
-    containerClassName="session-control-picker" startIcon={icon}
+    containerClassName="session-control-picker" controlClassName="session-control-trigger" startIcon={icon}
     renderValue={props.value === emptyChoice && inheritedLabel
       ? () => <Text as="span" type="inherit" className="session-control-value" maxLines={1}>{inheritedLabel}</Text>
       : undefined} />;
+}
+
+function modelDisplayName(id: string, models: SessionControlState['models']) {
+  const name = models.find(model => model.id === id)?.name;
+  if (name && name !== id) return name;
+  return (id.slice(id.lastIndexOf('/') + 1) || id).replace(/[-_]+/g, ' ')
+    .replace(/^gpt\s+(?=\d)/i, 'GPT-').replace(/^gpt\b/i, 'GPT').replace(/\b[a-z]/g, letter => letter.toUpperCase());
+}
+
+function ModelEntry({label, model, isOmp, disabled, onSet, onReset}: {
+  label: string;
+  model: string | null | undefined;
+  isOmp: boolean;
+  disabled: boolean;
+  onSet: (model: string) => void;
+  onReset?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [modelId, setModelId] = useState('');
+  const input = modelId.trim();
+  const canSet = !!input && input.length <= 256 && (!isOmp || isOmpModelId(input));
+  return (
+    <Popover label="Set model" placement="above" width="min(22rem, calc(100vw - var(--spacing-8)))" isOpen={open} isEnabled={!disabled}
+      onOpenChange={setOpen} content={
+        <VStack as="form" gap={2} onSubmit={event => {
+          event.preventDefault();
+          if (disabled || !canSet) return;
+          setOpen(false);
+          setModelId('');
+          onSet(input);
+        }}>
+          <TextInput label="Model ID" htmlName="model" placeholder={model || (isOmp ? 'provider/model' : 'Model ID')}
+            size="sm" value={modelId} isDisabled={disabled} hasAutoFocus autoComplete="off" hasSpellCheck={false}
+            onChange={setModelId} />
+          <HStack hAlign="end">
+            {onReset && <Button type="button" label="Undo change" variant="ghost" size="sm"
+              onClick={() => { setOpen(false); setModelId(''); onReset(); }} />}
+            <Button type="submit" label="Set model" variant="secondary" size="sm" isDisabled={disabled || !canSet} />
+          </HStack>
+        </VStack>
+      }>
+      {trigger => <Button {...trigger} label={`Model: ${label}`} variant="ghost" size="sm" isDisabled={disabled}
+        className="session-control-trigger" icon={<Icon icon={ModelGlyph} color="secondary" />}
+        endContent={<Icon icon="chevronDown" size="xsm" color="secondary" />}>{label}</Button>}
+    </Popover>
+  );
 }
 
 function permissionLabel(id: string) { return permissionCopy[id]?.[0] ?? id; }
@@ -122,7 +170,6 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [modelId, setModelId] = useState('');
   const [loading, setLoading] = useState(true);
   const mutating = useRef(false);
   const epoch = useRef(0);
@@ -231,28 +278,23 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
   const permissionDefault = inheritedPermission ? `Harness default (${inheritedPermission})` : 'Harness default';
   if (isDraft || !permission) permissions.unshift({value: emptyChoice, label: permissionDefault, description: ''});
   const disabled = changing || loading;
-  const modelInput = modelId.trim();
-  const canSetModel = !!modelInput && modelInput.length <= 256 && (state.harness !== 'omp' || isOmpModelId(modelInput));
   const hasModels = options.length > (isDraft || !model ? 1 : 0);
   const showRole = roles.length > 1 || state.harness === 'omp';
   const manualModel = state.modelUnavailable && !state.bound;
-  const showModel = hasModels || !!state.modelUnavailable;
+  const resetModel = session && state.modelPending ? () => void applySelection(session, {kind: 'resetModel'}) : undefined;
+  if (resetModel && !manualModel) options.push({value: resetChoice, label: 'Undo change', description: undefined});
+  const showModel = hasModels || !!state.modelUnavailable || !!resetModel;
   const showPermissions = !!state.delegatedAccess || state.permissions.length > 0;
+  const effectiveModel = model ?? (isDraft && !role ? state.model : null);
   return (
     <VStack gap={1} className="session-controls" role="group" aria-label="Session controls" aria-busy={disabled}>
-      {manualModel && <HStack as="form" gap={1} vAlign="center" onSubmit={event => {
-        event.preventDefault();
-        if (!disabled && canSetModel) void change('model', modelInput);
-      }}>
-        <TextInput label="Model ID" htmlName="model" placeholder={model || (state.harness === 'omp' ? 'provider/model' : 'Model ID')}
-          size="sm" value={modelId} isDisabled={disabled} isLabelHidden
-          containerClassName="session-model-id-field" onChange={setModelId} />
-        <Button type="submit" label="Set model" variant="ghost" size="sm" isDisabled={disabled || !canSetModel} />
-      </HStack>}
-      {((showModel && !manualModel) || showRole || showPermissions) && <HStack gap={1} vAlign="center" className="session-controls-fields">
-        {showModel && !manualModel && <ControlPicker label="Model" icon={ModelGlyph} hasSearch={options.length > 8}
-          value={model ?? emptyChoice} options={options} inheritedLabel={inheritedModel} isDisabled={disabled || !hasModels}
-          onChange={value => void change('model', value ?? undefined)} />}
+      {(showModel || showRole || showPermissions) && <HStack gap={1} vAlign="center" className="session-controls-fields">
+        {manualModel ? <ModelEntry model={effectiveModel} isOmp={state.harness === 'omp'} disabled={disabled}
+          label={effectiveModel ? modelDisplayName(effectiveModel, state.models) : needsModel ? 'Choose model' : modelDefault}
+          onSet={value => void change('model', value)} onReset={resetModel} />
+          : showModel && <ControlPicker label="Model" icon={ModelGlyph} hasSearch={options.length > 8}
+            value={model ?? emptyChoice} options={options} inheritedLabel={inheritedModel} isDisabled={disabled || (!hasModels && !resetModel)}
+            onChange={value => value === resetChoice ? resetModel?.() : void change('model', value ?? undefined)} />}
         {showRole && <ControlPicker label="Role" icon={RoleGlyph} value={role ?? emptyChoice} options={roles}
           isDisabled={disabled || roles.length < 2} onChange={value => {
             if (isDraft || (value && value !== emptyChoice)) void change('role', value ?? undefined);
@@ -269,16 +311,10 @@ function Controls({session, harness, onModelReady, chooseProjectModel}: Controls
       </HStack>}
       <VStack role="status" gap={1} className="session-controls-message">
         {actionMessage && <Text type="supporting" data-error={actionMessage.error}>{actionMessage.text}</Text>}
-        {(state.modelPending || state.permissionOnResume) && <Text type="supporting" color="secondary">
-          {state.modelPending && state.permissionOnResume
-            ? 'Model and permissions apply' : state.modelPending ? 'Model choice applies' : 'Permissions apply'} when this session resumes.
-        </Text>}
       </VStack>
-      {(needsModel || (session && state.modelPending)) && <HStack gap={1} wrap="wrap">
-        {session && state.modelPending && <Button label="Cancel pending model change" size="sm" variant="ghost"
-          isDisabled={disabled} onClick={() => void applySelection(session, {kind: 'resetModel'})} />}
-        {needsModel && <Button label="Use a project’s model settings…" variant="ghost" size="sm"
-          isDisabled={!chooseProjectModel || loading} onClick={chooseProjectModel} />}
+      {needsModel && <HStack gap={1} wrap="wrap">
+        <Button label="Use a project’s model settings…" variant="ghost" size="sm"
+          isDisabled={!chooseProjectModel || loading} onClick={chooseProjectModel} />
       </HStack>}
     </VStack>
   );
