@@ -1541,6 +1541,67 @@ await-file settle-unrelated
 }
 
 #[tokio::test]
+async fn cancelled_prompt_result_targets_the_turn_after_unrelated_named_result() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str(r#"< prompt detached
+await-file start-turns
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"other","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Unrelated reply"}}
+> {"type":"prompt_result","id":"other-request","status":"completed","agentInvoked":true}
+> {"type":"agent_start"}
+> {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+> {"type":"message_update","messageId":"actual","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Detached reply"}}
+await-file complete-detached
+> {"type":"prompt_result","id":"{{detached}}","status":"completed","agentInvoked":true}
+> {"type":"thinking_level_changed","thinkingLevel":"low"}
+"#);
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let editor_files = DraftAttachments { files: vec!["detached.txt".into()], ..Default::default() };
+    let mut waiter = Box::pin(session.send(Prompt {
+        text: "detached text".into(), by: "detached author".into(), editor_files: editor_files.clone(),
+        ..Default::default()
+    }));
+    tokio::select! {
+        result = &mut waiter => panic!("prompt settled before either turn started: {result:?}"),
+        () = wait_for_omp_command(&fake, "prompt", 1) => {}
+    }
+    drop(waiter);
+
+    std::fs::write(dir.path().join("start-turns"), "").unwrap();
+    sink.until("second turn output", |dom| dom.iter().any(|n| n.text == "Detached reply")).await;
+    assert!(sink.inner.with_dom(|dom| dom.iter().all(|n| !n.is_user_message())));
+    std::fs::write(dir.path().join("complete-detached"), "").unwrap();
+    sink.until("frame after the detached result", |dom| dom.root().and_then(|root| root.str_attr(attr::EFFORT)) == Some("low")).await;
+
+    sink.inner.with_dom(|dom| {
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        let [other, actual] = turns.as_slice() else { panic!("expected two turns") };
+        let mut rows = dom.children_of_kind(other.id, ElementKind::Message);
+        let reply = rows.next().unwrap();
+        assert_eq!((reply.str_attr(attr::ROLE), reply.text.as_str()), (Some("assistant"), "Unrelated reply"));
+        assert!(rows.next().is_none(), "the unrelated turn must not acquire the detached prompt");
+        let mut rows = dom.children_of_kind(actual.id, ElementKind::Message);
+        let prompt = rows.next().unwrap();
+        assert!(prompt.is_user_message());
+        assert_eq!(prompt.text, "detached text");
+        assert_eq!(prompt.str_attr(attr::BY), Some("detached author"));
+        assert_eq!(DraftAttachments::from_message(prompt).unwrap(), editor_files);
+        let reply = rows.next().unwrap();
+        assert_eq!((reply.str_attr(attr::ROLE), reply.text.as_str()), (Some("assistant"), "Detached reply"));
+        assert!(rows.next().is_none());
+        assert_eq!(other.str_attr(attr::STATUS), Some("done"));
+        assert_eq!(actual.str_attr(attr::STATUS), Some("done"));
+    });
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn prompt_ack_places_the_message_before_early_assistant_output() {
     let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
     script.push_str(r#"< prompt accepted

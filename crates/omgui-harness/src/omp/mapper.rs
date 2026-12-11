@@ -1171,7 +1171,17 @@ impl Mapper {
             (id.is_none() || self.open.prompt.as_deref() == id || (agent_invoked && self.open.prompt.is_none()), self.open.prompt.is_some())
         };
         if finish {
+            let turn = self.turn();
             self.finish(w, status)?;
+            // Only a different named result disproves the association. An anonymous
+            // settlement can still precede the matching ACK for this turn.
+            if let Some(id) = id
+                && let Some(pending) = &mut self.pending
+                && pending.id != id
+                && pending.target.is_some_and(|target| Some(target.turn()) == turn)
+            {
+                pending.target = None;
+            }
             if ran_prompt && agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
                 self.rename = Rename::Due;
             }
