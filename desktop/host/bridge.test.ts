@@ -130,6 +130,23 @@ test('Jam rejects renderer-supplied paths before privileged IPC', async () => {
   }
 });
 
+test('Jam saves, runs and reviews require user input and reject invalid targets', async () => {
+  const api = createOmguiBridge({
+    invoke: async () => assert.fail('Unsafe request reached the host'),
+    sendSync: () => assert.fail('Unexpected synchronous IPC'),
+  }, () => false);
+  const review = {kind: 'review', run: 'r1', path: 'gate', token: '0123456789abcdef', allow: true} as const;
+  await assert.rejects(api.jamAction('s', review), /user gesture/);
+  await assert.rejects(api.jamAction('s', {...review, allow: false}), /user gesture/);
+  await assert.rejects(api.jamAction('s', {...review, token: ''}), /Invalid Jam program review/);
+  await assert.rejects(Reflect.apply(api.jamAction, null, ['s', {...review, allow: 'no'}]), /Invalid Jam program review/);
+  await assert.rejects(api.jamLibrary('s', {kind: 'run', name: 'check', source: ''}), /user gesture/);
+  await assert.rejects(api.jamLibrary('s', {kind: 'save', name: 'copy', from: 'check', source: ''}), /user gesture/);
+  for (const name of ['../escape', 'C:\\\\test', '/other', '..']) {
+    await assert.rejects(api.jamLibrary('s', {kind: 'open', name}), /Invalid saved Jam name/);
+  }
+});
+
 test('Jam accepts empty and board/run revisions for live snapshots', async () => {
   const api = createOmguiBridge({
     invoke: async () => null,

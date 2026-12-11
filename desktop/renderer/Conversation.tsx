@@ -17,6 +17,7 @@ import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
+import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
@@ -841,6 +842,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
   const working = data?.working ?? false;
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
+      {shown && <JamProgramReviews sessionId={id} />}
       {data
         ? <Text color="secondary" role="status">{working ? 'Waiting for the first message…' : 'No messages yet'}</Text>
         : <Spinner label="Loading conversation…" />}
@@ -911,6 +913,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
               {first > 0 && <Button label="Show earlier messages" variant="ghost" size="sm" onClick={() => prepend(false)} />}
               {messageRows}
               {decisions}
+              {id && shown && <JamProgramReviews sessionId={id} />}
             </ChatMessageList>
           ) : null}
         </ChatLayout>
@@ -1052,9 +1055,11 @@ export function ConversationTilesProvider({options, changes, children}: {options
               {shown && (
                 <>
                   {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={retry} />}
-                  {decisionSlot ?? (!readFailed && (id && !data
-                    ? <Spinner label="Loading decisions…" />
-                    : <Text color="secondary" role="status">No pending decisions.</Text>))}
+                  {decisionSlot}
+                  {id ? <JamProgramReviews sessionId={id} empty={!decisionSlot && !readFailed && (data
+                    ? <Text color="secondary" role="status">No pending decisions.</Text>
+                    : <Spinner label="Loading decisions…" />)} />
+                    : <Text color="secondary" role="status">No pending decisions.</Text>}
                 </>
               )}
             </VStack>

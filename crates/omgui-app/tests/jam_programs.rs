@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use common::{application, start, until};
-use omgui_app::Application;
+use omgui_app::{Application, jam::JamAction};
 use omgui_contracts_base::tools::{CallCtx, ToolOutput};
 use omgui_jam::board::{Board, Boards};
 use omgui_jam::graph;
@@ -269,6 +269,62 @@ async fn lead_cannot_start_another_live_run_but_user_can_replace_it() {
     assert_eq!(replaced.cancelled_by.as_deref(), Some(omgui_jam::USER));
     assert_ne!(board.live_run().unwrap().id, live.id);
     assert_eq!(jam.record().config.as_deref(), Some("next"));
+}
+
+#[tokio::test]
+async fn desktop_reviews_are_scoped_to_one_held_invocation_and_recheck_the_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Jam::open(directory.path());
+    let cwd = directory.path().join("current");
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    for dir in [&first, &second] { std::fs::create_dir(dir).unwrap(); }
+    std::os::unix::fs::symlink(&first, &cwd).unwrap();
+    start(&app, &cwd, ROOT).await;
+    app.orchestration_boards().unwrap().create(ROOT, "lead", "ask").unwrap();
+    app.start_orchestration();
+    let jam = Jam { app, directory };
+    let source = single("['/bin/sh', '-c', 'echo once >> receipt; echo proof']");
+    jam.write_graph(&source).await;
+    let snapshot = || {
+        let text = jam.app.session_jam_reviews_since(ROOT, None).unwrap().unwrap();
+        assert!(!text.contains("jam-exec-v2"));
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    let review = |read: &serde_json::Value, allow| jam.app.session_jam_action(ROOT, JamAction::Review {
+        run: read["run"].as_str().unwrap().into(), path: "gate".into(), allow,
+        token: read["programs"][0]["token"].as_str().unwrap().into(),
+    });
+    let held = snapshot();
+    assert_eq!(held["programs"][0]["cwd"], cwd.to_str().unwrap());
+    assert_eq!(held["programs"][0]["command"], r#""/bin/sh" "-c" "echo once >> receipt; echo proof""#);
+    assert!(jam.app.session_jam_reviews_since(ROOT, held["revision"].as_str()).unwrap().is_none());
+    std::fs::remove_file(&cwd).unwrap();
+    std::os::unix::fs::symlink(&second, &cwd).unwrap();
+    assert!(review(&held, true).is_err());
+    let changed = snapshot();
+    assert_ne!(held["programs"][0]["token"], changed["programs"][0]["token"]);
+    assert!(review(&held, false).is_err());
+    assert!(!first.join("receipt").exists() && !second.join("receipt").exists());
+    review(&changed, true).unwrap();
+    assert!(review(&changed, true).is_err());
+    jam.settle_programs().await;
+    let done = snapshot();
+    assert_eq!(done["programs"][0]["exit"], 0);
+    assert_eq!(done["programs"][0]["output"], "proof");
+    assert_eq!(done["programs"][0]["outcome"], "pass");
+    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\n");
+    jam.write_graph(&source).await;
+    jam.settle_programs().await;
+    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\nonce\n");
+    jam.write_graph(&source.replace("echo proof", "echo new")).await;
+    let fresh = snapshot();
+    assert_ne!(fresh["run"], changed["run"]);
+    assert!(review(&changed, true).is_err());
+    review(&fresh, false).unwrap();
+    assert_eq!(snapshot()["programs"][0]["outcome"], "denied");
+    assert_eq!(std::fs::read_to_string(second.join("receipt")).unwrap(), "once\nonce\n");
+    jam.app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

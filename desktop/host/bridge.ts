@@ -56,7 +56,18 @@ export function createOmguiBridge(
   }
 
   return {
-    ...Object.fromEntries(Object.entries(features).map(([name, request]) => [name, (...args: unknown[]) => {
+    ...Object.fromEntries(Object.entries(features).map(([name, request]) => [name, async (...args: unknown[]) => {
+      if (name === 'jamLibrary' || name === 'jamAction') {
+        const parsed = request.parse(args);
+        const {kind} = parsed[1] as {kind: string};
+        if (kind === 'review' && !hasGesture('jamReview')) {
+          return Promise.reject(new Error('Reviewing a Jam program requires a user gesture.'));
+        }
+        if ((kind === 'run' || kind === 'save') && !hasGesture('jamLibrary')) {
+          return Promise.reject(new Error('Running or saving a Jam requires a user gesture.'));
+        }
+        return ipc.invoke(request.channel, ...parsed);
+      }
       if (name === 'voiceStart' && !hasUserActivation()) {
         return Promise.reject(new Error('Starting live voice requires a user gesture.'));
       }
