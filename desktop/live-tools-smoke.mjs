@@ -170,12 +170,19 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
         token.classList.contains(`astryx-token-${type}`) && token.textContent === text));
       return matches.every(Boolean) && new Set(matches.map(token => getComputedStyle(token).color)).size > 1;
     }, kind, part, expected, tokens ?? null);
-  const fileHeader = kind => expectPage(contents, `${kind} file header with the exact target path`, ({transcript}, kind, path) => {
-    const target = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-file-header samp`);
-    return target?.textContent === path && target.title === path;
-  }, kind, orchardPath);
+  const fileHeader = (kind, added, removed = 0) => expectPage(contents,
+    `${kind} file header for ${orchardPath} with +${added} and ${removed ? `-${removed}` : 'no deletions'}`,
+    ({transcript}, kind, path, added, removed) => {
+      const header = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-file-header`);
+      const target = header?.querySelector('samp');
+      const additions = header?.querySelector('[data-count=added]');
+      const deletions = header?.querySelector('[data-count=removed]');
+      return target?.textContent === path && target.title === path &&
+        additions?.textContent.trim() === `+${added}` &&
+        (removed ? deletions?.textContent.trim() === `-${removed}` : deletions === null);
+    }, kind, orchardPath, added, removed);
   const clippedLine = (kind, part, fullLine, following) => expectPage(contents,
-    `${kind} ${part} with an ellipsized line and visible rows below it`, ({transcript}, kind, part, fullLine, following, scheme) => {
+    `${kind} ${part} with an ellipsized line and full-width visible rows below it`, ({transcript}, kind, part, fullLine, following, scheme) => {
       const region = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part}`);
       const body = region?.closest('.transcript-activity-preview');
       const frame = body?.closest('.transcript-activity-detail');
@@ -212,14 +219,17 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
         const fill = measure(style.backgroundColor);
         if (!backdrop || fill.alpha !== 255 || fill.light <= backdrop.light) return false;
       }
-      const scrollbar = body.offsetWidth - body.clientWidth;
       const reachesEdges = rect => Math.abs(rect.left - inner.left) <= 1 &&
-        Math.abs(rect.right - (inner.right - scrollbar)) <= 1;
+        Math.abs(rect.right - inner.right) <= 1;
       if (!reachesEdges(first)) return false;
       const lineHeight = parseFloat(getComputedStyle(clipped).lineHeight);
       if (viewport.height > 10 * lineHeight + 1) return false;
-      const inView = (line, rect) => rect.height > 0 && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
-        line.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      const inView = (line, rect) => {
+        const y = rect.top + rect.height / 2;
+        return rect.height > 0 && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
+          line.contains(document.elementFromPoint(rect.left + rect.width / 2, y)) &&
+          line.contains(document.elementFromPoint(inner.right - 1, y));
+      };
       if (!inView(clipped, first)) return false;
       let line = clipped;
       let bottom = first.bottom;
@@ -254,14 +264,15 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
   } else {
     const [[write, input, writeStart, writeEnd], [edit, , editStart, editEnd], [, output, diffStart, diffEnd]] = streams;
     await previewLine(write, input, writeStart);
-    await fileHeader(write);
+    await fileHeader(write, 1);
     await previewLine(write, input, writeEnd, [['keyword', 'export'], ['function', 'checkIrrigation']]);
     await previewLine(write, input, 'inspectValve("zone 10");', [['function', 'inspectValve'], ['string', '"zone 10"']]);
     await previewLine(write, input, 'inspectValve("zone 21");');
     await clippedLine(write, input, writeLong, [writeTail]);
     await previewLine(write, input, writeTail, [['keyword', 'return'], ['type', 'Checklist'], ['operator', '<']]);
+    await fileHeader(write, zones.length + 4);
     await previewLine(edit, input, editStart);
-    await fileHeader(edit);
+    await fileHeader(edit, 1, 1);
     await previewLine(edit, input, `[${orchardPath}#A204]`, []);
     await previewLine(edit, input, 'PUT >2:', []);
     await previewLine(edit, input, 'CUT 3.=3', []);
@@ -269,6 +280,7 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
     await previewLine(edit, input, `+${editSteps[9]}`);
     await previewLine(edit, input, `+${editSteps[20]}`);
     await clippedLine(edit, input, `+${editLong}`, [`+${editTail}`, patchEnd]);
+    await fileHeader(edit, editSteps.length + 3, 1);
     await previewLine(edit, output, diffStart);
     await expectPage(contents, 'red deletions and green additions with distinct line highlights', ({transcript}, removed, added) => {
       const edit = transcript?.querySelector('[data-preview-kind="edit"]');
@@ -312,6 +324,7 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
     assert.equal(await finalTime(), final);
   } else {
     await clippedLine('edit', 'output', diffLong, [diffTail, diffContext]);
+    await fileHeader('edit', editSteps.length + 3, 1);
     await delay(1_200);
   }
 }

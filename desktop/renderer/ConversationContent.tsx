@@ -10,6 +10,7 @@ import type {TranscriptActivity} from '../shared/api';
 import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
 import {ImageInspector} from './ImageInspector';
 import {ToolPreview} from './ToolPreview';
+import {filePreviewLineCounts} from './toolPreviewModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
 const unavailable = {
@@ -155,6 +156,12 @@ const activityIcons = {
   file: FileIcon, search: 'search', command: TerminalIcon, agent: 'info', tool: 'wrench', thought: 'moreHorizontal',
 } as const;
 
+const countTitles = {
+  write: 'Lines in the write content',
+  request: 'Line changes requested by the edit',
+  diff: 'Line changes shown in the tool output',
+};
+
 function formatDuration(ms: number) {
   if (ms < 1000) return `${ms}ms`;
   const seconds = Math.floor(ms / 1000);
@@ -202,6 +209,8 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
   const commandFooter = expanded && preview?.kind === 'command';
   const duration = useActivityDuration(activity, working, commandFooter);
   const headerDuration = !commandFooter && duration;
+  const filePreview = expanded && preview?.path && preview.kind !== 'command' ? preview : undefined;
+  const counts = filePreview && filePreviewLineCounts(filePreview, status);
 
   return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}
     data-preview-kind={preview?.kind}>
@@ -218,10 +227,15 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
-      {expanded && preview?.path && preview.kind !== 'command' && <header className="transcript-file-header">
+      {filePreview && <header className="transcript-file-header">
         <Icon icon={FileIcon} size="xsm" />
-        <strong>{preview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
-        <samp title={preview.path}><bdi>{preview.path}</bdi></samp>
+        <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
+        <samp title={filePreview.path}><bdi>{filePreview.path}</bdi></samp>
+        {counts && (counts.added || counts.removed) ? <span className="transcript-file-counts" title={countTitles[counts.source]}>
+          {counts.added ? <span data-count="added">+{counts.added}</span> : null}
+          {counts.added && counts.removed ? ' ' : null}
+          {counts.removed ? <span data-count="removed">-{counts.removed}</span> : null}
+        </span> : null}
       </header>}
       {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}

@@ -450,6 +450,8 @@ body,
 
 .transcript-activity-detail:has(.transcript-activity-preview) {
   --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
+  --preview-add: var(--color-text-success);
+  --preview-remove: var(--color-text-error);
   position: relative;
   padding: var(--spacing-2) 0;
   border: 0;
@@ -485,6 +487,15 @@ body,
   text-overflow: ellipsis;
 }
 
+.transcript-file-counts {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.transcript-file-counts [data-count='added'] { color: var(--preview-add); }
+.transcript-file-counts [data-count='removed'] { color: var(--preview-remove); }
+
 .transcript-file-header + .transcript-activity-preview {
   max-block-size: 9lh;
 }
@@ -514,7 +525,12 @@ body,
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
-  scrollbar-width: thin;
+  filter: saturate(1.65);
+}
+
+[data-omgui-theme] .transcript-activity-detail .transcript-activity-preview {
+  /* Keep wheel, touch and keyboard scrolling without a blank scrollbar gutter. */
+  scrollbar-width: none;
 }
 
 .transcript-activity-preview-input,
@@ -550,18 +566,18 @@ body,
 }
 
 .transcript-activity-preview [data-diff='added'] {
-  --diff-ink: var(--color-syntax-string);
+  --diff-ink: var(--preview-add);
 }
 
 .transcript-activity-preview [data-diff='removed'] {
-  --diff-ink: var(--color-text-error);
+  --diff-ink: var(--preview-remove);
 }
 
 .transcript-activity-preview [data-diff] {
   color: var(--diff-ink);
-  background: color-mix(in srgb, var(--diff-ink) 18%, transparent);
+  background: color-mix(in srgb, var(--diff-ink) 32%, transparent);
 }
 
 .transcript-activity-preview [data-diff-fragment] {
-  background: color-mix(in srgb, var(--diff-ink) 24%, transparent);
+  background: color-mix(in srgb, var(--diff-ink) 38%, transparent);
 }
