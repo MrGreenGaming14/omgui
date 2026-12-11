@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import { mock, test } from 'node:test';
-import { RENDERER_URL_ARG } from '../shared/ipc';
-import { createOmguiBridge, shouldExposeOmguiBridge } from './bridge';
+import { RENDERER_URL_ARG, SESSION_CHANGES_CHANNEL } from '../shared/ipc';
+import { createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
 
 const rendererURL = 'file:///desktop/dist/renderer/index.html';
 const trustedArgv = [`${RENDERER_URL_ARG}${rendererURL}`];
@@ -366,4 +367,50 @@ test('a failing detached gesture lookup rejects instead of reaching privileged I
   });
   await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
   assert.equal(invoke.mock.callCount(), 0);
+});
+
+test('session subscriptions reconcile a push before the initial reply, then see failure and recovery', async () => {
+  const events = new EventEmitter();
+  const initial = Promise.resolve({revision: 0, changes: null});
+  const watch = createSessionChangesBridge({
+    invoke: () => initial, on: events.on.bind(events), removeListener: events.removeListener.bind(events),
+  });
+  const seen: unknown[] = [];
+  const stop = watch(changes => seen.push(changes));
+  const delta = {cursor: 'one', resync: false, changed: ['edited'], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 1, changes: delta});
+  await initial;
+  const baseline = {cursor: 'one', resync: true, changed: [], removed: []};
+  assert.deepEqual(seen, [baseline]);
+
+  const recovery = {cursor: 'two', resync: true, changed: [], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 2, changes: null});
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 3, changes: recovery});
+  assert.deepEqual(seen, [baseline, null, recovery]);
+
+  const latest = {cursor: 'three', resync: true, changed: [], removed: []};
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 5, changes: {...delta, cursor: 'three'}});
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 4, changes: null});
+  assert.deepEqual(seen, [baseline, null, recovery, latest]);
+
+  stop();
+  events.emit(SESSION_CHANGES_CHANNEL, {}, {revision: 6, changes: delta});
+  assert.deepEqual(seen, [baseline, null, recovery, latest]);
+});
+
+test('disposing a session subscription suppresses its late initial reply', async () => {
+  const events = new EventEmitter();
+  const snapshot = {cursor: 'one', resync: true, changed: [], removed: []};
+  const initial = Promise.resolve({revision: 1, changes: snapshot});
+  const watch = createSessionChangesBridge({
+    invoke: () => initial, on: events.on.bind(events), removeListener: events.removeListener.bind(events),
+  });
+  const disposed: unknown[] = [];
+  watch(changes => disposed.push(changes))();
+  const seen: unknown[] = [];
+  const stop = watch(changes => seen.push(changes));
+  await initial;
+  assert.deepEqual(disposed, []);
+  assert.deepEqual(seen, [snapshot]);
+  stop();
 });

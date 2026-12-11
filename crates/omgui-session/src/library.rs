@@ -1,13 +1,16 @@
 use super::no_session;
-use omgui_bus::{Authorize, Journal, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
+use omgui_bus::{Authorize, Journal, JournalFingerprint, Listing, NodeKey, SessionWriter, StagedJournal, Store, WriterConfig};
 use omgui_contracts_harness::{Adapter, LaunchRewindFork, SessionConfig, VerifiedRewindCheckpoint};
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Op, Patch, PatchSink, attr};
 use omgui_util::time::now_ms;
 use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+const SNAPSHOT_CACHE_SIZE: usize = 8;
+type CachedSnapshot = (String, JournalFingerprint, Arc<Dom>);
 
 #[derive(Clone)]
 pub struct Live {
@@ -39,7 +42,7 @@ pub struct Library {
     local: NodeKey,
     authorize: Arc<dyn Authorize>,
     live: Mutex<HashMap<String, Entry>>,
-    cache: Mutex<HashMap<String, (u64, Arc<Dom>)>>,
+    cache: Mutex<VecDeque<CachedSnapshot>>,
 }
 
 struct Entry {
@@ -197,13 +200,16 @@ impl Library {
         let writer = self.writer(id, Arc::clone(&journal), journal.load()?);
         edit(&writer)?;
         journal.close()?;
-        let dom = writer.into_dom();
-        self.cache.locked().insert(id.to_owned(), (dom.seq(), Arc::new(dom)));
         Ok(())
     }
 
     pub fn live(&self, id: &str) -> Option<Live> {
         self.live.locked().get(id).filter(|entry| !entry.closing).map(|entry| entry.live.clone())
+    }
+
+    /// Include closing writers, whose canonical snapshot can still publish final updates.
+    pub fn live_sessions(&self) -> Vec<(String, Live)> {
+        self.live.locked().iter().map(|(id, entry)| (id.clone(), entry.live.clone())).collect()
     }
 
     pub fn defer_close(self: &Arc<Self>, writer: &Arc<SessionWriter>) -> Result<Closing> {
@@ -238,7 +244,7 @@ impl Library {
             entry.live.journal.close()?;
         }
         if delete {
-            self.cache.locked().remove(id);
+            self.cache.locked().retain(|(cached, _, _)| cached != id);
             self.store.delete(id)?;
         }
         Ok(entry.is_some())
@@ -253,18 +259,29 @@ impl Library {
         if let Some(dom) = self.live_dom(id) {
             return Ok(dom);
         }
-        let seq = match self.store.inspect(id) {
-            Ok(info) => info.last_seq,
-            Err(e) => return self.live_dom(id).ok_or(e),
+        let fingerprint = match self.store.fingerprint(id) {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => return self.live_dom(id).ok_or(error),
         };
-        if let Some((_, dom)) = self.cache.locked().get(id).filter(|(at, _)| *at == seq) {
-            return Ok(dom.clone());
+        {
+            let mut cache = self.cache.locked();
+            if let Some(index) = cache.iter().position(|(cached, at, _)| cached == id && *at == fingerprint) {
+                let entry = cache.remove(index).expect("cached snapshot exists");
+                let dom = Arc::clone(&entry.2);
+                cache.push_front(entry);
+                return Ok(dom);
+            }
         }
         let dom = match self.store.read(id) {
             Ok(dom) => Arc::new(dom),
             Err(e) => return self.live_dom(id).ok_or(e),
         };
-        self.cache.locked().insert(id.to_owned(), (dom.seq(), dom.clone()));
+        // Key by the fingerprint sampled before reading. If a writer changed
+        // the journal concurrently, the next lookup must refresh this view.
+        let mut cache = self.cache.locked();
+        cache.retain(|(cached, _, _)| cached != id);
+        cache.push_front((id.to_owned(), fingerprint, Arc::clone(&dom)));
+        cache.truncate(SNAPSHOT_CACHE_SIZE);
         Ok(dom)
     }
 
@@ -277,9 +294,6 @@ impl Library {
         let patch = dom.commit(draft, now_ms())?;
         journal.append_applied(&patch, &dom)?;
         journal.sync()?;
-        let seq = journal.last_seq();
-        drop(journal);
-        self.cache.locked().insert(id.to_owned(), (seq, Arc::new(dom)));
         Ok(patch)
     }
 
@@ -307,14 +321,21 @@ impl Library {
     }
 
     fn each_patch(&self, id: &str, mut f: impl FnMut(&omgui_core::Patch)) -> Result<()> {
-        for patch in self.journal(id)?.patches(1)? {
-            f(&patch?);
+        let journal = self.live.locked().get(id).map(|entry| Arc::clone(&entry.live.journal));
+        if let Some(journal) = journal {
+            for patch in journal.patches(1)? { f(&patch?); }
+            Ok(())
+        } else {
+            self.store.visit_patches(id, f)
         }
-        Ok(())
     }
 
     pub fn turn_seqs(&self, id: &str) -> Result<Vec<(NodeId, u64)>> {
         let dom = self.load(id)?;
+        self.turn_seqs_for(id, &dom)
+    }
+
+    pub fn turn_seqs_for(&self, id: &str, dom: &Dom) -> Result<Vec<(NodeId, u64)>> {
         let Some(root) = dom.root().map(|r| r.id) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         self.each_patch(id, |patch| {

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
@@ -401,11 +401,15 @@ function DetachedPlaceholder({tile, title, locked, tabbed, onShow, onReturn}: {
 function SplitView({split, locked, dispatch, children}: {
   split: Split; locked: boolean; dispatch: Dispatch; children: [ReactNode, ReactNode];
 }) {
-  const [preview, setPreview] = useState<number>();
-  const drag = useRef<{pointer: number; origin: number; start: number; size: number} | null>(null);
+  const drag = useRef<{
+    pointer: number; handle: HTMLElement; tracks: CSSStyleDeclaration;
+    origin: number; start: number; size: number; next?: number; frame?: number;
+  }>(null);
   const row = split.axis === 'row';
-  const ratio = preview ?? split.ratio;
+  const ratio = split.ratio;
   const trackSizes = {'--tile-first': `${ratio}fr`, '--tile-second': `${1 - ratio}fr`} as CSSProperties;
+
+  useLayoutEffect(() => () => finish(), [locked, row, ratio]);
 
   function dimensions(handle: HTMLElement) {
     const {width, height} = handle.parentElement!.getBoundingClientRect();
@@ -423,35 +427,53 @@ function SplitView({split, locked, dispatch, children}: {
 
   function start(event: PointerEvent<HTMLElement>) {
     if (event.button !== 0 || drag.current) return;
-    drag.current = {pointer: event.pointerId, origin: row ? event.clientX : event.clientY, ...dimensions(event.currentTarget)};
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointer: event.pointerId, handle, tracks: handle.parentElement!.style,
+      origin: row ? event.clientX : event.clientY, ...dimensions(handle),
+    };
   }
-  function move(event: PointerEvent<HTMLElement>, commit: boolean) {
+  function move(event: PointerEvent<HTMLElement>) {
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
     const delta = (row ? event.clientX : event.clientY) - active.origin;
-    const next = clamp(active.start + delta / active.size, active.size);
-    if (commit) {
-      drag.current = null;
-      setPreview(undefined);
-      if (delta) dispatch({type: 'resize', split: split.id, ratio: next});
-    } else if (delta || preview !== undefined) {
-      setPreview(next);
+    if (!delta && active.next === undefined) return;
+    active.next = clamp(active.start + delta / active.size, active.size);
+    active.frame ??= requestAnimationFrame(() => {
+      active.frame = undefined;
+      const next = active.next!;
+      active.tracks.setProperty('--tile-first-preview', `${next}fr`);
+      active.tracks.setProperty('--tile-second-preview', `${1 - next}fr`);
+      active.handle.setAttribute('aria-valuenow', String(Math.round(100 * next)));
+      active.handle.dataset.resizing = 'true';
+    });
+  }
+  function finish(event?: PointerEvent<HTMLElement>) {
+    const active = drag.current;
+    if (!active || (event && active.pointer !== event.pointerId)) return;
+    drag.current = null;
+    if (active.frame !== undefined) cancelAnimationFrame(active.frame);
+    active.tracks.removeProperty('--tile-first-preview');
+    active.tracks.removeProperty('--tile-second-preview');
+    active.handle.setAttribute('aria-valuenow', String(Math.round(100 * ratio)));
+    delete active.handle.dataset.resizing;
+    // pointerup is authoritative even when its preceding move hasn't painted.
+    if (event?.type === 'pointerup') {
+      const delta = (row ? event.clientX : event.clientY) - active.origin;
+      if (delta) dispatch({type: 'resize', split: split.id, ratio: clamp(active.start + delta / active.size, active.size)});
+    } else if (active.handle.hasPointerCapture(active.pointer)) {
+      active.handle.releasePointerCapture(active.pointer);
     }
   }
-  function cancel() {
-    drag.current = null;
-    setPreview(undefined);
-  }
   function resizeKey(event: KeyboardEvent<HTMLElement>) {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const {size, start: current} = dimensions(event.currentTarget);
-    const step = event.shiftKey ? .1 : .05;
-    const next = event.key === (row ? 'ArrowLeft' : 'ArrowUp') ? current - step
-      : event.key === (row ? 'ArrowRight' : 'ArrowDown') ? current + step
-      : event.key === 'Home' ? MIN_RATIO : event.key === 'End' ? MAX_RATIO : undefined;
-    if (next === undefined) return;
+    if (drag.current || event.ctrlKey || event.metaKey || event.altKey) return;
+    const sign = event.key === (row ? 'ArrowLeft' : 'ArrowUp') ? -1
+      : event.key === (row ? 'ArrowRight' : 'ArrowDown') ? 1 : 0;
+    if (!sign && event.key !== 'Home' && event.key !== 'End') return;
     event.preventDefault();
+    const {size, start: current} = dimensions(event.currentTarget);
+    const next = sign ? current + sign * (event.shiftKey ? .1 : .05) : event.key === 'Home' ? MIN_RATIO : MAX_RATIO;
     dispatch({type: 'resize', split: split.id, ratio: clamp(next, size)});
   }
 
@@ -460,9 +482,9 @@ function SplitView({split, locked, dispatch, children}: {
     <section className="tile-separator" role="separator" aria-orientation={row ? 'vertical' : 'horizontal'}
       aria-label={row ? 'Resize side-by-side panes' : 'Resize stacked panes'} aria-disabled={locked || undefined}
       tabIndex={locked ? undefined : 0} aria-valuemin={MIN_RATIO * 100} aria-valuemax={MAX_RATIO * 100}
-      aria-valuenow={Math.round(100 * ratio)} data-resizing={preview !== undefined}
-      onPointerDown={locked ? undefined : start} onPointerMove={locked ? undefined : event => move(event, false)}
-      onPointerUp={locked ? undefined : event => move(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}
+      aria-valuenow={Math.round(100 * ratio)}
+      onPointerDown={locked ? undefined : start} onPointerMove={locked ? undefined : move}
+      onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
       onKeyDown={locked ? undefined : resizeKey} />
     {children[1]}
   </section>;
@@ -518,6 +540,30 @@ type WorkbenchProps = {
   runWorkspaceCommand: (command: WorkspaceShortcutId) => void;
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
+
+const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, renderTile}: {
+  tile: BuiltinTile; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; renderTile: WorkbenchProps['renderTile'];
+}) {
+  const lastVisible = useRef<ReactNode>(null);
+  // These tiles already stop their work when shown is false, or have effects
+  // that reset local state on reconnect (e.g. the session tree's collapsed rows).
+  const ownVisibility = tile === 'session' || tile === 'agents' || tile === 'jobs' || tile === 'btw' ||
+    tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
+  // Restarting Notes' effect reloads over an unsaved note; Sidebar's effect
+  // can steal focus again. Freeze their props instead of restarting effects.
+  const keepEffects = ownVisibility || tile === 'notes' || tile === 'sidebar';
+  // Tell Chat and the standalone control tiles to relinquish shared portal slots.
+  const sharedSlots = tile === 'chat' || tile === 'composer' || tile === 'decisions';
+  const content = shown || ownVisibility || sharedSlots ? renderTile(tile, visible, detached) : lastVisible.current;
+  useLayoutEffect(() => {
+    if (shown) lastVisible.current = content;
+  }, [shown, content]);
+  // Terminal intentionally unmounts on hide: its cleanup stops the shell.
+  // Other conditional tiles (Jam, Files, Diff, Usage) keep their last tree.
+  return keepEffects ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
+}, (previous, next) => !previous.shown && !next.shown ||
+  previous.shown === next.shown && previous.visible === next.visible &&
+  previous.detached === next.detached && previous.renderTile === next.renderTile);
 
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
   revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, runWorkspaceCommand, commandsRef}: WorkbenchProps) {
@@ -1154,7 +1200,9 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         onReturn={() => redock(tile)} locked={locked} />;
     })}
     {activePicker?.root ? createPortal(pickerBody, activePicker.root) : pickerBody}
-    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible, windows.has(tile)), mountFor(tile), tile) : null)}
+    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
+      <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} renderTile={renderTile} />,
+      mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}
   </section>;
 }

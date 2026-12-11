@@ -18,6 +18,7 @@ use crate::user_tile_store::Catalog;
 #[derive(Default)]
 struct State {
     app: OnceCell<Application>,
+    history: Mutex<Option<Application>>,
     user_tiles: Arc<AsyncMutex<Catalog>>,
     projects: Arc<AsyncMutex<()>>,
     theme_system: AtomicU8,
@@ -79,10 +80,13 @@ impl Lease {
     }
 
     pub(crate) async fn load(&self) -> Result<&Application> {
-        self.state.app.get_or_try_init(|| {
+        let app = self.state.app.get_or_try_init(|| {
             let path = self.data_dir.clone();
             blocking(move || Application::load(path).map_err(|error| operation_error("Load workspace", error)))
-        }).await
+        }).await?;
+        crate::session_changes::attach(&self.data_dir, app);
+        self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        Ok(app)
     }
 
     pub(crate) async fn history<T: Send + 'static>(
@@ -105,8 +109,12 @@ impl Lease {
     }
 
     pub(crate) fn open_history(&self) -> Result<Application> {
-        Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
-            .map_err(|error| operation_error("Open session store", error))
+        let mut history = self.state.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(app) = self.app().or(history.as_ref()) { return Ok(app.clone()); }
+        let app = Application::open_local(self.data_dir.clone(), NodeKey([0; 32]), String::new())
+            .map_err(|error| operation_error("Open session store", error))?;
+        *history = Some(app.clone());
+        Ok(app)
     }
 
     pub(crate) async fn user_tiles<T: Send + 'static>(
@@ -154,6 +162,8 @@ pub(crate) async fn shutdown(data_dir: String) -> Result<()> {
     // Wait for admitted calls and prevent any later call from starting another runtime.
     let mut state = slot.write().await;
     state.closed = true;
+    crate::session_changes::stop(&path);
+    state.history.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     crate::surfaces::shutdown(&path).await;
     state.remote_shells.close_all().await;
     state.peers.stop().await;

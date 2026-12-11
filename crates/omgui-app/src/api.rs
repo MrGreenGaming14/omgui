@@ -1,8 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, MutexGuard, Weak};
 
+use omgui_bus::{JournalFingerprint, SessionLineage, SessionWriter, Store};
 use omgui_contracts_base::session::SessionSummary;
 use omgui_contracts_harness::{Answer, Prompt, SessionConfig};
 use omgui_core::{Dom, ElementKind, NodeId, SessionMode, attr};
+use omgui_util::LockExt;
 use omgui_util::error::Result;
 use serde::{Deserialize, Serialize};
 
@@ -34,11 +38,62 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    fn of(dom: &Dom, bound: bool) -> Option<Self> {
+    fn of(dom: &Dom) -> Option<Self> {
         let SessionSummary { id, title, project, node, waiting, updated } = SessionSummary::from_dom(dom)?;
         let harness = dom.root()?.str_attr(attr::HARNESS).map(str::to_owned);
-        let working = bound && crate::delegation::sessions::dom_busy(dom);
-        Some(Self { id, title, project, harness, node, waiting, working, bound, updated, seq: dom.seq() })
+        Some(Self { id, title, project, harness, node, waiting, working: false, bound: false, updated, seq: dom.seq() })
+    }
+}
+
+/// Catalog queries cache small projections separately from the DOMs used by transcripts.
+#[derive(Default)]
+pub(super) struct SessionCatalog {
+    pub(super) entries: HashMap<String, CatalogEntry>,
+}
+
+#[derive(Default)]
+pub(super) struct CatalogEntry {
+    revision: Option<Revision>,
+    pub(super) lineage: Option<SessionLineage>,
+    // Outer None means only lineage is known; inner None means no session root.
+    row: Option<Option<SessionRow>>,
+    busy: bool,
+    pub(super) tree: Option<crate::session_activity::TreeDetails>,
+}
+
+enum Revision {
+    Disk(JournalFingerprint),
+    Live(Weak<SessionWriter>, u64),
+}
+
+impl CatalogEntry {
+    fn at(&mut self, revision: Revision) -> &mut Self {
+        let matching = match (&self.revision, &revision) {
+            (Some(Revision::Disk(old)), Revision::Disk(new)) => old == new,
+            (Some(Revision::Live(old, a)), Revision::Live(new, b)) => a == b && Weak::ptr_eq(old, new),
+            _ => false,
+        };
+        if !matching {
+            *self = Self { revision: Some(revision), ..Self::default() };
+        }
+        self
+    }
+
+    fn refresh_disk(&mut self, id: &str, fingerprint: JournalFingerprint, store: &Store, rows: bool) {
+        let entry = self.at(Revision::Disk(fingerprint));
+        let refreshed = if rows && entry.row.is_none() {
+            store.read_with_lineage(id).map(|(dom, lineage)| {
+                entry.lineage = Some(lineage);
+                entry.row = Some(SessionRow::of(&dom));
+            })
+        } else if entry.lineage.is_none() {
+            store.session_lineage(id).map(|lineage| entry.lineage = Some(lineage))
+        } else {
+            Ok(())
+        };
+        if let Err(error) = refreshed {
+            tracing::warn!(session = %id, %error, "skipping an unreadable session journal");
+        }
     }
 }
 
@@ -70,13 +125,52 @@ impl Application {
     }
 
     pub fn list(&self) -> Result<Vec<SessionRow>> {
-        let mut sessions = Vec::new();
-        for id in self.library().ids()? {
-            let dom = self.snapshot(&id)?;
-            if let Some(row) = SessionRow::of(&dom, self.binding(&id).is_some()) { sessions.push(row); }
+        let catalog = self.session_catalog(true)?;
+        let bound: HashSet<_> = self.bindings().into_iter().collect();
+        let mut sessions = Vec::with_capacity(catalog.entries.len());
+        for (id, entry) in &catalog.entries {
+            if let Some(mut row) = entry.row.clone().flatten() {
+                row.bound = bound.contains(id);
+                row.working = row.bound && entry.busy;
+                sessions.push(row);
+            }
         }
+        drop(catalog);
         sessions.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
         Ok(sessions)
+    }
+
+    pub(super) fn session_catalog(&self, rows: bool) -> Result<MutexGuard<'_, SessionCatalog>> {
+        // Serialize refreshes so simultaneous list and tree calls share the work.
+        let mut catalog = self.0.session_catalog.locked();
+        let store = self.library().store();
+        let mut disk = Store::fingerprints(store.root())?;
+        let live = self.library().live_sessions();
+        catalog.entries.retain(|id, _| disk.contains_key(id) || live.iter().any(|(key, _)| key == id));
+
+        for (id, live) in live {
+            disk.remove(&id);
+            live.writer.with_dom(|dom| {
+                let revision = Revision::Live(Arc::downgrade(&live.writer), dom.seq());
+                let entry = catalog.entries.entry(id).or_default().at(revision);
+                entry.lineage.get_or_insert_with(|| live.journal.parent().cloned()
+                    .map_or_else(|| SessionLineage::from_dom(dom), SessionLineage::from));
+                if rows && entry.row.is_none() {
+                    entry.row = Some(SessionRow::of(dom));
+                    entry.busy = crate::delegation::sessions::dom_busy(dom);
+                }
+            });
+        }
+        for (id, fingerprint) in disk {
+            if let Some(entry) = catalog.entries.get_mut(&id) {
+                entry.refresh_disk(&id, fingerprint, store, rows);
+            } else {
+                let mut entry = CatalogEntry::default();
+                entry.refresh_disk(&id, fingerprint, store, rows);
+                catalog.entries.insert(id, entry);
+            }
+        }
+        Ok(catalog)
     }
 }
 

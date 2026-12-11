@@ -1,6 +1,5 @@
 //! Headless projections and actions for Live Agents, Background Jobs, Session tree, and Side questions.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +45,25 @@ pub struct RewindResult {
     pub status: String,
     pub draft: Option<String>,
     pub message: Option<String>,
+}
+
+pub(super) struct TreeDetails {
+    title: String,
+    harness: Option<String>,
+    delegated: bool,
+    turns: Option<Vec<TreeTurn>>,
+}
+
+impl TreeDetails {
+    fn of(dom: &Dom) -> Self {
+        let root = dom.root();
+        Self {
+            title: SessionSummary::from_dom(dom).map(|summary| summary.title).unwrap_or_default(),
+            harness: root.and_then(|r| r.str_attr(attr::HARNESS)).map(str::to_owned),
+            delegated: root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some()),
+            turns: None,
+        }
+    }
 }
 
 const BTW_HISTORY_DEADLINE: Duration = Duration::from_secs(10);
@@ -252,62 +270,61 @@ impl Application {
         id: &str,
         harness_label: impl Fn(&str) -> String,
     ) -> Result<SessionTreeSnapshot> {
-        let _ = self.snapshot(id)?;
-        let ids = self.library().ids()?;
-        let mut doms: HashMap<String, Arc<Dom>> = HashMap::with_capacity(ids.len());
-        for member_id in ids {
-            if let Ok(dom) = self.snapshot(&member_id) {
-                doms.insert(member_id, dom);
-            }
+        let mut catalog = self.session_catalog(false)?;
+        let current = catalog.entries.entry(id.to_owned()).or_default();
+        if current.lineage.is_none() {
+            current.lineage = Some(omgui_bus::SessionLineage::from_dom(self.snapshot(id)?.as_ref()));
         }
-        let mut links: HashMap<&str, (Option<&str>, Option<u64>)> = HashMap::with_capacity(doms.len());
-        for (member_id, dom) in &doms {
-            let root = dom.root();
-            let parent = root.and_then(|r| r.str_attr(attr::PARENT_SESSION));
-            let forked_at = root
-                .and_then(|r| r.int_attr(attr::FORKED_AT))
-                .and_then(|seq| u64::try_from(seq).ok());
-            links.insert(member_id.as_str(), (parent, forked_at));
-        }
-        let (family, parents_with_children) = collect_family_ids(&links, id);
-        let infos = family
-            .iter()
-            .filter_map(|member_id| {
-                let dom = doms.get(member_id)?;
-                let root = dom.root();
-                let (parent, forked_at) = links.get(member_id.as_str()).copied().unwrap_or_default();
-                let turns = if member_id == id || parents_with_children.contains(member_id) {
-                    self.library()
-                        .turn_seqs(member_id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(node, seq)| TreeTurn {
+        let (family, parents_with_children) = {
+            let links = catalog.entries.iter().filter_map(|(id, entry)| {
+                let lineage = entry.lineage.as_ref()?;
+                Some((id.as_str(), (lineage.parent.as_deref(), lineage.forked_at)))
+            }).collect();
+            collect_family_ids(&links, id)
+        };
+
+        let mut infos = Vec::with_capacity(family.len());
+        for member_id in &family {
+            let entry = catalog.entries.get_mut(member_id).expect("family member is in the catalog");
+            let needs_turns = member_id == id || parents_with_children.contains(member_id);
+            if entry.tree.as_ref().is_none_or(|tree| needs_turns && tree.turns.is_none()) {
+                let dom = match self.snapshot(member_id) {
+                    Ok(dom) => dom,
+                    Err(error) if member_id == id => return Err(error),
+                    Err(_) => continue,
+                };
+                let tree = entry.tree.get_or_insert_with(|| TreeDetails::of(&dom));
+                if needs_turns {
+                    tree.turns = self.library().turn_seqs_for(member_id, &dom).ok().map(|turns| {
+                        turns.into_iter().map(|(node, seq)| TreeTurn {
                             node_id: node.0,
                             seq,
-                            prompt: turn_prompt(dom, node).unwrap_or_default(),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let title = SessionSummary::from_dom(dom)
-                    .map(|summary| summary.title)
-                    .unwrap_or_default();
-                let harness = root
-                    .and_then(|r| r.str_attr(attr::HARNESS))
-                    .map(str::to_owned);
-                let delegated = root.is_some_and(|r| r.attr(attr::DELEGATED_ACCESS).is_some());
-                Some(TreeSessionInfo {
-                    id: member_id.clone(),
-                    parent: parent.map(str::to_owned),
-                    forked_at,
-                    title,
-                    harness,
-                    delegated,
-                    turns,
-                })
-            })
-            .collect();
+                            prompt: turn_prompt(&dom, node).unwrap_or_default(),
+                        }).collect()
+                    });
+                }
+            }
+            let tree = entry.tree.as_ref().expect("family member was projected");
+            let lineage = entry.lineage.as_ref().expect("family member has lineage");
+            infos.push(TreeSessionInfo {
+                id: member_id.clone(),
+                parent: lineage.parent.clone(),
+                forked_at: lineage.forked_at,
+                title: tree.title.clone(),
+                harness: tree.harness.clone(),
+                delegated: tree.delegated,
+                turns: if needs_turns { tree.turns.clone().unwrap_or_default() } else { Vec::new() },
+            });
+        }
+        drop(catalog);
+
+        // A valid fork header doesn't prove its body is readable. Don't keep
+        // members that were only connected through an unreadable journal.
+        if infos.len() != family.len() {
+            let links = infos.iter().map(|info| (info.id.as_str(), (info.parent.as_deref(), info.forked_at))).collect();
+            let (connected, _) = collect_family_ids(&links, id);
+            infos.retain(|info| connected.contains(&info.id));
+        }
         Ok(project_session_tree(infos, id, harness_label))
     }
 
@@ -640,6 +657,125 @@ mod tests {
         let app = Application::new(library, dir.to_owned(), "test-node".into());
         app.register_adapter(Arc::new(MockBtwAdapter { state }), &["always-ask"]);
         app
+    }
+
+    fn session_root(id: &str, title: &str) -> Draft {
+        Draft::insert(NodeId::DOCUMENT, omgui_core::ElementKind::Session, [
+            (attr::ID, omgui_core::Value::from(id)),
+            (attr::TITLE, title.into()),
+            (attr::NODE, "test-node".into()),
+            (attr::HARNESS, "omp".into()),
+            (attr::CREATED, 1_i64.into()),
+        ], "")
+    }
+
+    #[test]
+    fn cached_rows_and_snapshots_follow_external_append_rewrite_and_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path(), MockBtwState::new());
+        let store = app.library().store();
+        let journal = store.create("history").unwrap();
+        let mut dom = Dom::new();
+        let root = dom.commit(session_root("history", "Original"), 1).unwrap();
+        journal.append(&root).unwrap();
+        assert_eq!(app.list().unwrap()[0].title, "Original");
+
+        let rename = dom.commit(Draft::set(root.node, attr::TITLE, "Appended"), 2).unwrap();
+        journal.append(&rename).unwrap();
+        assert_eq!(app.list().unwrap()[0].title, "Appended");
+        assert_eq!(app.snapshot("history").unwrap().seq(), rename.seq);
+        journal.close().unwrap();
+
+        let replacement = Store::new(dir.path().join("other"), JournalOptions::default()).unwrap();
+        let other = replacement.create("history").unwrap();
+        let mut dom = Dom::new();
+        dom.apply(&root).unwrap();
+        other.append(&root).unwrap();
+        other.append(&dom.commit(Draft::set(root.node, attr::TITLE, "Replaced"), 2).unwrap()).unwrap();
+        other.close().unwrap();
+
+        let path = store.root().join("history/journal.loaj");
+        let len = std::fs::metadata(&path).unwrap().len();
+        let mut bytes = std::fs::read(replacement.root().join("history/journal.loaj")).unwrap();
+        assert_eq!(bytes.len() as u64, len, "exercise a rewrite with unchanged length and seq");
+        let overwrite = |bytes: &[u8], seconds| {
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))).unwrap();
+        };
+        overwrite(&bytes, 10);
+        let row = app.list().unwrap().remove(0);
+        assert_eq!((row.title.as_str(), row.seq), ("Replaced", rename.seq));
+        assert_eq!(app.snapshot("history").unwrap().root().unwrap().str_attr(attr::TITLE), Some("Replaced"));
+
+        let payload = bytes.windows(b"Original".len()).position(|chunk| chunk == b"Original").unwrap();
+        bytes[payload] ^= 0xff;
+        overwrite(&bytes, 20);
+        assert!(app.list().unwrap().is_empty(), "a warm catalog must skip a newly unreadable journal");
+        assert_eq!(app.snapshot("history").unwrap_err().code, Errc::Corrupt);
+    }
+
+    #[tokio::test]
+    async fn cached_row_clears_working_when_binding_disappears_without_a_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path(), MockBtwState::new());
+        app.start("omp", SessionConfig {
+            session_id: "active".into(),
+            cwd: dir.path().to_owned(),
+            ..Default::default()
+        }).await.unwrap();
+        let idle = app.list().unwrap().remove(0);
+        assert!(idle.bound && !idle.working);
+
+        let live = app.library().live("active").unwrap();
+        let root = live.writer.with_dom(|dom| dom.root().unwrap().id);
+        let turn = live.writer.commit(Draft::insert(root, omgui_core::ElementKind::Turn, [
+            (attr::STATUS, "running"),
+        ], "")).unwrap();
+        let busy = app.list().unwrap().remove(0);
+        assert_eq!((busy.bound, busy.working, busy.seq), (true, true, turn.seq));
+
+        app.unbind_closed("active");
+        let history = app.list().unwrap().remove(0);
+        assert_eq!((history.bound, history.working, history.seq), (false, false, busy.seq));
+        app.close("active", false).await.unwrap();
+    }
+
+    #[test]
+    fn cold_tree_keeps_fork_points_and_legacy_delegation_during_external_writes() {
+        use omgui_contracts_base::session_tree::SessionTreeRowKind;
+        use omgui_core::ElementKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app(dir.path(), MockBtwState::new());
+        let library = app.library();
+        let parent = library.create("parent").unwrap();
+        let root = parent.writer.commit(session_root("parent", "Parent")).unwrap();
+        let turn = parent.writer.commit(Draft::insert(root.node, ElementKind::Turn, std::iter::empty::<(&str, &str)>(), "")).unwrap();
+        let prompt = parent.writer.commit(Draft::insert(turn.node, ElementKind::Message, [(attr::ROLE, "user")], "Before the fork")).unwrap();
+        library.fork("parent", prompt.seq, "fork").unwrap();
+        library.close("fork").unwrap();
+        library.close("parent").unwrap();
+
+        let delegated = library.create("delegated").unwrap();
+        let delegated_root = delegated.writer.commit(session_root("delegated", "Legacy agent")).unwrap().node;
+        delegated.writer.commit(Draft::set(delegated_root, attr::PARENT_SESSION, "parent")).unwrap();
+        delegated.writer.commit(Draft::set(delegated_root, attr::DELEGATED_ACCESS, "read-only")).unwrap();
+        delegated.writer.with_dom(|dom| delegated.journal.write_snapshot(dom)).unwrap();
+        library.close("delegated").unwrap();
+
+        let external = library.store().open("parent").unwrap();
+        let snap = app.session_tree("fork", str::to_owned).unwrap();
+        let point = snap.rows.iter().find(|row| row.kind == SessionTreeRowKind::ForkPoint).unwrap();
+        assert_eq!((point.seq, point.turn_node_id, point.label.as_str()), (Some(turn.seq), Some(turn.node.0), "Before the fork"));
+        assert!(snap.rows.iter().any(|row| row.session_id == "delegated" && row.delegated && row.depth == 1));
+
+        let delegated = library.store().open("delegated").unwrap();
+        let mut dom = delegated.load().unwrap();
+        delegated.append(&dom.commit(Draft::clear(delegated_root, attr::PARENT_SESSION), 3).unwrap()).unwrap();
+        let changed = app.session_tree("fork", str::to_owned).unwrap();
+        assert!(!changed.rows.iter().any(|row| row.session_id == "delegated"));
+        external.close().unwrap();
     }
 
     #[tokio::test]

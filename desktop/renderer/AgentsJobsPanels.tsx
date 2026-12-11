@@ -18,75 +18,57 @@ import type {
 import {MessageContent} from './ConversationContent';
 import {FullOutputAction} from './FullOutputAction';
 import {
-  ACTIVITY_ACTIVE_POLL_MS,
-  ACTIVITY_IDLE_POLL_MS,
   AGENT_TAIL_LINES,
   agentCountsByPresence,
   chooseInitialAgentPresence,
+  errorMessage,
   filterAgentsByPresence,
   formatDurationMs,
   formatTimestampMs,
   runningJobCount,
   tailLines,
   toneClassName,
+  usePanelNavigationGuard,
+  useSessionSnapshot,
 } from './sessionActivityModel';
 import './sessionActivity.css';
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
+const loadActivity = (id: string) => window.omgui.sessionActivity(id);
+
+function affectsAgents(
+  snapshot: SessionActivitySnapshot | undefined,
+  changed: readonly string[],
+  removed: readonly string[],
+): boolean {
+  // Before the first snapshot, a child update could race the initial read.
+  if (!snapshot) return changed.length > 0 || removed.length > 0;
+  return snapshot.agents.some(({childSessionId: id}) => id !== undefined
+    && (changed.includes(id) || removed.includes(id)));
 }
 
-interface ActivityState {
-  sessionId: string | null;
-  snapshot?: SessionActivitySnapshot;
-  error?: string;
+function pollDelegatedPresence(snapshot: SessionActivitySnapshot | undefined): number | undefined {
+  // A bound child's driver can change its pending-input state without a journal event.
+  if (snapshot?.agents.some(agent => agent.childSessionId && agent.presence !== 'asleep')) return 2_500;
 }
 
-function useSessionActivity(sessionId: string | null, shown: boolean) {
-  const [state, setState] = useState<ActivityState>({sessionId});
-  const [revision, setRevision] = useState(0);
-  const current = state.sessionId === sessionId ? state : {sessionId};
-
-  const refresh = useCallback(() => {
-    setRevision(n => n + 1);
-  }, []);
-
+function Elapsed({elapsedMs, sampledAt, running}: {
+  elapsedMs: number;
+  sampledAt: number;
+  running: boolean;
+}) {
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!sessionId || !shown) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = () => {
-      void window.omgui.sessionActivity(sessionId).then(snapshot => {
-        if (!active) return;
-        setState({sessionId, snapshot});
-        const busy = snapshot.waitBlocked
-          || snapshot.agents.some(agent => agent.running || agent.pending || agent.waitingForInput)
-          || snapshot.jobs.some(job => job.running);
-        timer = setTimeout(poll, busy ? ACTIVITY_ACTIVE_POLL_MS : ACTIVITY_IDLE_POLL_MS);
-      }, error => {
-        if (!active) return;
-        setState(prev => ({
-          sessionId,
-          snapshot: prev.sessionId === sessionId ? prev.snapshot : undefined,
-          error: errorMessage(error),
-        }));
-        timer = setTimeout(poll, ACTIVITY_IDLE_POLL_MS);
-      });
-    };
-
-    poll();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [sessionId, shown, revision]);
-
-  return {
-    snapshot: current.snapshot,
-    error: current.error,
-    refresh,
-  };
+    if (!running) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1_000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+  return (
+    <Text type="supporting" color="secondary" hasTabularNumbers>
+      {formatDurationMs(elapsedMs + (running ? Math.max(0, now - sampledAt) : 0))}
+    </Text>
+  );
 }
 
 function OutputSection({
@@ -169,6 +151,7 @@ function formatAgentSummary(agent: AgentItem): string {
 
 function AgentCard({
   agent,
+  sampledAt,
   busyAction,
   detailsOpen,
   outputExpanded,
@@ -182,6 +165,7 @@ function AgentCard({
   onStop,
 }: {
   agent: AgentItem;
+  sampledAt: number;
   busyAction?: string;
   detailsOpen: boolean;
   outputExpanded: boolean;
@@ -195,7 +179,6 @@ function AgentCard({
   onStop: (nodeId: number) => void;
 }) {
   const summaryText = formatAgentSummary(agent);
-  const elapsed = formatDurationMs(agent.elapsedMs);
   const busy = Boolean(busyAction);
 
   return (
@@ -230,10 +213,8 @@ function AgentCard({
               exit {agent.exitCode}
             </Text>
           )}
-          {elapsed && (
-            <Text type="supporting" color="secondary" hasTabularNumbers>
-              {elapsed}
-            </Text>
+          {agent.elapsedMs !== undefined && (
+            <Elapsed elapsedMs={agent.elapsedMs} sampledAt={sampledAt} running={agent.running} />
           )}
         </HStack>
       </HStack>
@@ -332,18 +313,22 @@ function AgentCard({
   );
 }
 
-export function LiveAgentsPanel({
-  sessionId,
-  shown,
-  onSelectSession,
-}: {
+interface LiveAgentsProps {
   sessionId: string | null;
   shown: boolean;
   onSelectSession: (sessionId: string) => void;
-}) {
-  const {snapshot, error, refresh} = useSessionActivity(sessionId, shown);
+}
+
+export function LiveAgentsPanel(props: LiveAgentsProps) {
+  return <LiveAgentsContent key={props.sessionId ?? ''} {...props} />;
+}
+
+function LiveAgentsContent({sessionId, shown, onSelectSession}: LiveAgentsProps) {
+  const {current: {snapshot, error}, refresh} =
+    useSessionSnapshot(sessionId, shown, loadActivity, affectsAgents, pollDelegatedPresence);
+  const canNavigate = usePanelNavigationGuard();
   const [presence, setPresence] = useState<AgentPresence>('live');
-  const pickedPresenceRef = useRef<{sessionId: string | null; picked: boolean}>({sessionId, picked: false});
+  const pickedPresenceRef = useRef(false);
   const [detailsOpenIds, setDetailsOpenIds] = useState<ReadonlySet<number>>(() => new Set());
   const [outputOpenIds, setOutputOpenIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -356,23 +341,18 @@ export function LiveAgentsPanel({
     error?: string;
   }>();
 
-  useEffect(() => {
-    pickedPresenceRef.current = {sessionId, picked: false};
-    setDetailsOpenIds(new Set());
-    setOutputOpenIds(new Set());
-    setShowAllIds(new Set());
-    setBusyByNode({});
-    setActionError(undefined);
+  const transcriptRequest = useRef(0);
+  const closeTranscript = () => {
+    transcriptRequest.current++;
     setTranscriptModal(undefined);
-  }, [sessionId]);
+  };
 
   useEffect(() => {
-    if (!snapshot || snapshot.sessionId !== sessionId) return;
-    if (pickedPresenceRef.current.sessionId === sessionId && !pickedPresenceRef.current.picked) {
-      pickedPresenceRef.current.picked = true;
+    if (snapshot && !pickedPresenceRef.current) {
+      pickedPresenceRef.current = true;
       setPresence(chooseInitialAgentPresence(snapshot.agents));
     }
-  }, [snapshot, sessionId]);
+  }, [snapshot]);
 
   const toggleId = (
     setter: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>,
@@ -405,11 +385,14 @@ export function LiveAgentsPanel({
 
   const openTranscript = async (agent: AgentItem) => {
     if (!sessionId) return;
+    const request = ++transcriptRequest.current;
     setTranscriptModal({title: agent.fullTitle ?? agent.title, loading: true});
     try {
       const payload = await window.omgui.sessionAgentTranscript(sessionId, agent.nodeId);
+      if (request !== transcriptRequest.current) return;
       setTranscriptModal({title: payload.title, loading: false, payload});
     } catch (cause) {
+      if (request !== transcriptRequest.current) return;
       setTranscriptModal({
         title: agent.fullTitle ?? agent.title,
         loading: false,
@@ -468,7 +451,7 @@ export function LiveAgentsPanel({
 
       {!snapshot && !error ? (
         <Spinner label="Loading live agents…" />
-      ) : visibleAgents.length === 0 ? (
+      ) : !snapshot || visibleAgents.length === 0 ? (
         <Text color="secondary">No {presence} agents in this session.</Text>
       ) : (
         <VStack gap={2} className="activity-list">
@@ -476,6 +459,7 @@ export function LiveAgentsPanel({
             <AgentCard
               key={agent.nodeId}
               agent={agent}
+              sampledAt={snapshot.nowMs}
               busyAction={busyByNode[agent.nodeId]}
               detailsOpen={detailsOpenIds.has(agent.nodeId)}
               outputExpanded={outputOpenIds.has(agent.nodeId)}
@@ -487,7 +471,7 @@ export function LiveAgentsPanel({
               onOpenTranscript={openTranscript}
               onDetach={nodeId => void runNodeAction(nodeId, 'detach', async () => {
                 const detachedId = await window.omgui.sessionAgentDetach(sessionId, nodeId);
-                if (detachedId) onSelectSession(detachedId);
+                if (detachedId && canNavigate.current) onSelectSession(detachedId);
               })}
               onStop={nodeId => void runNodeAction(nodeId, 'stop', () => window.omgui.sessionJobStop(sessionId, nodeId))}
             />
@@ -501,11 +485,11 @@ export function LiveAgentsPanel({
           aria-label={`Agent transcript: ${transcriptModal.title}`}
           width="min(90vw, 48rem)"
           maxHeight="85dvh"
-          onOpenChange={open => { if (!open) setTranscriptModal(undefined); }}
+          onOpenChange={open => { if (!open) closeTranscript(); }}
         >
           <DialogHeader
             title={transcriptModal.title}
-            onOpenChange={open => { if (!open) setTranscriptModal(undefined); }}
+            onOpenChange={open => { if (!open) closeTranscript(); }}
           />
           <section className="agent-transcript-dialog">
             {transcriptModal.loading ? (
@@ -540,6 +524,7 @@ export function LiveAgentsPanel({
 function JobCard({
   sessionId,
   job,
+  sampledAt,
   stopping,
   expanded,
   showAllOutput,
@@ -549,6 +534,7 @@ function JobCard({
 }: {
   sessionId: string;
   job: BackgroundJobItem;
+  sampledAt: number;
   stopping: boolean;
   expanded: boolean;
   showAllOutput: boolean;
@@ -556,8 +542,6 @@ function JobCard({
   onToggleShowAll: () => void;
   onStop: (nodeId: number) => void;
 }) {
-  const elapsed = formatDurationMs(job.elapsedMs);
-
   return (
     <Card className="activity-card" data-wait-blocked={job.waitingOn ? 'true' : undefined}>
       <HStack gap={2} wrap="wrap" vAlign="center" hAlign="between">
@@ -585,10 +569,8 @@ function JobCard({
               exit {job.exitCode}
             </Text>
           )}
-          {elapsed && (
-            <Text type="supporting" color="secondary" hasTabularNumbers>
-              {elapsed}
-            </Text>
+          {job.elapsedMs !== undefined && (
+            <Elapsed elapsedMs={job.elapsedMs} sampledAt={sampledAt} running={job.running} />
           )}
           {job.canStop && (
             <Button
@@ -616,25 +598,22 @@ function JobCard({
   );
 }
 
-export function BackgroundJobsPanel({
-  sessionId,
-  shown,
-}: {
+interface BackgroundJobsProps {
   sessionId: string | null;
   shown: boolean;
-}) {
-  const {snapshot, error, refresh} = useSessionActivity(sessionId, shown);
+}
+
+export function BackgroundJobsPanel(props: BackgroundJobsProps) {
+  return <BackgroundJobsContent key={props.sessionId ?? ''} {...props} />;
+}
+
+function BackgroundJobsContent({sessionId, shown}: BackgroundJobsProps) {
+  const {current: {snapshot, error}, refresh} =
+    useSessionSnapshot(sessionId, shown, loadActivity, 'selected');
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [showAllIds, setShowAllIds] = useState<ReadonlySet<number>>(() => new Set());
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [actionError, setActionError] = useState<string>();
-
-  useEffect(() => {
-    setExpandedIds(new Set());
-    setShowAllIds(new Set());
-    setStoppingIds(new Set());
-    setActionError(undefined);
-  }, [sessionId]);
 
   const toggleId = (
     setter: React.Dispatch<React.SetStateAction<ReadonlySet<number>>>,
@@ -709,7 +688,7 @@ export function BackgroundJobsPanel({
 
       {!snapshot && !error ? (
         <Spinner label="Loading background jobs…" />
-      ) : jobs.length === 0 ? (
+      ) : !snapshot || jobs.length === 0 ? (
         <Text color="secondary">No background jobs in this session.</Text>
       ) : (
         <VStack gap={2} className="activity-list">
@@ -718,6 +697,7 @@ export function BackgroundJobsPanel({
               key={job.nodeId}
               sessionId={sessionId}
               job={job}
+              sampledAt={snapshot.nowMs}
               stopping={stoppingIds.has(job.nodeId)}
               expanded={expandedIds.has(job.nodeId)}
               showAllOutput={showAllIds.has(job.nodeId)}

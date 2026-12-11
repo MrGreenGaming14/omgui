@@ -28,6 +28,13 @@ export interface SessionRow {
   updated: number;
 }
 
+export interface SessionChanges {
+  cursor: string;
+  resync: boolean;
+  changed: readonly string[];
+  removed: readonly string[];
+}
+
 export interface PendingDecision {
   id: string;
   kind: string;
@@ -176,6 +183,8 @@ export type SendOutcome = Exclude<DeliveryOutcome, {state: 'withdrawn'}> | {stat
 
 export interface OmguiApi extends FeatureApi {
   listSessions(): Promise<SessionRow[]>;
+  /** A null update means the feed is temporarily unavailable. */
+  watchSessionChanges(listener: (changes: SessionChanges | null) => void): () => void;
   listSessionPins(): Promise<string[]>;
   setSessionPinned(id: string, pinned: boolean): Promise<void>;
   listProjectPins(): Promise<string[]>;

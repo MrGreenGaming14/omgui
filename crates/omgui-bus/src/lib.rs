@@ -3,7 +3,7 @@ mod journal;
 pub mod proto;
 
 pub use bus::{Appends, Authorize, Event, Persist, Policy, SessionWriter, Subscription, WriterConfig};
-pub use journal::{Journal, JournalOptions, Listing, Parent, Patches, SessionInfo, StagedJournal, Store, lineage};
+pub use journal::{Journal, JournalFingerprint, JournalOptions, Listing, Parent, Patches, SessionInfo, SessionLineage, StagedJournal, Store, lineage};
 
 use std::fmt;
 use std::sync::Arc;
