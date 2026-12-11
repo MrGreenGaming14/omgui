@@ -16,6 +16,14 @@
 - In Electron, use **Attach files** in the composer to add PNG images, text and code, Word and Excel files, and PowerPoint presentations (including `.ppt`). PNGs appear as image previews. Other files are available to the local harness as file references; reading a document may require the harness's file tools and permission to use them.
 - In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
+### Composer settings
+
+- **Model** selects a model. For omp, **Model role** selects a configured workflow that can choose a model and effort together. A role named `plan` does not restrict tools or put the chat in Plan mode.
+- **Chat mode** is separate from the model role. **Normal** uses the selected tool permissions. Use **Plan** when available to plan before making edits; OMGUI-managed Plan mode requires **Ask first** access. Selecting a mode does not grant more access.
+- **Effort** shows the reasoning levels reported for the selected model in new, project and running chats. Open the picker to see the names before choosing. Search **Effort** in the command palette for alternatives to the current value. Models or harnesses that do not report levels may not offer an effort choice.
+- **Rules** explains where this chat gets instructions and opens the rules editor. Configured files shown there are not a transcript of what the harness loaded. Rules are not permissions.
+- In a local omp chat, Tab completes command names and model arguments, including a blank `/model ` argument. `/switch`, `/role` and `/effort` offer matching values when available. Use the arrow keys to highlight a result, then Tab or Enter to insert it; completing a value does not send it.
+
 ## Approvals and declines
 
 A request that needs your input appears as a card in chat. For a tool approval, review the command or change before choosing **Allow once**, **Allow for this session** (only when offered), or **Deny**. You can add a reason when declining. Denying answers the request without authorizing it; it does not undo earlier work or necessarily stop the turn. For plan review, use **Reject** to decline the plan. Questions and forms have their own reply controls.
@@ -122,7 +130,7 @@ In the Iced desktop, look under **Help** in the machine menu for the getting-sta
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl/Cmd+K | Open the command palette; use Up/Down, Enter and Esc to navigate, run or close it. |
+| Ctrl/Cmd+K | Open the command palette from outside text fields. In Electron you can also open **Command palette** in the composer controls. Use Up/Down, Enter and Esc to navigate, run or close it. |
 | Ctrl/Cmd+N | Start a new session. |
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next / previous sidebar session. |
 | Ctrl/Cmd+Shift+F | Focus sidebar session search. |

@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseComposer} from './composer-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -29,6 +30,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const composerOnly = process.argv.includes('--composer-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -125,8 +127,9 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const harness = (composerOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
     const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
+      : composerOnly ? './composer-smoke.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
@@ -144,6 +147,24 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (composerOnly) {
+      const agent = electronEnv.PI_CODING_AGENT_DIR = join(root, 'omp-agent');
+      const orchardFolder = join(root, 'orchard');
+      const projectConfig = join(orchardFolder, '.omp');
+      await Promise.all([mkdir(agent), mkdir(projectConfig)]);
+      await Promise.all([
+        writeFile(join(agent, 'config.yml'), 'modelRoles:\n  default: example/reasoner:low\n  plan: example/reasoner:medium\n'),
+        writeFile(join(projectConfig, 'config.yml'), 'modelRoles:\n  default: example/reasoner:high\n  smol: example/plain\n'),
+      ]);
+      const native = require('./native/omgui_app.node');
+      const data = appData(env);
+      await native.createProject(data, 'Orchard', orchardFolder, '');
+      await native.shutdown(data);
+      await childRun('Desktop composer smoke', electron, ['--disable-background-networking', script, '--composer-only'],
+        electronEnv, 35_000, {processGroup: true});
+      console.log('Desktop composer smoke passed: new, project and live effort; model role, Chat mode and Rules; Tab model arguments and live palette');
+      return;
+    }
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
@@ -1463,7 +1484,7 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly || profileContrastOnly || composerOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
@@ -1491,6 +1512,15 @@ function runInElectron() {
         assert.equal(window.webContents.getURL(), renderer.href);
         window.setContentSize(1280, 800);
         return exerciseProfileContrast(window, appData(), {clickButton, expectPage, mouseClick, screenshot});
+      }
+      if (composerOnly) {
+        dialog.showOpenDialog = async () => { throw new Error('The registered project should not need a new folder'); };
+        await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        window.webContents.focus();
+        return exerciseComposer(window, {...tileUI, chooseFromPicker, focusButtonByKeyboard});
       }
       if (askFormOnly || liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});

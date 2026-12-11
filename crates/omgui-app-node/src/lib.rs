@@ -331,7 +331,7 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
         cwd,
         project,
         ..SessionConfig::default()
-    })?;
+    }).await?;
     updates::start(&lease, &harness, config).await?;
     Ok(id)
 }

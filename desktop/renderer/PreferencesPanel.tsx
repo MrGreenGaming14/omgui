@@ -96,6 +96,29 @@ const descriptions: Record<DocumentTab, string> = {
 };
 const scopeName: Record<DocumentKey['scope'], string> = {global: 'All projects', project: 'This project'};
 
+export interface ChatRulesContext {
+  harness?: string | null;
+  project?: string | null;
+  remote: boolean;
+}
+
+function ChatRulesSummary({harness, project, remote}: ChatRulesContext) {
+  return <VStack gap={1}>
+    <Heading level={3}>Instructions for this chat</Heading>
+    {project && <Text type="supporting">Project: {project}</Text>}
+    <Text as="p" type="supporting">
+      {remote
+        ? 'This chat runs on another machine. The files below are local and do not show the rules for the remote chat.'
+        : harness === 'omp'
+          ? 'omp discovers instructions in its agent folder and the working directory. OMGUI does not receive a list of the files omp actually loaded.'
+          : 'The harness and the App rules setting in Settings → Interop determine which instructions apply. This list is not a record of what was sent to the model.'}
+    </Text>
+    {!remote && <Text as="p" type="supporting">
+      Rules are instructions, not tool permissions or Chat mode. To inspect editable project rules, choose this chat’s working folder below.
+    </Text>}
+  </VStack>;
+}
+
 function RuleEditor({document, documentKey, path, project, onSaved, onBack}: {
   document: PreferencesDocument; documentKey: DocumentKey; path: string; project: string | null;
   onSaved: (document: PreferencesDocument) => void; onBack: () => void;
@@ -190,8 +213,9 @@ function NewRule({project, onSelect, onBack}: {
   </form>;
 }
 
-function DocumentConfigs({tab}: {tab: DocumentTab}) {
-  const [project, setProject] = useState(chosenProject);
+function DocumentConfigs({tab, chatRules}: {tab: DocumentTab; chatRules?: ChatRulesContext}) {
+  // A Configs folder chosen earlier may belong to a different chat.
+  const [project, setProject] = useState(chatRules ? null : chosenProject);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string>();
   const [selection, setSelection] = useState<DocumentRow>();
@@ -216,6 +240,7 @@ function DocumentConfigs({tab}: {tab: DocumentTab}) {
   }
   const listing = !selection && !creating;
   return <>
+    {chatRules && <ChatRulesSummary {...chatRules} />}
     <Heading level={2}>{names[tab]}</Heading>
     <Text type="supporting">{descriptions[tab]}</Text>
     {selection ? <OpenDocument selection={selection} project={project?.token ?? null} onChanged={reload} onBack={() => setSelection(undefined)} />
@@ -547,8 +572,8 @@ function NavGroup<T extends string>({label, items, active, onSelect}: {
   );
 }
 
-export function PreferencesPanel({page, initialConfig = 'Model roles', initialSettings = 'General'}: {
-  page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab;
+export function PreferencesPanel({page, initialConfig = 'Model roles', initialSettings = 'General', chatRules}: {
+  page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab; chatRules?: ChatRulesContext;
 }) {
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
   const [settings, setSettings] = useState<SettingsTab>(initialSettings);
@@ -571,7 +596,7 @@ export function PreferencesPanel({page, initialConfig = 'Model roles', initialSe
     <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />
         : config === 'Agents' ? <AgentDefinitionsScreen session={null} embedded />
-        : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : 'skills'} />}
+        : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : 'skills'} chatRules={config === 'Rules' ? chatRules : undefined} />}
     </section>
   </VStack>;
 }

@@ -19,7 +19,7 @@ import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
 import {JamProgramReviews} from './JamProgramReviews';
 import type {Tile} from './tiling/model';
-import {SessionControls} from './SessionControls';
+import {SessionControls, type ComposerControlAccess} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
@@ -27,7 +27,8 @@ import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, im
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
-import {commandSuggestions, completionInsertion, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {commandSuggestions, completionInsertion, draftModelCommand, draftModelCommands, draftModelSelection,
+  modelArgumentSuggestions, modelRoleCommand, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
 import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from './composerMentions';
 import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
 import './composerSuggestions.css';
@@ -303,6 +304,7 @@ interface ConversationOptions extends QueuedControls {
   title: string;
   project?: string | null;
   openRules: () => void;
+  onControlAccess?: (access: ComposerControlAccess | undefined) => void;
   harness?: string | null;
   waiting: boolean;
   drafts: DraftStore;
@@ -326,7 +328,7 @@ interface ConversationOptions extends QueuedControls {
   composerControls?: ReactNode;
   busyMessageMode: BusySendMode;
   send: (mode?: BusySendMode, turn?: string) => void;
-  sendBlocked: (reason: string) => void;
+  sendBlocked: (reason?: string) => void;
   interrupt: () => void;
   reconnect: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
@@ -387,7 +389,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
-    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
+    | 'openRules' | 'onControlAccess' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt' | 'composerControls'>;
   todos?: Transcript['todos'];
   commands?: Transcript['commands'];
   voice: ReactNode;
@@ -417,25 +419,47 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
   type ActiveCompletion = CompletionToken & {kind: 'commands' | 'files'};
-  const [completion, setCompletion] = useState<{session: string; token: ActiveCompletion} | null>(null);
+  const [completion, setCompletion] = useState<{session: string | null; token: ActiveCompletion} | null>(null);
   const composingCompletion = useRef(false);
   const canMention = !!id && !!project && !isNonlocal;
   const active = completion?.session === id && !isNonlocal ? completion.token : null;
-  const slashQuery = active?.kind === 'commands' && harness === 'omp' ? active.query : undefined;
+  const effectiveHarness = id ? harness : newSession.harness;
+  const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const {onControlAccess} = options;
+  const publishControls = useCallback((access: ComposerControlAccess | undefined) => {
+    setControlAccess(access);
+    onControlAccess?.(access);
+  }, [onControlAccess]);
+  const applicableControls = controlAccess?.session === id && controlAccess.state.harness === effectiveHarness &&
+    (id || controlAccess.project === (project ?? null)) ? controlAccess : undefined;
+  // The model role picker is an app control, including in releases of omp
+  // that do not register a text-mode /role command.
+  const localRole = Boolean(applicableControls?.state.bound &&
+    !commands?.some(command => command.name === 'role' || command.aliases?.includes('role')));
+  const availableCommands = useMemo(() => effectiveHarness !== 'omp' ? undefined
+    : !id ? draftModelCommands
+    : localRole ? [...(commands ?? []), modelRoleCommand] : commands, [effectiveHarness, id, localRole, commands]);
   const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
-  const commandRows = useMemo(() => commands && slashQuery !== undefined ? commandSuggestions(commands, slashQuery) : [], [commands, slashQuery]);
+  const commandRows = useMemo(() => {
+    if (active?.kind !== 'commands' || !availableCommands) return [];
+    if (!active.argument) return commandSuggestions(availableCommands, active.query);
+    if (!applicableControls) return [];
+    return modelArgumentSuggestions(active, {
+      models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+    });
+  }, [active, availableCommands, applicableControls]);
   const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
   function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
-    if (!id || isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
+    if (isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
     const {value, selectionStart: start, selectionEnd: end} = input;
+    const slash = availableCommands && slashCompletion(value, start, end, availableCommands);
+    if (slash) return {...slash, kind: 'commands'};
     const mention = canMention ? mentionCompletion(value, start, end) : null;
-    if (mention) return {...mention, kind: 'files'};
-    const slash = harness === 'omp' ? slashCompletion(value, start, end) : null;
-    return slash && {...slash, kind: 'commands'};
+    return mention && {...mention, kind: 'files'};
   }
   function readCompletion(input: HTMLTextAreaElement) {
     const token = completionAt(input);
-    setCompletion(current => id && token
+    setCompletion(current => token
       ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
       : null);
   }
@@ -458,7 +482,8 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     const following = input.value[token.end];
     const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
     replaceDraftText(input, token.start, end, end === token.end ? insert : insert + following);
-    setCompletion(null);
+    if (token.kind === 'commands' && !token.argument) readCompletion(input);
+    else setCompletion(null);
   }
   function startMention() {
     const input = editor.current;
@@ -476,9 +501,13 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     });
   }
   const mentioning = mentionQuery !== undefined;
+  const emptyModelArgument = active?.kind === 'commands' && (active.argument === 'model' || active.argument === 'switch') && !active.query;
+  const argumentStatus = emptyModelArgument && !commandRows.length
+    ? applicableControls?.state.modelUnavailable ?? 'No model choices are available yet. Use the Model picker or try again.'
+    : undefined;
   const suggestions = useComposerSuggestions({rows: mentioning ? fileSuggestions.rows : commandRows,
-    popup: mentioning ? 'files' : commandRows.length ? 'commands' : null,
-    status: mentioning ? fileSuggestions.status : undefined, accept: acceptCompletion, dismiss: () => setCompletion(null)});
+    popup: mentioning ? 'files' : commandRows.length || argumentStatus ? 'commands' : null,
+    status: mentioning ? fileSuggestions.status : argumentStatus, accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -496,6 +525,27 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
     if (command) {
       options.sendBlocked(`${command} is not available in the desktop composer.`);
+      return;
+    }
+    const snapshot = getSnapshot().draft;
+    const modelCommand = effectiveHarness === 'omp' && draftModelCommand(snapshot.text);
+    if (modelCommand && (!id || (modelCommand === 'role' && localRole))) {
+      const pick = applicableControls && draftModelSelection(snapshot.text, {
+        models: applicableControls.state.models, roles: applicableControls.state.roles, efforts: applicableControls.efforts,
+      });
+      if (!applicableControls || !pick || images.length || attachedFiles.length) {
+        options.sendBlocked('Choose a listed model, model role or effort, and run this command without attachments.');
+      } else {
+        void applicableControls.select(pick.kind, pick.value, pick.modelEffort).then(applied => {
+          if (!applied) {
+            options.sendBlocked('The model selection is not available yet.');
+          } else if (draftSession.current === id && getSnapshot().draft === snapshot) {
+            options.sendBlocked();
+            updateDraft(id, changeDraftText(snapshot, ''));
+            setCompletion(null);
+          }
+        });
+      }
       return;
     }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
@@ -519,6 +569,14 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
     if (suggestions.onKeyDown(event)) return;
     if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Tab' && !event.ctrlKey) {
+      const token = completionAt(event.currentTarget);
+      if (token?.kind === 'commands' && !token.query && (token.argument === 'model' || token.argument === 'switch')) {
+        event.preventDefault();
+        readCompletion(event.currentTarget);
+        return;
+      }
+    }
     if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
       event.preventDefault();
       event.stopPropagation();
@@ -674,6 +732,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
           <>
             <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
+              project={project ?? null} onControlAccess={publishControls}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
             {options.composerControls}
@@ -681,7 +740,7 @@ function Composer({options, todos, commands, voice, voiceTrigger, editor, workin
           </>
         )}
         sendButton={<HStack gap={1} vAlign="center" wrap="wrap" className="composer-send-actions">
-          <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
+          <Button label="Rules" tooltip="Inspect instruction sources and rule settings" size="sm" variant="ghost" onClick={options.openRules} />
           {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {

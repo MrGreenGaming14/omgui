@@ -35,9 +35,9 @@ import {createSessionChangeFeed} from './sessionChanges';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
-import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type ChatRulesContext} from './PreferencesPanel';
 import {SandboxPanel, ToolsPanel} from './ToolsPanel';
-import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
+import {sessionLaunchChoices, clearSessionLaunchChoices, effortLabel, type ComposerControlAccess} from './SessionControls';
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
@@ -48,6 +48,7 @@ import {ProjectsScreen} from './ProjectsScreen';
 import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
+import type {PickerAction} from './tiling/CommandPicker';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
 import type {ProfileButtonContext, ProfileLayout} from '../shared/profiles';
 import {ProfilesPanel} from './ProfilesPanel';
@@ -115,7 +116,7 @@ function Workspace() {
   const compact = useCompact();
   const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
+  const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: ChatRulesContext; accounts?: boolean} | null>(null);
   const workspacePage = useRef<HTMLDialogElement>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
@@ -181,6 +182,16 @@ function Workspace() {
   const didSelectInitial = useRef(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const composerEditor = useRef<HTMLTextAreaElement>(null);
+  const [controlAccess, setControlAccess] = useState<ComposerControlAccess>();
+  const composerActions = useMemo((): PickerAction[] | undefined => {
+    if (!controlAccess || controlAccess.disabled) return;
+    return controlAccess.efforts.filter(level => level !== controlAccess.effort).map(level => ({
+      id: `composer.effort.${level}`,
+      label: `Effort: ${effortLabel(level)}`,
+      description: 'Change reasoning effort for this model',
+      run: () => { void controlAccess.select('effort', level); },
+    }));
+  }, [controlAccess]);
   const [drafts] = useState(createDraftStore);
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
   const [sendingSessions] = useState(() => new Set<string>());
@@ -266,7 +277,6 @@ function Workspace() {
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const newSession = useCallback(() => select(null), [select]);
-  const newInProject = useCallback((project: string) => select(null, project), [select]);
   const closePicker = useCallback(() => setPicker(false), []);
 
   useEffect(() => {
@@ -373,6 +383,10 @@ function Workspace() {
   const dialogOpen = Boolean(page) || otherDialogOpen;
 
   const workbench = useRef<TileWorkbenchCommands>(null);
+  const newInProject = useCallback((project: string) => {
+    if (!compact) workbench.current?.openTile('chat');
+    select(null, project);
+  }, [compact, select]);
   const activeProfile = useProfiles().snapshot?.active ?? null;
   useEffect(() => {
     const reload = () => void profilesStore().refresh();
@@ -632,7 +646,7 @@ function Workspace() {
     patchOperation(null, current => ({...current, outgoing, sendFeedback: undefined}));
     setStarting(true);
     try {
-      const choices = sessionLaunchChoices(harness);
+      const choices = sessionLaunchChoices(harness, newProject);
       const session = await window.omgui.startSession(harness, choices, newProject);
       const stillHere = navigation.current === request;
       if (!session) {
@@ -643,7 +657,7 @@ function Workspace() {
         if (stillHere) focusEditor();
         return;
       }
-      clearSessionLaunchChoices(harness, choices);
+      clearSessionLaunchChoices(harness, choices, newProject);
       setCreated({id: session, title: 'New session', project: newProject ?? null, harness, node: 'local', waiting: false, bound: true, updated: Date.now()});
       drafts.moveNewDraft(session, draft, stillHere);
       if (stillHere) select(session);
@@ -738,15 +752,21 @@ function Workspace() {
     }
   }, [history, created, id, select, sessionChanges]);
 
-  const openRules = useCallback(() => setPage({name: 'Configs', rules: true}), []);
+  const openRules = useCallback(() => {
+    setPage({name: 'Configs', rules: {
+      harness: id ? active?.harness : harness,
+      project: selectedProject,
+      remote: id?.startsWith('peer:') ?? false,
+    }});
+  }, [id, active?.harness, harness, selectedProject]);
   const chooseHarness = useCallback((choice: string) => { didSelectInitial.current = true; setHarness(choice); }, []);
   const retryHarnesses = useCallback(() => requestHarnesses(request => request + 1), []);
   const sendCurrent = useCallback((mode?: BusySendMode, turn?: string) => {
     if (id) void send(id, drafts.getSnapshot(id).draft, mode, turn);
   }, [id, drafts, send]);
-  const sendBlocked = useCallback((reason: string) => {
+  const sendBlocked = useCallback((reason?: string) => {
     patchOperation(id, current => ({...current, deliveryFailure: undefined,
-      sendFeedback: {failed: true, message: `Message not sent. ${reason} Your draft is unchanged.`}}));
+      sendFeedback: reason ? {failed: true, message: `Message not sent. ${reason} Your draft is unchanged.`} : undefined}));
   }, [id, patchOperation]);
   const reconnect = useCallback(() => { if (id) void reconnectSession(id); }, [id, reconnectSession]);
   const interrupt = useCallback(() => { if (id) void interruptSession(id); }, [id, interruptSession]);
@@ -836,6 +856,7 @@ function Workspace() {
     project: id === null ? newProject : active?.project,
     harness: id ? active?.harness : harness,
     openRules,
+    onControlAccess: setControlAccess,
     waiting: active?.waiting ?? false,
     drafts,
     updateDraft,
@@ -853,8 +874,13 @@ function Workspace() {
     queued: id ? queued.get(id) : undefined,
     withdrawQueued,
     sendBlocked, reconnect, interrupt, answer,
+    composerControls: <>
+      <Button label="Command palette" tooltip="Command palette" variant="ghost" size="sm" isIconOnly
+        icon={<Icon icon="search" size="sm" />}
+        onClick={event => workbench.current?.openCommandPalette(event.currentTarget.ownerDocument)} />
+      <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />
+    </>,
     topbarControls: <ProfileButtonBar label="Topbar buttons" buttons={topbarButtons} run={runButton} />,
-    composerControls: <ProfileButtonBar label="Composer buttons" buttons={composerButtons} run={runButton} />,
     compactNav: compact && (
       <>
         <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
@@ -877,6 +903,7 @@ function Workspace() {
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
+        composerActions={composerActions}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
@@ -886,10 +913,12 @@ function Workspace() {
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
           : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
+              project={newProject}
               harness={id ? active?.harness ?? null : harness}
               onOpenAccounts={() => setPage({name: 'Settings', accounts: true})} />
           : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
           : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
+              project={newProject}
               harness={id ? active?.harness ?? null : harness} />
           : tile === 'screen.sessions' ? (
             <SessionsScreen
@@ -987,7 +1016,7 @@ function Workspace() {
           onOpenChange={open => { if (!open) setPage(null); }}>
           <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
             onOpenChange={open => { if (!open) setPage(null); }} />
-          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} chatRules={page.rules}
             initialSettings={page.accounts ? 'Accounts' : undefined} />
         </Dialog>
       ) : (

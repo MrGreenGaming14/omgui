@@ -68,11 +68,16 @@ async fn move_session(data_dir: String, id: String, project: Option<String>) -> 
 #[napi]
 async fn project_session_folder(data_dir: String, project: String) -> Result<Option<String>> {
     Lease::acquire(data_dir).await?.projects(move |lease| {
-        let store = FileSettingsStore::in_data_dir(lease.data_dir());
-        crate::notes::require_project(lease, &store, &project)?;
-        let folder = store.load(&project).map_err(|error| operation_error("Read project folder", error))?.folder;
-        Ok(folder.filter(|folder| folder.is_absolute() && folder.is_dir()).and_then(|folder| folder.into_os_string().into_string().ok()))
+        Ok(resolve_project_session_folder(lease, &project)?
+            .and_then(|folder| folder.into_os_string().into_string().ok()))
     }).await
+}
+
+pub(crate) fn resolve_project_session_folder(lease: &Lease, project: &str) -> Result<Option<PathBuf>> {
+    let store = FileSettingsStore::in_data_dir(lease.data_dir());
+    crate::notes::require_project(lease, &store, project)?;
+    let folder = store.load(project).map_err(|error| operation_error("Read project folder", error))?.folder;
+    Ok(folder.filter(|folder| folder.is_absolute() && folder.is_dir() && folder.to_str().is_some()))
 }
 
 #[napi]

@@ -512,6 +512,7 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
 }
 
 export interface TileWorkbenchCommands {
+  openCommandPalette(owner: Document): void;
   openTile(tile: Tile): void;
   closeTile(tile: Tile): void;
   focusTile(tile: Tile): boolean;
@@ -538,6 +539,7 @@ type WorkbenchProps = {
   workspaceDialogOpen: boolean;
   workspacePage: RefObject<HTMLDialogElement | null>;
   runWorkspaceCommand: (command: WorkspaceShortcutId) => void;
+  composerActions?: readonly PickerAction[];
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
@@ -566,7 +568,7 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
   previous.detached === next.detached && previous.renderTile === next.renderTile);
 
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
-  revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, runWorkspaceCommand, commandsRef}: WorkbenchProps) {
+  revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, runWorkspaceCommand, composerActions, commandsRef}: WorkbenchProps) {
   const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
@@ -873,6 +875,19 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   useLayoutEffect(() => {
     if (!commandsRef) return;
     commandsRef.current = {
+      openCommandPalette(owner) {
+        if (dialogOpen || resetFrom) return;
+        if (owner === document) {
+          setPicker({kind: 'commands'});
+          return;
+        }
+        for (const [source, {root}] of windows) {
+          if (root.ownerDocument === owner) {
+            setPicker({kind: 'commands', source, root});
+            return;
+          }
+        }
+      },
       openTile(tile) {
         if (windows.has(tile)) showWindow(tile);
         else restoreTile(tile);
@@ -926,7 +941,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       isLayoutDirty,
     };
     return () => { commandsRef.current = null; };
-  }, [allPanes, canClose, closeAll, commandsRef, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, restoreTile, showWindow, windows]);
+  }, [allPanes, canClose, closeAll, commandsRef, dialogOpen, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, resetFrom, restoreTile, showWindow, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
@@ -1099,6 +1114,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     const actions: PickerAction[] = [];
 
     if (request.kind === 'commands') {
+      if (composerActions) actions.push(...composerActions);
       const platform = root?.ownerDocument.defaultView?.navigator.platform ?? navigator.platform;
       for (const entry of KEYMAP) {
         const {id, label, scope} = entry;
