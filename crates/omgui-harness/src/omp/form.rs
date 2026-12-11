@@ -17,7 +17,7 @@ pub struct ParsedForm {
 }
 
 #[derive(Clone, Debug)]
-struct Choice { name: String, label: String, multi: bool, select: bool, required: bool, total: usize, has_other: bool, opts: Vec<(String, String, bool)> }
+struct Choice { name: String, label: String, multi: bool, select: bool, required: bool, total: usize, has_other: bool, has_placeholder: bool, opts: Vec<(String, String, bool)> }
 
 impl Choice {
     fn is_array(&self) -> bool { self.multi && self.total > 1 }
@@ -48,7 +48,7 @@ pub fn parse(html: &str) -> ParsedForm {
             let ci = *groups.entry(name.clone()).or_insert_with(|| {
                 let lbl = if !caption.is_empty() { std::mem::take(caption) } else { legend.to_owned() };
                 props.insert(name.clone(), Value::Null);
-                choices.push(Choice { name: name.clone(), label: lbl, multi, select: false, required: false, total: 0, has_other: false, opts: Vec::new() });
+                choices.push(Choice { name: name.clone(), label: lbl, multi, select: false, required: false, total: 0, has_other: false, has_placeholder: false, opts: Vec::new() });
                 choices.len() - 1
             });
             caption.clear();
@@ -102,7 +102,7 @@ pub fn parse(html: &str) -> ParsedForm {
                         let ci = *groups.entry(name.clone()).or_insert_with(|| {
                             let lbl = a.get("id").and_then(|id| for_labels.get(id)).cloned().or_else(|| (!caption.is_empty()).then(|| std::mem::take(&mut caption))).or_else(|| (!legend.is_empty()).then(|| legend.clone())).unwrap_or_default();
                             props.insert(name.clone(), Value::Null);
-                            choices.push(Choice { name, label: lbl, multi: a.contains_key("multiple"), select: true, required: a.contains_key("required"), total: 0, has_other: false, opts: Vec::new() });
+                            choices.push(Choice { name, label: lbl, multi: a.contains_key("multiple"), select: true, required: a.contains_key("required"), total: 0, has_other: false, has_placeholder: false, opts: Vec::new() });
                             choices.len() - 1
                         });
                         caption.clear();
@@ -174,7 +174,7 @@ pub fn parse(html: &str) -> ParsedForm {
         if !v.is_null() { properties.insert(k, v); continue; }
         let Some(&ci) = groups.get(&k) else { continue };
         let c = &mut choices[ci];
-        if !c.multi && c.select && !c.opts.iter().any(|o| o.2) && let Some(first) = c.opts.first_mut() { first.2 = true; }
+        if !c.multi && c.select && !c.has_placeholder && !c.opts.iter().any(|o| o.2) && let Some(first) = c.opts.first_mut() { first.2 = true; }
         if c.required && !c.is_other() { required.push(Value::String(c.name.clone())); }
         let label = if !c.label.is_empty() { c.label.clone() } else if c.total == 1 { c.opts.first().filter(|o| !o.1.is_empty()).map_or(c.name.clone(), |o| o.1.clone()) } else { c.name.clone() };
         let entries: Vec<Value> = c.opts.iter().map(|(v, l, _)| json!({"const": v, "title": if l.is_empty() { v } else { l }})).collect();
@@ -232,7 +232,13 @@ impl ParsedForm {
 }
 
 fn push_opt(c: &mut Choice, value: String, label: String, checked: bool, disabled: bool) -> Option<usize> {
+    let placeholder = c.select && !c.multi && c.required && c.total == 0 && value.is_empty();
     c.total += 1;
+    // A required dropdown's first empty option is the prompt, not an answer.
+    if placeholder {
+        c.has_placeholder = true;
+        return None;
+    }
     c.has_other |= starts_with_other(&label);
     if disabled { return None; }
     c.opts.push((value, label, checked));

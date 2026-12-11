@@ -30,7 +30,7 @@ function DecisionError({children}: {children: string}) {
 
 const declineValues = ['deny', 'no', 'reject'];
 
-function ChoiceInputs({label, description, options, multi, required, disabled, value, onChange}: {
+function ChoiceInputs({label, description, options, multi, required, disabled, value, onChange, onConfirm}: {
   label: string;
   description?: string;
   options: Option[];
@@ -39,18 +39,42 @@ function ChoiceInputs({label, description, options, multi, required, disabled, v
   disabled: boolean;
   value: string[];
   onChange: (values: string[]) => void;
+  onConfirm?: () => void;
 }) {
   if (multi) {
     return (
-      <CheckboxList label={label} description={description} isRequired={required} isDisabled={disabled}
+      <CheckboxList label={label} description={description} isRequired={required} isOptional={!required} isDisabled={disabled}
         value={value} onChange={onChange}>
         {options.map(option => <CheckboxListItem key={option.value} label={option.label} value={option.value} />)}
       </CheckboxList>
     );
   }
+  const lastNumber = Math.min(options.length, 9);
+  const hint = onConfirm && lastNumber > 0
+    ? `With a choice focused, press ${lastNumber === 1 ? '1' : `1–${lastNumber}`} to select, then Enter to submit.`
+    : undefined;
   return (
-    <RadioList label={label} description={description} isRequired={required} isDisabled={disabled}
-      value={value[0] ?? ''} onChange={choice => onChange(choice === '' ? [] : [choice])}>
+    <RadioList label={label} description={description && hint ? `${description} ${hint}` : description || hint}
+      isRequired={required} isOptional={!required} isDisabled={disabled}
+      value={value[0] ?? ''} onChange={choice => onChange(choice === '' ? [] : [choice])}
+      onKeyDown={onConfirm && (event => {
+        if (disabled || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+          event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const target = event.target as HTMLInputElement;
+        if (!target.matches('input[type="radio"]') || target !== target.ownerDocument.activeElement) return;
+        if (event.key === 'Enter' && target.checked && target.value !== '') {
+          event.preventDefault();
+          onConfirm();
+        } else if (/^[1-9]$/.test(event.key)) {
+          const option = options[Number(event.key) - 1];
+          if (!option) return;
+          const radio = event.currentTarget.querySelector<HTMLInputElement>(`input[type="radio"][value="${CSS.escape(option.value)}"]`);
+          if (!radio) return;
+          event.preventDefault();
+          radio.focus();
+          radio.click();
+        }
+      })}>
       {!required && <RadioListItem label="No selection" value="" />}
       {options.map(option => <RadioListItem key={option.value} label={option.label} value={option.value} />)}
     </RadioList>
@@ -249,9 +273,13 @@ function errorText(error: unknown) {
 function FormControls({decision, disabled, submit}: ControlsProps) {
   const schema = useMemo(() => {
     try {
-      return {fields: parseFields(decision.fields), error: null};
+      const fields = parseFields(decision.fields);
+      const required = fields.find(field => field.required);
+      const keyboardChoice = required?.kind === 'choice' && !fields.some(field => field !== required && field.required)
+        ? required : undefined;
+      return {fields, keyboardChoice, error: null};
     } catch (error) {
-      return {fields: null, error: errorText(error)};
+      return {fields: null, keyboardChoice: undefined, error: errorText(error)};
     }
   }, [decision.fields]);
   const [edits, setEdits] = useState(() => new Map<string, FieldValue>());
@@ -283,7 +311,8 @@ function FormControls({decision, disabled, submit}: ControlsProps) {
         const props = {label: field.label, description: field.description, isDisabled: disabled};
         if (Array.isArray(value) && (field.kind === 'choice' || field.kind === 'choices')) {
           return <ChoiceInputs key={field.name} label={field.label} description={field.description} options={field.options}
-            multi={field.kind === 'choices'} required={field.required} disabled={disabled} value={value} onChange={setValue} />;
+            multi={field.kind === 'choices'} required={field.required} disabled={disabled} value={value} onChange={setValue}
+            onConfirm={field === schema.keyboardChoice ? sendForm : undefined} />;
         }
         if (typeof value === 'boolean') {
           return <CheckboxInput key={field.name} {...props} value={value} onChange={setValue} />;
