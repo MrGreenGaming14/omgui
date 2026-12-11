@@ -275,7 +275,7 @@ impl Mapper {
         self.ledger.session
     }
 
-    fn turn(&self) -> Option<NodeId> {
+    pub(super) fn turn(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
     }
 

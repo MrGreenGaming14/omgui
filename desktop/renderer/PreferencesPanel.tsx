@@ -453,7 +453,7 @@ function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance'
             <VStack gap={1} className="preferences-setting-copy">
               <Text as="p" id={busyModeLabelId} type="label">Messages while busy</Text>
               <Text as="p" id={busyModeHelpId} type="supporting">
-                Both wait for the current turn to finish. Queue goes after earlier messages; Steer goes ahead of queued followups. Ctrl+Enter uses the other mode for one message.
+                Queue sends messages in order after the current turn ends. Steer adds a message to the current turn at the next available step, such as after a tool finishes. If Steer is unavailable, the message stays in your draft. Ctrl+Enter uses the other mode for one message.
               </Text>
             </VStack>
             <VStack className="preferences-setting-control">

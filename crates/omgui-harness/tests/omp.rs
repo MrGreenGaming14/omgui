@@ -1800,9 +1800,16 @@ await-file complete-following
     sink.until("the reply before the steer", |dom| dom.iter().any(|n| n.text == "Before steering")).await;
 
     let editor_files = DraftAttachments { files: vec!["parser.rs".into()], ..Default::default() };
-    detach_omp_prompt(session.as_ref(), &fake, Prompt {
-        text: "Use the parser".into(), by: "steering author".into(), editor_files: editor_files.clone(), ..Default::default()
-    }, 2).await;
+    let target = sink.inner.with_dom(|dom| dom.iter().find(|n| n.kind == ElementKind::Turn).unwrap().id);
+    {
+        let steer = session.steer_with_delivery(target, Prompt {
+            text: "Use the parser".into(), by: "steering author".into(), editor_files: editor_files.clone(), ..Default::default()
+        });
+        tokio::select! {
+            result = steer => panic!("steer returned before detachment: {result:?}"),
+            () = wait_for_omp_command(&fake, "prompt", 2) => {}
+        }
+    }
     std::fs::write(dir.path().join("echo-steer"), "").unwrap();
     sink.until("the reply after the steer echo", |dom| dom.iter().any(|n| n.text == "After steering")).await;
     std::fs::write(dir.path().join("complete-primary"), "").unwrap();
@@ -1822,9 +1829,12 @@ await-file complete-following
         turn.id
     });
     tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    let stale = || session.steer_with_delivery(primary, Prompt { text: "Stale guidance".into(), ..Default::default() });
+    assert_eq!(stale().await.unwrap_err().into_error().code, Errc::Busy);
 
     session.send(Prompt { text: "Next prompt".into(), ..Default::default() }).await.unwrap();
     sink.until("the reply in the next turn", |dom| dom.iter().any(|n| n.text == "Next reply")).await;
+    assert_eq!(stale().await.unwrap_err().into_error().code, Errc::Busy);
     let frames = fake.received();
     let prompts: Vec<_> = frames.iter().filter(|frame| frame["type"] == "prompt").collect();
     let [first, steer, following] = prompts.as_slice() else { panic!("expected exactly three prompt requests") };

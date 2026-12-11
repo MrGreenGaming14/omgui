@@ -1205,7 +1205,7 @@ impl OmpSession {
         RewindOutcome::Unknown(error)
     }
 
-    async fn send_prompt(&self, prompt: Prompt) -> Result<(), DeliveryError> {
+    async fn send_prompt(&self, prompt: Prompt, expected_turn: Option<NodeId>) -> Result<(), DeliveryError> {
         drop(self.shared.available_prompt_slot()?);
         let mut images = Vec::new();
         // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
@@ -1223,15 +1223,24 @@ impl OmpSession {
             let id = self.client.reserve_prompt_id();
             let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
             let (reply, response) = tokio::sync::oneshot::channel();
-            self.shared.update(|mapper, w| {
-                let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
+            let sent = self.shared.update(|mapper, w| {
+                // Check again after reading attachments, under the same mapper lock
+                // as the write. OMP has no expected-turn field on the wire.
+                let state = mapper.state();
+                if expected_turn.is_some_and(|turn| mapper.turn() != Some(turn) || state != SessionState::Running) {
+                    return Ok(false);
+                }
+                let streaming_behavior = (state != SessionState::Idle).then_some("steer");
                 mapper.apply(Input::Sent { id: id.clone(), prompt }, w)?;
                 if let Err(error) = self.client.send_prompt_as(&id, message, images, streaming_behavior) {
                     mapper.withdraw(w, &id)?;
                     return Err(error.into());
                 }
-                Ok(())
+                Ok(true)
             }).map_err(DeliveryError::Uncertain)?;
+            if !sent {
+                return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "The selected OMP turn is no longer running")));
+            }
             *pending = Some(PromptDelivery { id, reply });
             response
         };
@@ -1253,12 +1262,16 @@ impl HarnessSession for OmpSession {
     }
 
     async fn send_with_delivery(&self, prompt: Prompt) -> Result<(), DeliveryError> {
-        self.send_prompt(prompt).await
+        self.send_prompt(prompt, None).await
+    }
+
+    async fn steer_with_delivery(&self, turn: NodeId, prompt: Prompt) -> Result<(), DeliveryError> {
+        self.send_prompt(prompt, Some(turn)).await
     }
 
     async fn deliver_recovered(&self, input: RecoveredInput) -> Result<(), DeliveryError> {
         match input {
-            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt).await,
+            RecoveredInput::Prompt(prompt) => self.send_prompt(prompt, None).await,
             RecoveredInput::Shell { command, exclude } => self.shell(command, exclude).await.map_err(|error| match error.code {
                 Errc::Rejected | Errc::Busy | Errc::Unsupported => DeliveryError::Rejected(error),
                 _ => DeliveryError::Uncertain(error),

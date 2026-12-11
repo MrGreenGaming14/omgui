@@ -80,6 +80,11 @@ impl Drop for Bound {
     }
 }
 
+enum PromptTarget {
+    Send(Option<(String, bool)>),
+    Steer(NodeId),
+}
+
 impl Slot {
     pub(super) fn binding(&self) -> Option<Arc<dyn HarnessSession>> {
         let state = self.state.locked();
@@ -589,6 +594,14 @@ impl Application {
     {
         use DeliveryError::Rejected;
         let slot = self.existing_slot(id).ok_or_else(|| Rejected(missing_binding(id)))?;
+        let steer = if let Some(PromptMode::Steer { turn }) = mode {
+            // Capture the turn before waiting behind another sender or the queue
+            // drain. That work may complete or replace the turn before we dispatch.
+            let (binding, live) = self.running_journal(id, &slot).map_err(Rejected)?;
+            let active = steering_turn(binding.as_ref(), &live.writer).map_err(Rejected)?;
+            check_steering_target(turn, active).map_err(Rejected)?;
+            Some((binding, active))
+        } else { None };
         let _serial = slot.send.lock().await;
         let _lane = slot.lane.read().await;
         let (running, live) = self.running_journal(id, &slot).map_err(Rejected)?;
@@ -598,14 +611,22 @@ impl Application {
         }
         let reg = self.require_adapter(running.harness()).map_err(Rejected)?;
         let plan = self.check_send_plan(&reg, &running, &live).map_err(Rejected)?;
-        let prompt = if let Some(mode) = mode {
+        let target = if let Some((binding, turn)) = &steer {
+            check_binding(&running, Some(binding)).map_err(Rejected)?;
+            let active = steering_turn(running.as_ref(), &live.writer).map_err(Rejected)?;
+            check_steering_target(Some(*turn), active).map_err(Rejected)?;
+            PromptTarget::Steer(*turn)
+        } else {
+            PromptTarget::Send(shell)
+        };
+        let prompt = if mode == Some(PromptMode::Queue) {
             let busy = prompt_queue::busy(running.as_ref(), &live.writer);
-            match self.admit_prompt(id, &slot, &running, busy, mode, prompt)? {
+            match self.admit_prompt(id, &slot, &running, busy, prompt)? {
                 prompt_queue::Admission::Queued { sequence, receipt } => return Ok(PromptDelivery::Queued { sequence, receipt }),
                 prompt_queue::Admission::Send(prompt) => prompt,
             }
         } else { prompt };
-        self.dispatch_prompt(id, &running, &live, plan, orchestrate, prompt, shell).await?;
+        self.dispatch_prompt(id, &running, &live, plan, orchestrate, prompt, target).await?;
         Ok(PromptDelivery::Sent)
     }
 
@@ -621,14 +642,23 @@ impl Application {
     }
 
     async fn dispatch_prompt(&self, id: &str, running: &Arc<dyn HarnessSession>, live: &Live, plan: bool,
-        orchestrate: bool, mut prompt: Prompt, shell: Option<(String, bool)>) -> Result<(), DeliveryError>
+        orchestrate: bool, mut prompt: Prompt, target: PromptTarget) -> Result<(), DeliveryError>
     {
         use DeliveryError::{Rejected, Uncertain};
         if orchestrate {
             self.reserve_delegated_turn(id).map_err(|reason| Rejected(Error::new(Errc::Busy, reason)))?;
-            self.prepare_orchestrated_prompt(id, &mut prompt);
+            if matches!(&target, PromptTarget::Send(_)) {
+                self.prepare_orchestrated_prompt(id, &mut prompt);
+            }
         }
         if prompt.by.is_empty() { prompt.by.clone_from(&self.0.node); }
+        let shell = match target {
+            PromptTarget::Send(shell) => shell,
+            PromptTarget::Steer(turn) => {
+                if plan && !prompt.text.contains(plan::PLAN_STEP) { prompt.text = plan::wrap_prompt(&prompt.text); }
+                return running.steer_with_delivery(turn, prompt).await;
+            }
+        };
         let turn_policy = self.turn_policy(id, running);
         if shell.is_none() && let Some(policy) = &turn_policy {
             self.before_turn(running.as_ref(), &live.writer, policy, &mut prompt);
@@ -808,6 +838,29 @@ pub(super) fn check_binding(running: &Arc<dyn HarnessSession>, expected: Option<
 }
 
 fn missing_binding(id: &str) -> Error { Error::new(Errc::Closed, format!("Session {id} isn't running")) }
+
+fn steering_turn(running: &dyn HarnessSession, writer: &SessionWriter) -> Result<NodeId> {
+    let state = running.state();
+    writer.with_dom(|dom| {
+        if state == SessionState::Waiting || dom.iter().any(waiting) {
+            return fail(Errc::Busy, "Answer the pending decision before steering the current turn.");
+        }
+        if state == SessionState::Running
+            && let Some(turn) = crate::delegation::sessions::turns(dom).last()
+                .filter(|turn| turn.str_attr(attr::STATUS) == Some(TurnStatus::Running.as_str()))
+        {
+            return Ok(turn.id);
+        }
+        fail(Errc::Busy, "There is no active turn to steer. Use Send or Queue instead.")
+    })
+}
+
+fn check_steering_target(expected: Option<NodeId>, active: NodeId) -> Result<()> {
+    if expected.is_some_and(|turn| turn != active) {
+        return fail(Errc::Conflict, "The selected turn has already ended. Use Send or Queue instead.");
+    }
+    Ok(())
+}
 
 fn waiting(node: &omgui_core::Node) -> bool { node.kind == ElementKind::Decision && node.str_attr(attr::STATUS) == Some(DecisionStatus::Waiting.as_str()) }
 

@@ -16,7 +16,7 @@ type Delivery = Result<QueuedDelivery, DeliveryError>;
 pub enum QueuedDelivery { Sent, Withdrawn }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptMode { Steer, Queue }
+pub enum PromptMode { Steer { turn: Option<NodeId> }, Queue }
 
 #[derive(Debug)]
 pub enum PromptDelivery {
@@ -33,7 +33,6 @@ pub(super) enum Admission {
 
 struct QueuedPrompt {
     sequence: u64,
-    mode: PromptMode,
     prompt: Prompt,
     receipt: oneshot::Sender<Delivery>,
 }
@@ -102,7 +101,7 @@ impl Application {
         true
     }
 
-    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, mode: PromptMode, prompt: Prompt)
+    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
         -> Result<Admission, DeliveryError>
     {
         let mut state = slot.state.locked();
@@ -113,14 +112,7 @@ impl Application {
         }
         let (receipt, received) = oneshot::channel();
         let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let queued = QueuedPrompt { sequence, mode, prompt, receipt };
-        if mode == PromptMode::Steer
-            && let Some(first_followup) = queue.prompts.iter().position(|pending| pending.mode == PromptMode::Queue)
-        {
-            queue.prompts.insert(first_followup, queued);
-        } else {
-            queue.prompts.push_back(queued);
-        }
+        queue.prompts.push_back(QueuedPrompt { sequence, prompt, receipt });
         if queue.task.is_none() {
             let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
             queue.task = Some(task.abort_handle());
@@ -222,7 +214,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     };
     let QueuedPrompt { prompt, receipt, .. } = queued;
     let delivery = match app.require_adapter(running.harness()).and_then(|reg| app.check_send_plan(&reg, &running, &live)) {
-        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, None).await,
+        Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, PromptTarget::Send(None)).await,
         Err(error) => Err(DeliveryError::Rejected(error)),
     };
     if let Err(error) = &delivery {

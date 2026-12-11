@@ -50,7 +50,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], 'queue', [], '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'steer', [], '42', '/tmp/session-store']],
     [requests.reconnectSession, [row.id, 'do not send this draft']],
     [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
@@ -232,6 +232,16 @@ test('enforces both prompt image count and aggregate byte limits', () => {
   assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
 });
 
+test('only a steer can target a valid active journal turn', () => {
+  const target = '18446744073709551615';
+  const args = [row.id, 'Focus on the west beds', undefined, 'steer', undefined, target] as const;
+  assert.deepEqual(requests.send.parse(args), args);
+  assert.throws(() => requests.send.parse([row.id, 'Later', undefined, 'queue', undefined, target]), /steer turn ID/);
+  for (const invalid of [42, '0', '042', `${target}0`, '/tmp/session-store']) {
+    assert.throws(() => requests.send.parse([...args.slice(0, -1), invalid]), /steer turn ID/);
+  }
+});
+
 test('accepts valid file-only and mixed prompts while rejecting unsafe filenames, extra keys, and raw paths', () => {
   const txt = { name: 'notes.txt', bytes: new TextEncoder().encode('hello') };
   const emptyFile = { name: 'Makefile', bytes: new Uint8Array(0) };
@@ -330,9 +340,9 @@ test('projects transcript data and rejects malformed messages or status', () => 
   const message = { id: 'm1', role: 'assistant', text: 'Hello' };
   assert.deepEqual(
     parseTranscript(JSON.stringify({
-      messages: [{ ...message, hidden: true }], status: 'Working', working: true, decisions: [], hidden: true,
+      messages: [{ ...message, hidden: true }], status: 'Working', working: true, activeTurn: '42', decisions: [], hidden: true,
     })),
-    { messages: [message], status: 'Working', working: true, decisions: [] },
+    { messages: [message], status: 'Working', working: true, activeTurn: '42', decisions: [] },
   );
   for (const transcript of [
     null,
@@ -341,6 +351,7 @@ test('projects transcript data and rejects malformed messages or status', () => 
     { messages: [{ ...message, text: 42 }], status: '', working: false, decisions: [] },
     { messages: [], status: null, working: false, decisions: [] },
     { messages: [], status: '', working: 'false', decisions: [] },
+    { messages: [], status: 'Working', working: true, activeTurn: 42, decisions: [] },
     { messages: [], status: '', working: false },
   ]) {
     assert.throws(() => parseTranscript(JSON.stringify(transcript)), /Invalid transcript/);

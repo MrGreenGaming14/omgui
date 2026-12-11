@@ -486,12 +486,12 @@ function Workspace() {
     refreshHistory();
   }
 
-  async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
+  async function send(session: string, submitted: Draft, mode?: BusySendMode, turn?: string) {
     if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
     patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
     drafts.take(session, submitted);
-    const result = await deliverDraft(session, submitted, mode);
+    const result = await deliverDraft(session, submitted, mode, turn);
     const active = sendingSessions.delete(session);
     if (result.state !== 'queued') {
       if (active) finishDelivery(session, submitted, result);
@@ -630,7 +630,7 @@ function Workspace() {
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
     busyMessageMode,
-    send: mode => { if (id) void send(id, drafts.getSnapshot(id).draft, mode); },
+    send: (mode, turn) => { if (id) void send(id, drafts.getSnapshot(id).draft, mode, turn); },
     queued: id ? queued.get(id) : undefined,
     withdrawQueued,
     sendBlocked: reason => patchOperation(id, current => ({...current, deliveryFailure: undefined,
