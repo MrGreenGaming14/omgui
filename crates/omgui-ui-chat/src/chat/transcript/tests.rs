@@ -353,6 +353,20 @@ fn transcript_find_matches_literal_bodies_and_wraps_by_occurrence() {
 }
 
 #[test]
+fn transcript_find_selects_a_prefix_ending_in_greek_sigma() {
+    let dom = transcript_dom("ΟΣΑ", "", None);
+    let mut state = State::default();
+    state.load(&dom);
+    let first = state.items[0].key;
+    let _ = state.update_find(FindMessage::Open, &dom);
+    for query in ["ΟΣ", "οσ", "ος"] {
+        let _ = state.update_find(FindMessage::QueryChanged(query.into()), &dom);
+        let selected = state.find.selected_occurrence().map(|hit| (hit.key, hit.start..hit.end));
+        assert_eq!(selected, Some((first, 0..4)), "query {query:?}");
+    }
+}
+
+#[test]
 fn transcript_find_tracks_streaming_removal_and_reload_without_jumping() {
     use omgui_core::Draft;
     let mut dom = transcript_dom("Unrelated", "NEE", Some("Another needle"));

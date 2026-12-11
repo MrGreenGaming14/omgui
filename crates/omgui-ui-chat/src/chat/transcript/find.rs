@@ -55,7 +55,7 @@ impl Find {
     }
 
     pub fn query(&mut self, query: String, items: &[Item], dom: &Dom) {
-        self.needle = query.to_lowercase();
+        self.needle = fold_for_search(&query);
         self.query = query;
         self.clear_matches();
         if self.searching() {
@@ -148,8 +148,8 @@ fn matching_occurrences<'a>(items: &'a [Item], dom: &'a Dom, needle: &'a str) ->
 }
 
 fn matching_ranges<'a>(body: &'a str, needle: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
-    let lowered = (!body.is_ascii()).then(|| body.to_lowercase());
-    let ascii = lowered.is_none() && needle.is_ascii();
+    let folded = (!body.is_ascii()).then(|| fold_for_search(body));
+    let ascii = folded.is_none() && needle.is_ascii();
     let mut source = body.char_indices();
     let mut offset = 0;
     std::iter::from_fn(move || {
@@ -160,24 +160,30 @@ fn matching_ranges<'a>(body: &'a str, needle: &'a str) -> impl Iterator<Item = R
             return Some(start..offset);
         }
 
-        let lowered = lowered.as_deref()?;
-        let start = offset + lowered[offset..].find(needle)?;
+        let folded = folded.as_deref()?;
+        let start = offset + folded[offset..].find(needle)?;
         let end = start + needle.len();
-        // Project to whole source characters. Contextual final sigma has the
-        // same lowercase width as ordinary sigma, so offsets still align.
+        // Project to whole source characters using the same fold as the search.
         let source_start = source.by_ref().find_map(|(index, ch)| {
-            offset += lowercase_width(ch);
+            offset += folded_width(ch);
             (offset > start).then_some(index)
         })?;
         while offset < end {
-            offset += lowercase_width(source.next()?.1);
+            offset += folded_width(source.next()?.1);
         }
         // Resume after the whole source span even if it ended in an expansion.
         Some(source_start..source.offset())
     })
 }
 
-fn lowercase_width(ch: char) -> usize { ch.to_lowercase().map(char::len_utf8).sum() }
+fn fold_for_search(text: &str) -> String { text.chars().flat_map(fold_char).collect() }
+
+fn fold_char(ch: char) -> std::char::ToLowercase {
+    // Lowercase each character independently, treating both sigmas alike.
+    (if ch == 'ς' { 'σ' } else { ch }).to_lowercase()
+}
+
+fn folded_width(ch: char) -> usize { fold_char(ch).map(char::len_utf8).sum() }
 
 pub(super) fn selected_row(theme: &Theme) -> container::Style {
     container::Style { border: iced::Border { color: Tone::Accent.color(theme), width: 1.0, radius: 4.0.into() }, ..Default::default() }
@@ -227,7 +233,7 @@ impl Widget<Message, Theme, Renderer> for Keys<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::matching_ranges;
+    use super::{fold_for_search, matching_ranges};
 
     #[test]
     fn finds_repeated_non_overlapping_ascii_occurrences() {
@@ -238,6 +244,6 @@ mod tests {
     fn projects_unicode_occurrences_to_non_overlapping_source_ranges() {
         assert_eq!(matching_ranges("aİİ", "i").collect::<Vec<_>>(), [1..3, 3..5]);
         assert_eq!(matching_ranges("İİİ", "\u{307}i").collect::<Vec<_>>(), [0..4]);
-        assert_eq!(matching_ranges("ΟΣ οσ", "ος").collect::<Vec<_>>(), [0..4]);
+        assert_eq!(matching_ranges("ΟΣ οσ", &fold_for_search("ος")).collect::<Vec<_>>(), [0..4, 5..9]);
     }
 }
