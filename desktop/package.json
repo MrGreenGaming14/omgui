@@ -21,6 +21,7 @@
   "dependencies": {
     "@astryxdesign/core": "0.7.19",
     "@astryxdesign/theme-neutral": "0.7.19",
+    "@fontsource/jetbrains-mono": "5.3.1",
     "@stylexjs/stylex": "0.19.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"

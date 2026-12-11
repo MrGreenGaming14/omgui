@@ -23,6 +23,7 @@ import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
 import {AttachImages} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
+import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 
 interface TranscriptRead {
@@ -31,25 +32,6 @@ interface TranscriptRead {
   error?: string;
   revision?: number;
   startedAt?: number;
-}
-
-function sameTranscript(previous: Transcript, next: Transcript) {
-  return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
-    && previous.disconnect === next.disconnect
-    && previous.composerActivity?.kind === next.composerActivity?.kind
-    && previous.composerActivity?.detail === next.composerActivity?.detail
-    && previous.messages.length === next.messages.length
-    && previous.messages.every((message, index) => {
-      const other = next.messages[index];
-      const a = message.activity;
-      const b = other.activity;
-      return message.id === other.id && message.role === other.role && message.text === other.text
-        && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
-        && message.images?.length === other.images?.length
-        && (!message.images || message.images.every((image, i) =>
-          image.key === other.images![i].key && image.label === other.images![i].label));
-    })
-    && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
 }
 
 function useTranscript(id: string | null, revision: number, sending: boolean) {
@@ -127,9 +109,10 @@ type QueuedControls = {
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
-const Message = memo(function Message({id, sessionId, role, text, images, activity, withdrawQueued, withdrawing}:
+const Message = memo(function Message({id, sessionId, role, text, images, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
   Transcript['messages'][number] & {
     sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
+    autoExpandPreview: boolean; working: boolean;
   }) {
   if (role === 'queued') return (
     <ChatMessage sender="user">
@@ -187,7 +170,7 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
   if (role === 'assistant') {
     return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
   }
-  return <MessageContent role={role} text={text} activity={activity} />;
+  return <MessageContent role={role} text={text} activity={activity} autoExpandPreview={autoExpandPreview} working={working} />;
 });
 
 interface NewSession {
@@ -555,11 +538,16 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
   );
   const messages = data?.messages;
   const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
-  const messageRows = useMemo(() => id && messages?.map(message => {
-    const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
-    return <Message key={`${id}:${message.id}`} sessionId={id} {...message}
-      withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
-  }), [id, messages, queued, withdrawQueued]);
+  const messageRows = useMemo(() => {
+    if (!id || !messages) return;
+    const latestPreview = latestToolPreviewId(messages, working);
+    return messages.map(message => {
+      const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
+      return <Message key={`${id}:${message.id}`} sessionId={id} {...message}
+        autoExpandPreview={message.id === latestPreview} working={working && Boolean(message.activity?.preview)}
+        withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
+    });
+  }, [id, messages, working, queued, withdrawQueued]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={

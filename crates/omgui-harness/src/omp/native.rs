@@ -576,7 +576,12 @@ impl Writer {
                     let message = json!({"role": "user", "content": [{"type": "text", "text": item.text}], "timestamp": ts});
                     self.emit(item.id, ts, json!({"type": "message", "message": message}));
                 }
-                (K::Message, Some(Role::Assistant)) | (K::Call, _) => group.push(item),
+                (K::Message, Some(Role::Assistant)) => group.push(item),
+                // A streamed draft can be discarded without ever running. It
+                // is transcript UI state, not a replayable native invocation.
+                (K::Call, _) if item.int_attr(attr::STARTED).is_some()
+                    || !matches!(item.str_attr(attr::STATUS), Some("pending" | "cancelled" | "error"))
+                    || dom.children_of_kind(item.id, K::Result).next().is_some() => group.push(item),
                 _ => {}
             }
         }

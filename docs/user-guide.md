@@ -9,6 +9,7 @@
 - Use the **Session tree** tile to navigate related conversations. **Fork session** starts a separate branch; **Rewind** on a user message goes back to an earlier point. Read the rewind dialog before confirming; don't rely on a conversation rewind to reverse external changes. **Import native session…** and **Export session as native file** are for supported harness formats, not general transcript conversion. See [Data and backups](data.md) before deleting or moving history.
 - In Electron, **Settings → General → Messages while busy** chooses what Enter does during a turn. **Queue** (the default) adds a follow-up. **Steer** puts guidance ahead of regular follow-ups. Both appear as queued messages and wait for the running turn to finish; neither interrupts it. **Ctrl+Enter** uses the other mode for just that message. Use **Stop** to interrupt the turn.
 - On a queued bubble, choose **Edit** to take the message out of the queue and return it to the composer with its attachments. Any newer draft text stays there too. Choose **Cancel** to discard only that queued message. Neither action stops the running turn.
+- In Electron chat, the latest command, edit or write opens automatically. Its shaded preview reveals incoming text token by token. Long lines end visually in an ellipsis rather than wrapping; the underlying output is unchanged. Command elapsed time stops when execution finishes. Select an activity row to collapse it or inspect an earlier call.
 
 ## Approvals and declines
 
