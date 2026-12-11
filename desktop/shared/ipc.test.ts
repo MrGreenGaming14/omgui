@@ -14,6 +14,7 @@ const row: SessionRow = {
   id: 'session-id',
   title: 'Example session',
   project: null,
+  delegated: false,
   harness: null,
   node: 'local',
   waiting: false,
@@ -500,6 +501,7 @@ test('rejects malformed native session lists and rows', () => {
   }
   for (const wrongField of [
     { id: 1 }, { title: null }, { project: false }, { harness: {} }, { node: null },
+    { delegated: 'false' },
     { waiting: 'false' }, { working: 'true' }, { bound: 1 }, { updated: '1' }, { updated: 1.5 },
   ]) {
     const json = JSON.stringify([{ ...row, seq: 0, ...wrongField }]);
@@ -511,7 +513,7 @@ test('rejects malformed native session lists and rows', () => {
 });
 
 test('projects only renderer fields while accepting the maximum native sequence', () => {
-  const named = { ...row, id: 'second', project: 'work', harness: 'example', working: true };
+  const named = { ...row, id: 'second', project: 'work', delegated: true, harness: 'example', working: true };
   const json = `[${withWireSeq('18446744073709551615')},${JSON.stringify({ ...named, seq: 0 })}]`;
   assert.deepEqual(parseSessionRows(json), [row, named]);
   assert.deepEqual(parseSessionRows('[]'), []);

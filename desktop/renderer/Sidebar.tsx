@@ -1,5 +1,6 @@
 import {memo, useCallback, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -39,6 +40,9 @@ interface SidebarProps {
   searching: boolean;
   onSearch: (query: string) => void;
   onSetProjectExpanded: (project: string, open: boolean) => void;
+  hasDelegated: boolean;
+  showDelegated: boolean;
+  onShowDelegated: (show: boolean) => void;
   pins: ReadonlySet<string> | null;
   pinError: string | null;
   onPin: (id: string, pinned: boolean) => Promise<void>;
@@ -194,6 +198,7 @@ const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, 
       </>}>
       <VStack gap={0} className="row-label">
         <Text maxLines={1} hasTruncateTooltip={false} weight={active ? 'semibold' : undefined}>{title}</Text>
+        {row.delegated && <Text type="supporting" color="secondary">Delegated</Text>}
         {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
       </VStack>
     </SidebarRow>
@@ -202,6 +207,7 @@ const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, 
 
 export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
+  hasDelegated, showDelegated, onShowDelegated,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
   onNewInProject, onSessionChanged, onProjectChanged,
   selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest,
@@ -304,6 +310,9 @@ export const Sidebar = memo(function Sidebar({
         {projects.length > 0 && (
           <section aria-label="Projects" className="rail-group">
             <Text as="h2" type="supporting" color="secondary" className="rail-caption">Projects</Text>
+            {hasDelegated && <VStack className="rail-caption">
+              <CheckboxInput size="sm" label="Show delegated sessions" value={showDelegated} onChange={onShowDelegated} />
+            </VStack>}
             {projects.map(({project, rows, active, open}) => {
               const isPinned = projectPins?.has(project);
               const pinnedStatus = pinnedProjectStatuses.get(project);

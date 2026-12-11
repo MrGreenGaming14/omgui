@@ -27,6 +27,8 @@ import {ConversationTile, ConversationTilesProvider, type QueuedAction} from './
 import type {BusySendMode} from '../shared/preferences';
 import {changeDraftText, emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
+import {outgoingMessage, type Outgoing} from './outgoing';
+import {createTranscriptStore} from './transcriptModel';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
 import {createSessionChangeFeed} from './sessionChanges';
@@ -66,6 +68,7 @@ type SendFeedback = {message: string; failed?: boolean};
 type QueuedSubmission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
 interface OperationState {
   send?: boolean;
+  outgoing?: Outgoing[];
   interrupt?: boolean;
   reconnect?: boolean;
   sendFeedback?: SendFeedback;
@@ -121,6 +124,7 @@ function Workspace() {
   const [{refresh, invalidate: invalidateHistory, cancel, markSeen, remove}] = useState(() =>
     createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
   const [sessionChanges] = useState(createSessionChangeFeed);
+  const [transcripts] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
   const [pins, setPins] = useState<Set<string> | null>(null);
   const [projectPins, setProjectPins] = useState<Set<string> | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
@@ -291,7 +295,8 @@ function Workspace() {
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
     didSelectInitial.current = true;
-    if (history.rows[0]) activateSession(history.rows[0].id);
+    const initial = history.rows.find(row => !row.delegated || !row.project?.trim());
+    if (initial) activateSession(initial.id);
     else setId(null);
   }, [history, activateSession]);
 
@@ -322,6 +327,8 @@ function Workspace() {
   const rows = useMemo(() => created && !historyRows.some(row => row.id === created.id)
     ? [created, ...historyRows] : historyRows, [created, historyRows]);
   const [search, setSearch] = useState('');
+  const [showDelegated, setShowDelegated] = useState(false);
+  const hasDelegated = useMemo(() => rows.some(row => row.delegated && row.project?.trim()), [rows]);
   const [expanded, setExpanded] = useState(new Map<string, boolean>());
   const setProjectExpanded = useCallback((project: string, open: boolean) => {
     setExpanded(current => new Map(current).set(project, open));
@@ -331,7 +338,7 @@ function Workspace() {
   const active = rows.find(row => row.id === id);
   const selectedProject = id === null ? newProject : active?.project?.trim();
   const groups = useMemo(() => {
-    const groups = groupSessions(rows, terms, pins);
+    const groups = groupSessions(rows, terms, pins, showDelegated);
     for (const row of groups.pinned) {
       const project = row.project?.trim();
       if (project && !groups.projects.has(project)) groups.projects.set(project, []);
@@ -342,7 +349,7 @@ function Workspace() {
       if (terms.every(term => name.includes(term))) groups.projects.set(project, []);
     }
     return groups;
-  }, [rows, terms, pins, projectNames]);
+  }, [rows, terms, pins, projectNames, showDelegated]);
   const sections = useMemo(() => {
     const result = sessionSections(groups, searching, expanded, id);
     if (selectedProject) {
@@ -533,7 +540,11 @@ function Workspace() {
     }
   }, [drafts, patchOperation, invalidateHistory]);
 
-  const finishDelivery = useCallback((session: string, submitted: Draft, result: DeliveryOutcome, wasQueued = false) => {
+  const clearOutgoing = useCallback((session: string, delivered: Outgoing[]) => {
+    patchOperation(session, current => current.outgoing === delivered ? {...current, outgoing: undefined} : current);
+  }, [patchOperation]);
+
+  const finishDelivery = useCallback((session: string, submitted: Draft, result: DeliveryOutcome, outgoing: Outgoing, wasQueued = false) => {
     let feedback: SendFeedback | undefined;
     switch (result.state) {
       case 'rejected':
@@ -549,6 +560,9 @@ function Workspace() {
     }
     patchOperation(session, current => ({
       ...current, revision: (current.revision ?? 0) + 1,
+      outgoing: result.state === 'accepted'
+        ? current.outgoing?.map(item => item === outgoing ? {...item, accepted: true} : item)
+        : current.outgoing?.filter(item => item !== outgoing),
       ...(wasQueued ? {deliveryFailure: feedback ?? current.deliveryFailure} : {send: false, sendFeedback: feedback}),
     }));
     invalidateHistory();
@@ -557,12 +571,15 @@ function Workspace() {
   const send = useCallback(async (session: string, submitted: Draft, mode?: BusySendMode, turn?: string) => {
     if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
-    patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
+    const snapshot = transcripts.getSnapshot();
+    const outgoing = outgoingMessage(submitted, snapshot.id === session ? snapshot.data?.messages : undefined);
+    patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined,
+      outgoing: [...current.outgoing ?? [], outgoing]}));
     drafts.take(session, submitted);
     const result = await deliverDraft(session, submitted, mode, turn);
     const active = sendingSessions.delete(session);
     if (result.state !== 'queued') {
-      if (active) finishDelivery(session, submitted, result);
+      if (active) finishDelivery(session, submitted, result, outgoing);
       return;
     }
     const {receipt, rowId} = result;
@@ -571,7 +588,9 @@ function Workspace() {
     }));
     if (!active) return;
     updateQueue(session, queue => queue.set(rowId, {receipt, draft: submitted}));
-    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1}));
+    const waiting = {...outgoing, queueId: rowId};
+    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1,
+      outgoing: current.outgoing?.map(item => item === outgoing ? waiting : item)}));
     invalidateHistory();
     const outcome = await delivery;
     const item = pendingDeliveries.current.get(session)?.get(rowId);
@@ -581,8 +600,8 @@ function Workspace() {
       drafts.restore(session, item.draft);
       if (navigation.current === item.withdrawal.navigation) focusEditor();
     }
-    finishDelivery(session, item.draft, outcome, true);
-  }, [sendingSessions, patchOperation, drafts, finishDelivery, updateQueue, invalidateHistory, focusEditor]);
+    finishDelivery(session, item.draft, outcome, waiting, true);
+  }, [sendingSessions, transcripts, patchOperation, drafts, finishDelivery, updateQueue, invalidateHistory, focusEditor]);
 
   const start = useCallback(async (sendDraft: boolean) => {
     if (!harness || launching.current) return;
@@ -594,7 +613,8 @@ function Workspace() {
     const submitted = sendDraft ? draft : undefined;
     if (submitted) drafts.take(null, submitted);
     drafts.setError(null, undefined);
-    patchOperation(null, current => ({...current, sendFeedback: undefined}));
+    const outgoing = submitted ? [outgoingMessage(submitted)] : undefined;
+    patchOperation(null, current => ({...current, outgoing, sendFeedback: undefined}));
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness);
@@ -626,6 +646,7 @@ function Workspace() {
       if (navigation.current === request) focusEditor();
     } finally {
       launching.current = false;
+      patchOperation(null, current => ({...current, outgoing: undefined}));
       setStarting(false);
     }
   }, [harness, drafts, patchOperation, newProject, focusEditor, select, invalidateHistory, send]);
@@ -652,6 +673,11 @@ function Workspace() {
   const clearSession = useCallback((session: string) => {
     sendingSessions.delete(session);
     updateQueue(session);
+    setOperations(current => {
+      const next = new Map(current);
+      next.delete(session);
+      return next;
+    });
     setCreated(current => current?.id === session ? undefined : current);
     setPins(current => {
       if (!current?.has(session)) return current;
@@ -772,6 +798,7 @@ function Workspace() {
 
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
+    hasDelegated, showDelegated, onShowDelegated: setShowDelegated,
     selection: id, newSessionIcon, searchFocusRequest,
     pins, pinError, projectPins, onRetryPins: loadPins,
     projectListError, onRetryProjects: loadProjects,
@@ -795,6 +822,7 @@ function Workspace() {
     editor: composerEditor,
     revision: operation?.revision ?? 0,
     sending: operation?.send ?? false,
+    transcripts, outgoing: operation?.outgoing, clearOutgoing,
     interrupting: operation?.interrupt ?? false,
     reconnecting: operation?.reconnect ?? false,
     sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,

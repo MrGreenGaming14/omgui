@@ -27,6 +27,18 @@ test('saved pins appear exactly once and keep history order within each section'
   assert.deepEqual(groupSessions(rows, [], pins), {pinned: [], projects: new Map([['Garden', [project]]]), recent: [station, orchard]});
 });
 
+test('project lists and navigation hide delegated children until enabled, without hiding pins', () => {
+  const parent = {...row, id: 'parent', project: 'Garden'};
+  const child = {...parent, id: 'child', title: 'Inspect soil', delegated: true};
+  const rows = [child, parent];
+  const hidden = groupSessions(rows, [], null);
+  assert.deepEqual(hidden.projects.get('Garden'), [parent]);
+  assert.equal(previousVisibleSession(sessionSections(hidden, false, new Map(), parent.id), parent.id), undefined);
+  assert.deepEqual(groupSessions(rows, [], null, true).projects.get('Garden'), rows);
+  assert.deepEqual(groupSessions(rows, ['soil'], null, true).projects.get('Garden'), [child]);
+  assert.deepEqual(groupSessions(rows, [], new Set([child.id])).pinned, [child]);
+});
+
 test('previous session wraps from the first pin to recents in displayed order', () => {
   const station = {...row, id: 'station'};
   const orchard = {...row, id: 'orchard'};

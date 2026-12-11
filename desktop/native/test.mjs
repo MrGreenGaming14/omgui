@@ -57,6 +57,7 @@ test('history and transcript read journals added after an empty result', async t
     id: 's',
     title: 'New session',
     project: null,
+    delegated: false,
     harness: 'omp',
     node: 'node-key',
     waiting: false,

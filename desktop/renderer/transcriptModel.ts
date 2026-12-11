@@ -51,22 +51,56 @@ export function sameTranscript(previous: Transcript, next: Transcript) {
     && (!previous.decisions.length || JSON.stringify(previous.decisions) === JSON.stringify(next.decisions));
 }
 
-export function latestToolPreviewId(messages: Transcript['messages'], working: boolean) {
-  let queuedCommand: string | undefined;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const {id, role, activity} = messages[i];
-    if (role !== 'tool' || !activity?.preview) continue;
-    const {status, preview} = activity;
-    const queued = working && preview.kind === 'command' && (status === 'pending' || status === 'awaiting-approval');
-    if (queuedCommand === undefined) {
-      if (!queued) return id;
-      queuedCommand = id;
-    } else if (!queued && (status === 'pending' || status === 'running' || status === 'streaming')) {
-      // A queued shell call must not hide output or file changes already streaming in a parallel call.
-      return id;
-    }
+type Messages = Transcript['messages'];
+
+function isActivity({role}: Messages[number]) {
+  return role === 'tool' || role === 'reasoning';
+}
+
+// A page boundary must never split one disclosure into two histories.
+export function activityPageStart(messages: Messages, first: number) {
+  if (first && isActivity(messages[first])) {
+    while (first && isActivity(messages[first - 1])) first--;
   }
-  return queuedCommand;
+  return first;
+}
+
+export function latestToolIndex(messages: Messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const {role} = messages[i];
+    if (role === 'tool') return i;
+    if (role !== 'reasoning' && role !== 'queued' && role !== 'sending') break;
+  }
+  return -1;
+}
+
+export function activityHistory(messages: Messages, start: number, latest: number) {
+  let end = start;
+  let tools = 0;
+  let failed = 0;
+  while (end < messages.length && end !== latest && isActivity(messages[end])) {
+    if (messages[end].role === 'tool') tools++;
+    if (messages[end].activity?.status === 'error') failed++;
+    end++;
+  }
+  // A single activity already has its own disclosure.
+  if (end - start < 2) return;
+  const thoughts = end - start - tools;
+  const label = [
+    tools && `${tools} tool call${tools === 1 ? '' : 's'}`,
+    thoughts && `${thoughts} thought${thoughts === 1 ? '' : 's'}`,
+    failed && `${failed} failed`,
+  ].filter(Boolean).join(' · ');
+  return {end, label};
+}
+
+export interface TranscriptStore {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): TranscriptRead;
+  getCached(id: string | null, revision: number): TranscriptRead | undefined;
+  refresh(): void;
+  select(id: string | null, revision: number, sending: boolean): void;
+  invalidate(changes: SessionInvalidation): void;
 }
 
 export interface TranscriptRead {

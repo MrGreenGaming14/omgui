@@ -563,6 +563,13 @@ body,
   }
 }
 
+.transcript-irc {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+  background: var(--color-background-body);
+}
+
 .transcript-activity {
   min-inline-size: 0;
 }
