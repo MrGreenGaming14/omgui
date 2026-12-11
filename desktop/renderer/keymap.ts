@@ -67,7 +67,21 @@ export const KEYMAP = [
     scope: 'workspace',
     global: true,
   },
+  {
+    id: 'composer.focus',
+    label: 'Focus the composer',
+    keys: {key: 'l', code: 'KeyL', modifiers: ['primary']},
+    scope: 'workspace',
+    global: true,
+  },
   // Layout commands (dispatched in TileWorkbench including detached windows)
+  {
+    id: 'panel.agents',
+    label: 'Open Live Agents',
+    keys: {key: 'a', code: 'KeyA', modifiers: ['alt']},
+    scope: 'layout',
+    global: true,
+  },
   {
     id: 'layout.lock.toggle',
     label: 'Lock or unlock tile layout',
@@ -149,7 +163,6 @@ export const KEYMAP = [
 ] as const satisfies readonly KeymapEntry[];
 
 // Deferred Rust shortcuts not yet implemented in the Electron renderer:
-// - Alt+A (panel.agents: Open Live Agents tab)
 // - primary+K (palette.toggle: Command palette)
 // - primary+Shift+P (panel.catalog: Open panel chooser)
 // Note: Tab / Shift+Tab focus traversal (focus.next / focus.previous) is handled natively by the browser.
@@ -159,10 +172,16 @@ export type ShortcutId = ShortcutEntry['id'];
 export type WorkspaceShortcutId = Extract<ShortcutEntry, {scope: 'workspace'}>['id'];
 export type LayoutShortcutId = Extract<ShortcutEntry, {scope: 'layout'}>['id'];
 
+export interface ShortcutDialog {
+  getClientRects?(): {readonly length: number};
+  matches?(selector: string): boolean;
+  readonly parentElement?: ShortcutTarget | null;
+}
+
 /** The parts of a DOM document the dialog guard reads; tests supply plain objects. */
 export interface ShortcutDocument {
   querySelector?(selector: string): unknown;
-  querySelectorAll?(selector: string): ArrayLike<{getClientRects?(): {readonly length: number}}>;
+  querySelectorAll?(selector: string): ArrayLike<ShortcutDialog>;
 }
 
 export interface ShortcutTarget extends ShortcutDocument {
@@ -190,6 +209,7 @@ export interface ShortcutEvent {
 export interface MatchShortcutOptions {
   readonly platform?: string;
   readonly dialogOpen?: boolean;
+  readonly workspacePage?: ShortcutDialog | null;
 }
 
 export function isMacPlatform(platform: string): boolean {
@@ -225,7 +245,9 @@ export function formatShortcut(keys: KeyChord, platform = ''): string {
   return out + (keys.key.length === 1 ? keys.key.toUpperCase() : keys.key);
 }
 
-const targetDialogSelector = 'dialog, [role="dialog"], [role="alertdialog"], .astryx-dialog, .astryx-popover:not(.astryx-tooltip)';
+const openPopoverSelector = '[popover]:popover-open';
+const targetOverlaySelector =
+  `${openPopoverSelector}, dialog, [role="dialog"], [role="alertdialog"], .astryx-dialog, .astryx-popover:not(.astryx-tooltip)`;
 // Astryx keeps closed popups (e.g. the composer's model and role pickers) in the DOM without any
 // attribute marking them closed, so a document match only counts when the element is rendered.
 const documentDialogSelector =
@@ -240,19 +262,34 @@ function asShortcutTarget(target: ShortcutEvent['target']): ShortcutTarget | nul
   return target && typeof target === 'object' ? (target as ShortcutTarget) : null;
 }
 
-function openDialogIn(doc: ShortcutDocument): boolean {
-  if (doc.querySelector?.('[popover]:popover-open')) return true;
+function openDialogIn(doc: ShortcutDocument, workspacePage: ShortcutDialog | null | undefined): boolean {
+  if (doc.querySelector?.(openPopoverSelector)) return true;
   // A candidate without layout information (a test double) counts as open.
-  return Array.from(doc.querySelectorAll?.(documentDialogSelector) ?? [])
-    .some(node => (node.getClientRects?.().length ?? 1) > 0);
+  const dialogs = doc.querySelectorAll?.(documentDialogSelector);
+  if (!dialogs) return false;
+  for (let i = 0; i < dialogs.length; i++) {
+    const node = dialogs[i]!;
+    if (node !== workspacePage && (node.getClientRects?.().length ?? 1) > 0) return true;
+  }
+  return false;
 }
 
-function isDialogOrPickerOpen(target: ShortcutEvent['target']): boolean {
+function isDialogOrPickerOpen(
+  target: ShortcutEvent['target'],
+  workspacePage: ShortcutDialog | null | undefined,
+): boolean {
   const element = asShortcutTarget(target);
   if (!element) return false;
-  if (typeof element.closest === 'function' && element.closest(`[popover]:popover-open, ${targetDialogSelector}`)) return true;
+  const closestOverlay = element.closest?.(targetOverlaySelector);
+  if (closestOverlay) {
+    if (closestOverlay !== workspacePage) return true;
+    // Skipping the page's dialog must not skip an open popover or another overlay above it.
+    if (workspacePage?.matches?.(openPopoverSelector) || workspacePage?.parentElement?.closest?.(targetOverlaySelector)) {
+      return true;
+    }
+  }
   const doc = element.ownerDocument ?? (typeof element.querySelector === 'function' ? element : null);
-  return doc ? openDialogIn(doc) : false;
+  return doc ? openDialogIn(doc, workspacePage) : false;
 }
 
 function isEditableOrTerminalTarget(target: ShortcutEvent['target']): boolean {
@@ -294,8 +331,12 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   for (const entry of KEYMAP) {
     if (!matchesChord(event, entry.keys, mac)) continue;
     if (options.dialogOpen) return null;
-    if (!entry.global && (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
-    return isDialogOrPickerOpen(event.target) ? null : entry;
+    // macOS Option transforms letter keys into text, e.g. Option+A types å.
+    const optionText = mac && event.altKey && !event.ctrlKey && !event.metaKey &&
+      entry.keys.key.length === 1 && event.key.toLowerCase() !== entry.keys.key;
+    if ((!entry.global || optionText) && (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
+    const workspacePage = entry.id === 'composer.focus' ? options.workspacePage : undefined;
+    return isDialogOrPickerOpen(event.target, workspacePage) ? null : entry;
   }
   return null;
 }

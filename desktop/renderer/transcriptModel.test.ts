@@ -47,6 +47,29 @@ test('transcript polling preserves todo-only updates and clears', () => {
   assert.equal(sameTranscript(previous, {...empty, todos: [second, first]}), false);
 });
 
+test('transcript polling preserves OMP inventory-only updates and clears', () => {
+  const empty: Transcript = {messages: [], status: '', working: false, decisions: []};
+  const first = {name: 'skill:Docs/write', description: 'Write docs', aliases: ['write', 'docs']};
+  const second = {name: 'compact'};
+  const previous = {...empty, commands: [first, second]};
+  const cleared = {...empty, commands: []};
+  assert.equal(sameTranscript(empty, previous), false);
+  assert.equal(sameTranscript(previous, empty), false);
+  assert.equal(sameTranscript(previous, cleared), false);
+  assert.equal(sameTranscript(empty, cleared), false);
+  assert.equal(sameTranscript(previous, {...empty, commands: [{...first, aliases: [...first.aliases]}, {...second}]}), true);
+  for (const changed of [
+    {...first, name: 'skill:docs/write'},
+    {...first, description: 'Update docs'},
+    {...first, aliases: ['rewrite', 'docs']},
+    {...first, aliases: ['docs', 'write']},
+    {...first, aliases: []},
+  ]) {
+    assert.equal(sameTranscript(previous, {...empty, commands: [changed, second]}), false);
+  }
+  assert.equal(sameTranscript(previous, {...empty, commands: [second, first]}), false);
+});
+
 test('a pending edit or write takes over the default preview without a start time', () => {
   const command = call('command', {kind: 'command', input: 'pwd', output: '/tmp'}, 'done');
   const edit = call('edit', {kind: 'edit', input: '-old\n+new', output: ''}, 'pending');

@@ -6,13 +6,14 @@ use omgui_contracts_base::agent_run::RunDetails;
 use omgui_contracts_base::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::take;
 
 pub const COMMANDS: &str = "available_commands_update";
+pub const COMMANDS_SINCE: &str = "x-omgui-host-omp-commands-since";
 pub(super) const X_API: &str = "x-omgui-host-omp-api";
 const COMMAND_OUTPUT: &str = "command_output";
 /// The native task tool whose structured feed carries run results; other tools'
@@ -21,6 +22,24 @@ const TASK_TOOL: &str = "task";
 pub const RENAME: &str = "/rename";
 const RENAMED: &str = "Session renamed to ";
 const OTHER: &str = "Other (type your own)";
+
+fn commands_key(raw: &Json) -> &'static str {
+    if raw.get("commands").is_some() { "commands" } else { "availableCommands" }
+}
+
+/// Read only the newest advertisement. An empty, malformed or foreign update
+/// invalidates older capabilities rather than falling back to them.
+pub fn latest_commands(dom: &Dom, since: NodeId) -> Option<Vec<Json>> {
+    let listed = dom.iter().filter(|node| node.id >= since && node.kind == K::Ext
+        && node.str_attr(attr::TYPE) == Some(COMMANDS)).max_by_key(|node| node.id)?;
+    if listed.str_attr(attr::HARNESS) != Some(HARNESS) { return None; }
+    let mut raw: Json = serde_json::from_str(&listed.text).ok()?;
+    let key = commands_key(&raw);
+    match raw.get_mut(key)?.take() {
+        Json::Array(commands) => Some(commands),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Rename { #[default] Idle, Due, Sent, Done }
@@ -663,12 +682,12 @@ impl Mapper {
 
     fn unknown(&mut self, w: &DomWriter, raw: &Json) -> Result<()> {
         if raw["type"] == COMMANDS {
-            let commands = raw.get("commands").cloned().unwrap_or(Json::Null);
-            if self.commands.as_ref() != Some(&commands) {
-                self.commands = Some(commands);
+            let commands = raw.get(commands_key(raw)).unwrap_or(&Json::Null);
+            if self.commands.as_ref() != Some(commands) {
                 let mut raw = raw.clone();
                 raw.sort_all_objects();
                 w.ext(self.session(), HARNESS, COMMANDS, raw)?;
+                self.commands = Some(commands.clone());
             }
         } else if raw["type"] == COMMAND_OUTPUT {
             let text = raw["text"].as_str().unwrap_or_default();

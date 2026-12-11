@@ -1,5 +1,5 @@
 use super::audio;
-use super::mapper::{Input, Mapper, RENAME, Reply};
+use super::mapper::{COMMANDS_SINCE, Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
 use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
@@ -661,6 +661,8 @@ impl OmpAdapter {
         let mut mapper = Mapper::new(root).titled(titled || config.named);
         mapper.native_output_scope = state.session_id;
         if let Some((dom, rows)) = reopened {
+            // The new reader has not advertised anything yet; older RPC capabilities are history.
+            w.set(root, COMMANDS_SINCE, dom.next_id())?;
             mapper.todos = CurrentTodos::adopt(dom);
             if let Some(rows) = rows {
                 mapper.todos.replace(&w, root, rows)?;

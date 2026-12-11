@@ -67,11 +67,11 @@ impl Root {
         Ok(File::from(readable))
     }
 
-    pub(super) fn list(&self, segments: &[String]) -> io::Result<Listing> {
+    pub(super) fn list(&self, segments: &[String], remaining: &mut usize) -> io::Result<Listing> {
         let mut dir = Dir::new(self.open_relative(segments, OFlags::RDONLY | OFlags::DIRECTORY)?)?;
         let mut listing = Listing::default();
         while let Some(entry) = dir.read() {
-            if !listing.visit() {
+            if !listing.visit(remaining) {
                 break;
             }
             let entry = entry?;

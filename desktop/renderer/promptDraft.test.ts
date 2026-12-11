@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, isPngFile, pasteImages,
-  removeFile, removeImage, restoreDraft, sendDraft, type Draft,
+  removeFile, removeImage, restoreDraft, sendDraft, unavailableOmpSessionCommand, type Draft,
 } from './promptDraft';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 import {describePromptFileType, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES} from '../shared/promptFiles';
 
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
+
+test('unavailable OMP session commands match the first complete token, including with arguments', () => {
+  assert.equal(unavailableOmpSessionCommand('/resume'), '/resume');
+  assert.equal(unavailableOmpSessionCommand(' \t/resume missing-id'), '/resume');
+  assert.equal(unavailableOmpSessionCommand('/branch'), '/branch');
+  assert.equal(unavailableOmpSessionCommand('/branch\tname'), '/branch');
+  for (const prompt of ['Explain /resume', '/branching', '/resume.md', '/branches/2026', '/rename']) {
+    assert.equal(unavailableOmpSessionCommand(prompt), undefined, prompt);
+  }
+});
 
 test('pasting replaces the selection, skips literal numbers, and leaves the rest of the text alone', () => {
   const draft = {...emptyDraft, text: '😀 replace here; literal [Image #1]'};

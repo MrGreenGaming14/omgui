@@ -22,10 +22,14 @@ import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
-import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, type Draft} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
+import {commandSuggestions, completionInsertion, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {mentionCompletion, mentionTrigger, projectMention, useProjectSuggestions} from './composerMentions';
+import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
+import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
@@ -340,6 +344,7 @@ interface ConversationOptions extends QueuedControls {
   drafts: DraftStore;
   updateDraft: (session: string | null, draft: Draft) => void;
   focusRequest: number;
+  editor: RefObject<HTMLTextAreaElement | null>;
   revision: number;
   sending: boolean;
   interrupting: boolean;
@@ -412,9 +417,10 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 }
 
 type ComposerProps = {
-  options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
+  options: Pick<ConversationOptions, 'id' | 'project' | 'harness' | 'drafts' | 'updateDraft'
     | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   todos?: Transcript['todos'];
+  commands?: Transcript['commands'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
   cliReady: boolean;
@@ -432,8 +438,8 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
-  const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
+function Composer({options, todos, commands, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+  const {id, project, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
   draftSession.current = id;
@@ -441,6 +447,69 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
+  type ActiveCompletion = CompletionToken & {kind: 'commands' | 'files'};
+  const [completion, setCompletion] = useState<{session: string; token: ActiveCompletion} | null>(null);
+  const composingCompletion = useRef(false);
+  const canMention = !!id && !!project && !isNonlocal;
+  const active = completion?.session === id && !isNonlocal ? completion.token : null;
+  const slashQuery = active?.kind === 'commands' && harness === 'omp' ? active.query : undefined;
+  const mentionQuery = active?.kind === 'files' && canMention ? active.query : undefined;
+  const commandRows = useMemo(() => commands && slashQuery !== undefined ? commandSuggestions(commands, slashQuery) : [], [commands, slashQuery]);
+  const fileSuggestions = useProjectSuggestions(id, project, mentionQuery);
+  function completionAt(input: HTMLTextAreaElement): ActiveCompletion | null {
+    if (!id || isNonlocal || composingCompletion.current || input.ownerDocument.activeElement !== input) return null;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const mention = canMention ? mentionCompletion(value, start, end) : null;
+    if (mention) return {...mention, kind: 'files'};
+    const slash = harness === 'omp' ? slashCompletion(value, start, end) : null;
+    return slash && {...slash, kind: 'commands'};
+  }
+  function readCompletion(input: HTMLTextAreaElement) {
+    const token = completionAt(input);
+    setCompletion(current => id && token
+      ? current?.session === id && current.token.kind === token.kind && sameCompletion(current.token, token) ? current : {session: id, token}
+      : null);
+  }
+  function replaceDraftText(input: HTMLTextAreaElement, start: number, end: number, value: string) {
+    input.setSelectionRange(start, end);
+    // Use Chromium's editor operation so the replacement participates in Undo.
+    if (!input.ownerDocument.execCommand('insertText', false, value)) {
+      input.setRangeText(value, start, end, 'end');
+      updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
+    }
+  }
+  function acceptCompletion(row: ComposerSuggestion) {
+    const input = editor.current;
+    if (!input || !active) return;
+    const token = completionAt(input);
+    if (!token || token.kind !== active.kind || !sameCompletion(active, token)) return;
+    const value = token.kind === 'files' ? projectMention(row.key) : row.label;
+    if (!value) return;
+    const insert = completionInsertion(input.value, token, value);
+    const following = input.value[token.end];
+    const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
+    replaceDraftText(input, token.start, end, end === token.end ? insert : insert + following);
+    setCompletion(null);
+  }
+  function startMention() {
+    const input = editor.current;
+    if (!input) return;
+    input.ownerDocument.defaultView?.requestAnimationFrame(() => {
+      if (draftSession.current !== id || editor.current !== input) return;
+      input.focus({preventScroll: true});
+      const {value, selectionStart: start, selectionEnd: end} = input;
+      if (!mentionCompletion(value, start, end)) {
+        const edit = mentionTrigger(value, start, end);
+        replaceDraftText(input, start, end, edit.value);
+        input.setSelectionRange(edit.caret, edit.caret);
+      }
+      readCompletion(input);
+    });
+  }
+  const mentioning = mentionQuery !== undefined;
+  const suggestions = useComposerSuggestions({rows: mentioning ? fileSuggestions.rows : commandRows,
+    popup: mentioning ? 'files' : commandRows.length ? 'commands' : null,
+    status: mentioning ? fileSuggestions.status : undefined, accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -455,6 +524,11 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   function sendDraft(override = false) {
     if (!canSubmit) return;
     editor.current?.focus({preventScroll: true});
+    const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
+    if (command) {
+      options.sendBlocked(`${command} is not available in the desktop composer.`);
+      return;
+    }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
     if (blocked) {
       options.sendBlocked(blocked);
@@ -473,6 +547,7 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (suggestions.onKeyDown(event)) return;
     if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
@@ -581,31 +656,54 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
                 Documents and binary files are shared as local file references; the harness reads them using its tools and permissions.
               </Text>
             </VStack>}
-            <ComposerTextarea
-              ref={editor}
-              aria-label="Message"
-              aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
-              className="composer-input"
-              placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
-              enterKeyHint="send"
-              rows={1}
-              value={draft.text}
-              onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
-              onPaste={event => {
-                const files = Array.from(event.clipboardData.files);
-                if (!files.length) return; // Ordinary clipboard text stays native.
-                event.preventDefault();
-                void attachFiles(files);
-              }}
-              onKeyDown={onEditorKey}
-            />
+            <div className="composer-suggestion-anchor">
+              {suggestions.listbox}
+              <ComposerTextarea
+                ref={editor}
+                aria-label="Message"
+                aria-autocomplete={suggestions.controls ? 'list' : undefined}
+                aria-controls={suggestions.controls}
+                aria-activedescendant={suggestions.activeDescendant}
+                aria-describedby={shortcuts}
+                aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
+                className="composer-input"
+                placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
+                enterKeyHint="send"
+                rows={1}
+                value={draft.text}
+                onChange={event => {
+                  updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value));
+                  readCompletion(event.currentTarget);
+                }}
+                onFocus={event => readCompletion(event.currentTarget)}
+                onSelect={event => readCompletion(event.currentTarget)}
+                onBlur={() => {
+                  composingCompletion.current = false;
+                  setCompletion(null);
+                }}
+                onCompositionStart={() => {
+                  composingCompletion.current = true;
+                  setCompletion(null);
+                }}
+                onCompositionEnd={event => {
+                  composingCompletion.current = false;
+                  readCompletion(event.currentTarget);
+                }}
+                onPaste={event => {
+                  const files = Array.from(event.clipboardData.files);
+                  if (!files.length) return; // Ordinary clipboard text stays native.
+                  event.preventDefault();
+                  void attachFiles(files);
+                }}
+                onKeyDown={onEditorKey}
+              />
+            </div>
             {voice}
           </VStack>
         }
         footerActions={(
           <>
-            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
+            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} mention={canMention ? startMention : undefined} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
               voiceTrigger={voiceTrigger} />
@@ -849,7 +947,7 @@ function usePaneSlot(onAttach?: () => void) {
 }
 
 export function useConversationTiles(options: ConversationOptions) {
-  const {id, revision, sending, waiting, newSession, focusRequest, answer, onSettled} = options;
+  const {id, revision, sending, waiting, newSession, focusRequest, editor, answer, onSettled} = options;
   const read = useTranscript(id, revision, sending);
   // Per-workspace and in memory only; no transcript data is retained here.
   const [positions] = useState(() => new Map<string, number>());
@@ -884,7 +982,6 @@ export function useConversationTiles(options: ConversationOptions) {
     : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
   const status = readFailed ? 'Unavailable' : data?.disconnect ? 'Disconnected' : needsInput ? 'Needs you'
     : phase || sending ? undefined : data?.status.trim();
-  const editor = useRef<HTMLTextAreaElement>(null);
   const requestedFocus = useRef(0);
   const focusedRequest = useRef(0);
   const requestEditorFocus = useCallback(() => {
@@ -896,7 +993,7 @@ export function useConversationTiles(options: ConversationOptions) {
       focusedRequest.current = request;
       input.focus({preventScroll: true});
     });
-  }, []);
+  }, [editor]);
   useLayoutEffect(() => {
     requestedFocus.current = focusRequest;
     requestEditorFocus();
@@ -909,7 +1006,7 @@ export function useConversationTiles(options: ConversationOptions) {
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} todos={data?.todos}
+      {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}

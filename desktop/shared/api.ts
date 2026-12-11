@@ -85,6 +85,12 @@ export interface TranscriptTodo {
   phase?: string;
 }
 
+export interface ComposerCommand {
+  name: string;
+  description?: string;
+  aliases?: readonly string[];
+}
+
 export interface Transcript {
   cwd?: string;
   branch?: string;
@@ -95,6 +101,7 @@ export interface Transcript {
   activeTurn?: string;
   disconnect?: string;
   composerActivity?: ComposerActivity;
+  commands?: readonly ComposerCommand[];
   todos?: TranscriptTodo[];
   decisions: PendingDecision[];
 }

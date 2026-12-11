@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use omgui_bus::SessionWriter;
 use omgui_contracts_harness::{ContextDelivery, Feature, HarnessSession, Prompt, SessionConfig};
 use omgui_core::{Dom, ElementKind, NodeId, attr};
+use omgui_harness::omp::mapper::latest_commands;
 use omgui_projects::Summarizers;
 use omgui_session::hooks::{self, Advisor, SMALL_MODEL, TurnHooks};
 use omgui_settings::app::{InteropSettings, SessionHook};
@@ -130,11 +131,42 @@ impl Application {
 
 fn native_command(dom: &Dom, text: &str) -> bool {
     let Some(name) = text.trim_start().strip_prefix('/').and_then(|text| text.split_whitespace().next()) else { return false; };
-    let Some(listed) = dom.iter().filter(|node| node.kind == ElementKind::Ext && node.str_attr(attr::TYPE) == Some("available_commands_update")).max_by_key(|node| node.id) else { return false; };
-    if listed.str_attr(attr::HARNESS) != Some(omgui_harness::omp::HARNESS) { return false; }
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&listed.text) else { return false; };
-    json.get("commands").or_else(|| json.get("availableCommands")).and_then(serde_json::Value::as_array).is_some_and(|list| {
+    latest_commands(dom, NodeId::DOCUMENT).is_some_and(|list| {
         list.iter().any(|command| command.get("name").and_then(serde_json::Value::as_str) == Some(name)
             || command.get("aliases").and_then(serde_json::Value::as_array).is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name))))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_core::{DomWriter, MemorySink};
+    use omgui_harness::omp::{HARNESS, mapper::COMMANDS};
+    use serde_json::json;
+
+    #[test]
+    fn native_command_matches_exact_names_and_aliases_from_the_latest_advertisement() {
+        let sink = MemorySink::new();
+        let writer = DomWriter::new(&sink);
+        let root = writer.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, "local".into()), (attr::HARNESS, HARNESS.into()),
+            (attr::NODE, "fixture".into()), (attr::CREATED, omgui_core::Value::from(1i64)),
+        ], "").unwrap();
+        let native = |text| sink.with_dom(|dom| native_command(dom, text));
+        writer.ext(root, HARNESS, COMMANDS, json!({"commands":[
+            {"name":"skill:docs/write","aliases":["write-docs"]}, {"aliases":["legacy"]}
+        ]})).unwrap();
+        for text in ["  /skill:docs/write here", "/write-docs", "/legacy"] {
+            assert!(native(text), "{text}");
+        }
+        for text in ["write-docs", "/WRITE-DOCS", "/write-docs-extra", "/"] {
+            assert!(!native(text), "{text}");
+        }
+        writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"write-docs"}]})).unwrap();
+        assert!(!native("/write-docs"));
+        writer.ext(root, HARNESS, COMMANDS, json!({"availableCommands":[{"name":"write-docs"}]})).unwrap();
+        assert!(native("/write-docs"));
+        writer.ext(root, HARNESS, COMMANDS, json!({"commands": [], "availableCommands":[{"name":"write-docs"}]})).unwrap();
+        assert!(!native("/write-docs"));
+    }
 }

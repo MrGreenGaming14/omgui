@@ -143,7 +143,7 @@ async fn jam_action(data_dir: String, session_id: String, action: String) -> Res
 /// The host supplies only a journal ID. Neither a renderer path nor a path
 /// recorded by a harness is authority to inspect the local filesystem.
 #[napi]
-async fn session_project_root(data_dir: String, id: String) -> Result<String> {
+async fn session_project_root(data_dir: String, id: String, protect_data: Option<bool>) -> Result<String> {
     use omgui_core::attr;
 
     validate_session_id(&id)?;
@@ -171,6 +171,14 @@ async fn session_project_root(data_dir: String, id: String) -> Result<String> {
         {
             return Err(unavailable());
         }
+        if protect_data == Some(true) {
+            // A user can register a broad root like their home folder. Do not let a
+            // recursive search enumerate the application's own workspace data.
+            let data = omgui_util::fs::canonicalize(lease.data_dir()).map_err(|_| unavailable())?;
+            if data.starts_with(&folder) || folder.starts_with(&data) {
+                return Err(unavailable());
+            }
+        }
         folder.into_os_string().into_string().map_err(|_| unavailable())
     }).await
 }
@@ -180,9 +188,12 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
     validate_session_id(&id)?;
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
+        let binding = app.binding(&id);
         let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
         let mut projected = transcript::project(&dom);
-        let binding = app.binding(&id);
+        if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
+            projected["commands"] = commands;
+        }
         if binding.as_ref().is_some_and(|binding| binding.state() == omgui_contracts_harness::SessionState::Running)
             && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core::ElementKind::Turn).last())
                 .filter(|turn| turn.str_attr(omgui_core::attr::STATUS) == Some(omgui_core::TurnStatus::Running.as_str()))

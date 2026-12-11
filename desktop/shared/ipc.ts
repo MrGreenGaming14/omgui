@@ -1,7 +1,7 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
@@ -627,12 +627,27 @@ function parseTranscriptTodos(value: unknown): NonNullable<Transcript['todos']> 
   });
 }
 
+function parseComposerCommands(value: unknown): readonly ComposerCommand[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid transcript commands');
+  return value.map((command: unknown) => {
+    if (typeof command !== 'object' || command === null || Array.isArray(command)) {
+      throw new TypeError('Invalid transcript command');
+    }
+    const {name, description, aliases} = command as Record<string, unknown>;
+    if (typeof name !== 'string' || (description !== undefined && typeof description !== 'string') ||
+        (aliases !== undefined && (!Array.isArray(aliases) || !aliases.every(alias => typeof alias === 'string')))) {
+      throw new TypeError('Invalid transcript command');
+    }
+    return {name, ...(description === undefined ? {} : {description}), ...(aliases === undefined ? {} : {aliases})};
+  });
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions, cwd, mode, activeTurn, composerActivity, disconnect, todos } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, activeTurn, composerActivity, disconnect, commands, todos } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
@@ -675,6 +690,7 @@ export function parseTranscript(json: string): Transcript {
     ...(activeTurn !== undefined && {activeTurn}),
     ...(disconnect !== undefined && {disconnect}),
     ...(activity && {composerActivity: activity}),
+    ...(commands !== undefined && {commands: parseComposerCommands(commands)}),
     ...(todos !== undefined && {todos: parseTranscriptTodos(todos)}),
     decisions: decisions.map(parsePendingDecision),
   };

@@ -358,6 +358,20 @@ test('projects transcript data and rejects malformed messages or status', () => 
   }
 });
 
+test('transcript commands keep raw names, descriptions and alias order', () => {
+  const transcript = {messages: [], status: '', working: false, decisions: []};
+  const parse = (commands: unknown) => parseTranscript(JSON.stringify({...transcript, commands}));
+  const command = {name: '/skill:Docs/write', description: 'Write docs', aliases: ['Raw', 'write-docs']};
+  const commands = [command, {name: 'resume'}, {name: 'branch'}];
+  assert.deepEqual(parse([{...command, internal: true}, ...commands.slice(1)]), {...transcript, commands});
+  assert.deepEqual(parse(undefined), transcript);
+  assert.deepEqual(parse([]), {...transcript, commands: []});
+  for (const invalid of [null, {}, [null], [[]], [{...command, name: 3}],
+    [{...command, description: null}], [{...command, aliases: 'Raw'}], [{...command, aliases: [null]}]]) {
+    assert.throws(() => parse(invalid), /Invalid transcript command/);
+  }
+});
+
 test('transcript todos preserve order, state and optional phase without forwarding extra fields', () => {
   const transcript = {messages: [], status: '', working: false, decisions: []};
   const parse = (todos: unknown) => parseTranscript(JSON.stringify({...transcript, todos}));
