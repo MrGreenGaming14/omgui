@@ -1,3 +1,7 @@
+export type {
+  AccountAuth, AccountCredential, AccountLoginPhase, AccountLoginPrompt, AccountLoginState,
+  AccountProviderEntry, AccountProviderKey, AccountRemovalKind, AccountSignOutResult,
+} from './accounts';
 import type {BusySendMode} from './preferences';
 import type {FeatureApi} from './features';
 import type {LocalPngStatus} from './localPng';

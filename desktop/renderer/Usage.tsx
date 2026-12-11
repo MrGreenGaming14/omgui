@@ -145,7 +145,7 @@ function ProviderSummary({provider, now, stale, onOpen}: {
   </VStack>;
 }
 
-export function UsageSummary({onOpen}: {onOpen: (selection?: UsageSelection) => void}) {
+export function UsageSummary({onOpen, onAccounts}: {onOpen: (selection?: UsageSelection) => void; onAccounts: () => void}) {
   const {history, live, now} = useUsage('history');
   const [expanded, setExpanded] = useState(true);
   const providersId = useId();
@@ -173,6 +173,7 @@ export function UsageSummary({onOpen}: {onOpen: (selection?: UsageSelection) => 
         </Button>
       </StackItem>
       <Button label="Details" size="sm" variant="ghost" className="usage-details" aria-haspopup="dialog" onClick={() => onOpen()} />
+      <Button label="Accounts" size="sm" variant="ghost" className="usage-details" aria-haspopup="dialog" onClick={onAccounts} />
     </HStack>
     {showMeters !== false && <CompactMeters peaks={peaks} stale={stale} />}
     <section id={providersId} hidden={!expanded || !providers?.length} aria-label="Usage providers">

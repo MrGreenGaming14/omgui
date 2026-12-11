@@ -26,6 +26,15 @@ export function createOmguiBridge(
       if ((name === 'terminalStart' || name === 'terminalSubmit') && !hasUserActivation()) {
         return Promise.reject(new Error('Using the local shell requires a user gesture.'));
       }
+      if (name === 'accountsLoginOpenUrl' && !hasUserActivation()) {
+        return Promise.reject(new Error('Opening a sign-in link in your browser requires a user gesture.'));
+      }
+      if (name === 'accountsLoginCopyUrl' && !hasUserActivation()) {
+        return Promise.reject(new Error('Copying a sign-in link requires a user gesture.'));
+      }
+      if (name === 'accountsSignOut' && !hasUserActivation()) {
+        return Promise.reject(new Error('Signing out requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),

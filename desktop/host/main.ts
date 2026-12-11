@@ -1,6 +1,6 @@
 import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, rename, rm } from "node:fs/promises";
@@ -15,6 +15,7 @@ import {
   tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
+import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
@@ -26,7 +27,7 @@ import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -237,6 +238,10 @@ async function start(): Promise<void> {
       return run(window, ...request.parse(args));
     });
   }
+  registerAccounts(handle, native, dataDir, {
+    openExternal: url => shell.openExternal(url),
+    writeClipboard: text => clipboard.writeText(text),
+  });
   registerSessionControls(handle, native, dataDir);
   registerVoice(handle, native, dataDir);
   registerUpdates(handle, native, dataDir, executable => {
