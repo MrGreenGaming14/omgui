@@ -1,4 +1,5 @@
 import type {OmguiApi, SendOutcome} from '../shared/api';
+import {parseSend} from '../shared/ipc';
 import type {BusySendMode} from '../shared/preferences';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 
@@ -159,8 +160,14 @@ export async function sendDraft(session: string, draft: Draft, mode: BusySendMod
       return {state: 'rejected', message: 'A PNG attachment could not be read. Remove it or attach it again.'};
     }
   }
+  let args: Parameters<OmguiApi['send']>;
   try {
-    return await send(session, draft.text, images, mode);
+    args = parseSend([session, draft.text, images, mode]);
+  } catch (error) {
+    return {state: 'rejected', message: (error as TypeError).message};
+  }
+  try {
+    return await send(...args);
   } catch (error) {
     // Losing the response is not proof that the session never received the prompt.
     return {state: 'unconfirmed', message: error instanceof Error && error.message

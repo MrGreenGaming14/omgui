@@ -89,7 +89,7 @@ function parsePromptImages(value: unknown): Uint8Array[] {
   return value;
 }
 
-function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
+export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
   if (args.length < 2 || args.length > 4) throw new TypeError('send expects 2 to 4 arguments');
   const [id, text, images, mode] = args;
   if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
@@ -251,6 +251,13 @@ function parseSessionPng([id, destination]: readonly unknown[]): [string, string
   return [parseSessionId(id), destination];
 }
 
+function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, string] {
+  if (typeof receipt !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(receipt)) {
+    throw new TypeError('Invalid delivery receipt');
+  }
+  return [parseSessionId(id), receipt];
+}
+
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
@@ -285,7 +292,10 @@ export const requests = {
     if (args[2] !== undefined) return [harness, choices, parseNoteProject(args[2])];
     return choices === undefined ? [harness] : [harness, choices];
   }},
+  reconnectSession: request<[string]>('reconnectSession', 1, ([id]) => [parseSessionId(id)]),
   send: { channel: 'omgui:send', parse: parseSend },
+  awaitDelivery: request('awaitDelivery', 2, parseDeliveryReceipt),
+  withdrawQueuedMessage: request('withdrawQueuedMessage', 2, parseDeliveryReceipt),
   interrupt: request<[string]>('interrupt', 1, ([id]) => [parseSessionId(id)]),
   answer: request('answer', 4, parseAnswer),
   loadLayout: request<[]>('loadLayout', 0, () => []),

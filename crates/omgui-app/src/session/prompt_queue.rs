@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use omgui_core::{Role, Value};
 use tokio::sync::{broadcast, oneshot};
@@ -7,7 +8,12 @@ use super::*;
 use crate::delegation::sessions::dom_busy;
 
 const MAX_QUEUED_PROMPTS: usize = 32;
-type Delivery = Result<(), DeliveryError>;
+// A receipt can outlive its binding (and even the workspace runtime).
+static NEXT_PROMPT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+type Delivery = Result<QueuedDelivery, DeliveryError>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueuedDelivery { Sent, Withdrawn }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptMode { Steer, Queue }
@@ -15,25 +21,25 @@ pub enum PromptMode { Steer, Queue }
 #[derive(Debug)]
 pub enum PromptDelivery {
     Sent,
-    /// Accepted into this binding's FIFO. The receiver reports later dispatch,
-    /// including a definite rejection if the session closes before dispatch.
-    Queued(oneshot::Receiver<Delivery>),
+    /// Accepted into this binding's queue. The receiver reports dispatch, withdrawal,
+    /// or a definite rejection if the session closes before dispatch.
+    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
 }
 
 pub(super) enum Admission {
     Send(Prompt),
-    Queued(oneshot::Receiver<Delivery>),
+    Queued { sequence: u64, receipt: oneshot::Receiver<Delivery> },
 }
 
 struct QueuedPrompt {
     sequence: u64,
+    mode: PromptMode,
     prompt: Prompt,
     receipt: oneshot::Sender<Delivery>,
 }
 
 #[derive(Default)]
 pub(super) struct PromptQueue {
-    sequence: u64,
     prompts: VecDeque<QueuedPrompt>,
     task: Option<AbortHandle>,
 }
@@ -76,7 +82,22 @@ impl Application {
         }
     }
 
-    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
+    /// Withdraw only if the exact submission is still pending dispatch.
+    pub fn withdraw_queued_message(&self, id: &str, sequence: u64) -> bool {
+        let Some(slot) = self.existing_slot(id) else { return false };
+        let mut state = slot.state.locked();
+        if state.closing { return false; }
+        let Some(bound) = state.bound.as_mut().filter(|bound| bound.running.state() != SessionState::Closed)
+            else { return false; };
+        let prompts = &mut bound.prompts.prompts;
+        let Some(index) = prompts.iter().position(|queued| queued.sequence == sequence) else { return false };
+        let QueuedPrompt { receipt, .. } = prompts.remove(index).expect("the pending prompt is still under the queue lock");
+        drop(state);
+        let _ = receipt.send(Ok(QueuedDelivery::Withdrawn));
+        true
+    }
+
+    pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, mode: PromptMode, prompt: Prompt)
         -> Result<Admission, DeliveryError>
     {
         let mut state = slot.state.locked();
@@ -86,13 +107,20 @@ impl Application {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "This session's message queue is full")));
         }
         let (receipt, received) = oneshot::channel();
-        queue.sequence += 1;
-        queue.prompts.push_back(QueuedPrompt { sequence: queue.sequence, prompt, receipt });
+        let sequence = NEXT_PROMPT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let queued = QueuedPrompt { sequence, mode, prompt, receipt };
+        if mode == PromptMode::Steer
+            && let Some(first_followup) = queue.prompts.iter().position(|pending| pending.mode == PromptMode::Queue)
+        {
+            queue.prompts.insert(first_followup, queued);
+        } else {
+            queue.prompts.push_back(queued);
+        }
         if queue.task.is_none() {
             let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
             queue.task = Some(task.abort_handle());
         }
-        Ok(Admission::Queued(received))
+        Ok(Admission::Queued { sequence, receipt: received })
     }
 }
 
@@ -174,8 +202,16 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     check_binding(&running, Some(expected))?;
     if running.state() != SessionState::Idle { return Ok(Drain::WaitHarness); }
     if running.has_pending_input() || live.writer.with_dom(dom_busy) { return Ok(Drain::WaitJournal); }
-    let queued = current_queue(&mut slot.state.locked(), &running).and_then(|queue| queue.prompts.pop_front());
-    let Some(QueuedPrompt { prompt, receipt, .. }) = queued else { return Ok(Drain::Done); };
+    let queued = {
+        let mut state = slot.state.locked();
+        let Some(queue) = current_queue(&mut state, &running) else { return Ok(Drain::Done); };
+        let Some(queued) = queue.prompts.pop_front() else {
+            queue.task = None;
+            return Ok(Drain::Done);
+        };
+        queued
+    };
+    let QueuedPrompt { prompt, receipt, .. } = queued;
     let delivery = match app.require_adapter(running.harness()).and_then(|reg| app.check_send_plan(&reg, &running, &live)) {
         Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, None).await,
         Err(error) => Err(DeliveryError::Rejected(error)),
@@ -188,6 +224,6 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
         app.publish(AppEvent::Problem { session: id.to_owned(), message: message.clone() });
         record_problem(&live.writer, message);
     }
-    let _ = receipt.send(delivery);
+    let _ = receipt.send(delivery.map(|()| QueuedDelivery::Sent));
     Ok(Drain::Sent)
 }

@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use napi::bindgen_prelude::{Array, AsyncBlock, AsyncBlockBuilder, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::{Application, PromptDelivery, PromptMode};
+use omgui_app::{Application, PromptDelivery, PromptMode, QueuedDelivery};
 use omgui_contracts_harness::{DeliveryError, Prompt, SessionConfig};
 use omgui_harness::registry::{HARNESSES, HarnessEnv, find};
 use omgui_projects::FileSettingsStore;
@@ -148,7 +148,7 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
                 let preview = if text.trim().is_empty() && images > 0 {
                     format!("{images} image attachment{}", if images == 1 { "" } else { "s" })
                 } else { text.to_owned() };
-                rows.push(serde_json::json!({"id": format!("queue:{sequence}"), "role": "queued", "text": preview}));
+                rows.push(serde_json::json!({"id": queued_row_id(sequence), "role": "queued", "text": preview}));
             });
         }
         Ok(projected.to_string())
@@ -232,10 +232,51 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     Ok(id)
 }
 
+#[napi]
+async fn reconnect_session(data_dir: String, id: String) -> Result<()> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    let _projects = lease.lock_projects().await;
+    updates::resume(&lease, &id, SessionConfig::default()).await
+}
+
 #[napi(object)]
+struct DeliveryOutcome {
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl DeliveryOutcome {
+    fn rejected(message: String) -> Self {
+        Self { state: "rejected".into(), message: Some(message) }
+    }
+
+    fn unconfirmed(message: String) -> Self {
+        Self { state: "unconfirmed".into(), message: Some(message) }
+    }
+}
+
+impl From<std::result::Result<(), DeliveryError>> for DeliveryOutcome {
+    fn from(delivery: std::result::Result<(), DeliveryError>) -> Self {
+        match delivery {
+            Ok(()) => Self { state: "accepted".into(), message: None },
+            Err(DeliveryError::Rejected(error)) => Self::rejected(error.to_string()),
+            Err(DeliveryError::Uncertain(error)) => Self::unconfirmed(error.to_string()),
+        }
+    }
+}
+
+#[napi(object, object_from_js = false)]
 struct SendOutcome {
     pub state: String,
     pub message: Option<String>,
+    pub row_id: Option<String>,
+    pub delivery: Option<AsyncBlock<DeliveryOutcome>>,
+}
+
+enum SendResult {
+    Settled(DeliveryOutcome),
+    Queued { sequence: u64, task: tokio::task::JoinHandle<DeliveryOutcome> },
 }
 
 #[napi]
@@ -249,10 +290,39 @@ fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Arr
         };
         Ok((prompt_images(&text, images)?, mode))
     });
-    AsyncBlockBuilder::new(async move {
+    AsyncBlockBuilder::build_with_map(&env, async move {
         let (images, mode) = input?;
         send_prompt(data_dir, id, text, images, mode).await
-    }).build(&env)
+    }, |env, result| {
+        Ok(match result {
+            SendResult::Settled(DeliveryOutcome { state, message }) => SendOutcome { state, message, row_id: None, delivery: None },
+            SendResult::Queued { sequence, task } => {
+                let delivery = AsyncBlockBuilder::new(async move {
+                    Ok(task.await.unwrap_or_else(|_| DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into())))
+                }).build(&env)?;
+                SendOutcome { state: "queued".into(), message: None, row_id: Some(queued_row_id(sequence)), delivery: Some(delivery) }
+            }
+        })
+    })
+}
+
+const QUEUED_ROW_PREFIX: &str = "queue:";
+
+fn queued_row_id(sequence: u64) -> String {
+    format!("{QUEUED_ROW_PREFIX}{sequence}")
+}
+
+#[napi]
+async fn withdraw_queued_message(data_dir: String, id: String, row_id: String) -> Result<()> {
+    validate_session_id(&id)?;
+    let sequence = row_id.strip_prefix(QUEUED_ROW_PREFIX).and_then(|value| value.parse().ok())
+        .ok_or_else(|| Error::new(Status::InvalidArg, "Invalid queued message ID"))?;
+    let lease = Lease::acquire(data_dir).await?;
+    if lease.app().is_some_and(|app| app.withdraw_queued_message(&id, sequence)) {
+        Ok(())
+    } else {
+        Err(Error::from_reason("Queued message can no longer be withdrawn"))
+    }
 }
 
 fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
@@ -281,14 +351,17 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<SendOutcome> {
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<SendResult> {
     let lease = Lease::acquire(data_dir).await?;
     let app = {
         let _projects = lease.lock_projects().await;
         let app = lease.load().await?;
         if app.binding(&id).is_none() {
+            if let Some(reason) = app.session_disconnect(&id) {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(format!("Reconnect this session before sending. {reason}"))));
+            }
             if let Err(error) = updates::resume(&lease, &id, SessionConfig::default()).await {
-                return Ok(SendOutcome { state: "rejected".into(), message: Some(error.reason) });
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason)));
             }
         }
         app
@@ -298,44 +371,49 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         None
     } else {
         let dir = sent_images::session_dir(lease.data_dir(), &id);
-        let (staged, attachments, keys) = blocking(move || {
+        let (staged, attachments, keys) = match blocking(move || {
             sent_images::persist(&dir, images).map_err(|error| operation_error("Store sent images", error))
-        }).await?;
+        }).await {
+            Ok(persisted) => persisted,
+            Err(error) => return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason))),
+        };
         (prompt.attachments, prompt.sent_images) = (attachments, keys);
         Some(staged)
     };
-    let delivery = app.send_with_mode(&id, prompt, mode).await;
-    match delivery {
-        Ok(PromptDelivery::Queued(receipt)) => {
-            if let Some(staged) = staged {
-                let app = app.clone();
-                tokio::spawn(async move {
-                    // A dropped receipt may mean dispatch was aborted after sending.
-                    let rejected = matches!(receipt.await, Ok(Err(DeliveryError::Rejected(_))));
-                    if let Err(error) = finish_sent_images(app, id, staged, rejected).await {
-                        eprintln!("Finish queued prompt images: {error}");
+    let delivery = match app.send_with_mode(&id, prompt, mode).await {
+        Ok(PromptDelivery::Queued { sequence, receipt }) => {
+            let staged = staged.map(|staged| (staged, app.clone()));
+            // Settle the attachments even if the JS caller disappears. Losing the
+            // sender after dispatch starts is not proof of a rejection.
+            let task = tokio::spawn(async move {
+                let delivery = match receipt.await {
+                    Ok(Ok(QueuedDelivery::Withdrawn)) => {
+                        if let Some((staged, _)) = staged {
+                            blocking(move || staged.close().map_err(|error| operation_error("Remove withdrawn prompt images", error)))
+                                .await.unwrap_or_else(|error| eprintln!("{error}"));
+                        }
+                        return DeliveryOutcome { state: "withdrawn".into(), message: None };
                     }
-                });
-            }
-            Ok(SendOutcome { state: "queued".into(), message: None })
+                    Ok(result) => DeliveryOutcome::from(result.map(|_| ())),
+                    Err(_) => DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into()),
+                };
+                if let Some((staged, app)) = staged {
+                    finish_sent_images(app, id, staged, delivery.state == "rejected").await;
+                }
+                delivery
+            });
+            return Ok(SendResult::Queued { sequence, task });
         }
-        result => {
-            if let Some(staged) = staged {
-                let rejected = matches!(result, Err(DeliveryError::Rejected(_)));
-                finish_sent_images(app.clone(), id, staged, rejected).await?;
-            }
-            let (state, message) = match result {
-                Ok(PromptDelivery::Sent) => ("accepted", None),
-                Err(DeliveryError::Rejected(error)) => ("rejected", Some(error.to_string())),
-                Err(DeliveryError::Uncertain(error)) => ("unconfirmed", Some(error.to_string())),
-                Ok(PromptDelivery::Queued(_)) => unreachable!("queued delivery handled above"),
-            };
-            Ok(SendOutcome { state: state.into(), message })
-        }
+        Ok(PromptDelivery::Sent) => DeliveryOutcome::from(Ok(())),
+        Err(error) => DeliveryOutcome::from(Err(error)),
+    };
+    if let Some(staged) = staged {
+        finish_sent_images(app.clone(), id, staged, delivery.state == "rejected").await;
     }
+    Ok(SendResult::Settled(delivery))
 }
 
-async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) -> Result<()> {
+async fn finish_sent_images(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
     // Keep originals if a send may have queued them or a journal already owns them.
     if rejected {
         blocking(move || {
@@ -347,11 +425,10 @@ async fn finish_sent_images(app: Application, id: String, staged: tempfile::Temp
                 let _ = staged.keep();
             }
             Ok(())
-        }).await?;
+        }).await.unwrap_or_else(|error| eprintln!("Finish sent prompt images: {error}"));
     } else {
         let _ = staged.keep();
     }
-    Ok(())
 }
 
 #[napi]

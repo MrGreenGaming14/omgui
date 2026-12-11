@@ -497,20 +497,39 @@ async function exerciseFeedback(window) {
   await screenshot(contents, 'thinking');
   await advance('read-timetable');
   await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');
-  await typeMessage(contents, 'Also compare weekend arrivals.');
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'the steering failure and the intact draft', ({main, composer}) =>
-    /steer/i.test(main.querySelector('.action-error')?.textContent) && composer.value === 'Also compare weekend arrivals.');
-  await screenshot(contents, 'send-error');
+  await typeMessage(contents, 'Skip this follow-up');
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'the unsent message in its own queued chat bubble while the tool runs', ({composer, main, transcript}) => {
+  await clickButton(contents, 'Cancel queued message', 'transcript');
+  await expectPage(contents, 'cancel removes only the pending message', ({composer, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && !composer.value);
+  mouseClick(contents, await expectPage(contents, 'composer ready for another follow-up', ({composer, point}) => point(composer)));
+  await typeMessage(contents, 'Compare the weekdays');
+  const {clipboard, ClipboardItem, nativeImage} = require('electron');
+  const png = nativeImage.createFromBitmap(Buffer.from([0, 0, 255, 255]), {width: 1, height: 1}).toPNG();
+  await clipboard.write([new ClipboardItem({'image/png': new Blob([png], {type: 'image/png'})})]);
+  contents.paste();
+  await expectPage(contents, 'a pasted attachment ready to queue', ({composer, main}) =>
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images'));
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'steer waiting for editing', ({transcript}) =>
+    transcript.querySelector('.queued-bubble')?.innerText.includes('Compare the weekdays'));
+  await typeMessage(contents, 'Keep this note too');
+  await clickButton(contents, 'Edit queued message', 'transcript');
+  await expectPage(contents, 'editing returns the attachment and preserves newer typing', ({composer, main, transcript}) =>
+    !transcript.querySelector('.queued-bubble') && composer.value.includes('Compare the weekdays') &&
+    composer.value.includes('[Image #1]') && !!main.querySelector('.composer-images') && composer.value.includes('Keep this note too'));
+  mouseClick(contents, await expectPage(contents, 'editable restored draft', ({composer, point}) => point(composer)));
+  pressKey(contents, 'A', ['control']);
+  await typeMessage(contents, orchard.prompt);
+  pressKey(contents, 'Enter', ['control']);
+  await expectPage(contents, 'the deferred steer in a queued chat bubble while the tool runs', ({composer, main, transcript}, prompt) => {
     const bubble = transcript.querySelector('.queued-bubble');
     const sent = transcript.querySelector('.user-bubble:not(.queued-bubble)');
     return !composer.value && bubble && getComputedStyle(bubble).outlineStyle === 'dashed' &&
       sent && bubble.getBoundingClientRect().right < sent.getBoundingClientRect().right &&
-      /Queued · Not sent yet\s+Also compare weekend arrivals\./.test(bubble.innerText) &&
+      bubble.innerText.includes('Queued') && bubble.innerText.includes(prompt) &&
       /read/i.test(main.querySelector('.composer-status')?.innerText);
-  });
+  }, orchard.prompt);
   await screenshot(contents, 'queued');
   await advance('retry-provider');
   await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');
@@ -520,10 +539,26 @@ async function exerciseFeedback(window) {
     /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
     !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
   await screenshot(contents, 'disconnect');
-  await typeMessage(contents, orchard.prompt);
-  pressKey(contents, 'Enter');
-  await expectPage(contents, 'new message answered after an explicit send resumes the session', ({hasMessage, main}, reply) =>
-    hasMessage(reply) && !main.innerText.includes('Disconnected'), orchard.reply);
+  await expectPage(contents, 'the undispatched steer returned to its composer', ({composer}, prompt) =>
+    composer.value === prompt, orchard.prompt);
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'disconnected send rejected above the composer with its draft intact', ({composer, main}, prompt) => {
+    const frame = composer.closest('.conversation-composer');
+    const alerts = [...main.querySelectorAll('.composer-area .action-error')];
+    return composer.value === prompt && alerts.some(alert => /message not sent\.[^\n]*reconnect/i.test(alert.textContent)) &&
+      alerts.every(alert => alert.getBoundingClientRect().bottom <= frame.getBoundingClientRect().top);
+  }, orchard.prompt);
+  await screenshot(contents, 'send-error');
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'thread/resume').length, 1,
+    'Sending while disconnected must not resume the harness');
+  await clickButton(contents, 'Reconnect', 'main');
+  await expectPage(contents, 'reconnected, with the restored draft still unsent', ({button, composer, main, ready}, prompt) =>
+    composer.value === prompt && !button('Reconnect', main) && !main.innerText.includes('Session disconnected:') &&
+    !button('Reconnecting…', main) && ready(button('Send', main)), orchard.prompt);
+  assert.equal((await protocolFrames()).filter(frame => frame.method === 'turn/start').length, 1,
+    'Reconnecting must not send the restored draft');
+  await clickButton(contents, 'Send', 'main');
+  await expectPage(contents, 'explicit resend answered', ({hasMessage}, reply) => hasMessage(reply), orchard.reply);
   const turns = (await protocolFrames()).filter(frame => frame.method === 'turn/start');
   assert.deepEqual(turns.map(frame => frame.params.input[0].text), [feedbackTurn, orchard.prompt],
     'Recovery must not silently replay an uncertain send or the lost follow-up');
@@ -620,14 +655,10 @@ async function exercise(window, BrowserWindow, consent) {
   await clickButton(contents, 'Send', 'main');
   await expectPage(contents, 'the station chat running indicator', ({button, hasMessage, nav}, title, reply) =>
     hasMessage(reply) && !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Running"]'), station.prompt, backgroundTurn.reply);
-  await typeMessage(contents, activityTurn.prompt);
+  await typeMessage(contents, station.prompt);
   await screenshot(contents, 'busy-queue');
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'unsupported steering restores the draft without interrupting Codex', ({button, composer, main, ready}, text) =>
-    composer.value === text && ready(button('Queue', main)) && ready(button('Interrupt', main)) &&
-    /Message not sent.*steer/i.test(main.querySelector('.conversation-composer .action-error')?.textContent ?? ''), activityTurn.prompt);
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter queues the restored draft without interrupting', ({button, composer, main, ready}) =>
+  await expectPage(contents, 'Enter queues a follow-up without interrupting', ({button, composer, main, ready}) =>
     composer.value === '' && ready(button('Interrupt', main)) &&
     main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'));
   await clickButton(contents, 'Settings', 'nav');
@@ -637,10 +668,13 @@ async function exercise(window, BrowserWindow, consent) {
   await screenshot(contents, 'busy-settings');
   pressKey(contents, 'Escape');
   mouseClick(contents, await expectPage(contents, 'composer after settings', ({composer, point}) => point(composer)));
-  await typeMessage(contents, station.prompt);
-  pressKey(contents, 'Enter', ['control']);
-  await expectPage(contents, 'Ctrl+Enter queues once and keeps Steer selected', ({button, composer, main}) =>
-    composer.value === '' && !!button('Steer', main));
+  await typeMessage(contents, activityTurn.prompt);
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'Steer waits ahead of regular follow-ups without interrupting the running turn',
+    ({composer, transcript}, steer, followup) => {
+      const rows = [...transcript.querySelectorAll('.queued-bubble')];
+      return !composer.value && rows.length === 2 && rows[0].innerText.includes(steer) && rows[1].innerText.includes(followup);
+    }, activityTurn.prompt, station.prompt);
   await screenshot(contents, 'running');
   await selectSession(contents, orchard, station);
   await writeFile(join(process.env.OMGUI_SMOKE_ROOT, backgroundTurn.release), '');
@@ -710,7 +744,7 @@ async function exercise(window, BrowserWindow, consent) {
   await typeMessage(contents, blockedDraft);
   await clickButton(contents, 'Steer', 'main');
   await expectPage(contents, 'a blocked submit is acknowledged without clearing the draft', ({composer, main}, draft) =>
-    composer.value === draft && main.querySelector('.conversation-composer')?.innerText.includes('Answer the pending decision'),
+    composer.value === draft && main.querySelector('.composer-area .action-error')?.innerText.includes('Answer the pending decision'),
     blockedDraft);
   await clickButton(contents, 'Deny', 'transcript');
   await expectPage(contents, 'the completed reply, resolved approval, and unsent draft',

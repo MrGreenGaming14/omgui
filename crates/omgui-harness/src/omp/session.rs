@@ -1079,10 +1079,11 @@ impl OmpSession {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
+        let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
         let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
-        let command = Command::Prompt { message, images, streaming_behavior: Some("steer") };
+        let command = Command::Prompt { message, images, streaming_behavior };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
             Err(error) => {

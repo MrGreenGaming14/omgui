@@ -21,7 +21,7 @@ use crate::turn_policy::TurnPolicy;
 use crate::{AppEvent, Application, RegisteredAdapter};
 
 mod prompt_queue;
-pub use prompt_queue::{PromptDelivery, PromptMode};
+pub use prompt_queue::{PromptDelivery, PromptMode, QueuedDelivery};
 use prompt_queue::PromptQueue;
 
 pub type Retirement = Shared<BoxFuture<'static, Result<()>>>;
@@ -59,6 +59,14 @@ struct Bound {
     observer: AbortHandle,
 }
 
+impl Bound {
+    fn closed_reason(&self) -> Option<String> {
+        (self.running.state() == SessionState::Closed).then(|| {
+            self.running.disconnect_reason().unwrap_or_else(|| "The harness connection closed.".into())
+        })
+    }
+}
+
 impl Drop for Bound {
     fn drop(&mut self) { self.observer.abort(); }
 }
@@ -74,8 +82,7 @@ impl Slot {
         let state = self.state.locked();
         if state.closing { return None; }
         match &state.bound {
-            Some(bound) if bound.running.state() == SessionState::Closed => bound.running.disconnect_reason(),
-            Some(_) => None,
+            Some(bound) => bound.closed_reason(),
             None => state.disconnect.clone(),
         }
     }
@@ -342,7 +349,7 @@ impl Application {
                 return if reuse { Ok(bound.running.clone()) } else { fail(Errc::AlreadyExists, "the session is already running") };
             }
             if let Some(bound) = &state.bound {
-                state.disconnect = bound.running.disconnect_reason();
+                state.disconnect = bound.closed_reason();
             }
             (state.retiring.clone(), state.bound.take())
         };
@@ -379,7 +386,9 @@ impl Application {
         let mut sessions = self.0.sessions.locked();
         if Arc::strong_count(slot) == 2 && sessions.slots.get(id).is_some_and(|current| Arc::ptr_eq(current, slot)) {
             let state = slot.state.locked();
-            if !state.closing && state.bound.is_none() && state.retiring.is_none() { sessions.slots.remove(id); }
+            if !state.closing && state.bound.is_none() && state.retiring.is_none() && state.disconnect.is_none() {
+                sessions.slots.remove(id);
+            }
         }
     }
 
@@ -424,9 +433,7 @@ impl Application {
         let mut state = slot.state.locked();
         if !state.bound.as_ref().is_some_and(|bound| Arc::ptr_eq(&bound.running, running)) { return None; }
         let mut bound = state.bound.take()?;
-        if bound.running.state() == SessionState::Closed {
-            state.disconnect = bound.running.disconnect_reason();
-        }
+        state.disconnect = bound.closed_reason();
         self.forget_decisions(id, &bound.decisions);
         let retire = async move {
             bound.prompts.reject_undelivered(&bound.writer);
@@ -510,17 +517,9 @@ impl Application {
         let plan = self.check_send_plan(&reg, &running, &live).map_err(Rejected)?;
         let prompt = if let Some(mode) = mode {
             let busy = prompt_queue::busy(running.as_ref(), &live.writer);
-            if busy && mode == PromptMode::Steer {
-                if !reg.adapter.capabilities().queue_mid_turn {
-                    return Err(Rejected(Error::new(Errc::Unsupported,
-                        format!("{} cannot steer a running turn; use Queue instead", running.harness()))));
-                }
-                prompt
-            } else {
-                match self.admit_prompt(id, &slot, &running, busy, prompt)? {
-                    prompt_queue::Admission::Queued(receipt) => return Ok(PromptDelivery::Queued(receipt)),
-                    prompt_queue::Admission::Send(prompt) => prompt,
-                }
+            match self.admit_prompt(id, &slot, &running, busy, mode, prompt)? {
+                prompt_queue::Admission::Queued { sequence, receipt } => return Ok(PromptDelivery::Queued { sequence, receipt }),
+                prompt_queue::Admission::Send(prompt) => prompt,
             }
         } else { prompt };
         self.dispatch_prompt(id, &running, &live, plan, orchestrate, prompt, shell).await?;

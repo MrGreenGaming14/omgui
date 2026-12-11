@@ -296,9 +296,6 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')]);
       assert.equal(rejected.state, 'rejected');
       assert.match(rejected.message, /turn is already running/);
-      const steer = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer');
-      assert.equal(steer.state, 'rejected');
-      assert.match(steer.message, /codex cannot steer.*use Queue/i);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -368,7 +365,7 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
 });
 
-test('a harness exit reports its code and does not deliver waiting messages', {
+test('a harness exit rejects pending messages and requires reconnect before sending', {
   skip: process.platform === 'win32', // Uses the offline Codex shell shim.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -380,40 +377,7 @@ test('a harness exit reports its code and does not deliver waiting messages', {
   const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
   await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
   await Promise.all(['read-timetable', 'retry-provider'].map(name => writeFile(join(root, name), '')));
-
-  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-    import assert from 'node:assert/strict';
-    import {writeFile} from 'node:fs/promises';
-    import {createRequire} from 'node:module';
-    import {join} from 'node:path';
-    import {setTimeout as delay} from 'node:timers/promises';
-    const [addon, data, root, opening] = process.argv.slice(1);
-    const native = createRequire(import.meta.url)(addon);
-    try {
-      const id = await native.startSession(data, 'codex', join(root, 'station'));
-      const chat = async () => JSON.parse(await native.transcript(data, id));
-      const queuedText = 'Check the late train next';
-      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
-      assert.equal((await chat()).working, true);
-      assert.equal((await native.send(data, id, queuedText, undefined, 'queue')).state, 'queued');
-      await writeFile(join(root, 'exit-harness'), '');
-      const notSent = /One queued message was not sent/;
-      let view;
-      for (let attempt = 0; attempt < 200; attempt++) {
-        view = await chat();
-        if (view.disconnect && view.messages.some(message => notSent.test(message.text))) break;
-        await delay(10);
-      }
-      assert.match(view.disconnect, /exit status: 23/);
-      assert.equal(view.working, false);
-      assert.deepEqual(view.decisions, []);
-      assert.ok(view.messages.some(message => message.role === 'system' && notSent.test(message.text)));
-      assert.ok(!view.messages.some(message => message.role === 'user' && message.text === queuedText));
-      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
-    } finally {
-      await native.shutdown(data);
-    }
-  `, fileURLToPath(addon), data, root, feedbackTurn], {
+  const options = {
     env: {
       OMGUI_SMOKE_ROOT: root,
       PATH: bin,
@@ -425,10 +389,101 @@ test('a harness exit reports its code and does not deliver waiting messages', {
       DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
     },
     timeout: 8_000,
-  });
+  };
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+
+  const {stdout: session} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {readFile, readdir, writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root, opening, png] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    try {
+      const id = await native.startSession(data, 'codex', join(root, 'station'));
+      const chat = async () => JSON.parse(await native.transcript(data, id));
+      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
+      assert.equal((await chat()).working, true);
+      const queued = 'Check the late train next';
+      const steered = 'Check the map [Image #1]';
+      const images = [Buffer.from(png, 'base64')];
+      const queue = await native.send(data, id, queued, undefined, 'queue');
+      const steer = await native.send(data, id, steered, images, 'steer');
+      assert.equal(queue.state, 'queued');
+      assert.equal(steer.state, 'queued');
+      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [steered, queued]);
+      await writeFile(join(root, 'exit-harness'), '');
+      for (const {delivery} of [queue, steer]) {
+        const result = await delivery;
+        assert.equal(result.state, 'rejected');
+        assert.match(result.message, /closed|exit/i);
+      }
+      const notSent = /2 queued messages were not sent/;
+      let view;
+      for (let attempt = 0; attempt < 200; attempt++) {
+        view = await chat();
+        if (view.disconnect && view.messages.some(message => notSent.test(message.text))) break;
+        await delay(10);
+      }
+      assert.match(view.disconnect, /exit status: 23/);
+      assert.equal(view.working, false);
+      assert.deepEqual(view.decisions, []);
+      assert.ok(view.messages.some(message => message.role === 'system' && notSent.test(message.text)));
+      const userTexts = view => view.messages.filter(message => message.role === 'user').map(message => message.text);
+      assert.deepEqual(userTexts(view), [opening]);
+      const batches = async () => (await readdir(join(data, 'sessions', id))).filter(name => name.startsWith('sent-'));
+      assert.deepEqual(await batches(), [], 'Rejected attachments are no longer staged');
+      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
+
+      const requests = async () => (await readFile(join(root, 'codex.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
+      for (const mode of ['steer', 'queue']) {
+        const rejected = await native.send(data, id, steered, images, mode);
+        assert.equal(rejected.state, 'rejected');
+        assert.match(rejected.message, /reconnect.*exit status: 23/i);
+      }
+      assert.deepEqual(await batches(), [], 'Do not stage attachments on a disconnected send');
+      assert.equal((await requests()).filter(frame => frame.method === 'thread/resume').length, 0);
+      assert.deepEqual(userTexts(await chat()), [opening]);
+
+      await native.reconnectSession(data, id);
+      assert.equal((await chat()).disconnect, undefined);
+      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, true);
+      const reconnected = await requests();
+      assert.equal(reconnected.filter(frame => frame.method === 'thread/resume').length, 1);
+      assert.deepEqual(reconnected.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text), [opening]);
+      assert.deepEqual(userTexts(await chat()), [opening]);
+      assert.equal((await native.send(data, id, steered, images)).state, 'accepted');
+      const sent = (await chat()).messages.filter(message => message.role === 'user');
+      assert.deepEqual(sent.map(message => message.text), [opening, steered]);
+      assert.equal((await native.sentImage(data, id, sent[1].images[0].key)).toString('base64'), png);
+      process.stdout.write(id);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root, feedbackTurn, png], options);
+
+  // A fresh runtime reads the same journal as history and may resume on send.
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {createRequire} from 'node:module';
+    const [addon, data, id, text] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    try {
+      assert.equal(JSON.parse(await native.transcript(data, id)).disconnect, undefined);
+      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
+      assert.equal((await native.send(data, id, text)).state, 'accepted');
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, session, orchard.prompt], options);
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(frames.filter(frame => frame.method === 'thread/resume').length, 2);
+  assert.deepEqual(frames.filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text),
+    [feedbackTurn, 'Check the map [Image #1]', orchard.prompt]);
 });
 
-test('busy message delivery steers OMP before draining queued followups with images', {
+test('busy message delivery drains FIFO steers before followups on idle OMP with images', {
   skip: process.platform === 'win32', // The offline OMP executable uses a POSIX shebang.
 }, async t => {
   const root = await realpath(await temporaryDataDir(t));
@@ -439,7 +494,7 @@ test('busy message delivery steers OMP before draining queued followups with ima
   await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
   await writeFile(omp, `#!/usr/bin/env node
 const assert = require('node:assert/strict');
-const {appendFileSync} = require('node:fs');
+const {appendFileSync, existsSync} = require('node:fs');
 const {createInterface} = require('node:readline');
 if (!process.argv.includes('rpc-ui')) {
   console.log('omp 19.0.0');
@@ -469,20 +524,21 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       const {id, message, images, streamingBehavior} = frame;
       if (message === '/rename') return answer(frame, {agentInvoked:false});
       appendFileSync('omp-prompts.jsonl', JSON.stringify({message, images, streamingBehavior}) + '\\n');
-      if (running) {
-        assert.equal(message, 'Steer the active turn');
-        assert.equal(streamingBehavior, 'steer');
-        answer(frame, {agentInvoked:true});
-        echo(message);
-        finish(running);
-        running = undefined;
-        return;
-      }
+      assert.equal(running, undefined, 'No prompt may be sent before the active turn finishes');
+      assert.equal(streamingBehavior, undefined, 'Idle prompts must use ordinary delivery');
       answer(frame, {agentInvoked:true});
       emit({type:'agent_start'});
       echo(message);
-      if (message === 'Open the active turn') running = id;
-      else finish(id);
+      if (message === 'Open the active turn') {
+        running = id;
+        const check = setInterval(() => {
+          if (!existsSync('finish-opening')) return;
+          clearInterval(check);
+          running = undefined;
+          finish(id);
+        }, 10);
+        check.unref();
+      } else finish(id);
       return;
     }
     default:
@@ -493,14 +549,15 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import {readFile} from 'node:fs/promises';
+    import {readFile, readdir, writeFile} from 'node:fs/promises';
     import {createRequire} from 'node:module';
     import {join} from 'node:path';
     import {setTimeout as delay} from 'node:timers/promises';
     const [addon, data, root, png] = process.argv.slice(1);
     const native = createRequire(import.meta.url)(addon);
     const opening = 'Open the active turn';
-    const steering = 'Steer the active turn';
+    const steering = 'Steer after the active turn';
+    const nextSteering = 'Second steer';
     const first = 'First queued followup';
     const second = 'Second queued followup';
     const frames = async () => (await readFile(join(root, 'omp-prompts.jsonl'), 'utf8')).trim().split('\\n').map(line => JSON.parse(line));
@@ -518,26 +575,54 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       await assert.rejects(native.send(data, id, opening, undefined, 'other'), /delivery must be 'steer' or 'queue'/);
       assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
       await waitFor(async () => (await chat()).working);
-      assert.equal((await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue')).state, 'queued');
-      assert.equal((await native.send(data, id, second, undefined, 'queue')).state, 'queued');
-      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [first, second]);
+      const admitted = [
+        await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue'),
+        await native.send(data, id, second, undefined, 'queue'),
+        await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer'),
+        await native.send(data, id, nextSteering, undefined, 'steer'),
+      ];
+      assert.deepEqual(admitted.map(outcome => outcome.state), ['queued', 'queued', 'queued', 'queued']);
+      const expected = [steering, nextSteering, first, second];
+      const stagedBatches = async () => (await readdir(join(data, 'sessions', id))).filter(name => name.startsWith('sent-')).sort();
+      const keptBatches = await stagedBatches();
+      const cancelled = await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer');
+      assert.equal(cancelled.state, 'queued');
+      assert.equal((await stagedBatches()).length, keptBatches.length + 1);
+      const withDuplicate = (await chat()).messages.filter(message => message.role === 'queued');
+      assert.deepEqual(withDuplicate.filter(message => message.text === steering).map(message => message.id),
+        [admitted[2].rowId, cancelled.rowId]);
+      await assert.rejects(native.withdrawQueuedMessage(data, 'another-session', cancelled.rowId), /can no longer be withdrawn/);
+      const withdrawals = await Promise.allSettled([
+        native.withdrawQueuedMessage(data, id, cancelled.rowId),
+        native.withdrawQueuedMessage(data, id, cancelled.rowId),
+      ]);
+      assert.equal(withdrawals.filter(result => result.status === 'fulfilled').length, 1);
+      assert.match(withdrawals.find(result => result.status === 'rejected').reason.message, /can no longer be withdrawn/);
+      assert.equal((await cancelled.delivery).state, 'withdrawn');
+      assert.deepEqual(await stagedBatches(), keptBatches);
+      const pending = (await chat()).messages;
+      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.text), expected);
+      assert.deepEqual(pending.filter(message => message.role === 'queued').map(message => message.id),
+        [admitted[2], admitted[3], admitted[0], admitted[1]].map(outcome => outcome.rowId));
+      assert.deepEqual(pending.filter(message => message.role === 'user').map(message => message.text), [opening]);
       assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
-
-      assert.equal((await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer')).state, 'accepted');
+      await writeFile(join(root, 'finish-opening'), '');
+      const deliveries = await Promise.all(admitted.map(outcome => outcome.delivery));
+      assert.deepEqual(deliveries.map(outcome => outcome.state), ['accepted', 'accepted', 'accepted', 'accepted']);
+      await assert.rejects(native.withdrawQueuedMessage(data, id, admitted[2].rowId), /can no longer be withdrawn/);
       const messages = await waitFor(async () => {
         const {messages, working} = await chat();
         return !working && messages.some(message => message.role === 'user' && message.text === second) && messages;
       });
-      assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.text), [opening, steering, first, second]);
+      assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.text), [opening, ...expected]);
       assert.ok(!messages.some(message => message.role === 'queued'));
       for (const text of [steering, first]) {
         const [{key}] = messages.find(message => message.text === text).images;
         assert.equal((await native.sentImage(data, id, key)).toString('base64'), png);
       }
       const submitted = await frames();
-      assert.deepEqual(submitted.map(frame => frame.message), [opening, steering, first, second]);
-      assert.equal(submitted[1].streamingBehavior, 'steer');
-      for (const index of [1, 2]) {
+      assert.deepEqual(submitted.map(frame => frame.message), [opening, ...expected]);
+      for (const index of [1, 3]) {
         assert.deepEqual(submitted[index].images, [{type:'image', data:png, mimeType:'image/png'}]);
       }
     } finally {

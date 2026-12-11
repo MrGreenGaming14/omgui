@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
-import type {SendOutcome} from '../shared/api';
+import type {DeliveryOutcome, SendOutcome} from '../shared/api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -41,12 +41,15 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
+  reconnectSession(dataDir: string, id: string): Promise<void>;
   projectSessionFolder(dataDir: string, project: string): Promise<string | null | undefined>;
   listNoteProjects(dataDir: string): Promise<string>;
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode): Promise<SendOutcome>;
+  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode):
+    Promise<Exclude<SendOutcome, {state: 'queued'}> | {state: 'queued'; rowId: string; delivery: Promise<DeliveryOutcome>}>;
+  withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
   userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;
@@ -146,6 +149,7 @@ async function start(): Promise<void> {
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
     "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
     "interrupt", "answer",
@@ -279,8 +283,43 @@ async function start(): Promise<void> {
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
-  handle(requests.send, (_window, id, text, images = undefined, mode = undefined) =>
-    native.send(dataDir, id, text, images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode));
+  handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
+  const deliveries = new WeakMap<BrowserWindow, Map<string, {
+    session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
+  }>>();
+  handle(requests.send, async (window, id, text, images = undefined, mode = undefined): Promise<SendOutcome> => {
+    const result = await native.send(dataDir, id, text,
+      images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode);
+    if (result.state !== 'queued') return result;
+    const receipt = randomUUID();
+    let pending = deliveries.get(window);
+    if (!pending) deliveries.set(window, pending = new Map());
+    const outcome = result.delivery.catch((): DeliveryOutcome => ({
+      state: 'unconfirmed', message: 'The delivery receipt was lost.',
+    }));
+    pending.set(receipt, {session: id, rowId: result.rowId, outcome, claimed: false});
+    return {state: 'queued', receipt, rowId: result.rowId};
+  });
+  handle(requests.awaitDelivery, async (window, id, receipt): Promise<DeliveryOutcome> => {
+    const pending = deliveries.get(window);
+    const delivery = pending?.get(receipt);
+    if (!pending || delivery?.session !== id || delivery.claimed) {
+      throw new Error('This delivery receipt is not available for the session.');
+    }
+    delivery.claimed = true;
+    try {
+      return await delivery.outcome;
+    } finally {
+      pending.delete(receipt);
+    }
+  });
+  handle(requests.withdrawQueuedMessage, async (window, id, receipt) => {
+    const delivery = deliveries.get(window)?.get(receipt);
+    if (delivery?.session !== id) throw new Error('Queued message can no longer be withdrawn');
+    await native.withdrawQueuedMessage(dataDir, id, delivery.rowId);
+    // The native receipt settles only after staged attachments have been cleaned up.
+    await delivery.outcome;
+  });
   handle(requests.interrupt, (_window, id) => native.interrupt(dataDir, id));
   handle(requests.answer, (_window, id, decision, values, reason) => native.answer(dataDir, id, decision, values, reason));
   handle(requests.loadLayout, async () => {

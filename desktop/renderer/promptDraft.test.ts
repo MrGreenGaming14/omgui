@@ -95,12 +95,13 @@ test('unreadable attachments fail before sending any portion of the draft', asyn
 });
 
 test('a lost acknowledgement is unconfirmed and never replays the prompt with another mode', async () => {
-  const draft = pasteImages({...emptyDraft, text: 'Review this'}, [file('diagram')], 11, 11).draft!;
+  const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  const draft = pasteImages({...emptyDraft, text: 'Review this'}, [new File([png], 'diagram.png')], 11, 11).draft!;
   const dispatches: unknown[][] = [];
   const result = await sendDraft('session', draft, 'steer', async (...args) => {
     dispatches.push(args);
     throw new Error('Connection closed before a reply');
   });
   assert.deepEqual(result, {state: 'unconfirmed', message: 'Connection closed before a reply'});
-  assert.deepEqual(dispatches, [['session', draft.text, [new TextEncoder().encode('diagram')], 'steer']]);
+  assert.deepEqual(dispatches, [['session', draft.text, [png], 'steer']]);
 });

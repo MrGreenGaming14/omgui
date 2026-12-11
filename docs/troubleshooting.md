@@ -33,7 +33,7 @@ Open **Sign in…** from the command palette, check the selected provider and ha
 
 Check the line beside the composer. Thinking and tool activity mean the current turn is still running. A provider retry means the harness reported that it is trying again; wait rather than sending a duplicate. A failure to refresh the transcript instead means the app couldn't read the latest session state. It doesn't establish that the model stopped or that your internet connection failed.
 
-**Queued** is not a delivery confirmation: the message is waiting for the current turn to end. If the harness disconnects or delivery can't be confirmed, read the transcript before resending, especially for requests that change files. Include the exact error (with sensitive details removed) when reporting a drop.
+**Queued** means the message has not been sent. If the session disconnects before dispatch, the message returns to the composer. Sending while disconnected also leaves your draft intact. Choose **Reconnect**, review the transcript and draft, then send when ready. Reconnecting does not send the draft for you. If delivery was already in progress and can't be confirmed, check the transcript before resending.
 
 ## A request was declined, timed out, or blocked
 
