@@ -44,16 +44,26 @@ struct Open {
     /// Tool name recorded per live call id, so end/update events can tell the
     /// native task tool's structured feed apart from unrelated tool results.
     tools: HashMap<String, String>,
+    pending_calls: HashSet<NodeId>,
     messages: HashMap<String, NodeId>,
     jobs: HashMap<String, NodeId>,
     decisions: HashMap<String, NodeId>,
     requests: HashMap<NodeId, UiRequest>,
     blocks: HashMap<u32, String>,
+    tool_blocks: HashMap<u32, String>,
     text: HashMap<String, String>,
-    inputs: HashMap<String, NodeId>,
-    input_text: HashMap<String, String>,
+    inputs: HashMap<String, ToolInput>,
     closed: HashSet<NodeId>,
     typed: Option<String>,
+}
+
+#[derive(Debug)]
+struct ToolInput {
+    node: NodeId,
+    // Absent while the model is still emitting wire fragments. Execution and
+    // toolcall_end provide complete snapshots, not fragments to append.
+    snapshot: Option<String>,
+    raw: bool,
 }
 
 #[derive(Debug)]
@@ -243,6 +253,7 @@ impl Mapper {
             Event::MessageEnd { message, message_id } => self.message_end(w, message, message_id.as_deref()),
             Event::ToolExecutionStart { tool_call_id, tool_name, args, intent } => self.tool_start(w, tool_call_id, tool_name, args.as_ref(), intent.as_deref()),
             Event::ToolExecutionUpdate { tool_call_id, args, partial_result } => self.tool_update(w, tool_call_id, args.as_ref(), partial_result.as_ref()),
+            Event::ToolStreamUpdate { tool_call_id, update } => self.tool_stream_update(w, tool_call_id, update.as_ref()),
             Event::ToolExecutionEnd { tool_call_id, result, is_error } => self.tool_end(w, tool_call_id, result.as_ref(), *is_error),
             // Reminders contain only incomplete tasks; auto-clear is HUD visibility.
             Event::TodoReminder | Event::TodoAutoClear => Ok(()),
@@ -360,11 +371,25 @@ impl Mapper {
 
     fn tool_start(&mut self, w: &DomWriter, id: &str, tool: &str, args: Option<&Json>, intent: Option<&str>) -> Result<()> {
         let turn = self.ensure_turn(w)?;
-        let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, w.now().into())];
-        attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
-        let call = w.insert(turn, K::Call, attrs, "")?;
-        self.open.calls.insert(id.to_owned(), call);
-        self.open.tools.insert(id.to_owned(), tool.to_owned());
+        let started = w.now();
+        let existing = self.open.calls.get(id).copied();
+        let call = if let Some(call) = existing {
+            if !self.open.pending_calls.remove(&call) { return Ok(()) }
+            if self.open.tools[id] != tool {
+                w.set(call, attr::TOOL, tool)?;
+                self.open.tools.insert(id.to_owned(), tool.to_owned());
+            }
+            if let Some(intent) = intent { w.set(call, attr::TITLE, intent)?; }
+            w.set(call, attr::STARTED, started)?;
+            call
+        } else {
+            let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
+            attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
+            let call = w.insert(turn, K::Call, attrs, "")?;
+            self.open.calls.insert(id.to_owned(), call);
+            self.open.tools.insert(id.to_owned(), tool.to_owned());
+            call
+        };
         // A run may first be seen via lifecycle/progress before its parent call starts;
         // bind it to the resolved call node now, unless its generation contradicts the
         // call's turn (a rerun of an older id must keep its own link).
@@ -374,33 +399,47 @@ impl Mapper {
                 w.set(job.node, attr::CALL, call)?;
             }
         }
-        if matches!(tool, "bash" | "shell" | "exec" | "remote_bash") {
-            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, w.now().into())];
+        if shell_tool(tool) {
+            let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
             self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
         }
-        if let Some(args) = args {
-            let text = json_text(args);
-            self.open.input_text.insert(id.to_owned(), text.clone());
-            self.open.inputs.insert(id.to_owned(), w.insert(call, K::Input, [(attr::FORMAT, "json")], text)?);
+        if let Some(args) = args { self.tool_input(w, id, call, args)?; }
+        if existing.is_some() { w.set(call, attr::STATUS, CallStatus::Running)?; }
+        Ok(())
+    }
+
+    fn tool_input(&mut self, w: &DomWriter, id: &str, call: NodeId, args: &Json) -> Result<()> {
+        let text = args.to_string();
+        if let Some(input) = self.open.inputs.get_mut(id) {
+            if input.raw {
+                w.set(input.node, attr::FORMAT, "json")?;
+                input.raw = false;
+            }
+            if input.snapshot.as_ref() != Some(&text) {
+                w.set_text(input.node, text.as_str())?;
+                input.snapshot = Some(text);
+            }
+        } else {
+            let node = w.insert(call, K::Input, [(attr::FORMAT, "json")], text.as_str())?;
+            self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: Some(text), raw: false });
         }
         Ok(())
     }
 
     fn tool_update(&mut self, w: &DomWriter, id: &str, args: Option<&Json>, partial: Option<&Json>) -> Result<()> {
-        if let (Some(input), Some(args)) = (self.open.inputs.get(id), args) {
-            let value = args.to_string();
-            let old = self.open.input_text.entry(id.to_owned()).or_default();
-            match value.strip_prefix(old.as_str()) {
-                Some("") => {}
-                Some(delta) => w.append(*input, delta)?,
-                None => w.set(*input, TEXT, value.as_str())?,
+        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
+            if let Some(args) = args { self.tool_input(w, id, call, args)?; }
+            if let Some(result) = partial {
+                if let Some(job) = self.open.jobs.get(id) {
+                    if let Some(text) = partial_tool_text(result) { w.set_text(*job, text)?; }
+                } else if let Some(tool) = self.open.tools.get(id).filter(|tool| file_preview_tool(tool)) {
+                    if let Some(text) = edit_diff(tool, result).map(str::to_owned).or_else(|| partial_tool_text(result)) {
+                        w.set_text(call, text)?;
+                    }
+                }
             }
-            *old = value;
-        }
-        if let (Some(result), Some(job)) = (partial, self.open.jobs.get(id)) {
-            w.set(*job, TEXT, tool_text(result))?;
         }
         // Only the native task tool streams structured run feeds; unrelated tools (shell,
         // file edits, …) must not be parsed as run results, and a ghost call id has no
@@ -416,13 +455,37 @@ impl Mapper {
         Ok(())
     }
 
+    fn tool_stream_update(&self, w: &DomWriter, id: &str, update: Option<&Json>) -> Result<()> {
+        let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) else { return Ok(()) };
+        if self.open.tools[id] != "edit" { return Ok(()) }
+        let Some(files) = update.and_then(|update| update["files"].as_array()) else { return Ok(()) };
+        let mut text = String::new();
+        for file in files {
+            if let Some(part) = ["diff", "error", "notice"].into_iter().find_map(|key| file[key].as_str().filter(|part| !part.is_empty())) {
+                if !text.is_empty() { text.push('\n'); }
+                text.push_str(part);
+            }
+        }
+        w.set_text(call, text)
+    }
+
     fn tool_end(&mut self, w: &DomWriter, id: &str, result: Option<&Json>, is_error: bool) -> Result<()> {
-        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten() { w.set(*node, attr::ENDED, w.now())?; }
-        if let Some(call) = self.open.calls.get(id).copied() {
-            w.insert(call, K::Result, [(attr::IS_ERROR, is_error)], result.map(tool_text).unwrap_or_default())?;
+        let ended = w.now();
+        for node in [self.open.calls.get(id), self.open.jobs.get(id)].into_iter().flatten().filter(|node| !self.open.closed.contains(*node)) {
+            w.set(*node, attr::ENDED, ended)?;
+        }
+        if let Some(call) = self.open.calls.get(id).copied().filter(|call| !self.open.closed.contains(call)) {
+            let mut attrs = vec![(attr::IS_ERROR, Value::from(is_error))];
+            if let Some(diff) = result.and_then(|result| edit_diff(&self.open.tools[id], result)).filter(|_| !is_error) {
+                attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
+            }
+            if let Some(result) = result {
+                w.insert(call, K::Result, attrs, tool_text(result))?;
+            }
+            self.open.pending_calls.remove(&call);
             self.close(w, call, if is_error { CallStatus::Error } else { CallStatus::Done })?;
         }
-        if let Some(job) = self.open.jobs.get(id).copied() {
+        if let Some(job) = self.open.jobs.get(id).copied().filter(|job| !self.open.closed.contains(job)) {
             self.close(w, job, if is_error { JobStatus::Error } else { JobStatus::Done })?;
         }
         // Structured results belong to the native task tool only; anything else is an
@@ -525,25 +588,44 @@ impl Mapper {
                 self.close(w, node, MessageStatus::Done)?;
             }
             AssistantEvent::ToolcallStart { content_index, block, partial } => {
-                let value = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p.get("content")?.as_array()?.get(*content_index as usize)));
-                if let Some(id) = value.and_then(|v| v.get("id")).and_then(Json::as_str) {
-                    self.open.blocks.insert(*content_index, id.to_owned());
-                }
+                let block = block.as_ref().or_else(|| partial.as_ref().and_then(|p| p["content"].get(*content_index as usize)));
+                let Some((id, tool)) = block.and_then(|b| Some((b["id"].as_str()?, b["name"].as_str()?))) else { return Ok(()) };
+                if !(shell_tool(tool) || file_preview_tool(tool)) || self.open.calls.contains_key(id) { return Ok(()) }
+                let turn = self.ensure_turn(w)?;
+                let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Pending.into())];
+                attrs.extend(block.and_then(|b| b["intent"].as_str()).map(|intent| (attr::TITLE, Value::from(intent))));
+                let call = w.insert(turn, K::Call, attrs, "")?;
+                // The wire delta is literal for custom-format tools, JSON text otherwise.
+                let raw = block.is_some_and(|b| b["customWireName"].is_string());
+                let node = w.insert(call, K::Input, [(attr::FORMAT, if raw { "text" } else { "json" })], "")?;
+                self.open.calls.insert(id.to_owned(), call);
+                self.open.tools.insert(id.to_owned(), tool.to_owned());
+                self.open.pending_calls.insert(call);
+                self.open.inputs.insert(id.to_owned(), ToolInput { node, snapshot: None, raw });
+                self.open.tool_blocks.insert(*content_index, id.to_owned());
             }
             AssistantEvent::ToolcallDelta { content_index, delta } => {
-                if let Some(node) = self.open.blocks.get(content_index).and_then(|key| self.open.inputs.get(key)) {
-                    w.append(*node, delta.as_str())?;
+                if !delta.is_empty()
+                    && let Some(input) = self.open.tool_blocks.get(content_index).and_then(|id| self.open.inputs.get(id))
+                    && input.snapshot.is_none()
+                {
+                    w.append(input.node, delta.as_str())?;
                 }
             }
             AssistantEvent::ToolcallEnd { content_index, tool_call } => {
-                self.open.blocks.remove(content_index);
-                if let Some(input) = tool_call.get("id").and_then(Json::as_str).and_then(|id| self.open.inputs.get(id)) {
-                    w.set(*input, TEXT, tool_call.get("arguments").map(json_text).unwrap_or_default())?;
+                self.open.tool_blocks.remove(content_index);
+                if let Some(id) = tool_call["id"].as_str()
+                    && let Some(call) = self.open.calls.get(id).copied()
+                    && self.open.pending_calls.contains(&call)
+                    && let Some(args) = tool_call.get("arguments")
+                {
+                    self.tool_input(w, id, call, args)?;
                 }
             }
             AssistantEvent::Done | AssistantEvent::Error => {
                 let status = if matches!(event, AssistantEvent::Error) { MessageStatus::Error } else { MessageStatus::Done };
                 self.open.blocks.clear();
+                self.open.tool_blocks.clear();
                 for id in self.open.messages.values().copied().filter(|id| !self.open.closed.contains(id)).collect::<Vec<_>>() {
                     self.close(w, id, status)?;
                 }
@@ -922,7 +1004,8 @@ impl Mapper {
     fn approval_call(&self, title: &str) -> Option<NodeId> {
         let tool = title.strip_prefix("Allow tool: ")?;
         let mut matching = self.open.calls.iter().filter_map(|(id, call)| {
-            (!self.open.closed.contains(call) && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
+            (!self.open.closed.contains(call) && !self.open.pending_calls.contains(call)
+                && self.open.tools.get(id).is_some_and(|name| name == tool)).then_some(*call)
         });
         let call = matching.next()?;
         matching.next().is_none().then_some(call)
@@ -1031,10 +1114,13 @@ impl Mapper {
         let open = take(&mut self.open);
         let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
         still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
-        if status == TurnStatus::Cancelled {
-            still(&open.calls).into_iter().try_for_each(|id| w.close(id, CallStatus::Cancelled))?;
-            still(&open.jobs).into_iter().try_for_each(|id| w.close(id, JobStatus::Cancelled))?;
-        }
+        let (call_status, job_status) = if status == TurnStatus::Error {
+            (CallStatus::Error, JobStatus::Error)
+        } else {
+            (CallStatus::Cancelled, JobStatus::Cancelled)
+        };
+        still(&open.calls).into_iter().try_for_each(|id| w.close(id, call_status))?;
+        still(&open.jobs).into_iter().try_for_each(|id| w.close(id, job_status))?;
         open.requests.keys().try_for_each(|id| w.set(*id, attr::STATUS, DecisionStatus::Cancelled))?;
         w.close(turn, status)?;
         self.ledger = TurnLedger::new(self.session());
@@ -1282,6 +1368,31 @@ fn json_text(value: &Json) -> String {
 
 fn tool_text(value: &Json) -> String {
     value.get("content").map_or_else(|| json_text(value), |content| super::native::content_text(Some(content)))
+}
+
+fn shell_tool(tool: &str) -> bool {
+    matches!(tool, "bash" | "shell" | "exec" | "remote_bash")
+}
+
+fn file_preview_tool(tool: &str) -> bool {
+    matches!(tool, "edit" | "write" | "apply_patch" | "ast_edit")
+}
+
+fn partial_tool_text(result: &Json) -> Option<String> {
+    if let Some(text) = result.as_str() {
+        Some(text.to_owned())
+    } else {
+        result.get("content").map(|content| super::native::content_text(Some(content)))
+    }
+}
+
+fn edit_diff<'a>(tool: &str, result: &'a Json) -> Option<&'a str> {
+    let key = match tool {
+        "edit" | "apply_patch" => "diff",
+        "ast_edit" => "displayContent",
+        _ => return None,
+    };
+    result["details"][key].as_str().filter(|diff| !diff.is_empty())
 }
 
 pub(crate) fn message_model(message: &Json) -> Option<String> {

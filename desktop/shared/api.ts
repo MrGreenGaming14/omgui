@@ -38,11 +38,20 @@ export interface SentImage {
   label: string;
 }
 
+export interface TranscriptActivityPreview {
+  kind: 'command' | 'edit' | 'write';
+  input: string;
+  output: string;
+  path?: string;
+  startedAt?: number;
+}
+
 export interface TranscriptActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
   status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
   durationMs: number | null;
+  preview?: TranscriptActivityPreview;
 }
 
 export interface ComposerActivity {

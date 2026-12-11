@@ -2,7 +2,7 @@ import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
   type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
-  type TranscriptActivity, type UserTileCatalog, type UserTileDef, type UserTileInput,
+  type TranscriptActivity, type TranscriptActivityPreview, type UserTileCatalog, type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
@@ -481,11 +481,25 @@ function parseSentImages(value: unknown): SentImage[] {
   });
 }
 
+function parseTranscriptActivityPreview(value: unknown): TranscriptActivityPreview {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Invalid transcript activity preview');
+  }
+  const {kind, input, output, path, startedAt} = value as Record<string, unknown>;
+  if ((kind !== 'command' && kind !== 'edit' && kind !== 'write') ||
+      typeof input !== 'string' || typeof output !== 'string' ||
+      (path !== undefined && typeof path !== 'string') ||
+      (startedAt !== undefined && (typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt < 0))) {
+    throw new TypeError('Invalid transcript activity preview');
+  }
+  return {kind, input, output, ...(path === undefined ? {} : {path}), ...(startedAt === undefined ? {} : {startedAt})};
+}
+
 function parseTranscriptActivity(value: unknown): TranscriptActivity {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity');
   }
-  const {kind, label, status, durationMs} = value as Record<string, unknown>;
+  const {kind, label, status, durationMs, preview} = value as Record<string, unknown>;
   if ((kind !== 'file' && kind !== 'search' && kind !== 'command' && kind !== 'agent' && kind !== 'tool' && kind !== 'thought') ||
       typeof label !== 'string' ||
       (status !== null && status !== 'pending' && status !== 'running' && status !== 'streaming' &&
@@ -493,7 +507,8 @@ function parseTranscriptActivity(value: unknown): TranscriptActivity {
       (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0))) {
     throw new TypeError('Invalid transcript activity');
   }
-  return {kind, label, status, durationMs};
+  return preview === undefined ? {kind, label, status, durationMs}
+    : {kind, label, status, durationMs, preview: parseTranscriptActivityPreview(preview)};
 }
 
 export function parseTranscript(json: string): Transcript {
