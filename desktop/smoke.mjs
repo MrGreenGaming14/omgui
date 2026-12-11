@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
@@ -18,7 +18,15 @@ const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
 const desktop = dirname(script);
 const renderer = new URL('./dist/renderer/index.html', import.meta.url);
-const appData = () => join(process.env.XDG_DATA_HOME, 'omgui');
+const appData = (env = process.env) => join(env.XDG_DATA_HOME, 'omgui');
+const tileCheckpoint = root => join(root, 'user-tile-smoke.json');
+
+function restartTileScript(env, scriptPath) {
+  return {
+    original: join(appData(env), 'profiles', 'default', scriptPath),
+    backup: join(env.OMGUI_SMOKE_ROOT, 'held-user-tile.rhai'),
+  };
+}
 
 async function childRun(name, executable, args, env, timeout) {
   const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit'});
@@ -95,11 +103,14 @@ async function launch() {
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
     if (themeOnly || feedbackOnly) return;
+    const {scriptPath} = JSON.parse(await readFile(tileCheckpoint(root), 'utf8'));
+    const {original, backup} = restartTileScript(env, scriptPath);
+    await rename(original, backup);
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
     if (tilesOnly) {
-      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and restart');
+      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and missing-script recovery after restart');
       return;
     }
     console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
@@ -789,7 +800,7 @@ function runInElectron() {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
     const consent = interceptSessionConsent(dialog);
-    const checkpoint = join(root, 'user-tile-smoke.json');
+    const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
@@ -807,7 +818,9 @@ function runInElectron() {
         window.focus();
         contents.focus();
         window.setContentSize(1280, 800);
-        await exerciseUserTileRestart(window, consent, tileUI, JSON.parse(await readFile(checkpoint, 'utf8')));
+        const saved = JSON.parse(await readFile(checkpoint, 'utf8'));
+        const {original, backup} = restartTileScript(process.env, saved.scriptPath);
+        await exerciseUserTileRestart(window, consent, tileUI, saved, () => rename(backup, original));
       } else {
         let instances;
         if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {

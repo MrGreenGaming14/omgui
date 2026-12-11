@@ -57,7 +57,7 @@ interface OperationState {
   deliveryFailure?: SendFeedback;
   revision?: number;
 }
-type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
+type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'unavailable' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
 const tileRefreshMs = 1_000;
 const noRows: SessionRow[] = [];
 const newSessionIcon = <Icon icon={PlusIcon} size="sm" />;
@@ -164,7 +164,7 @@ function Workspace() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [harnessRequest, requestHarnesses] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], notices: []});
+  const [tileCatalog, setTileCatalog] = useState<TileCatalog>({status: 'loading', definitions: [], unavailable: [], notices: []});
   const tileRequest = useRef(0);
   const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
@@ -179,12 +179,13 @@ function Workspace() {
       const catalog = await window.omgui.userTiles(tileRevision.current);
       if (catalog && request === tileRequest.current) {
         tileRevision.current = catalog.revision;
-        setTileCatalog({status: 'ready', definitions: catalog.definitions, notices: catalog.notices});
+        const {definitions, unavailable, notices} = catalog;
+        setTileCatalog({status: 'ready', definitions, unavailable, notices});
       }
     } catch (error) {
       if (request === tileRequest.current) {
         tileRevision.current = null;
-        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], notices: []});
+        setTileCatalog(current => current.status === 'error' ? current : {status: 'error', definitions: [], unavailable: [], notices: []});
       }
       throw error;
     }
@@ -658,7 +659,7 @@ function Workspace() {
 
   return (
     <div className="workspace">
-      <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+      <TileWorkbench compact={compact} definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
@@ -764,7 +765,7 @@ function Workspace() {
           <Button label="Close" size="sm" variant="secondary" onClick={() => setShortcutsOpen(false)} />
         </HStack>
       </Dialog>}
-      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
+      {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} unavailable={tileCatalog.unavailable} catalogNotices={tileCatalog.notices}
         initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}
       {conversation.portals}
     </div>

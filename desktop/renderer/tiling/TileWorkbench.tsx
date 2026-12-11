@@ -5,7 +5,7 @@ import {Button} from '@astryxdesign/core/Button';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
-import {parseUserTileInstance, type UserTileDef, type UserTileInstance} from '../../shared/api';
+import {parseUserTileInstance, type UnavailableUserTile, type UserTileDef, type UserTileInstance} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
 import {matchShortcut, type LayoutShortcutId} from '../keymap';
 import {
@@ -442,13 +442,14 @@ type WorkbenchProps = {
   renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
   definitions: readonly UserTileDef[];
+  unavailable: readonly UnavailableUserTile[];
   author: AuthorControls;
   compact: boolean;
   revealSidebarRequest?: number;
   dialogOpen?: boolean;
 };
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, author, compact, revealSidebarRequest, dialogOpen}: WorkbenchProps) {
+export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, revealSidebarRequest, dialogOpen}: WorkbenchProps) {
   const {layout, dispatch, restoreTile} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
@@ -488,11 +489,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     return {docked, placed, instanceIds, usedDefinitionIds};
   }, [allPanes, hidden]);
   const definitionsById = useMemo(() => new Map(definitions.map(definition => [definition.id, definition])), [definitions]);
+  const unavailableById = useMemo(() => new Map(unavailable.map(tile => [tile.id, tile])), [unavailable]);
   const titleFor = useCallback((tile: Tile) => {
     if (isBuiltinTile(tile)) return titles[tile];
     const id = instanceIds.get(tile)!;
-    return definitionsById.get(id)?.title ?? id;
-  }, [definitionsById, instanceIds]);
+    return definitionsById.get(id)?.title ?? unavailableById.get(id)?.title ?? id;
+  }, [definitionsById, instanceIds, unavailableById]);
   const choiceFor = useCallback((tile: Tile): TileChoice => {
     return {key: tile, label: titleFor(tile), icon: isBuiltinTile(tile) ? icons[tile] : 'script', value: tile};
   }, [titleFor]);
@@ -716,12 +718,15 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, author, 
     const id = instanceIds.get(tile)!;
     const definition = definitionsById.get(id);
     if (author.status === 'ready' && definition) return renderUserTile(tile, definition);
+    const missing = unavailableById.get(id);
     const loading = author.status === 'loading';
     const last = !canClose && allPanes[0].active === tile;
-    return <VStack className="tile-placeholder" align="center" justify="center" gap={3} padding={3}>
+    return <VStack className="tile-placeholder" align="center" justify="center" gap={3} padding={3} style={{overflowWrap: 'anywhere'}}>
       <Text role="status">{loading ? 'Loading user tiles…'
         : author.status === 'error' ? 'Could not load user tiles for this profile.'
+        : missing ? `Script missing for “${missing.title}”.`
         : `The tile definition “${id}” is not available in this profile.`}</Text>
+      {missing && <Text>Restore <code style={{whiteSpace: 'pre-wrap'}}>{missing.scriptPath}</code> in this profile, then choose Reload tile catalog.</Text>}
       {!loading && <HStack wrap="wrap" justify="center" gap={2}>
         <Button label={author.status === 'error' ? 'Retry loading user tiles' : 'Reload tile catalog'} size="sm" onClick={author.retry} />
         <Button label="Manage tiles" size="sm" onClick={() => {

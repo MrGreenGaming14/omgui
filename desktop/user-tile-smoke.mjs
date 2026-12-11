@@ -78,6 +78,27 @@ async function expectSavedCounters(appData, waitFor, counters) {
 
 const instancePattern = /^user:([\w-]+):[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
+const scriptDirectory = 'scripts/user-tiles';
+
+async function authoredScriptPath(profileDir, definition) {
+  const files = (await readdir(join(profileDir, scriptDirectory))).filter(name => name.startsWith(`${definition}-`));
+  assert.equal(files.length, 1, `Expected one backing script for ${definition}`);
+  return `${scriptDirectory}/${files[0]}`;
+}
+
+function expectTranscriptPane(contents, expectPage, transcript, savedPane = null) {
+  return expectPage(contents, `${transcriptTitle} selected in its pane to the right of Chat`,
+    ({name, paneFor, paneRect, tabFor, visible}, tile, title, savedPane) => {
+      const tab = tabFor(tile);
+      if (!visible(tab) || name(tab) !== title || tab.getAttribute('aria-selected') !== 'true') return null;
+      const pane = paneFor(tile).dataset.pane;
+      const reader = paneRect(tile);
+      const chat = paneRect('chat');
+      return (!savedPane || pane === savedPane) && chat && reader &&
+        chat.right <= reader.left + 1 && Math.abs(chat.top - reader.top) <= 1 ? pane : null;
+    }, transcript, transcriptTitle, savedPane);
+}
+
 export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, screenshot, selectSession, typeMessage, waitFor} = ui;
   const contents = window.webContents;
@@ -196,10 +217,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   const profileDir = join(appData(), 'profiles', 'default');
   const profile = join(profileDir, 'profile.toml');
   const manifest = await readFile(profile, 'utf8');
-  const scripts = join(profileDir, 'scripts', 'user-tiles');
-  const files = (await readdir(scripts)).filter(name => name.startsWith(`${counterDefinition}-`));
-  assert.equal(files.length, 1, 'Editing an unshared script should retain its backing file');
-  const script = join(scripts, files[0]);
+  const script = join(profileDir, await authoredScriptPath(profileDir, counterDefinition));
   const externalTitle = 'Live orchard tally';
   await writeFile(profile, replaceStarter(manifest, `title = "${counterTitle}"`, `title = "${externalTitle}"`));
   await writeFile(script, replaceStarter(previousSource, 'Tally score:', 'External tally:'));
@@ -325,17 +343,71 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await changeAccess(null);
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 2, 'Revocation must not require native confirmation');
-  return {first, second, transcript};
+  const transcriptPane = await expectTranscriptPane(contents, expectPage, transcript);
+  const scriptPath = await authoredScriptPath(profileDir, transcriptDefinition);
+  return {first, second, transcript, transcriptPane, scriptPath};
 }
 
-export async function exerciseUserTileRestart(window, consent, ui, {first, second, transcript}) {
-  const {clickTab, expectPage, selectSession} = ui;
+export async function exerciseUserTileRestart(window, consent, ui, checkpoint, restoreScript) {
+  const {first, second, transcript, transcriptPane, scriptPath} = checkpoint;
+  const {appData, clickButton, clickTab, expectPage, screenshot, selectSession} = ui;
   const contents = window.webContents;
+  const reload = 'Reload tile catalog';
+  const editTranscript = `Edit ${transcriptTitle}`;
+  const editCounter = `Edit ${counterTitle}`;
+  const region = {userTile: transcript};
+  const dataDir = appData();
+
+  await expectTranscriptPane(contents, expectPage, transcript, transcriptPane);
+  await expectPage(contents, 'the saved transcript tab to explain how to restore its missing script',
+    ({button, ready, userTileFor, visible}, tile, path, dataDir, reload) => {
+      const mount = userTileFor(tile);
+      if (!visible(mount)) return false;
+      const text = mount.innerText;
+      return /script missing/i.test(text) && /restore/i.test(text) && text.includes(path) &&
+        !text.includes(dataDir) && ready(button(reload, mount));
+    }, transcript, scriptPath, dataDir, reload);
+
+  // Select a real stored session so the restored tile must still refuse access.
   await selectSession(contents, orchard, station);
-  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   await clickTab(contents, first);
   await clickTab(contents, second);
   await expectCount(contents, expectPage, first, 6);
   await expectCount(contents, expectPage, second, 3);
-  assert.equal(consent.prompts.length, 0, 'Restoring saved instances must not prompt or restore a revoked grant');
+  await screenshot(contents, 'user-tile-script-missing');
+
+  await clickButton(contents, 'Manage tiles', region);
+  const expectManagedMissing = () => expectPage(contents, 'Manage tiles to show the missing transcript script and working counter',
+    ({author, button, ready, visible}, title, path, dataDir, reload, editTranscript, editCounter) => {
+      if (!visible(author) || !ready(button(reload, author)) || !ready(button(editCounter, author)) ||
+          button(editTranscript, author)) return false;
+      return [...author.querySelectorAll('li')].some(row => {
+        if (!visible(row)) return false;
+        const text = row.innerText;
+        return text.includes(title) && /script missing/i.test(text) && /restore/i.test(text) &&
+          text.includes(path) && !text.includes(dataDir);
+      });
+    }, transcriptTitle, scriptPath, dataDir, reload, editTranscript, editCounter);
+  await expectManagedMissing();
+  await clickButton(contents, reload, 'author');
+  await expectManagedMissing();
+  await screenshot(contents, 'user-tile-script-manage');
+
+  await restoreScript();
+  // Manage retains the Reload control even if the catalog watcher sees the file first.
+  await clickButton(contents, reload, 'author');
+  await expectPage(contents, 'both scripts available again in Manage tiles',
+    ({author, button, ready, visible}, editTranscript, editCounter) =>
+      visible(author) && ready(button(editTranscript, author)) && ready(button(editCounter, author)),
+    editTranscript, editCounter);
+  await clickButton(contents, 'Close', 'author');
+  await expectPage(contents, 'Manage tiles to close', ({author, visible}) => !visible(author));
+  await expectTranscriptPane(contents, expectPage, transcript, transcriptPane);
+  await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  await expectCount(contents, expectPage, first, 6);
+  await clickButton(contents, 'Increment', {userTile: first});
+  await expectCount(contents, expectPage, first, 9);
+  await expectCount(contents, expectPage, second, 3);
+  await screenshot(contents, 'user-tile-script-restored');
+  assert.equal(consent.prompts.length, 0, 'Restoring the script must not prompt or restore a revoked grant');
 }
