@@ -658,9 +658,9 @@ async function exercise(window, BrowserWindow, consent) {
   await typeMessage(contents, station.prompt);
   await screenshot(contents, 'busy-queue');
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter queues a follow-up without interrupting', ({button, composer, main, ready}) =>
-    composer.value === '' && ready(button('Interrupt', main)) &&
-    main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'));
+  await expectPage(contents, 'queued bubble without a duplicate composer notice', ({button, composer, main, ready, transcript}, prompt) =>
+    composer.value === '' && ready(button('Interrupt', main)) && transcript.querySelector('.queued-bubble')?.innerText.includes(prompt) &&
+    !main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'), station.prompt);
   await clickButton(contents, 'Settings', 'nav');
   mouseClick(contents, await expectPage(contents, 'Steer setting', ({point}) =>
     point([...document.querySelectorAll('dialog[open] button')].find(b => b.textContent.trim() === 'Steer'))));
@@ -682,8 +682,7 @@ async function exercise(window, BrowserWindow, consent) {
     !!button(title, nav)?.closest('.session-entry')?.querySelector('[aria-label="Done"]'), station.prompt);
   await screenshot(contents, 'done');
   await selectSession(contents, station, orchard, {expected: backgroundTurn.finished});
-  await expectPage(contents, 'the queued prompt starts and its admission receipt clears', ({hasMessage, main}, reply) =>
-    hasMessage(reply) && !main.querySelector('.conversation-composer')?.innerText.includes('Message queued for delivery.'), activityTurn.reply);
+  await expectPage(contents, 'the queued prompt receives a reply', ({hasMessage}, reply) => hasMessage(reply), activityTurn.reply);
   const queuedTurns = (await protocolFrames()).filter(frame => frame.method === 'turn/start').map(frame => frame.params.input[0].text);
   assert.deepEqual(queuedTurns.slice(-3), [backgroundTurn.prompt, activityTurn.prompt, station.prompt]);
   await expectPage(contents, 'opening the station chat clears its done indicator', ({button, nav}, title) =>

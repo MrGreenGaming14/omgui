@@ -35,14 +35,14 @@ import './theme.css';
 import {attachTheme} from './liveTheme';
 
 type SessionKey = string | null;
-type SendFeedback = {message: string; failed?: boolean; receipt?: string};
+type SendFeedback = {message: string; failed?: boolean};
 type QueuedSubmission = {receipt: string; draft: Draft; withdrawal?: {action: QueuedAction; navigation: number}};
 interface OperationState {
   send?: boolean;
   interrupt?: boolean;
   reconnect?: boolean;
   error?: string;
-  sendFeedback?: SendFeedback;
+  sendFeedback?: SendFeedback | {receipt: string};
   deliveryFailure?: SendFeedback;
   revision?: number;
 }
@@ -452,7 +452,7 @@ function Workspace() {
     patchOperation(session, current => ({
       ...current, revision: (current.revision ?? 0) + 1,
       ...(receipt === undefined ? {send: false, sendFeedback: feedback} : {
-        sendFeedback: current.sendFeedback?.receipt === receipt ? feedback : current.sendFeedback,
+        sendFeedback: current.sendFeedback && 'receipt' in current.sendFeedback && current.sendFeedback.receipt === receipt ? feedback : current.sendFeedback,
         deliveryFailure: feedback?.failed ? feedback : current.deliveryFailure,
       }),
     }));
@@ -477,7 +477,7 @@ function Workspace() {
     if (!active) return;
     updateQueue(session, queue => queue.set(rowId, {receipt, draft: submitted}));
     patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1,
-      sendFeedback: {message: 'Message queued for delivery.', receipt}}));
+      sendFeedback: {receipt}}));
     refreshHistory();
     const outcome = await delivery;
     const item = pendingDeliveries.current.get(session)?.get(rowId);
@@ -611,7 +611,7 @@ function Workspace() {
     interrupting: operation?.interrupt ?? false,
     reconnecting: operation?.reconnect ?? false,
     error: operation?.error,
-    sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
+    sendFeedback: operation?.deliveryFailure ?? (operation?.sendFeedback && 'message' in operation.sendFeedback ? operation.sendFeedback : undefined),
     newSession: {harness, harnesses, loadFailed, starting,
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
