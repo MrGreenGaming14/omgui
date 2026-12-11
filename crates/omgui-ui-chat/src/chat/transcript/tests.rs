@@ -305,6 +305,35 @@ fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
     assert!(state.expanded.is_empty(), "finished turns load folded");
 }
 
+#[test]
+fn oversized_mermaid_preview_is_an_immediate_error_and_copy_is_unlimited() {
+    use iced::Size;
+
+    let line = "é".repeat(mermaid::MAX_SOURCE_BYTES / 2);
+    let raw = format!("{line}\t \r\n\r\n");
+    let source = format!("> ```mermaid\r\n> {line}\t \r\n> \r\n> ```\r\n");
+    let mut dom = transcript_dom("", &source, None);
+    let mut state = State::default();
+    state.load(&dom);
+    let node = state.items.iter().find(|item| item.kind == ItemKind::Assistant).unwrap().key;
+
+    let task = state.update_diagram(&dom, DiagramMessage::Show { node, block: 0 });
+    assert!(iced_runtime::task::into_stream(task).is_none());
+    assert!(state.diagram_worker.is_none());
+
+    apply_draft(&mut dom, &mut state, omgui_core::Draft::append(node, "\nAfter the fence."));
+    let transcript = state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(680.0, 520.0), transcript);
+    ui.find("Diagram preview unavailable").unwrap();
+    ui.find(mermaid::TOO_LARGE).unwrap();
+    assert!(ui.find("Rendering diagram…").is_err());
+    ui.click("Copy code block").unwrap();
+    assert_eq!(ui.into_messages().find_map(|message| match message {
+        Message::Copy(text) => Some(text),
+        _ => None,
+    }).as_deref(), Some(raw.as_str()));
+}
+
 #[tokio::test]
 async fn mermaid_preview_does_not_show_a_closed_or_replaced_request() {
     use futures::StreamExt;
@@ -342,12 +371,12 @@ async fn mermaid_preview_does_not_show_a_closed_or_replaced_request() {
     let old = complete(first).await;
     let second = state.update_diagram(&dom, old.clone());
     let _ = state.update_diagram(&dom, old);
-    assert!(state.preview.as_ref().is_some_and(|preview| preview.block == 1 && preview.result.is_none()));
+    assert!(state.preview.as_ref().is_some_and(|preview| preview.block == 1 && matches!(preview.status, PreviewStatus::Pending(_))));
     let result = complete(second).await;
 
     // Advance the document before the result is dispatched: even if the next
     // patch hasn't reached the transcript state yet, the old source must lose.
-    let replacement = source.replace("not a diagram", "flowchart LR\nC --> D");
+    let replacement = source.replace("not a diagram", &format!("not a diagram\n{}", "x".repeat(mermaid::MAX_SOURCE_BYTES)));
     let patch = dom.commit(Draft::set_text(node, replacement), 0).unwrap();
     let _ = state.update_diagram(&dom, result);
     assert!(state.preview.is_none(), "a result rendered from different source cannot update the preview");

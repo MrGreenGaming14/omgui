@@ -89,3 +89,13 @@ fn mermaid_preview_routes_the_fence_and_copy_retains_its_original_whitespace() {
     assert!(ui.find("Preview diagram").is_err());
     ui.find("Copy code block").unwrap();
 }
+
+#[test]
+fn mermaid_preview_source_limit_counts_utf8_and_original_crlf() {
+    let raw = format!("{}\r\n", "é".repeat((MAX_SOURCE_BYTES - 2) / 2));
+    let source = format!("> ```mermaid\r\n> {raw}> ```\r\n");
+    assert_eq!(mermaid_source(&source, 0).unwrap().text.as_deref(), Ok(raw.as_str()));
+
+    let source = format!("> ```mermaid\r\n> x{raw}> ```\r\n");
+    assert_eq!(mermaid_source(&source, 0).unwrap().text, Err(TOO_LARGE));
+}

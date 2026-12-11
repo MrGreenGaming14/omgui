@@ -1,7 +1,8 @@
 use super::math;
+use super::mermaid::{MAX_SOURCE_BYTES, TOO_LARGE};
 use super::selection::Group;
 use super::table::{Width, Wrap};
-use super::{DIAGRAM_VIEWPORT_HEIGHT, DiagramMessage, Message, Preview};
+use super::{DIAGRAM_VIEWPORT_HEIGHT, DiagramMessage, Message, Preview, PreviewStatus};
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
@@ -11,7 +12,7 @@ use omgui_core::NodeId;
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
 use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -140,14 +141,14 @@ fn is_mermaid(language: &str) -> bool {
 }
 
 pub(super) struct MermaidSource {
-    pub(super) text: String,
+    pub(super) text: Result<String, &'static str>,
     pub(super) sealed: bool,
 }
 
 /// Resolve the toolbar's non-math code ordinal against the original Markdown,
 /// not the view's hard-break/streaming representation. Offset events let us
 /// retain original CRLFs while using Markdown's indentation for nested fences.
-pub(super) fn mermaid_source(source: &str, mut index: usize) -> Option<MermaidSource> {
+fn mermaid_parts(source: &str, mut index: usize) -> Option<(usize, impl Iterator<Item = CowStr<'_>>)> {
     let options = Options::ENABLE_MATH | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS | Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -160,36 +161,61 @@ pub(super) fn mermaid_source(source: &str, mut index: usize) -> Option<MermaidSo
             continue;
         }
         if !matches!(&kind, CodeBlockKind::Fenced(lang) if is_mermaid(lang)) { return None }
-        let mut text = String::new();
-        for (event, range) in events {
-            match event {
-                Event::Text(part) => {
-                    if part.starts_with('\n') && source[..range.start].ends_with('\r') {
-                        text.push('\r');
-                    }
-                    text.push_str(&part);
-                }
-                Event::End(TagEnd::CodeBlock) => break,
-                _ => {}
-            }
-        }
-        // An append cannot change a fence once the line ending at its
-        // boundary is in the source (including a nested block's implicit end).
-        let sealed = source[block.end..].contains(['\r', '\n']);
-        return Some(MermaidSource { text, sealed });
+        let parts = events
+            .take_while(|(event, _)| !matches!(event, Event::End(TagEnd::CodeBlock)))
+            .filter_map(move |(event, range)| {
+                let Event::Text(part) = event else { return None };
+                let crlf = part.starts_with('\n') && source[..range.start].ends_with('\r');
+                Some((crlf, part))
+            })
+            .flat_map(|(crlf, part)| [crlf.then_some(CowStr::Borrowed("\r")), Some(part)].into_iter().flatten());
+        return Some((block.end, parts));
     }
     None
 }
 
+pub(super) fn mermaid_source(source: &str, index: usize) -> Option<MermaidSource> {
+    let (end, mut parts) = mermaid_parts(source, index)?;
+    // An append cannot change a fence once the line ending at its
+    // boundary is in the source (including a nested block's implicit end).
+    let sealed = source[end..].contains(['\r', '\n']);
+    let text = parts.try_fold(String::new(), |mut text, part| {
+        if part.len() > MAX_SOURCE_BYTES - text.len() { return Err(TOO_LARGE); }
+        text.push_str(&part);
+        Ok(text)
+    });
+    Some(MermaidSource { text, sealed })
+}
+
+pub(super) fn mermaid_source_matches(source: &str, index: usize, mut expected: &str) -> bool {
+    let Some((_, mut parts)) = mermaid_parts(source, index) else { return false };
+    // The pending source is already bounded; compare without copying, and
+    // stop as soon as the current fence differs or exceeds its length.
+    parts.all(|part| {
+        let Some(rest) = expected.strip_prefix(part.as_ref()) else { return false };
+        expected = rest;
+        true
+    }) && expected.is_empty()
+}
+
+fn copy_mermaid_source(source: &str, index: usize) -> Option<String> {
+    let (_, parts) = mermaid_parts(source, index)?;
+    let mut text = String::new();
+    for part in parts {
+        text.push_str(&part);
+    }
+    Some(text)
+}
+
 fn diagram_view(preview: &Preview) -> NativeElement<'_, Message> {
     let padding = kit::surface_padding(Surface::Well, [sp(Sp::S), sp(Sp::M)]);
-    match &preview.result {
-        None => container(typed_plain("Rendering diagram…", T::Caption).class(Some(Tone::Muted))).padding(padding).into(),
-        Some(Err(error)) => container(column![
+    match &preview.status {
+        PreviewStatus::Pending(_) => container(typed_plain("Rendering diagram…", T::Caption).class(Some(Tone::Muted))).padding(padding).into(),
+        PreviewStatus::Finished(Err(error)) => container(column![
             typed_plain("Diagram preview unavailable", T::Label).class(Some(Tone::Danger)),
             typed_plain(*error, T::Caption).class(Some(Tone::Muted)),
         ]).padding(padding).into(),
-        Some(Ok(diagram)) => {
+        PreviewStatus::Finished(Ok(diagram)) => {
             let rail = omgui_ui_kit::widgets::scrollbar_width();
             let bar = Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
             let image = svg(diagram.svg.clone()).width(diagram.width).height(diagram.height);
@@ -333,7 +359,7 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
             .padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)]))
             .on_press_with(move || {
                 let raw = if mermaid {
-                    mermaid_source(source, index).map(|code| code.text)
+                    copy_mermaid_source(source, index)
                 } else {
                     let mut index = index;
                     take_code(markdown::parse(source), &mut index)

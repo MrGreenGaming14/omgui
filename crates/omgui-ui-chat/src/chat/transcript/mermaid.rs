@@ -1,3 +1,4 @@
+use iced::advanced::graphics::text::cosmic_text::skrifa::{FontRef, GlyphId, MetadataProvider, charmap::Charmap};
 use iced::widget::svg;
 use mermaid_rs_renderer::{
     DiagramKind, LayoutConfig, Theme, compute_layout, parse_mermaid_strict, render_svg,
@@ -6,8 +7,9 @@ use std::collections::HashSet;
 use std::panic::catch_unwind;
 use std::sync::{Arc, LazyLock};
 use usvg::fontdb::{Database, Source};
+use usvg::roxmltree::{Document, Node};
 
-const MAX_SOURCE_BYTES: usize = 8 * 1024;
+pub(super) const MAX_SOURCE_BYTES: usize = 8 * 1024;
 const MAX_SOURCE_LINES: usize = 100;
 const MAX_LINE_BYTES: usize = 512;
 // A single grouped connection can expand into the Cartesian product of both sides.
@@ -18,10 +20,20 @@ const MAX_FLAT_SVG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DIMENSION: f32 = 4096.0;
 const MAX_AREA: f32 = 2048.0 * 2048.0;
 
-const TOO_LARGE: &str = "Diagram is too large to preview.";
+pub(super) const TOO_LARGE: &str = "Diagram is too large to preview.";
 const INVALID: &str = "Invalid or unsupported Mermaid diagram.";
 const RENDER_FAILED: &str = "Could not render Mermaid diagram.";
+const UNSUPPORTED_LABEL: &str = "Diagram labels contain characters this preview cannot display.";
 const FONT_FAMILY: &str = "Figtree";
+const FONTS: [&[u8]; 3] = [
+    include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Regular.ttf"),
+    include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Bold.ttf"),
+    include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Italic.ttf"),
+];
+
+static LABEL_CHARMAPS: LazyLock<[Charmap<'static>; FONTS.len()]> = LazyLock::new(|| {
+    FONTS.map(|bytes| FontRef::new(bytes).expect("bundled Figtree font must be valid").charmap())
+});
 
 static THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     font_family: FONT_FAMILY.into(),
@@ -36,11 +48,6 @@ static LAYOUT: LazyLock<LayoutConfig> = LazyLock::new(|| LayoutConfig {
 });
 
 static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
-    const FONTS: [&[u8]; 3] = [
-        include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Regular.ttf"),
-        include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Bold.ttf"),
-        include_bytes!("../../../../omgui-ui-kit/fonts/Figtree-Italic.ttf"),
-    ];
     let mut fonts = Database::new();
     for bytes in FONTS {
         fonts.load_font_source(Source::Binary(Arc::new(bytes)));
@@ -106,11 +113,39 @@ fn render_bounded(source: &str) -> Result<Diagram, &'static str> {
     normalize_svg(&render_svg(&layout, &THEME, &LAYOUT))
 }
 
+fn is_svg_label_text(node: Node<'_, '_>) -> bool {
+    const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+    node.ancestors()
+        .skip(1)
+        .take_while(|parent| matches!(parent.tag_name().namespace(), None | Some(SVG_NAMESPACE)))
+        .find(|parent| !matches!(parent.tag_name().name(), "a" | "tspan" | "textPath"))
+        .is_some_and(|parent| parent.has_tag_name("text"))
+}
+
+fn validate_svg_labels(xml: &Document<'_>) -> Result<(), &'static str> {
+    let charmaps = &*LABEL_CHARMAPS;
+    let unsupported = xml
+        .descendants()
+        .filter(|node| node.is_text() && is_svg_label_text(*node))
+        .filter_map(|node| node.text())
+        .flat_map(str::chars)
+        .any(|ch| {
+            // Require coverage in every bundled style: shaping can otherwise emit .notdef.
+            !ch.is_ascii_whitespace()
+                && charmaps.iter().any(|map| map.map(ch).is_none_or(|glyph| glyph == GlyphId::NOTDEF))
+        });
+    if unsupported { Err(UNSUPPORTED_LABEL) } else { Ok(()) }
+}
+
 fn normalize_svg(source: &str) -> Result<Diagram, &'static str> {
     if source.len() > MAX_RAW_SVG_BYTES {
         return Err(TOO_LARGE);
     }
-    let tree = usvg::Tree::from_str(source, &SVG_OPTIONS).map_err(|_| RENDER_FAILED)?;
+    // Inspect the decoded SVG text runs, not Mermaid comments, identifiers, or XML attributes.
+    // Parse once with DTDs disabled, before usvg can drop text or substitute missing glyphs.
+    let xml = Document::parse(source).map_err(|_| RENDER_FAILED)?;
+    validate_svg_labels(&xml)?;
+    let tree = usvg::Tree::from_xmltree(&xml, &SVG_OPTIONS).map_err(|_| RENDER_FAILED)?;
     let (width, height) = (tree.size().width(), tree.size().height());
     if !((1.0..=MAX_DIMENSION).contains(&width)
         && (1.0..=MAX_DIMENSION).contains(&height)

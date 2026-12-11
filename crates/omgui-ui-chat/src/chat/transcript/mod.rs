@@ -69,17 +69,21 @@ struct Preview {
     node: NodeId,
     block: usize,
     request: widget::Id,
-    source: Arc<String>,
     sealed: bool,
-    result: Option<Result<mermaid::Diagram, &'static str>>,
+    status: PreviewStatus,
+}
+
+enum PreviewStatus {
+    Pending(Arc<String>),
+    Finished(Result<mermaid::Diagram, &'static str>),
 }
 
 impl Preview {
     fn height(&self) -> f32 {
-        let content = match &self.result {
-            Some(Ok(diagram)) => diagram.height.min(DIAGRAM_VIEWPORT_HEIGHT),
-            Some(Err(_)) => 2.0 * LINE,
-            None => LINE,
+        let content = match &self.status {
+            PreviewStatus::Finished(Ok(diagram)) => diagram.height.min(DIAGRAM_VIEWPORT_HEIGHT),
+            PreviewStatus::Finished(Err(_)) => 2.0 * LINE,
+            PreviewStatus::Pending(_) => LINE,
         };
         content + 2.0 * sp(Sp::S)
     }
@@ -393,8 +397,12 @@ impl State {
                 if !self.assistants.contains_key(&node) { return Task::none() }
                 let Some(code) = dom.get(node).and_then(|node| prose::mermaid_source(&node.text, block)) else { return Task::none() };
                 self.forget_preview(dom);
+                let status = match code.text {
+                    Ok(text) => PreviewStatus::Pending(Arc::new(text)),
+                    Err(error) => PreviewStatus::Finished(Err(error)),
+                };
                 self.preview = Some(Preview {
-                    node, block, request: widget::Id::unique(), source: Arc::new(code.text), sealed: code.sealed, result: None,
+                    node, block, request: widget::Id::unique(), sealed: code.sealed, status,
                 });
             }
             DiagramMessage::Hide(request) => {
@@ -405,11 +413,11 @@ impl State {
             DiagramMessage::Finished { request, result } => {
                 if self.diagram_worker.as_ref() != Some(&request) { return Task::none() }
                 self.diagram_worker = None;
-                if let Some(preview) = self.preview.as_mut().filter(|preview| preview.request == request) {
-                    if dom.get(preview.node).and_then(|node| prose::mermaid_source(&node.text, preview.block))
-                        .is_some_and(|code| code.text == *preview.source)
-                    {
-                        preview.result = Some(result);
+                if let Some(preview) = self.preview.as_mut().filter(|preview| preview.request == request)
+                    && let PreviewStatus::Pending(source) = &preview.status
+                {
+                    if dom.get(preview.node).is_some_and(|node| prose::mermaid_source_matches(&node.text, preview.block, source)) {
+                        preview.status = PreviewStatus::Finished(result);
                     } else {
                         self.forget_preview(dom);
                     }
@@ -421,13 +429,14 @@ impl State {
 
     fn start_diagram(&mut self) -> Task<Message> {
         if self.diagram_worker.is_some() { return Task::none() }
-        let Some(preview) = self.preview.as_mut().filter(|preview| preview.result.is_none()) else { return Task::none() };
+        let Some(preview) = self.preview.as_mut() else { return Task::none() };
+        let PreviewStatus::Pending(source) = &preview.status else { return Task::none() };
         let Ok(permit) = DIAGRAM_WORKERS.try_acquire() else {
-            preview.result = Some(Err("Other diagrams are rendering. Hide the preview and try again."));
+            preview.status = PreviewStatus::Finished(Err("Other diagrams are rendering. Hide the preview and try again."));
             return Task::none();
         };
         let request = preview.request.clone();
-        let source = Arc::clone(&preview.source);
+        let source = Arc::clone(source);
         self.diagram_worker = Some(request.clone());
         Task::perform(async move {
             let result = tokio::task::spawn_blocking(move || {

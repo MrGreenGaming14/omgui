@@ -80,10 +80,11 @@ fn mermaid_preview_draws_flowcharts_and_keeps_the_source() {
         iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1000.0, 780.0), shell::view(app))
     }
 
-    for (name, diagram, valid) in [
-        ("small", "flowchart LR\nA --> B\n", true),
-        ("branching", "flowchart LR\n  A[Start] --> B{Ready?}\n  B -->|Yes| C[Continue]\n  B -->|No| D[Retry]\n  D --> B\n  C --> E[Done]\n", true),
-        ("invalid", "not a Mermaid diagram\n", false),
+    for (name, diagram, error) in [
+        ("small", "flowchart LR\nA --> B\n", None),
+        ("branching", "flowchart LR\n  A[Start] --> B{Ready?}\n  B -->|Yes| C[Continue]\n  B -->|No| D[Retry]\n  D --> B\n  C --> E[Done]\n", None),
+        ("invalid", "not a Mermaid diagram\n", Some("Invalid or unsupported Mermaid diagram.")),
+        ("unsupported labels", "flowchart LR\nA[α] --> B[開]\n", Some("Diagram labels contain characters this preview cannot display.")),
     ] {
         let mut test = TestApp::test("omp");
         test.command("theme.light");
@@ -107,16 +108,17 @@ fn mermaid_preview_draws_flowcharts_and_keeps_the_source() {
         for message in messages { test.send(message); }
 
         let mut ui = view(&test.app);
-        if valid {
+        if let Some(error) = error {
+            assert!(ui.find(preview_id()).is_err(), "{name}: no misleading diagram is shown");
+            ui.find("Diagram preview unavailable").unwrap();
+            ui.find(error).unwrap();
+        } else {
             let area = ui.find(preview_id()).unwrap().visible_bounds().expect("diagram is visible");
             assert!(area.width > 100.0 && area.height > 30.0, "{name}: diagram has usable space");
             if let Some(dir) = std::env::var_os("OMGUI_MERMAID_PROOF") {
                 let path = std::path::PathBuf::from(dir).join(format!("735-{name}.png"));
                 assert!(ui.snapshot(&test.app.shell.theme).unwrap().matches_image(path).unwrap());
             }
-        } else {
-            assert!(ui.find(preview_id()).is_err(), "malformed input produces no diagram");
-            assert!(ui.find("Diagram preview unavailable").is_ok(), "malformed input explains why the preview is unavailable");
         }
         ui.click("Copy code block").unwrap();
         let messages = ui.into_messages().collect::<Vec<_>>();

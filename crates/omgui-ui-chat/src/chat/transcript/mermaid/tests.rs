@@ -21,7 +21,7 @@ fn collect_paths<'a>(group: &'a usvg::Group, paths: &mut Vec<&'a usvg::Path>) {
 
 #[test]
 fn renders_left_to_right_nodes_labels_and_connector() {
-    let diagram = render("flowchart LR\nA --> B").unwrap();
+    let diagram = render("flowchart LR\n%% 開 is not a label\nA[Début] --> B").unwrap();
     assert!(diagram.width > diagram.height);
     let tree = usvg::Tree::from_str(svg_source(&diagram), &usvg::Options::default()).unwrap();
     let mut paths = Vec::new();
@@ -104,6 +104,20 @@ System_Boundary(example, \"Second\") {
 }";
     assert_eq!(render(repeated_boundary), Err(INVALID));
     assert_eq!(normalize_svg(r#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="3000"/>"#), Err(TOO_LARGE));
+}
+
+#[test]
+fn rejects_unsupported_node_and_edge_labels() {
+    assert_eq!(render("flowchart LR\nA[α] --> B"), Err(UNSUPPORTED_LABEL));
+    assert_eq!(render("flowchart LR\nA -->|開始| B"), Err(UNSUPPORTED_LABEL));
+}
+
+#[test]
+fn rejects_unsupported_character_references_in_text_spans() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+        <text y="20">Start <tspan>&#x958B;</tspan></text>
+    </svg>"#;
+    assert_eq!(normalize_svg(svg), Err(UNSUPPORTED_LABEL));
 }
 
 #[test]
