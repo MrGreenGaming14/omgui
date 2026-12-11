@@ -277,9 +277,9 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(TILE_CATALOG.length, 25);
+  assert.equal(TILE_CATALOG.length, 28);
   assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
-  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons']) {
+  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
   const ids = new Set<string>();

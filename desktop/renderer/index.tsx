@@ -41,6 +41,8 @@ import {ProcessManagerTile} from './ProcessManagerTile';
 import {SurfacesTile} from './SurfacesTile';
 import {SessionsScreen} from './SessionsScreen';
 import {ProjectsScreen} from './ProjectsScreen';
+import {PeersTile} from './PeersPanel';
+import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
 import {electronLayoutToProfileLayout, profileLayoutToElectronLayout} from './tiling/model';
 import type {ProfileLayout} from '../shared/profiles';
@@ -835,6 +837,12 @@ function Workspace() {
             )
           : tile === 'buttons'
             ? <ButtonsPanel shown={visible.has(tile)} run={runButton} />
+          : tile === 'peers'
+            ? <PeersTile screen={false} shown={visible.has(tile)} onSessionForked={selectFromRail} />
+          : tile === 'screen.peers'
+            ? <PeersTile screen shown={visible.has(tile)} onSessionForked={selectFromRail} />
+          : tile === 'remote-shell'
+            ? <RemoteShellPanel shown={visible.has(tile)} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}

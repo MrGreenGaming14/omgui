@@ -1,5 +1,7 @@
 import {accountsRequests, type AccountsApi} from './accounts';
 import {jamRequests, type JamApi} from './jam';
+import {peersRequests, type PeersApi} from './peers';
+import {remoteShellRequests, type RemoteShellApi} from './remoteShell';
 import {preferencesRequests, type PreferencesApi} from './preferences';
 import {profilesRequests, type ProfilesApi} from './profiles';
 import {processManagerRequests, type ProcessManagerApi} from './processManager';
@@ -15,10 +17,10 @@ import {voiceRequests, type VoiceApi} from './voice';
 import {themeRequests, type ThemeApi} from './theme';
 import type {Request} from './ipc';
 
-export type FeatureApi = AccountsApi & JamApi & PreferencesApi & ProfilesApi & ProcessManagerApi & ProjectsApi & ProjectToolsApi & SessionActivityApi & SessionControlsApi & SessionsApi & SurfacesApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi;
+export type FeatureApi = AccountsApi & JamApi & PeersApi & PreferencesApi & ProfilesApi & ProcessManagerApi & ProjectsApi & ProjectToolsApi & RemoteShellApi & SessionActivityApi & SessionControlsApi & SessionsApi & SurfacesApi & UpdatesApi & UsageApi & VoiceApi & ThemeApi;
 
 export const features = {
   ...accountsRequests, ...preferencesRequests, ...profilesRequests, ...processManagerRequests, ...projectsRequests, ...sessionActivityRequests, ...sessionControlsRequests,
   ...sessionsRequests, ...surfacesRequests, ...updatesRequests, ...usageRequests, ...voiceRequests, ...projectToolsRequests, ...jamRequests,
-  ...themeRequests,
+  ...themeRequests, ...peersRequests, ...remoteShellRequests,
 } satisfies {[K in keyof FeatureApi]: Request<Parameters<FeatureApi[K]>>};

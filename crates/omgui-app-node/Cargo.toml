@@ -23,7 +23,9 @@ omgui-contracts-harness.workspace = true
 omgui-core.workspace = true
 omgui-harness.workspace = true
 omgui-models = { path = "../omgui-models" }
+omgui-p2p = { path = "../omgui-p2p" }
 omgui-projects = { path = "../omgui-projects" }
+omgui-remote = { path = "../omgui-remote" }
 omgui-session = { path = "../omgui-session" }
 omgui-settings = { path = "../omgui-settings" }
 omgui-surfaces = { path = "../omgui-surfaces" }

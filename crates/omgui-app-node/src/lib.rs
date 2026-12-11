@@ -26,6 +26,8 @@ mod sidebar_projects;
 mod surfaces;
 mod theme;
 mod workloads;
+mod peers;
+mod remote_shell;
 
 use std::fmt::Display;
 use std::path::PathBuf;

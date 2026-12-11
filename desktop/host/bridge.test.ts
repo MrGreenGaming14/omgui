@@ -275,3 +275,35 @@ test('profile file dialogs and deletion require a user gesture and never take a 
   await api.profilesImport();
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:profilesExport', 'work'], ['omgui:profilesImport']]);
 });
+
+test('peer and remote shell actions require a gesture and validate keys, paths and hosts before IPC', async () => {
+  let active = false;
+  const key = 'a'.repeat(64);
+  const invoke = mock.fn(async () => '1');
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+
+  await assert.rejects(api.peersCopyKey(key), /requires a user gesture/);
+  await assert.rejects(api.peersRemovePeer(key), /requires a user gesture/);
+  await assert.rejects(api.peersSendRemotePrompt('hello'), /requires a user gesture/);
+  await assert.rejects(api.remoteShellOpen('build-box'), /requires a user gesture/);
+  await assert.rejects(api.remoteShellSubmit('1', 'uptime'), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await assert.rejects(api.peersCopyKey('not-a-key'), /Invalid public key/);
+  await assert.rejects(api.peersOpenFolder('bad-key', '/srv/share'), /Invalid public key/);
+  await assert.rejects(api.peersSaveFolderFile('../secret', ''), /Invalid folder path/);
+  await assert.rejects(api.peersListFolder('../secret'), /Invalid folder path/);
+  await assert.rejects(api.remoteShellOpen('/bin/sh'), /Invalid remote host/);
+  await assert.rejects(api.remoteShellRead('0', 0), /Invalid remote shell id/);
+  await assert.rejects(api.peersIssueGrant({peer: key, resource: 'folder', permission: 'view', ttlHours: 0, reshare: false, futureSessions: false, sshConfirmed: false}),
+    /between 1 and 87600 hours/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  await api.peersCopyKey(key);
+  await api.remoteShellOpen('build-box');
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
+    ['omgui:peersCopyKey', key],
+    ['omgui:remoteShellOpen', 'build-box'],
+  ]);
+});

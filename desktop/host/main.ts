@@ -33,8 +33,10 @@ import {registerSessions, type SessionsNative} from './sessions';
 import {registerSurfaces, type SurfacesNative} from './surfaces';
 import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
+import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from './peers';
+import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from './remoteShell';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -169,6 +171,7 @@ async function start(): Promise<void> {
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
     "surfacesLinkUrl",
+    ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -279,6 +282,15 @@ async function start(): Promise<void> {
     chooseFile: window => chooseSurfaceFile(window),
     openExternal: url => shell.openExternal(url),
   });
+  registerPeers(handle, native, dataDir, {
+    chooseFolder: window => chooseFolder(window, "Choose a folder to share"),
+    openExternal: url => shell.openExternal(url),
+    writeClipboard: text => clipboard.writeText(text),
+  });
+  registerRemoteShell(handle, native, dataDir);
+  // Start the peer node at launch, as the native app does, so peers can reach
+  // what this node shares before anyone opens a Peers tile.
+  void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
@@ -435,13 +447,13 @@ async function start(): Promise<void> {
     return path;
   }
 
-  async function chooseFolder(window: BrowserWindow): Promise<string | null> {
-    if (choosingFolder) throw new Error("A project folder is already being selected");
+  async function chooseFolder(window: BrowserWindow, title = "Choose a project folder"): Promise<string | null> {
+    if (choosingFolder) throw new Error("A folder is already being selected");
     choosingFolder = true;
     try {
       const frame = window.webContents.mainFrame;
       const { canceled, filePaths: [cwd] } = await dialog.showOpenDialog(window, {
-        title: "Choose a project folder",
+        title,
         properties: ["openDirectory"],
       });
       if (canceled || !cwd || quitState !== "running" || window.isDestroyed()) return null;

@@ -3,6 +3,25 @@ import type { OmguiApi } from '../shared/api';
 import { features, type FeatureApi } from '../shared/features';
 import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
 
+/** Peer and remote shell actions that share data, run remote commands, or leave the app. */
+const gesturePeerActions: Record<string, string> = {
+  peersChooseFolder: 'Choosing a folder to share requires a user gesture.',
+  peersIssueGrant: 'Creating a grant requires a user gesture.',
+  peersRevokeGrant: 'Revoking a grant requires a user gesture.',
+  peersRemovePeer: 'Removing a peer requires a user gesture.',
+  peersCopyKey: 'Copying a peer key requires a user gesture.',
+  peersSubmitTailscaleAuthKey: 'Signing in to Tailscale requires a user gesture.',
+  peersTailscaleLogout: 'Signing out of Tailscale requires a user gesture.',
+  peersOpenTailscaleLogin: 'Opening the Tailscale sign-in link requires a user gesture.',
+  peersCopyTailscaleLogin: 'Copying the Tailscale sign-in link requires a user gesture.',
+  peersSaveFolderFile: "Saving a file on a peer requires a user gesture.",
+  peersSendRemotePrompt: "Prompting a peer's session requires a user gesture.",
+  remoteShellOpen: 'Opening a remote shell requires a user gesture.',
+  remoteShellSubmit: 'Using a remote shell requires a user gesture.',
+  remoteShellKey: 'Using a remote shell requires a user gesture.',
+  remoteShellAnswerHostKey: 'Trusting a remote host key requires a user gesture.',
+};
+
 export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string, argv: readonly string[]): boolean {
   // A same-origin about:blank window may inherit preload, but must not get its own bridge.
   if (!isMainFrame) return false;
@@ -47,6 +66,9 @@ export function createOmguiBridge(
           name === 'surfacesOpenAvailable' || name === 'surfacesClose' || name === 'surfacesSetCapture' ||
           name === 'surfacesOpenLink') && !hasUserActivation()) {
         return Promise.reject(new Error('Opening or closing a surface requires a user gesture.'));
+      }
+      if (Object.hasOwn(gesturePeerActions, name) && !hasUserActivation()) {
+        return Promise.reject(new Error(gesturePeerActions[name]));
       }
       if (name === 'importSession' && !hasUserActivation()) {
         return Promise.reject(new Error('Importing a session requires a user gesture.'));
