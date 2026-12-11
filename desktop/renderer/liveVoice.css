@@ -8,21 +8,24 @@
 }
 
 .live-voice meter {
+  appearance: none;
+  block-size: var(--spacing-1);
   inline-size: 3rem;
-  accent-color: var(--color-text-primary);
 }
 
-.live-voice-turns {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-block-size: 8rem;
-  overflow: auto;
-  overscroll-behavior: contain;
+.live-voice meter::-webkit-meter-bar {
+  background: var(--color-border-emphasized);
+  border: 0;
+  border-radius: var(--radius-full);
+  grid-row: 1 / -1;
+}
+
+.live-voice meter::-webkit-meter-optimum-value {
+  background: var(--color-text-success);
+  border-radius: var(--radius-full);
+}
+
+.voice-message-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-.live-voice-turns li + li {
-  margin-block-start: var(--spacing-1);
 }
