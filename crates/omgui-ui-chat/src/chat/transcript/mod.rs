@@ -6,6 +6,8 @@ mod scroll;
 mod selection;
 mod table;
 
+pub use scroll::resolve_pointer_focus;
+
 use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
 use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harness_root_todo, schema::TEXT};
@@ -388,7 +390,7 @@ impl State {
                 direct: input.get().direct,
             })
         });
-        let transcript = Element::new(scroll::InputSource { scrollable, input });
+        let transcript = Element::new(scroll::Viewport { scrollable, input, id: &self.scroll_id, inset, map: map.clone() });
         // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
         let on_mount = map.clone();
         let transcript = sensor(transcript).key(0u64).on_show(move |_| on_mount(Message::Mounted));

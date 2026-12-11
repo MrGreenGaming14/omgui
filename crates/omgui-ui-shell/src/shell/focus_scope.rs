@@ -39,6 +39,11 @@ impl Widget<Message, Theme, Renderer> for FocusScope<'_> {
         let state = &mut tree.children[0];
         if self.active {
             widget.update(state, event, layout, cursor, renderer, clipboard, shell, viewport);
+            if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))
+                && omgui_ui_chat::chat::transcript::resolve_pointer_focus(widget, state, layout, renderer)
+            {
+                shell.request_redraw();
+            }
         } else if matches!(event, Event::Window(_)) {
             // Keep geometry sensors and redraws running behind the modal without
             // letting the previous editor request an input method for this window.

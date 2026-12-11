@@ -98,10 +98,14 @@ Issues #78, #82, #83. The keymap lives in `omgui_ui_palette::Keymap::defaults`; 
 | Ctrl/Cmd+B | Toggle the right panel |
 | Ctrl/Cmd+L | Focus the composer (closes a screen first) |
 | Ctrl/Cmd+Shift+F | Focus the session search |
-| Tab, Shift+Tab | Next, previous focusable control, including text fields, New session, and tile tabs |
+| Tab, Shift+Tab | Next, previous focusable control, including the transcript, text fields, New session, and tile tabs |
+| Up, Down, Page Up, Page Down | Scroll the focused transcript by a line or page |
+| Home, End (also Ctrl+Home, Ctrl+End) | Jump to the beginning or end of the focused transcript; End resumes following replies |
 | Esc | Close the palette, dismiss the focused prompt card, close a screen, else interrupt the turn |
 | 1…9, Enter | Pick and confirm on the focused prompt card |
 | Enter, Shift+Enter, Ctrl/Cmd+Z / Shift+Z | Composer: send, new line, undo, redo |
+
+You can also focus the transcript by clicking blank space inside it.
 
 The composer editor leaves Ctrl/Cmd+letter chords other than copy, cut, paste, select all, undo and redo uncaptured, so the shortcuts work while typing (tested in `app::keys::tests::keys_reach_the_app_while_the_composer_has_focus`). The palette is modal: while it shows, only its own keys apply.
 

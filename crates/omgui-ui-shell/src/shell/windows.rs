@@ -494,7 +494,7 @@ pub fn view(app: &App, id: window::Id) -> Element<'_, Message> {
     let header = header.spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     let header = container(header).padding([sp(SpaceRole::Xs), sp(SpaceRole::M)]).style(style::container(Surface::Side));
     let content = container(column![header, rule::horizontal(1).style(style::rule), screens::profiles::import_notice(app), container(body).width(Fill).height(Fill)]).style(style::container(Surface::Ground)).width(Fill).height(Fill);
-    crate::ground::detached(app, content)
+    crate::ground::detached(app, super::focus_scope::view(true, content))
 }
 
 /// The Usage, Configs and Settings pages take this share of the main window's width and of its
