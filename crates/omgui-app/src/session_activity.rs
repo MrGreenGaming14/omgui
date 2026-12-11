@@ -769,6 +769,9 @@ mod tests {
         let point = snap.rows.iter().find(|row| row.kind == SessionTreeRowKind::ForkPoint).unwrap();
         assert_eq!((point.seq, point.turn_node_id, point.label.as_str()), (Some(turn.seq), Some(turn.node.0), "Before the fork"));
         assert!(snap.rows.iter().any(|row| row.session_id == "delegated" && row.delegated && row.depth == 1));
+        let sessions = app.list().unwrap();
+        assert!(sessions.iter().any(|row| row.id == "delegated" && row.delegated));
+        assert!(sessions.iter().any(|row| row.id == "fork" && !row.delegated));
 
         let delegated = library.store().open("delegated").unwrap();
         let mut dom = delegated.load().unwrap();

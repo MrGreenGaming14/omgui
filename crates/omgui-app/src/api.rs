@@ -28,6 +28,8 @@ pub struct SessionRow {
     pub id: String,
     pub title: String,
     pub project: Option<String>,
+    #[serde(default)]
+    pub delegated: bool,
     pub harness: Option<String>,
     pub node: String,
     pub waiting: bool,
@@ -40,8 +42,10 @@ pub struct SessionRow {
 impl SessionRow {
     fn of(dom: &Dom) -> Option<Self> {
         let SessionSummary { id, title, project, node, waiting, updated } = SessionSummary::from_dom(dom)?;
-        let harness = dom.root()?.str_attr(attr::HARNESS).map(str::to_owned);
-        Some(Self { id, title, project, harness, node, waiting, working: false, bound: false, updated, seq: dom.seq() })
+        let root = dom.root()?;
+        let harness = root.str_attr(attr::HARNESS).map(str::to_owned);
+        let delegated = root.attr(attr::DELEGATED_ACCESS).is_some();
+        Some(Self { id, title, project, delegated, harness, node, waiting, working: false, bound: false, updated, seq: dom.seq() })
     }
 }
 

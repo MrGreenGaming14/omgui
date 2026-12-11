@@ -10,7 +10,7 @@ interface SessionGroups {
   recent: SessionRow[];
 }
 
-export function groupSessions(rows: SessionRow[], terms: string[], pins: ReadonlySet<string> | null): SessionGroups {
+export function groupSessions(rows: SessionRow[], terms: string[], pins: ReadonlySet<string> | null, showDelegated = false): SessionGroups {
   const projects = new Map<string, SessionRow[]>();
   const pinned: SessionRow[] = [];
   const recent: SessionRow[] = [];
@@ -22,9 +22,9 @@ export function groupSessions(rows: SessionRow[], terms: string[], pins: Readonl
     }
     if (pins?.has(row.id)) pinned.push(row);
     else if (project) {
-      const group = projects.get(project);
-      if (group) group.push(row);
-      else projects.set(project, [row]);
+      let group = projects.get(project);
+      if (!group) projects.set(project, group = []);
+      if (!row.delegated || showDelegated) group.push(row);
     } else recent.push(row);
   }
   return {pinned, projects, recent};
@@ -82,7 +82,7 @@ function sameRow(before: SessionRow, after: SessionRow, done: boolean | undefine
   return before.id === after.id && before.title === after.title && before.project === after.project
     && before.harness === after.harness && before.node === after.node && before.waiting === after.waiting
     && before.working === after.working && before.done === done && before.bound === after.bound
-    && before.updated === after.updated;
+    && before.delegated === after.delegated && before.updated === after.updated;
 }
 
 export function createSessionHistoryLoader(

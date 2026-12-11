@@ -193,8 +193,6 @@ body,
   min-inline-size: 0;
   padding-inline: var(--spacing-2);
   border-radius: var(--radius-element);
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto var(--spacing-8);
 }
 
 .session-entry:hover {
@@ -206,6 +204,10 @@ body,
 }
 
 .session-entry .session-row {
+  /* Skip only the label's contents. A display lock around the entire row
+     forces layout for every offscreen button when a dialog records focus. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--spacing-6);
   flex: 1 1 0;
   align-self: stretch;
   min-inline-size: 0;
@@ -559,6 +561,13 @@ body,
   .chat-status {
     max-inline-size: 20%;
   }
+}
+
+.transcript-irc {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-container);
+  background: var(--color-background-body);
 }
 
 .transcript-activity {

@@ -34,7 +34,8 @@ import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import type {SessionChangeFeed} from './sessionChanges';
-import {createTranscriptStore, latestToolPreviewId, type TranscriptRead} from './transcriptModel';
+import {activityHistory, activityPageStart, latestToolIndex, type TranscriptRead, type TranscriptStore} from './transcriptModel';
+import {reconcileOutgoing, type Outgoing} from './outgoing';
 import {ComposerStatus} from './ComposerStatus';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
@@ -74,8 +75,7 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-function useTranscript(id: string | null, revision: number, sending: boolean, changes: SessionChangeFeed) {
-  const [store] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
+function useTranscript(id: string | null, revision: number, sending: boolean, changes: SessionChangeFeed, store: TranscriptStore) {
   const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useLayoutEffect(() => {
     const unsubscribe = changes.subscribe(store.invalidate);
@@ -110,16 +110,14 @@ function CopyMessageButton({text}: {text: string}) {
     onClick={() => void copy(text)} />;
 }
 
-const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
-  Transcript['messages'][number] & {
-    sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
-    autoExpandPreview: boolean; working: boolean;
-  }) {
-  if (role === 'queued') return (
+function PendingMessage({role, text, files, onWithdraw, withdrawing}: Transcript['messages'][number] & {
+  onWithdraw?: (action: QueuedAction) => void; withdrawing?: boolean;
+}) {
+  return (
     <ChatMessage sender="user">
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
-          <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
+          <Text type="supporting" weight="semibold" color="secondary">{role === 'sending' ? 'Sending…' : 'Queued · Not sent yet'}</Text>
           {text && <MessageContent role={role} text={text} />}
           {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
             {files.map((file, index) => (
@@ -128,16 +126,22 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
                 endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
             ))}
           </HStack>}
-          {withdrawQueued && <HStack gap={1} wrap="wrap">
+          {onWithdraw && <HStack gap={1} wrap="wrap">
             <Button label="Edit" aria-label="Edit queued message" size="sm" variant="ghost"
-              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'edit')} />
+              isDisabled={withdrawing} onClick={() => onWithdraw('edit')} />
             <Button label="Cancel" aria-label="Cancel queued message" size="sm" variant="ghost"
-              isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'cancel')} />
+              isDisabled={withdrawing} onClick={() => onWithdraw('cancel')} />
           </HStack>}
         </VStack>
       </ChatMessageBubble>
     </ChatMessage>
   );
+}
+
+const Message = memo(function Message({sessionId, role, text, images, files, activity, autoExpandPreview, working}:
+  Transcript['messages'][number] & {
+    sessionId: string; autoExpandPreview: boolean; working: boolean;
+  }) {
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;
@@ -193,6 +197,24 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
   return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
     autoExpandPreview={autoExpandPreview} working={working} />;
 });
+
+function ActivityHistory({messages, start, end, label, sessionId, working}: {
+  messages: Transcript['messages']; start: number; end: number; label: string; sessionId: string; working: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const rows = [];
+  if (open) for (let i = start; i < end; i++) {
+    const message = messages[i];
+    rows.push(<Message key={message.id} sessionId={sessionId} {...message} autoExpandPreview={false}
+      working={working && Boolean(message.activity?.preview)} />);
+  }
+  return <VStack gap={1} className="transcript-activity">
+    <Button label={label} variant="ghost" size="sm" className="transcript-activity-trigger"
+      icon={<Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />}
+      aria-expanded={open} onClick={() => setOpen(!open)} />
+    {open && <VStack gap={4} paddingInlineStart={2}>{rows}</VStack>}
+  </VStack>;
+}
 
 interface NewSession {
   harnesses: HarnessChoice[] | null;
@@ -289,6 +311,9 @@ interface ConversationOptions extends QueuedControls {
   editor: RefObject<HTMLTextAreaElement | null>;
   revision: number;
   sending: boolean;
+  transcripts: TranscriptStore;
+  outgoing?: Outgoing[];
+  clearOutgoing: (session: string, delivered: Outgoing[]) => void;
   interrupting: boolean;
   reconnecting: boolean;
   sendFeedback?: {message: string; failed?: boolean};
@@ -692,7 +717,7 @@ const messagePageSize = 32;
 type ReadingPosition = {first: number; top: number};
 
 function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
-  positions: Map<string, ReadingPosition>, count: number) {
+  positions: Map<string, ReadingPosition>, messages: Transcript['messages'] | undefined) {
   const ref = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
@@ -701,7 +726,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
   // Conversation is keyed by session. Start at the latest page on first
   // delivery, then keep that boundary stable as the live turn grows.
   const [start, setStart] = useState(() => id ? positions.get(id)?.first : undefined);
-  const first = Math.min(start ?? Infinity, Math.max(0, count - messagePageSize));
+  const count = messages?.length ?? 0;
+  const first = messages ? activityPageStart(messages, Math.min(start ?? Infinity, Math.max(0, count - messagePageSize))) : 0;
   if (count && start !== first) setStart(first);
   const firstRef = useRef(first);
   const bottomOffset = useRef<number | undefined>(undefined);
@@ -824,6 +850,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
 type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls'> & QueuedControls;
   read: TranscriptRead;
+  messages?: Transcript['messages'];
   shown: boolean;
   detached: boolean;
   positions: Map<string, ReadingPosition>;
@@ -836,7 +863,7 @@ type ChatProps = {
   retry: () => void;
 };
 
-function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
+function Conversation({options, read, messages, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -852,9 +879,8 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
       <Heading level={2}>What should we work on?</Heading>
     </VStack>
   );
-  const messages = data?.messages;
   const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
-    Boolean(composer), positions, messages?.length ?? 0);
+    Boolean(composer), positions, messages);
   const transcript = useRef<HTMLDivElement>(null);
   const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
   useEffect(() => {
@@ -865,15 +891,27 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
     return () => document.removeEventListener('copy', copy);
   }, [detached, scroll, shown]);
   const messageRows = useMemo(() => {
-    if (!id || !messages) return;
-    const latestPreview = latestToolPreviewId(messages, working);
+    if (!messages) return;
+    const latest = latestToolIndex(messages);
     const rows = [];
     for (let index = first; index < messages.length; index++) {
       const message = messages[index];
-      const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
-      rows.push(<Message key={`${id}:${message.id}`} sessionId={id} {...message}
-        autoExpandPreview={message.id === latestPreview} working={working && Boolean(message.activity?.preview)}
-        withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />);
+      if (message.role === 'sending' || message.role === 'queued') {
+        const item = queued?.get(message.id);
+        rows.push(<PendingMessage key={message.id} {...message} withdrawing={item?.withdrawal !== undefined}
+          onWithdraw={id && item ? action => withdrawQueued(id, message.id, action) : undefined} />);
+        continue;
+      }
+      if (!id) continue;
+      const history = activityHistory(messages, index, latest);
+      if (history) {
+        rows.push(<ActivityHistory key={`history:${message.id}`} messages={messages} sessionId={id}
+          start={index} {...history} working={working} />);
+        index = history.end - 1;
+        continue;
+      }
+      rows.push(<Message key={`${index === latest ? 'latest' : 'row'}:${message.id}`} sessionId={id} {...message}
+        autoExpandPreview={index === latest} working={working && Boolean(message.activity?.preview)} />);
     }
     return rows;
   }, [id, first, messages, working, queued, withdrawQueued]);
@@ -946,10 +984,16 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 
 export function ConversationTilesProvider({options, changes, children}: {options: ConversationOptions; changes: SessionChangeFeed; children: ReactNode}) {
   const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
-  const {read, retry} = useTranscript(id, revision, sending, changes);
+  const {outgoing, clearOutgoing, transcripts} = options;
+  const {read, retry} = useTranscript(id, revision, sending, changes, transcripts);
   const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const working = data?.working ?? false;
+  const projection = useMemo(() => outgoing?.length ? reconcileOutgoing(data?.messages ?? [], outgoing) : undefined,
+    [data?.messages, outgoing]);
+  useEffect(() => {
+    if (id && outgoing && projection?.complete) clearOutgoing(id, outgoing);
+  }, [id, outgoing, projection, clearOutgoing]);
 
   const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
@@ -1027,6 +1071,7 @@ export function ConversationTilesProvider({options, changes, children}: {options
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
+          messages={projection?.messages ?? data?.messages}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
