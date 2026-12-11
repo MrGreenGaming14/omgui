@@ -814,6 +814,8 @@ impl RpcClient {
         self.inner.rpc.has_exited()
     }
 
+    pub(super) fn disconnect_reason(&self) -> Option<String> { self.inner.rpc.disconnect_reason() }
+
     pub fn reserve_id(&self) -> String {
         format!("c{}", self.inner.rpc.next_id())
     }

@@ -372,7 +372,7 @@ function Settings({tab}: {tab: SettingsTab}) {
           <SegmentedControlItem value="queue" label="Queue" />
           <SegmentedControlItem value="steer" label="Steer" />
         </SegmentedControl>
-        <Text type="supporting">Queue waits for the current response to finish. Steer sends the message to the running session. Ctrl+Enter uses the other mode for one message.</Text>
+        <Text type="supporting">Both wait for the current turn to finish. Queue goes after earlier messages; Steer goes ahead of queued followups. Ctrl+Enter uses the other mode for one message.</Text>
       </>}
       {tab === 'Appearance' && <>
         <label>Reduce motion<select value={value.reduceMotion === null ? 'system' : String(value.reduceMotion)} disabled={busy}

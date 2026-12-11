@@ -104,6 +104,7 @@ pub struct Mapper {
     covered: usize,
     turn_id: Option<String>,
     prompted: bool,
+    retry: Option<NodeId>,
     items: HashMap<String, Item>,
     usage: Option<[i64; 4]>,
     todos: Vec<NodeId>,
@@ -148,7 +149,7 @@ impl Mapper {
 
     fn new(session: NodeId, model: Option<String>) -> Self {
         let (turns, todos, items, jobs, decisions, groups) = (Vec::new(), Vec::new(), HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
-        Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, items, usage: None, todos, jobs, decisions, groups }
+        Self { ledger: TurnLedger::new(session), model, turns, covered: 0, turn_id: None, prompted: false, retry: None, items, usage: None, todos, jobs, decisions, groups }
     }
 
     pub fn attach(dom: &Dom, w: &DomWriter) -> Result<Self> {
@@ -271,15 +272,36 @@ impl Mapper {
     }
 
     fn error(&mut self, params: &Json, w: &DomWriter) -> Result<()> {
-        if params.get("willRetry").and_then(Json::as_bool) != Some(true)
-            && let Some(turn) = self.ledger.turn()
+        let Some(node) = self.ledger.turn().map(|turn| turn.node) else { return Ok(()) };
+        if let (Some(id), Some(current)) = (str_at(params, "turnId"), self.turn_id.as_deref())
+            && current != id
         {
-            w.ext(turn.node, HARNESS, "error", params.get("error").and_then(|e| str_at(e, "message")).unwrap_or_default())?;
+            return Ok(());
+        }
+        let message = params.get("error").and_then(|e| str_at(e, "message")).unwrap_or_default();
+        if params.get("willRetry").and_then(Json::as_bool) == Some(true) {
+            if let Some(node) = self.retry {
+                w.set_text(node, message)?;
+            } else {
+                self.retry = Some(w.ext(node, HARNESS, "retry", message)?);
+            }
+        } else {
+            self.clear_retry(w)?;
+            w.ext(node, HARNESS, "error", message)?;
+        }
+        Ok(())
+    }
+
+    fn clear_retry(&mut self, w: &DomWriter) -> Result<()> {
+        if let Some(node) = self.retry {
+            w.remove(node)?;
+            self.retry = None;
         }
         Ok(())
     }
 
     fn message_item(&mut self, turn_id: Option<&str>, id: &str, kind: Kind, item_type: &str, w: &DomWriter) -> Result<NodeId> {
+        self.clear_retry(w)?;
         if let Some(item) = self.items.get(id) {
             return Ok(item.node);
         }
@@ -358,6 +380,7 @@ impl Mapper {
         let mut attrs: Attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
         attrs.extend(title.map(|t| (attr::TITLE, t.into())));
         let parent = self.ensure_turn(turn_id, w)?;
+        self.clear_retry(w)?;
         let node = w.insert(parent, E::Call, attrs, "")?;
         w.insert(node, E::Input, Attrs::new(), canonical(input))?;
         self.track(id, node, Kind::Call);
@@ -560,6 +583,7 @@ impl Mapper {
 
     fn end_turn(&mut self, status: TurnStatus, w: &DomWriter) -> Result<()> {
         let Some(turn) = self.ledger.turn().map(|t| t.node) else { return Ok(()) };
+        self.clear_retry(w)?;
         if let Some([input, output, read, write]) = self.usage.take() {
             let tokens = [(attr::INPUT_TOKENS, input), (attr::OUTPUT_TOKENS, output), (attr::CACHE_READ_TOKENS, read), (attr::CACHE_WRITE_TOKENS, write)];
             w.insert(turn, E::Usage, tokens, "")?;

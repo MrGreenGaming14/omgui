@@ -18,7 +18,7 @@ mod turn_policy;
 pub use api::{AppEvent, Command, SessionRow, keeps_history};
 pub use policy::{ACCESS_DEFAULT, effective_access, launch_session, plan_access_block};
 pub use omgui_session::decision::TIMEOUT_BY;
-pub use session::{CloseSession, OpenSession, PromptDelivery, PromptMode, Retirement};
+pub use session::{CloseSession, OpenSession, PromptDelivery, PromptMode, QueuedDelivery, Retirement};
 pub use services::small_model_summarizers;
 
 use std::collections::{BTreeMap, HashMap};
