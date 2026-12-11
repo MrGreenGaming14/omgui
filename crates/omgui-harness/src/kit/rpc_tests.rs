@@ -46,9 +46,9 @@ fn failed_writes_release_output_before_reporting_exit() {
     let status = ExitStatus::from_raw(1 << 8);
     #[cfg(windows)]
     let status = ExitStatus::from_raw(1);
-    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned() };
+    let exit = Exit { status: Some(status), stderr: "test process failed".to_owned(), stream_failure: None };
     let assert_exit = |error| match error {
-        RpcError::Exited { status, stderr } => {
+        RpcError::Exited { status, stderr, .. } => {
             assert_eq!(status, exit.status);
             assert_eq!(stderr, exit.stderr);
         }
@@ -202,7 +202,7 @@ async fn duplicate_live_host_calls_keep_the_original_owner() {
     let response: Json = serde_json::from_slice(&frames.recv().await.unwrap()).unwrap();
     assert_eq!(response, json!({"id":"unique","result":"control"}));
 
-    core.exited(&Exit { status: None, stderr: String::new() });
+    core.exited(&Exit { status: None, stderr: String::new(), stream_failure: None });
     tokio::task::yield_now().await;
     let duplicates: Vec<_> = std::iter::from_fn(|| active.try_recv().ok()).map(|(name, _)| name).collect();
     let original_stopped = matches!(original.try_recv(), Err(oneshot::error::TryRecvError::Closed));
@@ -409,7 +409,7 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
     #[cfg(windows)]
     let status = ExitStatus::from_raw(7);
     let assert_diagnostic = |err| match err {
-        RpcError::Exited { status: received, stderr } => {
+        RpcError::Exited { status: received, stderr, .. } => {
             assert_eq!(received, Some(status));
             assert_eq!(stderr, "final stderr");
         }
@@ -435,7 +435,7 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
                     drain_done.await.unwrap();
                     "final stderr".to_owned()
                 };
-                finish_transport(&core, writer, async { Some(exited.await.unwrap()) }, stderr).await
+                finish_transport(&core, writer, async { (Some(exited.await.unwrap()), None) }, stderr).await
             }
         });
         core.send(&json!(0)).unwrap();
@@ -456,4 +456,15 @@ async fn requests_during_stderr_drain_receive_final_exit_diagnostics() {
         transport.await.unwrap();
         assert_diagnostic(core.begin_request_as(json!(2), "test", Json::Null).err().expect("request after exit"));
     }).await.expect("transport should close stdin and finish diagnostics");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn losing_stdout_rejects_pending_commands_even_when_the_process_keeps_running() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "read -r frame; exec 1>&-; read -r another"]);
+    let rpc = StdioRpc::spawn(cmd, TestFraming, Arc::new(TestInbound)).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(3), rpc.request_as(json!(1), "test", Json::Null))
+        .await.expect("a pending command must not hang after stdout closes").unwrap_err();
+    assert!(matches!(&error, RpcError::Exited { stream_failure: Some(cause), .. } if cause == "the harness output stream closed"));
 }

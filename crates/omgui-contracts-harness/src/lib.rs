@@ -673,6 +673,11 @@ pub trait HarnessSession: Send + Sync {
     fn harness(&self) -> &'static str;
 
     fn state(&self) -> SessionState;
+    /// Diagnostic for a lost live transport, not for an idle or deliberately closed session.
+    fn disconnect_reason(&self) -> Option<String> { None }
+
+    /// Wait for transport shutdown independently of the current turn.
+    async fn wait_closed(&self) { std::future::pending().await }
 
     /// Whether already submitted input still occupies the foreground when the desktop
     /// journal shows no open turn. Read consistently with the adapter's journal writes.

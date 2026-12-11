@@ -42,7 +42,7 @@ async fn startup_negotiates_the_protocol_or_reports_why_it_cannot() {
 
     let (dir, _omp, opts) = fake("stderr config.yml is broken\nexit 1\n");
     let Err(err) = RpcClient::spawn(opts).await else { panic!("a failing omp must not start") };
-    assert!(matches!(&err, RpcError::Exited { status: Some(s), stderr } if s.code() == Some(1) && stderr.contains("config.yml is broken")), "{err:?}");
+    assert!(matches!(&err, RpcError::Exited { status: Some(s), stderr, .. } if s.code() == Some(1) && stderr.contains("config.yml is broken")), "{err:?}");
     let Err(missing) = RpcClient::spawn(SpawnOptions::new(dir.path().join("no-omp"))).await else { panic!("a missing omp must not start") };
     assert!(matches!(missing, RpcError::NotFound(_)), "{missing:?}");
 }

@@ -278,6 +278,18 @@ test('transcript activities preserve ordered summaries and distinguish unknown f
   }
 });
 
+test('composer activity is independent from historical transcript messages', () => {
+  const transcript = {status: 'Running', working: true, messages: [], decisions: []};
+  const parse = (composerActivity: unknown) => parseTranscript(JSON.stringify({...transcript, composerActivity}));
+  const retry = {kind: 'retry', detail: 'Connection reset (attempt 2/3)'};
+  assert.deepEqual(parse({...retry, internal: 'not for display'}), {...transcript, composerActivity: retry});
+  assert.equal(parse({kind: 'thinking'}).composerActivity?.kind, 'thinking');
+  assert.equal(parse(undefined).composerActivity, undefined);
+  for (const activity of [null, {kind: 'unknown'}, {kind: 'tool', detail: 3}]) {
+    assert.throws(() => parse(activity), /Invalid composer activity/);
+  }
+});
+
 test('transcript images retain journal order, not local paths or bytes', () => {
   const first = {key: 'a'.repeat(24) + '1', label: 'Image 1'};
   const second = {key: null, label: 'Image 2'};

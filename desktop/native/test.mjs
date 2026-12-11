@@ -7,7 +7,7 @@ import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {interruptTurn, orchard, protocolLog} from '../smoke-codex.mjs';
+import {feedbackTurn, interruptTurn, orchard, protocolLog} from '../smoke-codex.mjs';
 
 const addon = new URL('./omgui_app.node', import.meta.url);
 const binding = createRequire(import.meta.url)(fileURLToPath(addon));
@@ -58,6 +58,7 @@ test('history and transcript read journals added after an empty result', async t
     && message.text === 'tok0-0 tok0-1 tok0-2 tok0-3 tok0-4 '));
   assert.equal(chat.working, false);
   assert.deepEqual(chat.decisions, []);
+  assert.equal(chat.disconnect, undefined, 'Historical sessions were not disconnected by this runtime');
   await assert.rejects(interrupt(dataDir, 's'), /isn't running/);
 });
 
@@ -292,8 +293,12 @@ test('sent PNGs are inspectable in order without a reply, including after restar
       }
       const busy = await native.startSession(data, 'codex', stationDir);
       await native.send(data, busy, busyText);
-      await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')]), /turn is already running/);
-      await assert.rejects(native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer'), /codex cannot steer.*use Queue/i);
+      const rejected = await native.send(data, busy, '', [Buffer.from(red, 'base64')]);
+      assert.equal(rejected.state, 'rejected');
+      assert.match(rejected.message, /turn is already running/);
+      const steer = await native.send(data, busy, '', [Buffer.from(red, 'base64')], 'steer');
+      assert.equal(steer.state, 'rejected');
+      assert.match(steer.message, /codex cannot steer.*use Queue/i);
       assert.deepEqual((await readdir(join(data, 'sessions', busy))).filter(name => name.startsWith('sent-')), [],
         'A definitively rejected prompt must not retain an unreferenced image');
       await native.interrupt(data, busy);
@@ -361,6 +366,66 @@ test('sent PNGs are inspectable in order without a reply, including after restar
   await rm(dirname(paths[0]));
   assert.equal((await sentImage(data, orchardId, orchardKey)) ?? null, null, 'Missing original is unavailable');
   assert.deepEqual(JSON.parse(await transcript(data, orchardId)).messages, orchardMessages, 'Keep the historical marker');
+});
+
+test('a harness exit reports its code and does not deliver waiting messages', {
+  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const bin = join(root, 'bin');
+  await Promise.all([mkdir(data), mkdir(home), mkdir(bin), mkdir(join(root, 'station'))]);
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+  await Promise.all(['read-timetable', 'retry-provider'].map(name => writeFile(join(root, name), '')));
+
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {writeFile} from 'node:fs/promises';
+    import {createRequire} from 'node:module';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root, opening] = process.argv.slice(1);
+    const native = createRequire(import.meta.url)(addon);
+    try {
+      const id = await native.startSession(data, 'codex', join(root, 'station'));
+      const chat = async () => JSON.parse(await native.transcript(data, id));
+      const queuedText = 'Check the late train next';
+      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
+      assert.equal((await chat()).working, true);
+      assert.equal((await native.send(data, id, queuedText, undefined, 'queue')).state, 'queued');
+      await writeFile(join(root, 'exit-harness'), '');
+      const notSent = /One queued message was not sent/;
+      let view;
+      for (let attempt = 0; attempt < 200; attempt++) {
+        view = await chat();
+        if (view.disconnect && view.messages.some(message => notSent.test(message.text))) break;
+        await delay(10);
+      }
+      assert.match(view.disconnect, /exit status: 23/);
+      assert.equal(view.working, false);
+      assert.deepEqual(view.decisions, []);
+      assert.ok(view.messages.some(message => message.role === 'system' && notSent.test(message.text)));
+      assert.ok(!view.messages.some(message => message.role === 'user' && message.text === queuedText));
+      assert.equal(JSON.parse(await native.listSessions(data)).find(row => row.id === id).bound, false);
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root, feedbackTurn], {
+    env: {
+      OMGUI_SMOKE_ROOT: root,
+      PATH: bin,
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
 });
 
 test('busy message delivery steers OMP before draining queued followups with images', {
@@ -451,13 +516,13 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       const id = await native.startSession(data, 'omp', root);
       const chat = async () => JSON.parse(await native.transcript(data, id));
       await assert.rejects(native.send(data, id, opening, undefined, 'other'), /delivery must be 'steer' or 'queue'/);
-      await native.send(data, id, opening, undefined, 'queue');
+      assert.equal((await native.send(data, id, opening, undefined, 'queue')).state, 'accepted');
       await waitFor(async () => (await chat()).working);
-      await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue');
-      await native.send(data, id, second, undefined, 'queue');
+      assert.equal((await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue')).state, 'queued');
+      assert.equal((await native.send(data, id, second, undefined, 'queue')).state, 'queued');
       assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
 
-      await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer');
+      assert.equal((await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer')).state, 'accepted');
       const messages = await waitFor(async () => {
         const {messages, working} = await chat();
         return !working && messages.some(message => message.text === second) && messages;

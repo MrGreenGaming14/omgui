@@ -29,6 +29,12 @@ In Electron, finding the `omp` executable does not verify model setup. If **Star
 
 Open **Sign in…** from the command palette, check the selected provider and harness, and finish any browser sign-in with the intended account. With OMP, check whether the provider also works in OMP itself; if it fails there, fix that sign-in or provider setup first. If sign-out says you're still signed in through another source, check the named source locally before changing anything. Never paste a token, API key, callback URL, or one-time code into a report. See [First run](first-run.md) for initial setup.
 
+## A chat stopped responding, or a message didn't appear
+
+Check the line beside the composer. Thinking and tool activity mean the current turn is still running. A provider retry means the harness reported that it is trying again; wait rather than sending a duplicate. A failure to refresh the transcript instead means the app couldn't read the latest session state. It doesn't establish that the model stopped or that your internet connection failed.
+
+**Queued** is not a delivery confirmation: the message is waiting for the current turn to end. If the harness disconnects or delivery can't be confirmed, read the transcript before resending, especially for requests that change files. Include the exact error (with sensitive details removed) when reporting a drop.
+
 ## A request was declined, timed out, or blocked
 
 Read the decision card or error before retrying. A denied tool request or rejected plan isn't a connectivity error. An unattended decision may also be refused after its timeout. If you still want the task done, ask for a new, narrower action or a revised plan; review the new request before approving it. For a remote operation, check with the owner whether the grant covers that resource and action. Don't broaden a grant, trust a script, or turn off approvals just to clear a denial. See [Permissions](permissions.md).

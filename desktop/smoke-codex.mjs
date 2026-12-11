@@ -17,6 +17,7 @@ export const activityTurn = {
   prompt: 'Review the orchard checklist',
   reply: 'The checklist covers irrigation, shade, and soil. The first check is to record the water use in the east beds.',
 };
+export const feedbackTurn = 'Inspect the station timetable';
 export const interruptTurn = {
   prompt: 'Pause this route survey',
   reply: 'I have started the route survey.',
@@ -116,6 +117,24 @@ async function serve() {
         if (images.length) {
           // Receipt is enough: do not emit any assistant content for attachment tests.
           finish('completed');
+        } else if (text === feedbackTurn) {
+          async function checkpoint(name) {
+            for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
+              assert.ok(attempt < 600, `Feedback check never reached ${name}`);
+              await delay(25);
+            }
+          }
+          notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
+          await checkpoint('read-timetable');
+          notify('item/completed', {turnId: active.id, item: {id: 'plan', type: 'reasoning', summary: ['Compare arrival times.']}});
+          const item = {id: 'read', type: 'dynamicToolCall', tool: 'read', arguments: {path: 'timetable.md'}};
+          notify('item/started', {turnId: active.id, item});
+          await checkpoint('retry-provider');
+          notify('item/completed', {turnId: active.id, item: {...item, success: true, contentItems: []}});
+          notify('error', {turnId: active.id, willRetry: true, error: {message: 'Connection to the provider timed out'}});
+          await checkpoint('exit-harness');
+          appendFileSync(log, `${JSON.stringify({event: 'unexpected-exit', threadId})}\n`);
+          process.exit(23);
         } else if (text === activityTurn.prompt) {
           const call = (item, elapsed, result) => {
             const startedAtMs = Date.now();

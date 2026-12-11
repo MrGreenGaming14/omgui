@@ -37,10 +37,17 @@ pub(super) struct PromptQueue {
 }
 
 impl PromptQueue {
-    fn reject(&mut self, error: Error) {
+    fn reject(&mut self, error: Error) -> usize {
+        let count = self.prompts.len();
         for queued in self.prompts.drain(..) {
             let _ = queued.receipt.send(Err(DeliveryError::Rejected(error.clone())));
         }
+        count
+    }
+
+    pub(super) fn reject_undelivered(&mut self, writer: &SessionWriter) {
+        let count = self.reject(Error::new(Errc::Closed, "The session closed before sending the queued message"));
+        report_undelivered(writer, count);
     }
 }
 
@@ -82,7 +89,7 @@ fn current_queue<'a>(state: &'a mut SlotState, running: &Arc<dyn HarnessSession>
 enum Drain { Done, Sent, WaitHarness, WaitJournal }
 
 async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSession>, mut events: broadcast::Receiver<AppEvent>) {
-    let result = loop {
+    let result = 'draining: loop {
         let Some(app) = inner.upgrade().map(Application) else { return; };
         let next = dispatch_next(&app, &id, &running).await;
         drop(app);
@@ -93,7 +100,11 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
                 if let Err(error) = running.wait_idle().await { break error; }
             }
             Ok(Drain::WaitJournal) => loop {
-                match events.recv().await {
+                let event = tokio::select! {
+                    () = running.wait_closed() => break 'draining Error::new(Errc::Closed, "The session closed before sending the queued message"),
+                    event = events.recv() => event,
+                };
+                match event {
                     Ok(AppEvent::Journal { session, .. }) if session == id => break,
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => break,
@@ -106,9 +117,30 @@ async fn drain(inner: Weak<crate::Inner>, id: String, running: Arc<dyn HarnessSe
     let Some(app) = inner.upgrade().map(Application) else { return; };
     let Some(slot) = app.existing_slot(&id) else { return; };
     let mut state = slot.state.locked();
-    if let Some(queue) = current_queue(&mut state, &running) {
-        queue.task = None;
-        queue.reject(result);
+    let Some(bound) = state.bound.as_mut().filter(|bound| Arc::ptr_eq(&bound.running, &running)) else { return; };
+    bound.prompts.task = None;
+    let count = bound.prompts.reject(result);
+    let writer = bound.writer.clone();
+    drop(state);
+    report_undelivered(&writer, count);
+}
+
+fn report_undelivered(writer: &SessionWriter, count: usize) {
+    let message = match count {
+        0 => return,
+        1 => "One queued message was not sent because the session stopped.".to_owned(),
+        _ => format!("{count} queued messages were not sent because the session stopped."),
+    };
+    record_problem(writer, message);
+}
+
+fn record_problem(writer: &SessionWriter, message: String) {
+    let root = writer.with_dom(|dom| dom.root().map(|root| root.id));
+    if let Some(root) = root {
+        let attrs = [(attr::ROLE, Value::from(Role::System))];
+        if let Err(error) = writer.commit(Draft::insert(root, ElementKind::Message, attrs, message)) {
+            tracing::warn!(%error, "could not record a queued message delivery failure");
+        }
     }
 }
 
@@ -140,13 +172,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
             DeliveryError::Uncertain(error) => format!("Could not confirm delivery of a queued message: {error}"),
         };
         app.publish(AppEvent::Problem { session: id.to_owned(), message: message.clone() });
-        let root = live.writer.with_dom(|dom| dom.root().map(|root| root.id));
-        if let Some(root) = root {
-            let attrs = [(attr::ROLE, Value::from(Role::System))];
-            if let Err(error) = live.writer.commit(Draft::insert(root, ElementKind::Message, attrs, message)) {
-                tracing::warn!(%error, "could not record a queued message delivery failure");
-            }
-        }
+        record_problem(&live.writer, message);
     }
     let _ = receipt.send(delivery);
     Ok(Drain::Sent)

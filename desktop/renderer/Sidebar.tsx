@@ -188,7 +188,7 @@ export const Sidebar = memo(function Sidebar({
         {history.status === 'loading' && <Text type="supporting" color="secondary" role="status" className="rail-caption">Loading sessions…</Text>}
         {history.status === 'error' && (
           <VStack gap={1} className="rail-caption">
-            <Text type="supporting" role="alert">Could not load sessions.</Text>
+            <Text type="supporting" role="alert">Could not refresh sessions. {history.detail}</Text>
             <Button label="Retry" size="sm" variant="secondary" onClick={onRetry} />
           </VStack>
         )}

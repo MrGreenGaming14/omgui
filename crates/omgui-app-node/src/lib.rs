@@ -138,6 +138,10 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             // Abandoned or externally owned turns are history, not controls for this runtime.
             projected["working"] = Value::Bool(false);
             projected["decisions"] = Value::Array(Vec::new());
+            projected.as_object_mut().expect("a transcript is an object").remove("composerActivity");
+            if let Some(reason) = app.session_disconnect(&id) {
+                projected["disconnect"] = Value::String(reason);
+            }
         }
         Ok(projected.to_string())
     }).await
@@ -220,8 +224,14 @@ async fn start_session(data_dir: String, harness: String, cwd: String, choices: 
     Ok(id)
 }
 
+#[napi(object)]
+struct SendOutcome {
+    pub state: String,
+    pub message: Option<String>,
+}
+
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>) -> Result<AsyncBlock<()>> {
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>) -> Result<AsyncBlock<SendOutcome>> {
     let input = validate_session_id(&id).and_then(|()| {
         let mode = match mode.as_deref() {
             None => None,
@@ -263,13 +273,15 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<()> {
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<SendOutcome> {
     let lease = Lease::acquire(data_dir).await?;
     let app = {
         let _projects = lease.lock_projects().await;
         let app = lease.load().await?;
         if app.binding(&id).is_none() {
-            updates::resume(&lease, &id, SessionConfig::default()).await?;
+            if let Err(error) = updates::resume(&lease, &id, SessionConfig::default()).await {
+                return Ok(SendOutcome { state: "rejected".into(), message: Some(error.reason) });
+            }
         }
         app
     };
@@ -297,14 +309,20 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
                     }
                 });
             }
-            Ok(())
+            Ok(SendOutcome { state: "queued".into(), message: None })
         }
         result => {
             if let Some(staged) = staged {
                 let rejected = matches!(result, Err(DeliveryError::Rejected(_)));
                 finish_sent_images(app.clone(), id, staged, rejected).await?;
             }
-            result.map(drop).map_err(|error| operation_error("Send message", error.into_error()))
+            let (state, message) = match result {
+                Ok(PromptDelivery::Sent) => ("accepted", None),
+                Err(DeliveryError::Rejected(error)) => ("rejected", Some(error.to_string())),
+                Err(DeliveryError::Uncertain(error)) => ("unconfirmed", Some(error.to_string())),
+                Ok(PromptDelivery::Queued(_)) => unreachable!("queued delivery handled above"),
+            };
+            Ok(SendOutcome { state: state.into(), message })
         }
     }
 }

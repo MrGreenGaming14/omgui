@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
+import type {SendOutcome} from '../shared/api';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -45,7 +46,7 @@ interface NativeBinding extends SessionControlsNative, VoiceNative, UpdatesNativ
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode): Promise<void>;
+  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode): Promise<SendOutcome>;
   interrupt(dataDir: string, id: string): Promise<void>;
   answer(dataDir: string, id: string, decision: string, values: string[], reason: string): Promise<void>;
   userTiles(dataDir: string, revision: string | null): Promise<string | null | undefined>;

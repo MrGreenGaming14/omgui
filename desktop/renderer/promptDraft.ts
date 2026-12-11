@@ -1,3 +1,4 @@
+import type {OmguiApi, SendOutcome} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 
@@ -145,11 +146,24 @@ export function restoreDraft(sent: Draft, unsent?: Draft): Draft {
   });
 }
 
-export async function sendDraft(session: string, draft: Draft, mode?: BusySendMode) {
+export async function sendDraft(session: string, draft: Draft, mode: BusySendMode,
+  send: OmguiApi['send'] = (...args) => window.omgui.send(...args)): Promise<SendOutcome> {
   const active = activeImages(draft);
-  if (!active.length) return window.omgui.send(session, draft.text, undefined, mode);
-  const warning = imageLimit(active);
-  if (warning) throw new Error(warning);
-  const images = await Promise.all(active.map(async ({file}) => new Uint8Array(await file.arrayBuffer())));
-  return window.omgui.send(session, draft.text, images, mode);
+  let images: Uint8Array[] | undefined;
+  if (active.length) {
+    const warning = imageLimit(active);
+    if (warning) return {state: 'rejected', message: warning};
+    try {
+      images = await Promise.all(active.map(async ({file}) => new Uint8Array(await file.arrayBuffer())));
+    } catch {
+      return {state: 'rejected', message: 'A PNG attachment could not be read. Remove it or attach it again.'};
+    }
+  }
+  try {
+    return await send(session, draft.text, images, mode);
+  } catch (error) {
+    // Losing the response is not proof that the session never received the prompt.
+    return {state: 'unconfirmed', message: error instanceof Error && error.message
+      ? error.message : 'The desktop service did not confirm the send.'};
+  }
 }

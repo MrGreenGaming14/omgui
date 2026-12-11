@@ -491,9 +491,24 @@ export function parseTranscript(json: string): Transcript {
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions, cwd, mode } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, composerActivity, disconnect } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
+  }
+  if (disconnect !== undefined && (typeof disconnect !== 'string' || !disconnect.trim())) {
+    throw new TypeError('Invalid session disconnect reason');
+  }
+  let activity: Transcript['composerActivity'];
+  if (composerActivity !== undefined) {
+    if (typeof composerActivity !== 'object' || composerActivity === null || Array.isArray(composerActivity)) {
+      throw new TypeError('Invalid composer activity');
+    }
+    const {kind, detail} = composerActivity as Record<string, unknown>;
+    if ((kind !== 'thinking' && kind !== 'tool' && kind !== 'retry') ||
+        (detail !== undefined && typeof detail !== 'string')) {
+      throw new TypeError('Invalid composer activity');
+    }
+    activity = {kind, detail};
   }
 
   return {
@@ -514,6 +529,8 @@ export function parseTranscript(json: string): Transcript {
     }),
     status,
     working,
+    ...(disconnect !== undefined && {disconnect}),
+    ...(activity && {composerActivity: activity}),
     decisions: decisions.map(parsePendingDecision),
   };
 }

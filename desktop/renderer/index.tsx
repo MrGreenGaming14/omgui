@@ -35,11 +35,11 @@ import './theme.css';
 import {attachTheme} from './liveTheme';
 
 type SessionKey = string | null;
-type Operation = 'send' | 'interrupt';
 interface OperationState {
   send?: boolean;
   interrupt?: boolean;
   error?: string;
+  sendFeedback?: {message: string; failed?: boolean; queuedAfter?: string | null};
   revision?: number;
 }
 type TileCatalog = Pick<UserTileCatalog, 'definitions' | 'notices'> & {status: 'loading' | 'ready' | 'error'};
@@ -140,6 +140,8 @@ function Workspace() {
   const [focusRequest, setFocusRequest] = useState(0);
   const [drafts, setDrafts] = useState(new Map<SessionKey, Draft>());
   const [operations, setOperations] = useState(new Map<SessionKey, OperationState>());
+  const [sendingSessions] = useState(() => new Set<string>());
+  const launching = useRef(false);
   const [harnesses, setHarnesses] = useState<HarnessChoice[] | null>(null);
   const [preferredHarness, setHarness] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
@@ -281,8 +283,7 @@ function Workspace() {
   const active = rows.find(row => row.id === id);
   const selectedProject = id === null ? newProject : active?.project?.trim();
   const groups = useMemo(() => {
-    const groups = groupSessions(rows.map(row => operations.get(row.id)?.send && !row.working
-      ? {...row, working: true, done: false} : row), terms, pins);
+    const groups = groupSessions(rows, terms, pins);
     for (const row of groups.pinned) {
       const project = row.project?.trim();
       if (project && !groups.projects.has(project)) groups.projects.set(project, []);
@@ -293,7 +294,7 @@ function Workspace() {
       if (terms.every(term => name.includes(term))) groups.projects.set(project, []);
     }
     return groups;
-  }, [rows, terms, pins, operations, projectNames]);
+  }, [rows, terms, pins, projectNames]);
   const sections = useMemo(() => {
     const result = sessionSections(groups, searching, expanded, id);
     if (selectedProject) {
@@ -354,17 +355,14 @@ function Workspace() {
     patchOperation(session, current => ({...current, revision: (current.revision ?? 0) + 1}));
   }
 
-  async function run(session: string, kind: Operation, callback: () => Promise<void>, onFailure?: () => void) {
-    patchOperation(session, current => ({...current, [kind]: true, error: undefined}));
+  async function interruptSession(session: string) {
+    patchOperation(session, current => ({...current, interrupt: true, error: undefined}));
     try {
-      await callback();
+      await window.omgui.interrupt(session);
     } catch (error) {
-      onFailure?.();
-      patchOperation(session, current => ({...current, error: explain(kind === 'send'
-        ? 'Could not send the message.' : 'Could not interrupt the session.', error)}));
+      patchOperation(session, current => ({...current, error: explain('Could not interrupt the session.', error)}));
     } finally {
-      patchOperation(session, current => ({...current, [kind]: false}));
-      invalidate(session);
+      patchOperation(session, current => ({...current, interrupt: false, revision: (current.revision ?? 0) + 1}));
       refreshHistory();
     }
   }
@@ -382,25 +380,53 @@ function Workspace() {
     setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
   }
 
-  async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
+  async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode, lastPrompt?: string) {
+    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    sendingSessions.add(session);
+    patchOperation(session, current => ({...current, send: true, sendFeedback: undefined}));
     takeDraft(session, submitted);
-    await run(session, 'send', () => deliverDraft(session, submitted, mode), () => bringBackDraft(session, submitted));
+    const result = await deliverDraft(session, submitted, mode);
+    let sendFeedback: NonNullable<OperationState['sendFeedback']>;
+    switch (result.state) {
+      case 'accepted':
+        sendFeedback = {message: 'Message accepted by the session.'};
+        break;
+      case 'queued':
+        sendFeedback = {message: 'Message queued for delivery.', queuedAfter: lastPrompt ?? null};
+        break;
+      case 'rejected':
+        bringBackDraft(session, submitted);
+        sendFeedback = {failed: true, message: `Message not sent. ${result.message} Your draft was restored.`};
+        break;
+      case 'unconfirmed':
+        bringBackDraft(session, submitted);
+        sendFeedback = {failed: true, message: `Could not confirm delivery. ${result.message} Your draft was restored. Check the conversation before sending again.`};
+        break;
+    }
+    sendingSessions.delete(session);
+    patchOperation(session, current => ({...current, send: false, sendFeedback,
+      revision: result.state === 'rejected' ? current.revision : (current.revision ?? 0) + 1}));
+    refreshHistory();
   }
 
   async function start(sendDraft: boolean) {
-    if (!harness || starting) return;
+    if (!harness || launching.current || (sendDraft && !draft.text.trim())) return;
+    launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;
     const submitted = sendDraft ? draft : undefined;
     if (submitted) takeDraft(null, submitted);
-    patchOperation(null, current => ({...current, error: undefined}));
+    patchOperation(null, current => ({...current, error: undefined, sendFeedback: undefined}));
     setStarting(true);
     try {
       const choices = sessionLaunchChoices(harness);
       const session = await window.omgui.startSession(harness, choices, newProject);
       const stillHere = navigation.current === request;
       if (!session) {
-        if (submitted) bringBackDraft(null, submitted);
+        if (submitted) {
+          bringBackDraft(null, submitted);
+          patchOperation(null, current => ({...current, sendFeedback: {message: 'Session not started. Your message remains in the draft.'}}));
+        }
         if (stillHere) focusEditor();
         return;
       }
@@ -418,10 +444,16 @@ function Workspace() {
       refreshHistory();
       if (submitted) void send(session, submitted);
     } catch (error) {
-      if (submitted) bringBackDraft(null, submitted);
-      patchOperation(null, current => ({...current, error: explain('Could not start the session.', error)}));
+      if (submitted) {
+        bringBackDraft(null, submitted);
+        patchOperation(null, current => ({...current, sendFeedback: {failed: true,
+          message: explain('Session did not start. Your message was not sent.', error)}}));
+      } else {
+        patchOperation(null, current => ({...current, error: explain('Could not start the session.', error)}));
+      }
       if (navigation.current === request) focusEditor();
     } finally {
+      launching.current = false;
       setStarting(false);
     }
   }
@@ -495,12 +527,15 @@ function Workspace() {
     sending: operation?.send ?? false,
     interrupting: operation?.interrupt ?? false,
     error: operation?.error,
+    sendFeedback: operation?.sendFeedback,
     newSession: {harness, harnesses, loadFailed, starting,
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
     busyMessageMode,
-    send: mode => { if (id) void send(id, draft, mode); },
-    interrupt: () => { if (id) void run(id, 'interrupt', () => window.omgui.interrupt(id)); },
+    send: (mode, lastPrompt) => { if (id) void send(id, draft, mode, lastPrompt); },
+    sendBlocked: reason => patchOperation(id, current => ({...current,
+      sendFeedback: {message: `Message not sent. ${reason} Your draft is unchanged.`}})),
+    interrupt: () => { if (id) void interruptSession(id); },
     answer: async (decision, values, reason) => {
       if (!id) return;
       await window.omgui.answer(id, decision, values, reason);
