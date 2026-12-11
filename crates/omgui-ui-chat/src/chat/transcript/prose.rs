@@ -1,15 +1,17 @@
 use super::math;
 use super::selection::Group;
 use super::table::{Width, Wrap};
-use super::Message;
+use super::{DIAGRAM_VIEWPORT_HEIGHT, DiagramMessage, Message, Preview};
 use iced::alignment::Vertical;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Item, Settings, Text};
 use iced::widget::text::LineHeight;
-use iced::widget::{button, checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span};
+use iced::widget::{button, checkbox, column, container, row, scrollable, scrollable::{Direction, Scrollbar}, space, span, svg};
 use iced::{Color, Element, Fill, Padding};
+use omgui_core::NodeId;
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
 use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -90,9 +92,9 @@ impl Look {
 }
 
 /// Renders assistant markdown; with a `root`, file references inside it become links.
-pub fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>) -> Element<'a, Message> {
+pub(super) fn view<'a>(streamed: &'a Streamed, source: &'a str, look: Look, root: Option<&'a std::path::Path>, node: NodeId, preview: Option<&'a Preview>) -> Element<'a, Message> {
     let selection = Group::default();
-    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, cell_cap: None };
+    let prose = Prose { selection: selection.clone(), source, code_index: Cell::new(0), text_color: look.text_color, root, node, preview, cell_cap: None };
     selection.wrap(NativeTheme::wrap(markdown::view_with(streamed.items(), look.markdown, &prose)))
 }
 
@@ -102,12 +104,16 @@ struct Prose<'a> {
     code_index: Cell<usize>,
     text_color: Color,
     root: Option<&'a std::path::Path>,
+    node: NodeId,
+    preview: Option<&'a Preview>,
     cell_cap: Option<Rc<Cell<f32>>>,
 }
 
 fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option<String> {
     for item in items {
         match item {
+            // Real and synthesized math blocks both bypass the code toolbar.
+            Item::CodeBlock { language: Some(lang), .. } if lang == "math" => {}
             Item::CodeBlock { code, .. } => {
                 if *index == 0 { return Some(code); }
                 *index -= 1;
@@ -127,6 +133,71 @@ fn take_code(items: impl IntoIterator<Item = Item>, index: &mut usize) -> Option
         }
     }
     None
+}
+
+fn is_mermaid(language: &str) -> bool {
+    language.split_ascii_whitespace().next().is_some_and(|token| token.eq_ignore_ascii_case("mermaid"))
+}
+
+pub(super) struct MermaidSource {
+    pub(super) text: String,
+    pub(super) sealed: bool,
+}
+
+/// Resolve the toolbar's non-math code ordinal against the original Markdown,
+/// not the view's hard-break/streaming representation. Offset events let us
+/// retain original CRLFs while using Markdown's indentation for nested fences.
+pub(super) fn mermaid_source(source: &str, mut index: usize) -> Option<MermaidSource> {
+    let options = Options::ENABLE_MATH | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS | Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    while let Some((event, block)) = events.next() {
+        let Event::Start(Tag::CodeBlock(kind)) = event else { continue };
+        if matches!(&kind, CodeBlockKind::Fenced(lang) if lang.as_ref() == "math") { continue }
+        if index != 0 {
+            index -= 1;
+            continue;
+        }
+        if !matches!(&kind, CodeBlockKind::Fenced(lang) if is_mermaid(lang)) { return None }
+        let mut text = String::new();
+        for (event, range) in events {
+            match event {
+                Event::Text(part) => {
+                    if part.starts_with('\n') && source[..range.start].ends_with('\r') {
+                        text.push('\r');
+                    }
+                    text.push_str(&part);
+                }
+                Event::End(TagEnd::CodeBlock) => break,
+                _ => {}
+            }
+        }
+        // An append cannot change a fence once the line ending at its
+        // boundary is in the source (including a nested block's implicit end).
+        let sealed = source[block.end..].contains(['\r', '\n']);
+        return Some(MermaidSource { text, sealed });
+    }
+    None
+}
+
+fn diagram_view(preview: &Preview) -> NativeElement<'_, Message> {
+    let padding = kit::surface_padding(Surface::Well, [sp(Sp::S), sp(Sp::M)]);
+    match &preview.result {
+        None => container(typed_plain("Rendering diagram…", T::Caption).class(Some(Tone::Muted))).padding(padding).into(),
+        Some(Err(error)) => container(column![
+            typed_plain("Diagram preview unavailable", T::Label).class(Some(Tone::Danger)),
+            typed_plain(*error, T::Caption).class(Some(Tone::Muted)),
+        ]).padding(padding).into(),
+        Some(Ok(diagram)) => {
+            let rail = omgui_ui_kit::widgets::scrollbar_width();
+            let bar = Scrollbar::default().width(rail).scroller_width(rail).spacing(rail);
+            let image = svg(diagram.svg.clone()).width(diagram.width).height(diagram.height);
+            let viewport = scrollable(image).direction(Direction::Both { vertical: bar, horizontal: bar })
+                .width(Fill).height(diagram.height.min(DIAGRAM_VIEWPORT_HEIGHT));
+            container(viewport).id("transcript.mermaid.preview").padding(padding).into()
+        }
+    }
 }
 
 impl<'a> Prose<'a> {
@@ -188,7 +259,7 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
 
     fn table(&self, settings: Settings, columns: &'a [markdown::Column], rows: &'a [markdown::Row]) -> NativeElement<'a, Message> {
         let cap = Rc::new(Cell::new(f32::INFINITY));
-        let cells = Prose { selection: self.selection.clone(), source: self.source, code_index: Cell::new(0), text_color: self.text_color, root: self.root, cell_cap: Some(Rc::clone(&cap)) };
+        let cells = Prose { selection: self.selection.clone(), source: self.source, code_index: Cell::new(0), text_color: self.text_color, root: self.root, node: self.node, preview: None, cell_cap: Some(Rc::clone(&cap)) };
         let element = markdown::table(&cells, settings, columns, rows);
         NativeElement::new(Wrap {
             element,
@@ -246,15 +317,32 @@ impl<'a> markdown::Viewer<'a, Message, NativeTheme> for Prose<'a> {
         let index = self.code_index.get();
         self.code_index.set(index + 1);
         let source = self.source;
+        let mermaid = language.is_some_and(is_mermaid);
+        let active = self.preview.filter(|preview| mermaid && preview.block == index);
+        let node = self.node;
+        let diagram = mermaid.then(|| {
+            let (title, action) = match active {
+                Some(preview) => ("Hide diagram", DiagramMessage::Hide(preview.request.clone())),
+                None => ("Preview diagram", DiagramMessage::Show { node, block: index }),
+            };
+            button(typed_plain(title, T::Caption)).class(ButtonKind::Ghost)
+                .padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)]))
+                .on_press(Message::Diagram(action))
+        });
         let copy = button(typed_plain("Copy code block", T::Caption)).class(ButtonKind::Ghost)
             .padding(kit::button_padding(ButtonKind::Ghost, [sp(Sp::Xs), sp(Sp::S)]))
             .on_press_with(move || {
-                let mut index = index;
-                Message::Copy(take_code(markdown::parse(source), &mut index).unwrap_or_else(|| code_text(code)))
+                let raw = if mermaid {
+                    mermaid_source(source, index).map(|code| code.text)
+                } else {
+                    let mut index = index;
+                    take_code(markdown::parse(source), &mut index)
+                };
+                Message::Copy(raw.unwrap_or_else(|| code_text(code)))
             });
         let language = typed_plain(language.unwrap_or("text"), T::Caption).class(Some(Tone::Muted));
-        let header = row![language, space::horizontal(), copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
-        container(column![header, body]).width(Fill).class(Some(Surface::Well)).into()
+        let header = row![language, space::horizontal(), diagram, copy].align_y(Vertical::Center).padding(pad_x(Sp::S));
+        container(column![header, body, active.map(diagram_view)]).width(Fill).class(Some(Surface::Well)).into()
     }
 }
 

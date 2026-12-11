@@ -68,3 +68,69 @@ fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
     let _ = scrolled(&mut test, 60.0, true);
     assert_eq!(test.app.sessions().get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
 }
+
+#[test]
+fn mermaid_preview_draws_flowcharts_and_keeps_the_source() {
+    use crate::app::tests::TestApp;
+    use iced::{Size, widget::Id};
+    use omgui_core::{Draft, ElementKind, PatchSink, attr};
+    use omgui_ui_shell::shell;
+
+    fn view(app: &omgui_ui_core::app::App) -> iced_test::Simulator<'_, AppMsg> {
+        iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1000.0, 780.0), shell::view(app))
+    }
+
+    for (name, diagram, valid) in [
+        ("small", "flowchart LR\nA --> B\n", true),
+        ("branching", "flowchart LR\n  A[Start] --> B{Ready?}\n  B -->|Yes| C[Continue]\n  B -->|No| D[Retry]\n  D --> B\n  C --> E[Done]\n", true),
+        ("invalid", "not a Mermaid diagram\n", false),
+    ] {
+        let mut test = TestApp::test("omp");
+        test.command("theme.light");
+        test.session("Show a diagram");
+        let session = test.app.sessions().active().unwrap();
+        let writer = session.writer.clone().unwrap();
+        let turn = omgui_ui_session::sessions::turns(&session.dom).last().unwrap().id;
+        let source = format!("```mermaid\n{diagram}```");
+        let node = writer.commit(Draft::insert(turn, ElementKind::Message, [
+            (attr::ROLE, "assistant"), (attr::KIND, "text"), (attr::STATUS, "done"),
+        ], source)).unwrap().node;
+        test.until("the Mermaid message is displayed", |app| app.sessions().active().unwrap().dom.contains(node));
+
+        let preview_id = || Id::new("transcript.mermaid.preview");
+        let messages = {
+            let mut ui = view(&test.app);
+            assert!(ui.find(preview_id()).is_err(), "{name}: previews open only on request");
+            ui.click("Preview diagram").unwrap();
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        for message in messages { test.send(message); }
+
+        let mut ui = view(&test.app);
+        if valid {
+            let area = ui.find(preview_id()).unwrap().visible_bounds().expect("diagram is visible");
+            assert!(area.width > 100.0 && area.height > 30.0, "{name}: diagram has usable space");
+            if let Some(dir) = std::env::var_os("OMGUI_MERMAID_PROOF") {
+                let path = std::path::PathBuf::from(dir).join(format!("735-{name}.png"));
+                assert!(ui.snapshot(&test.app.shell.theme).unwrap().matches_image(path).unwrap());
+            }
+        } else {
+            assert!(ui.find(preview_id()).is_err(), "malformed input produces no diagram");
+            assert!(ui.find("Diagram preview unavailable").is_ok(), "malformed input explains why the preview is unavailable");
+        }
+        ui.click("Copy code block").unwrap();
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert!(messages.iter().any(|message| matches!(message.feature::<chat::Msg>(),
+            Some(chat::Msg::Transcript(_, Message::Copy(value))) if value == diagram)), "{name}: original source remains copyable with the preview open");
+
+        let messages = {
+            let mut ui = view(&test.app);
+            ui.click("Hide diagram").unwrap();
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        for message in messages { test.send(message); }
+        let mut ui = view(&test.app);
+        assert!(ui.find(preview_id()).is_err(), "{name}: hiding the preview removes the diagram");
+        assert!(ui.find("Preview diagram").is_ok(), "{name}: the action is available again");
+    }
+}

@@ -28,6 +28,8 @@ ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["standalone", "embed-fonts"] }
 ratex-types = "0.1.16"
 pulldown-cmark = { version = "0.12", default-features = false }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+usvg = { version = "0.45.1", default-features = false, features = ["text"] }
 omgui-workspace-hack.workspace = true
 
 [dev-dependencies]

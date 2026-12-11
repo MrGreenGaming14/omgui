@@ -131,8 +131,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             msg => {
                 let (chat, sessions) = app.states_mut::<State, omgui_ui_session::sessions::State>();
                 let Some(conv) = chat.convs.get_mut(&key) else { return Task::none() };
-                let task = conv.transcript.update(msg);
-                if let Some(session) = key.as_ref().and_then(|id| sessions.get_mut(id.as_str())) {
+                let session = key.as_ref().and_then(|id| sessions.get_mut(id.as_str()));
+                let task = match msg {
+                    transcript::Message::Diagram(message) => session.as_ref().map_or_else(Task::none, |session| conv.transcript.update_diagram(&session.dom, message)),
+                    message => conv.transcript.update(message),
+                };
+                if let Some(session) = session {
                     session.scroll = conv.transcript.saved_scroll();
                 }
                 task.map(move |m| Message::from(Msg::Transcript(key.clone(), m)))

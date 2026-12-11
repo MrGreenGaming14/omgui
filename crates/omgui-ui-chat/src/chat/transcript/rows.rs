@@ -1,6 +1,6 @@
 use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
-use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
+use super::{Item, ItemKind, LINE, Message, PADDING, Preview, ROW};
 use iced::alignment::Vertical;
 use iced::widget::{Space, button, column, container, row, rule, span, text};
 use iced::{Element, Fill, Font, Padding};
@@ -21,6 +21,7 @@ pub struct RowCtx<'a> {
     pub node: &'a Node,
     pub expanded: bool,
     pub streamed: Option<&'a Streamed>,
+    pub(super) preview: Option<&'a Preview>,
     pub(super) assistant_newlines: usize,
     pub look: Look,
     pub rewind: bool,
@@ -165,7 +166,7 @@ pub(super) fn estimate(item: &Item, cx: &RowCtx<'_>, quiet: bool) -> f32 {
     match item.kind {
         ItemKind::System if is_irc(cx.node) || quiet && routine_notice(cx.node).is_some() => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
         ItemKind::User | ItemKind::System => LINE * lines as f32 + PADDING,
-        ItemKind::Assistant => LINE * (cx.assistant_newlines + lines) as f32,
+        ItemKind::Assistant => LINE * (cx.assistant_newlines + lines) as f32 + cx.preview.map_or(0.0, Preview::height),
         ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
         ItemKind::Compaction if cx.expanded => ROW + LINE * lines as f32,
         ItemKind::Todo if quiet => {
@@ -453,7 +454,7 @@ pub(super) fn assistant<'a>(cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Message
     let value = cx.node.text.as_str();
     let status = cx.node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let body = match cx.streamed {
-        Some(streamed) => prose::view(streamed, value, cx.look, cx.root),
+        Some(streamed) => prose::view(streamed, value, cx.look, cx.root, cx.node.id, cx.preview),
         None => selectable(vec![span(value)], ts(T::Body).into(), line(LineRole::Prose).into(), tokens().font(T::Body)),
     };
     let col = column![quiet.then(|| author("Assistant", cx)), body].spacing(sp(Sp::Xs)).push((status == Some(MessageStatus::Cancelled)).then(|| muted("[interrupted]")));

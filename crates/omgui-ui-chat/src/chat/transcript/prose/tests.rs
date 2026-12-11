@@ -7,7 +7,7 @@ fn prose_in_table_cells_wraps_inside_the_transcript_width() {
     let streamed = Streamed::new(source);
     let bounds = |width| {
         let look = Look::new(&tokens());
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(width, 400.0), view(&streamed, source, look, None));
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(width, 400.0), view(&streamed, source, look, None, NodeId::DOCUMENT, None));
         let cell = ui.find("Read the report for the full context and check whether the scrolling behavior hides the rest of this description.").unwrap().bounds();
         let next = ui.find("Short description.").unwrap().bounds();
         assert!(cell.x + cell.width <= width && cell.y + cell.height <= next.y);
@@ -33,7 +33,7 @@ fn code_selection_and_copy_exclude_line_numbers() {
         let mut streamed = Streamed::default();
         for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
         for target in ["gutter", "code", "last line"] {
-            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look, None));
+            let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look, None, NodeId::DOCUMENT, None));
             ui.find(if language.is_empty() { "text" } else { language }).unwrap();
             let bounds = ui.find(|candidate: iced_test::selector::Candidate<'_>| match candidate {
                 iced_test::selector::Candidate::Text { bounds, content, .. }
@@ -60,4 +60,32 @@ fn code_selection_and_copy_exclude_line_numbers() {
             assert_eq!(copied, expected, "language={language:?}, target={target}, source={source:?}");
         }
     }
+}
+
+#[test]
+fn mermaid_preview_routes_the_fence_and_copy_retains_its_original_whitespace() {
+    use iced_test::selector::{Candidate, Target};
+
+    let source = "```math\na + b\n```\n\n$$c + d$$\n\n```mermaidish\nnot a diagram\n```\n\n> ~~~MeRmAiD title\r\n> flowchart LR  \r\n> \r\n>   A --> B \t\r\n> ~~~\r\n";
+    let streamed = Streamed::new(source);
+    let look = Look::new(&tokens());
+    let node = NodeId(42);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 560.0), view(&streamed, source, look, None, node, None));
+    let header = ui.find("MeRmAiD title").unwrap().bounds();
+    for caption in ["Preview diagram", "Copy code block"] {
+        ui.click(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text { content, bounds, .. } if content == caption && (bounds.y - header.y).abs() < header.height => Some(Target::from(candidate)),
+            _ => None,
+        }).unwrap();
+    }
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), [
+        Message::Diagram(DiagramMessage::Show { node, block: 1 }),
+        Message::Copy("flowchart LR  \r\n\r\n  A --> B \t\r\n".into()),
+    ]);
+
+    let source = "Mermaid syntax in prose.\n\n```mermaidish\nflowchart LR\nA --> B\n```\n\n```text\nmermaid\n```";
+    let streamed = Streamed::new(source);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 400.0), view(&streamed, source, look, None, node, None));
+    assert!(ui.find("Preview diagram").is_err());
+    ui.find("Copy code block").unwrap();
 }

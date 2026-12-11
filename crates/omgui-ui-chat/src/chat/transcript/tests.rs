@@ -304,3 +304,57 @@ fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
     state.load(&dom);
     assert!(state.expanded.is_empty(), "finished turns load folded");
 }
+
+#[tokio::test]
+async fn mermaid_preview_does_not_show_a_closed_or_replaced_request() {
+    use futures::StreamExt;
+    use iced::Size;
+    use omgui_core::Draft;
+
+    async fn complete(task: Task<Message>) -> DiagramMessage {
+        let Some(iced_runtime::Action::Output(Message::Diagram(result))) = iced_runtime::task::into_stream(task).unwrap().next().await else {
+            panic!("expected a Mermaid render completion");
+        };
+        result
+    }
+
+    let source = "```mermaid\nflowchart LR\nA --> B\n```\n\n```mermaid\nnot a diagram\n```";
+    let mut dom = transcript_dom("", source, None);
+    let mut state = State::default();
+    state.load(&dom);
+    let node = state.items.iter().find(|item| item.kind == ItemKind::Assistant).unwrap().key;
+    let show = |block| DiagramMessage::Show { node, block };
+
+    let first = state.update_diagram(&dom, show(0));
+    let hide = {
+        let transcript = state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(680.0, 520.0), transcript);
+        ui.find("Rendering diagram…").unwrap();
+        ui.click("Hide diagram").unwrap();
+        ui.into_messages().find_map(|message| match message {
+            Message::Diagram(message @ DiagramMessage::Hide(_)) => Some(message),
+            _ => None,
+        }).unwrap()
+    };
+    let _ = state.update_diagram(&dom, hide);
+    assert!(iced_runtime::task::into_stream(state.update_diagram(&dom, show(1))).is_none(), "another click queues only the latest preview");
+
+    let old = complete(first).await;
+    let second = state.update_diagram(&dom, old.clone());
+    let _ = state.update_diagram(&dom, old);
+    assert!(state.preview.as_ref().is_some_and(|preview| preview.block == 1 && preview.result.is_none()));
+    let result = complete(second).await;
+
+    // Advance the document before the result is dispatched: even if the next
+    // patch hasn't reached the transcript state yet, the old source must lose.
+    let replacement = source.replace("not a diagram", "flowchart LR\nC --> D");
+    let patch = dom.commit(Draft::set_text(node, replacement), 0).unwrap();
+    let _ = state.update_diagram(&dom, result);
+    assert!(state.preview.is_none(), "a result rendered from different source cannot update the preview");
+    state.apply(&patch, &dom);
+    let transcript = state.view(&dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(680.0, 520.0), transcript);
+    assert!(ui.find("Hide diagram").is_err());
+    assert!(ui.find("Diagram preview unavailable").is_err());
+    ui.find("Preview diagram").unwrap();
+}

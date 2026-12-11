@@ -1,5 +1,6 @@
 mod links;
 mod math;
+mod mermaid;
 mod prose;
 mod rows;
 mod scroll;
@@ -17,6 +18,8 @@ use rows::RowCtx;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 const OVERSCAN: f32 = 600.0;
 const DEFAULT_VIEWPORT: f32 = 1000.0;
@@ -26,6 +29,8 @@ const HEIGHT_EPSILON: f32 = 0.5;
 const LINE: f32 = 22.0;
 const ROW: f32 = 30.0;
 const PADDING: f32 = 12.0;
+const DIAGRAM_VIEWPORT_HEIGHT: f32 = 300.0;
+static DIAGRAM_WORKERS: Semaphore = Semaphore::const_new(2);
 /// Representative body-glyph sample used to convert a configured character count into pixels.
 const LINE_CHARS_SAMPLE: &str = "the quick brown fox jumps over the lazy dog 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -47,9 +52,37 @@ pub enum Message {
     OpenMcpApp(NodeId),
     Link(markdown::Uri),
     Copy(String),
+    Diagram(DiagramMessage),
     JumpToLatest,
     /// The scrollable was (re)built, so it sits at the top and needs its position back.
     Mounted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiagramMessage {
+    Show { node: NodeId, block: usize },
+    Hide(widget::Id),
+    Finished { request: widget::Id, result: Result<mermaid::Diagram, &'static str> },
+}
+
+struct Preview {
+    node: NodeId,
+    block: usize,
+    request: widget::Id,
+    source: Arc<String>,
+    sealed: bool,
+    result: Option<Result<mermaid::Diagram, &'static str>>,
+}
+
+impl Preview {
+    fn height(&self) -> f32 {
+        let content = match &self.result {
+            Some(Ok(diagram)) => diagram.height.min(DIAGRAM_VIEWPORT_HEIGHT),
+            Some(Err(_)) => 2.0 * LINE,
+            None => LINE,
+        };
+        content + 2.0 * sp(Sp::S)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,6 +138,10 @@ pub struct State {
     spans: HashMap<NodeId, Span>,
     measured: HashMap<NodeId, f32>,
     assistants: HashMap<NodeId, AssistantView>,
+    preview: Option<Preview>,
+    // Keep the running request independent of what is shown: replacing or
+    // hiding a preview can't start another worker before this one finishes.
+    diagram_worker: Option<widget::Id>,
     activities: HashMap<NodeId, ActivityView>,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
@@ -144,6 +181,8 @@ impl Default for State {
             spans: HashMap::new(),
             measured: HashMap::new(),
             assistants: HashMap::new(),
+            preview: None,
+            diagram_worker: None,
             activities: HashMap::new(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
@@ -257,6 +296,7 @@ impl State {
         self.spans.clear();
         self.measured.clear();
         self.assistants.clear();
+        self.preview = None;
         self.activities.clear();
         self.expanded.clear();
         self.expanded_entries.clear();
@@ -301,6 +341,15 @@ impl State {
                 }
             }
         }
+        if self.preview.as_ref().is_some_and(|preview| {
+            !self.assistants.contains_key(&preview.node) || preview.node == patch.node && match &patch.op {
+                Op::Set { name, .. } => name == TEXT,
+                Op::Append { text } => !preview.sealed && !text.is_empty(),
+                _ => false,
+            }
+        }) {
+            self.forget_preview(dom);
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -329,7 +378,7 @@ impl State {
                 if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
-            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
+            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) | Message::Diagram(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
                 (self.follow, self.restoring) = (true, None);
@@ -338,12 +387,76 @@ impl State {
         }
     }
 
+    pub(super) fn update_diagram(&mut self, dom: &Dom, message: DiagramMessage) -> Task<Message> {
+        match message {
+            DiagramMessage::Show { node, block } => {
+                if !self.assistants.contains_key(&node) { return Task::none() }
+                let Some(code) = dom.get(node).and_then(|node| prose::mermaid_source(&node.text, block)) else { return Task::none() };
+                self.forget_preview(dom);
+                self.preview = Some(Preview {
+                    node, block, request: widget::Id::unique(), source: Arc::new(code.text), sealed: code.sealed, result: None,
+                });
+            }
+            DiagramMessage::Hide(request) => {
+                if self.preview.as_ref().is_some_and(|preview| preview.request == request) {
+                    self.forget_preview(dom);
+                }
+            }
+            DiagramMessage::Finished { request, result } => {
+                if self.diagram_worker.as_ref() != Some(&request) { return Task::none() }
+                self.diagram_worker = None;
+                if let Some(preview) = self.preview.as_mut().filter(|preview| preview.request == request) {
+                    if dom.get(preview.node).and_then(|node| prose::mermaid_source(&node.text, preview.block))
+                        .is_some_and(|code| code.text == *preview.source)
+                    {
+                        preview.result = Some(result);
+                    } else {
+                        self.forget_preview(dom);
+                    }
+                }
+            }
+        }
+        self.start_diagram()
+    }
+
+    fn start_diagram(&mut self) -> Task<Message> {
+        if self.diagram_worker.is_some() { return Task::none() }
+        let Some(preview) = self.preview.as_mut().filter(|preview| preview.result.is_none()) else { return Task::none() };
+        let Ok(permit) = DIAGRAM_WORKERS.try_acquire() else {
+            preview.result = Some(Err("Other diagrams are rendering. Hide the preview and try again."));
+            return Task::none();
+        };
+        let request = preview.request.clone();
+        let source = Arc::clone(&preview.source);
+        self.diagram_worker = Some(request.clone());
+        Task::perform(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                mermaid::render(&source)
+            }).await.unwrap_or(Err("The diagram renderer stopped unexpectedly."));
+            DiagramMessage::Finished { request, result }
+        }, Message::Diagram)
+    }
+
+    fn forget_preview(&mut self, dom: &Dom) {
+        let Some(preview) = self.preview.take() else { return };
+        let node = preview.node;
+        let Some(&index) = self.pos.get(&node) else { return };
+        // Mounted rows report their actual resize. A virtualized row won't, and
+        // must not leave a gap where the old preview used to be.
+        if !self.window(&self.heights.borrow(), self.hidden_todo.get()).contains(&index) {
+            self.measured.remove(&node);
+            self.reestimate(dom, node);
+        }
+    }
+
     fn cx<'a>(&'a self, dom: &'a Dom, item: &Item, parse: bool, rewind: bool, root: Option<&'a std::path::Path>) -> Option<RowCtx<'a>> {
         let node = dom.get(item.key)?;
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
         let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
-        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
+        let preview = self.preview.as_ref().filter(|preview| preview.node == item.key);
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, preview, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
