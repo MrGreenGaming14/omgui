@@ -1,4 +1,4 @@
-import {memo, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
+import {memo, useCallback, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {Divider} from '@astryxdesign/core/Divider';
@@ -107,7 +107,27 @@ function RowAction({label, target, icon, onClick, isDisabled}: {
     className="sidebar-row-action" icon={icon} isDisabled={isDisabled} clickAction={onClick} />;
 }
 
-function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions}: {
+type ObserveRow = (row: HTMLElement, update: (visible: boolean) => void) => () => void;
+
+// Dialog focus restoration walks the opener's neighboring controls. Keep every
+// session in the tab order, but only mount action toolbars near the viewport.
+function createRowObserver(): ObserveRow {
+  const rows = new Map<Element, (visible: boolean) => void>();
+  let observer: IntersectionObserver | undefined;
+  return (row, update) => {
+    observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) rows.get(entry.target)?.(entry.isIntersecting);
+    }, {root: row.closest('.sidebar-list'), rootMargin: '50% 0%'});
+    rows.set(row, update);
+    observer.observe(row);
+    return () => {
+      observer?.unobserve(row);
+      rows.delete(row);
+    };
+  };
+}
+
+function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions, observe}: {
   label: string;
   kind: 'Session' | 'Project';
   status?: RowStatus;
@@ -117,23 +137,33 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
   onClick: () => void;
   children: ReactNode;
   actions: ReactNode;
+  observe: ObserveRow;
 }) {
   const [showActions, setShowActions] = useState(false);
+  const [nearby, setNearby] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const attach = useCallback((row: HTMLElement | null) => {
+    if (row) return observe(row, setNearby);
+  }, [observe]);
   const actionsId = useId();
   return (
-    <HStack className="session-entry" data-active={active ? 'true' : undefined}
+    <HStack ref={attach} className="session-entry" data-active={active ? 'true' : undefined}
+      onFocus={() => setFocused(true)}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       data-actions-open={showActions ? '' : undefined} gap={0} vAlign="center">
       <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
         aria-current={kind === 'Session' && active ? 'true' : undefined} aria-expanded={expanded}
         className="session-row" variant="ghost" size="sm" isDisabled={isDisabled} onClick={onClick}>
         {children}
       </Button>
-      <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
-        variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
-        className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
-      <HStack id={actionsId} gap={0} vAlign="center" className="sidebar-row-actions">
-        {actions}
-      </HStack>
+      {(nearby || focused || showActions) && <>
+        <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
+          variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
+          className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
+        <HStack id={actionsId} gap={0} vAlign="center" className="sidebar-row-actions">
+          {actions}
+        </HStack>
+      </>}
       {status && <StatusIndicator status={status} />}
     </HStack>
   );
@@ -141,20 +171,21 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
 
 // History retains unchanged rows. Keep the per-row actions and their callbacks
 // inside the memo boundary so selection only updates the old and new rows.
-const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction}: {
+const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction, observe}: {
   row: SessionRow;
   active: boolean;
   pinned: boolean | undefined;
   onSelect: SidebarProps['onSelect'];
   onPin: SidebarProps['onPin'];
   onAction: (action: SessionAction) => void;
+  observe: ObserveRow;
 }) {
   const title = sessionTitle(row);
   const project = pinned ? row.project?.trim() : null;
   const label = project ? `${title} · ${project}` : title;
   const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : pinned ? 'Pinned' : undefined;
   return (
-    <SidebarRow label={label} kind="Session" status={status} active={active}
+    <SidebarRow label={label} kind="Session" status={status} active={active} observe={observe}
       onClick={() => onSelect(row.id)} actions={<>
         <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
           onClick={() => onAction({kind: 'move', row})} />
@@ -185,6 +216,7 @@ export const Sidebar = memo(function Sidebar({
   const [projectAction, setProjectAction] = useState<ProjectAction>();
   const [projectNotes, setProjectNotes] = useState<string>();
   const searchInput = useRef<HTMLInputElement>(null);
+  const [observe] = useState(createRowObserver);
 
   useEffect(() => {
     if (!searchFocusRequest) return;
@@ -224,7 +256,7 @@ export const Sidebar = memo(function Sidebar({
 
   function sessionRow(row: SessionRow) {
     return <SessionEntry key={row.id} row={row} active={row.id === selection} pinned={pins?.has(row.id)}
-      onSelect={onSelect} onPin={onPin} onAction={setAction} />;
+      onSelect={onSelect} onPin={onPin} onAction={setAction} observe={observe} />;
   }
 
   return (
@@ -289,7 +321,7 @@ export const Sidebar = memo(function Sidebar({
                 : isPinned ? 'Pinned' : undefined;
               return (
                 <section key={project} className="project-group" aria-label={project}>
-                  <SidebarRow label={project} kind="Project" status={status} active={active && !open}
+                  <SidebarRow label={project} kind="Project" status={status} active={active && !open} observe={observe}
                     expanded={open} isDisabled={searching} onClick={() => onSetProjectExpanded(project, !open)}
                     actions={<>
                       <RowAction label="New session in project" target={project} icon={newSessionIcon}
