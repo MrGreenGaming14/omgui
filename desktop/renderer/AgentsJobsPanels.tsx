@@ -7,6 +7,7 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import type {FullOutputRef} from '../shared/api';
 import type {
   AgentItem,
   AgentPresence,
@@ -15,6 +16,7 @@ import type {
   SessionActivitySnapshot,
 } from '../shared/sessionActivity';
 import {MessageContent} from './ConversationContent';
+import {FullOutputAction} from './FullOutputAction';
 import {
   ACTIVITY_ACTIVE_POLL_MS,
   ACTIVITY_IDLE_POLL_MS,
@@ -91,6 +93,8 @@ function OutputSection({
   output,
   preview,
   expanded,
+  sessionId,
+  fullOutput,
   showAll,
   onToggleExpand,
   onToggleShowAll,
@@ -98,11 +102,13 @@ function OutputSection({
   output: string;
   preview?: string;
   expanded: boolean;
+  sessionId?: string;
+  fullOutput?: FullOutputRef;
   showAll: boolean;
   onToggleExpand: () => void;
   onToggleShowAll: () => void;
 }) {
-  if (!output && !preview) return null;
+  if (!output && !preview) return <FullOutputAction sessionId={sessionId} output={fullOutput} />;
   const tail = expanded
     ? (showAll ? {shown: output, totalLines: output.split(/\r?\n/).length, truncated: false} : tailLines(output, AGENT_TAIL_LINES))
     : undefined;
@@ -125,7 +131,8 @@ function OutputSection({
           <Button
             size="sm"
             variant="ghost"
-            label={showAll ? `Show last ${AGENT_TAIL_LINES} lines` : `Show all (${tail?.totalLines ?? 0} lines)`}
+            label={showAll ? `Show last ${AGENT_TAIL_LINES} lines`
+              : fullOutput ? `Show all ${tail?.totalLines ?? 0} preview lines` : `Show all (${tail?.totalLines ?? 0} lines)`}
             onClick={onToggleShowAll}
           />
         )}
@@ -133,6 +140,7 @@ function OutputSection({
       {expanded && tail && (
         <pre className="activity-output-pre">{tail.shown || '(no output)'}</pre>
       )}
+      {expanded && <FullOutputAction sessionId={sessionId} output={fullOutput} />}
     </VStack>
   );
 }
@@ -515,7 +523,7 @@ export function LiveAgentsPanel({
                   <MessageContent
                     role={message.role}
                     text={message.text}
-                    sessionId={sessionId}
+                    sessionId={message.role === 'assistant' ? sessionId : undefined}
                     activity={message.activity}
                     working={transcriptModal.payload?.transcript.working}
                   />
@@ -530,6 +538,7 @@ export function LiveAgentsPanel({
 }
 
 function JobCard({
+  sessionId,
   job,
   stopping,
   expanded,
@@ -538,6 +547,7 @@ function JobCard({
   onToggleShowAll,
   onStop,
 }: {
+  sessionId: string;
   job: BackgroundJobItem;
   stopping: boolean;
   expanded: boolean;
@@ -596,6 +606,8 @@ function JobCard({
         output={job.output}
         preview={job.outputPreview}
         expanded={expanded}
+        sessionId={sessionId}
+        fullOutput={job.fullOutput}
         showAll={showAllOutput}
         onToggleExpand={onToggleExpand}
         onToggleShowAll={onToggleShowAll}
@@ -704,6 +716,7 @@ export function BackgroundJobsPanel({
           {jobs.map(job => (
             <JobCard
               key={job.nodeId}
+              sessionId={sessionId}
               job={job}
               stopping={stoppingIds.has(job.nodeId)}
               expanded={expandedIds.has(job.nodeId)}

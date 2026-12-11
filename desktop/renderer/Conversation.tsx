@@ -244,7 +244,8 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
       <MessageContent sessionId={sessionId} role={role} text={text} />
     </ChatMessage>;
   }
-  return <MessageContent role={role} text={text} activity={activity} autoExpandPreview={autoExpandPreview} working={working} />;
+  return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
+    autoExpandPreview={autoExpandPreview} working={working} />;
 });
 
 interface NewSession {

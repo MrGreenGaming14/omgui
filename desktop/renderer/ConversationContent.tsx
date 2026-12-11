@@ -12,6 +12,7 @@ import Temml from 'temml';
 import type {TranscriptActivity} from '../shared/api';
 import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
 import {parseTranscriptFileLink} from '../shared/transcriptFileLink';
+import {FullOutputAction} from './FullOutputAction';
 import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
 import {ProjectFileLink} from './ProjectFileLink';
@@ -345,8 +346,8 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
   return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
 }
 
-function ActivityRow({activity, text, autoExpandPreview, working}: {
-  activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
+function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
+  activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; working: boolean;
 }) {
   const {kind, label, status, preview} = activity;
   const id = useId();
@@ -393,6 +394,7 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       </header>}
       {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {expanded && activity.fullOutput && <FullOutputAction sessionId={sessionId} output={activity.fullOutput} />}
       {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
         execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>
       </footer>}
@@ -404,6 +406,7 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
-  if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
+  if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}
+    autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;
 });
