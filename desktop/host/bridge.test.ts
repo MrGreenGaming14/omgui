@@ -15,6 +15,19 @@ test('exposes desktop privileges only to the expected top-level renderer documen
   }
 });
 
+test('copying retained output requires activation and the original session capability', async () => {
+  let active = false;
+  const invoke = mock.fn(async (_channel: string, _id: string, _callId: string) => ({status: 'copied'}));
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+  await assert.rejects(api.copyFullOutput('session', 'session:9'), /requires a user gesture/);
+  active = true;
+  await assert.rejects(api.copyFullOutput('other', 'session:9'), /different session/);
+  await assert.rejects(api.copyFullOutput('session', 'local://0.log'), /Invalid full output reference/);
+  assert.equal(invoke.mock.callCount(), 0);
+  await api.copyFullOutput('session', 'session:9');
+  assert.deepEqual(invoke.mock.calls[0]?.arguments, ['omgui:copyFullOutput', 'session', 'session:9']);
+});
+
 test('starting live voice requires current user activation at every call', async () => {
   let active = false;
   const invoke = mock.fn(async () => {});

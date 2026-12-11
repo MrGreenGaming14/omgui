@@ -40,7 +40,7 @@ export function latestToolPreviewId(messages: Transcript['messages'], working: b
     const {id, role, activity} = messages[i];
     if (role !== 'tool' || !activity?.preview) continue;
     const {status, preview} = activity;
-    const queued = working && status === 'pending' && preview.kind === 'command';
+    const queued = working && preview.kind === 'command' && (status === 'pending' || status === 'awaiting-approval');
     if (queuedCommand === undefined) {
       if (!queued) return id;
       queuedCommand = id;

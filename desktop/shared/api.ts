@@ -3,8 +3,9 @@ export type {
   AccountProviderEntry, AccountProviderKey, AccountRemovalKind, AccountSignOutResult,
 } from './accounts';
 import type {BusySendMode} from './preferences';
+import type {MermaidPreview} from './mermaid';
 import type {FeatureApi} from './features';
-import type {LocalPngStatus} from './localPng';
+import type {InspectedImage, LocalImageStatus} from './localImage';
 import type {ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
@@ -61,12 +62,15 @@ export interface TranscriptActivityPreview {
   startedAt?: number;
 }
 
+export type FullOutputRef = {callId: string} | {status: 'unavailable'};
+
 export interface TranscriptActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
-  status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
+  status: 'pending' | 'awaiting-approval' | 'running' | 'streaming' | 'done' | 'error' | 'denied' | 'cancelled' | null;
   durationMs: number | null;
   preview?: TranscriptActivityPreview;
+  fullOutput?: FullOutputRef;
 }
 
 export interface ComposerActivity {
@@ -175,6 +179,8 @@ export interface OmguiApi extends FeatureApi {
   moveSession(id: string, project: string | null): Promise<void>;
   deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
+  renderMermaidPreview(source: string): Promise<MermaidPreview>;
+  copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;
@@ -192,8 +198,8 @@ export interface OmguiApi extends FeatureApi {
   saveUserTile(definition: UserTileInput): Promise<void>;
   grantUserTile(id: string, allow: boolean): Promise<void>;
   runUserTile(instance: string, session: string | null, event: TileEvent | null, revision: string): Promise<TileNode>;
-  probeSessionPng(id: string, destination: string): Promise<LocalPngStatus>;
-  readSessionPng(id: string, destination: string): Promise<Uint8Array | null>;
+  probeSessionImage(id: string, destination: string): Promise<LocalImageStatus>;
+  readSessionImage(id: string, destination: string): Promise<InspectedImage | null>;
   listNoteProjects(): Promise<string[]>;
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;

@@ -80,7 +80,7 @@ function FileRow({name, directory, parent, session, onOpen}: Browse & {name: str
   </li>;
 }
 
-function Preview({session, path}: {session: string; path: string[]}) {
+export function ProjectFilePreview({session, path}: {session: string; path: string[]}) {
   const [result, setResult] = useState<ProjectFileResult>();
   useEffect(() => {
     let current = true;
@@ -113,7 +113,7 @@ export function FilesPanel({session, project}: {session: string; project: string
       <Directory session={session} path={rootPath}
         onOpen={path => setSelection(previous => ({path, version: (previous?.version ?? 0) + 1}))} />
     </VStack>
-    {selection ? <Preview key={selection.version} session={session} path={selection.path} />
+    {selection ? <ProjectFilePreview key={selection.version} session={session} path={selection.path} />
       : <Text as="p" type="supporting" color="secondary">Select a file to preview its text.</Text>}
   </VStack>;
 }

@@ -11,12 +11,21 @@ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{FILE_NON_DIRECTORY_FILE, FILE_SYNCHRONOUS_IO_NONALERT, NtOpenFile};
 use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, UNICODE_STRING};
 use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_TRAVERSE,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     FILE_TYPE_DISK, GetDriveTypeW, GetFileInformationByHandle, GetFileType, SYNCHRONIZE};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE};
 
 pub(crate) fn open(root: &Path, relative: &Path) -> io::Result<File> {
+    open_with_sharing(root, relative, FILE_SHARE_READ)
+}
+
+// OMP appends to the live journal and atomically replaces it on rewrite.
+pub(crate) fn open_for_history(root: &Path, relative: &Path) -> io::Result<File> {
+    open_with_sharing(root, relative, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+fn open_with_sharing(root: &Path, relative: &Path, sharing: u32) -> io::Result<File> {
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     let mut parts = root.components();
     let Some(Component::Prefix(prefix)) = parts.next() else { return Err(denied()) };
@@ -51,7 +60,7 @@ pub(crate) fn open(root: &Path, relative: &Path) -> io::Result<File> {
     // SAFETY: volume, name and its backing buffer stay live through this synchronous open.
     // OBJ_DONT_REPARSE applies to every component, including ancestors of the session root.
     let status = unsafe { NtOpenFile(&mut handle, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        &attributes, &mut IO_STATUS_BLOCK::default(), FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT) };
+        &attributes, &mut IO_STATUS_BLOCK::default(), sharing, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT) };
     if status < 0 {
         return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
     }
@@ -85,5 +94,19 @@ mod tests {
         for target in [Path::new("../private.png"), &outside, Path::new("alias.png"), Path::new("diagram.png:hidden")] {
             assert!(open(&root, target).is_err());
         }
+    }
+
+    #[test]
+    fn history_reader_allows_a_rename_but_keeps_reading_the_open_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let journal = root.join("session.jsonl");
+        fs::write(&journal, b"original").unwrap();
+        let mut file = open_for_history(root, Path::new("session.jsonl")).unwrap();
+        fs::rename(&journal, root.join("previous.jsonl")).unwrap();
+        fs::write(&journal, b"replacement").unwrap();
+        let mut contents = String::new();
+        file.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "original");
     }
 }

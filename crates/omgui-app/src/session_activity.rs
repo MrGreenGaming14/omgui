@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use omgui_contracts_base::agent_run::transcript_ref;
-pub use omgui_contracts_base::session_activity::{agent_title, attr_of, job_kind, job_label};
+pub use omgui_contracts_base::session_activity::{MAX_FULL_OUTPUT_BYTES, agent_title, attr_of, full_output_ref, job_kind, job_label, omp_bash_result, omp_bash_spill};
 use omgui_contracts_base::session::{SessionSummary, turn_prompt};
 use omgui_contracts_base::session_activity::{
     ChildSessionState, SessionActivitySnapshot, can_stop_job, job_detached,

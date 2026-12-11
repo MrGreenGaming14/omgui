@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {useClipboard} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
@@ -13,6 +14,7 @@ import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
+import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -28,6 +30,8 @@ import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
+import {useConversationFind} from './ConversationFind';
+import {copyTranscriptMath} from './transcriptMathCopy';
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -153,6 +157,13 @@ function FileChipIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
+function CopyMessageButton({text}: {text: string}) {
+  const {copy, isCopied} = useClipboard({announce: 'Message copied'});
+  return <Button label="Copy message" size="sm" variant="ghost"
+    icon={<Icon icon={isCopied ? 'check' : 'copy'} size="sm" />}
+    onClick={() => void copy(text)} />;
+}
+
 const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
   Transcript['messages'][number] & {
     sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
@@ -201,7 +212,7 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
     return (
       <ChatMessage sender="user">
         <ChatMessageBubble className="user-bubble">
-          {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
+          {parts ? <Text as="p" display="block" className="sent-image-text" data-transcript-message="">{parts}{text.slice(end)}</Text>
             : text && <MessageContent role={role} text={text} />}
           {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
             {files.map((file, index) => (
@@ -216,7 +227,10 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
               const number = numberByIndex?.[index];
               const name = number === undefined ? label : `Image #${number}`;
               const inspector = <ImageInspector key={key} label={`Open ${name.toLowerCase()}`} alt={name}
-                load={() => window.omgui.sentImage(sessionId, key)} />;
+                load={() => window.omgui.sentImage(sessionId, key).then(bytes => {
+                  const size = bytes && pngSize(bytes);
+                  return bytes && size ? {bytes, ...size, format: 'PNG' as const} : null;
+                })} />;
               return number === undefined ? inspector : <VStack key={key} gap={0} className="sent-image-border"
                 data-image-color={imageColor(number)} data-image-number={number}>{inspector}</VStack>;
             })}
@@ -226,9 +240,12 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
     );
   }
   if (role === 'assistant') {
-    return <ChatMessage sender="assistant"><MessageContent sessionId={sessionId} role={role} text={text} /></ChatMessage>;
+    return <ChatMessage sender="assistant" metadata={text ? <CopyMessageButton text={text} /> : undefined}>
+      <MessageContent sessionId={sessionId} role={role} text={text} />
+    </ChatMessage>;
   }
-  return <MessageContent role={role} text={text} activity={activity} autoExpandPreview={autoExpandPreview} working={working} />;
+  return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
+    autoExpandPreview={autoExpandPreview} working={working} />;
 });
 
 interface NewSession {
@@ -728,6 +745,7 @@ type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
+  detached: boolean;
   positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
@@ -737,7 +755,7 @@ type ChatProps = {
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, shown, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
+function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -754,6 +772,15 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
   );
   const messages = data?.messages;
   const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
+  const transcript = useRef<HTMLDivElement>(null);
+  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll);
+  useEffect(() => {
+    const document = scroll.current?.ownerDocument;
+    if (!shown || !document) return;
+    const copy = (event: ClipboardEvent) => copyTranscriptMath(event, document);
+    document.addEventListener('copy', copy);
+    return () => document.removeEventListener('copy', copy);
+  }, [detached, scroll, shown]);
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
@@ -779,8 +806,10 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
+          {find.trigger}
           {compactNew}
         </HStack>
+        {find.panel}
       </LayoutHeader>
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
@@ -792,7 +821,7 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
           composer={composer}
         >
           {messages?.length || decisions || readFailed ? (
-            <ChatMessageList align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
+            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
               {messageRows}
               {decisions}
@@ -911,7 +940,7 @@ export function useConversationTiles(options: ConversationOptions) {
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;

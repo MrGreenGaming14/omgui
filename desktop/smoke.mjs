@@ -11,8 +11,12 @@ import {activityTurn, approvalId, approvalTurn, backgroundTurn, feedbackTurn, in
 import {exerciseUserTiles, exerciseUserTileRestart, interceptSessionConsent} from './user-tile-smoke.mjs';
 import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
+import {exerciseFullOutput} from './full-output-smoke.mjs';
+import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smoke.mjs';
 
-const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
+const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
+const fullOutputOnly = liveToolsFlag === '--full-output-only';
+const localImagesOnly = process.argv.includes('--local-images-only');
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
 const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 const steerOnly = process.argv.includes('--steer-only');
@@ -97,25 +101,44 @@ async function launch() {
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
+    const realOmp = fullOutputOnly && !paneSplitMenuOnly && process.env.OMGUI_SMOKE_OMP;
+    if (realOmp) {
+      electronEnv.OMGUI_SMOKE_REAL_OMP = '1';
+      electronEnv.PI_CODING_AGENT_DIR = join(root, 'omp-agent');
+      await Promise.all([
+        mkdir(join(root, 'omp-sessions'), {mode: 0o700}),
+        mkdir(electronEnv.PI_CODING_AGENT_DIR, {mode: 0o700}),
+        symlink('/bin/bash', join(env.PATH, 'bash')),
+        symlink('/usr/bin/seq', join(env.PATH, 'seq')),
+      ]);
+    }
     const harness = liveToolsFlag && !paneSplitMenuOnly ? 'omp' : 'codex';
-    const fixture = fileURLToPath(new URL(harness === 'omp' ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
+    const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
+      : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
+    const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
     // In the empty profile, reject the normal version probe and record any
     // attempted session launch without running a harness.
     const harnessScript = paneSplitMenuOnly
       ? `#!/bin/sh\nif [ "$#" -ne 1 ] || [ "$1" != --version ]; then\n  printf '%s\\n' '{"event":"harness-launch"}' >> ${shellQuote(protocolLog(root))}\nfi\nexit 127\n`
+      : realOmp
+      ? `#!/bin/sh\ncase " $* " in
+  *" --mode rpc-ui "*|*" --mode rpc "*) set -- "$@" --no-extensions --no-title --no-lsp --no-judge --no-spotlight --no-rules --no-context-files --approval-mode yolo --session-dir ${shellQuote(join(root, 'omp-sessions'))} --extension ${shellQuote(join(desktop, 'full-output-provider.ts'))} --model shell-replay/proof ;;
+esac
+exec ${shellQuote(resolve(realOmp))} "$@"\n`
       : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`;
     await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
-    if (!liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
+    if (!liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
+      [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     await writeFile(protocolLog(root), '');
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
       ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
-        liveToolsFlag, '--steer-only', '--dark'].includes(flag))];
+        liveToolsFlag, '--steer-only', '--local-images-only', '--dark'].includes(flag))];
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
       await childRun('Desktop workspace focus relaunch', electron,
@@ -131,10 +154,15 @@ async function launch() {
       return;
     }
     if (liveToolsFlag) {
-      console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
+      if (!fullOutputOnly) console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
       return;
     }
     const frames = await protocolFrames(root);
+    if (localImagesOnly) {
+      assert.deepEqual(frames, [], 'Inspecting saved local images must not launch or contact a harness');
+      console.log('Desktop local image smoke passed in Light and Dark');
+      return;
+    }
     const resumed = frames.filter(frame => frame.method === 'thread/resume').map(frame => frame.params.threadId);
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
@@ -222,6 +250,16 @@ async function seed() {
     assert.ok(orchardId && stationId && orchardId !== stationId);
     await native.send(data, orchardId, orchard.prompt);
     await expectReply(orchardId, orchard.reply, false);
+    if (localImagesOnly) {
+      const png = await seedLocalImages(join(root, 'orchard'));
+      await native.send(data, orchardId, localImageTurn.prompt);
+      await expectReply(orchardId, localImageTurn.heading, false);
+      await native.send(data, orchardId, '', [png]);
+      await waitFor(async () => {
+        const {working, messages} = JSON.parse(await native.transcript(data, orchardId));
+        return !working && messages.some(message => message.role === 'user' && message.images?.[0]?.key);
+      }, () => 'Native transcript did not retain the sent PNG');
+    }
     await native.send(data, stationId, station.prompt);
     await expectReply(stationId, station.reply, false);
     await native.send(data, stationId, seedInterruptTurn.prompt);
@@ -327,20 +365,21 @@ function pressKey(contents, keyCode, modifiers = []) {
   contents.sendInputEvent({type: 'keyUp', keyCode, modifiers});
 }
 
-async function chooseByKeyboard(contents, title) {
-  await expectPage(contents, `the ${title} menu choice`, ({button, menu, ready}, title) => ready(button(title, menu)), title);
+async function chooseByKeyboard(contents, title, scope = 'menu') {
+  await expectPage(contents, `the ${title} control`, (page, title, scope) =>
+    page.ready(page.button(title, page[scope])), title, scope);
   const tabStops = await evaluate(contents, ({visible}) => [...document.querySelectorAll(
     'button, a[href], input, select, textarea, [tabindex]')].filter(visible).length + 2);
   for (let steps = 0; steps < tabStops; steps++) {
-    const focused = await evaluate(contents, ({menu, name}, title) => {
-      const element = document.activeElement;
-      return menu?.contains(element) && element.matches('button') && name(element) === title;
-    }, title);
+    const focused = await evaluate(contents, (page, title, scope) =>
+      document.activeElement === page.button(title, page[scope]), title, scope);
     if (focused) {
       pressKey(contents, 'Enter');
       return;
     }
     pressKey(contents, 'Tab');
+    // Native input is queued independently of the next renderer evaluation.
+    await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   }
   assert.fail(`Could not reach ${title} with Tab`);
 }
@@ -1213,8 +1252,8 @@ async function exercise(window, BrowserWindow, consent) {
 }
 
 function runInElectron() {
-  const {app, BrowserWindow, dialog, Menu} = require('electron');
-  if (liveToolsFlag) require('electron').nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
+  const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
+  if (liveToolsFlag) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);
@@ -1230,10 +1269,23 @@ function runInElectron() {
       if (liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
+        assert.equal(window.webContents.getURL(), renderer.href);
         window.setContentSize(1280, 800);
         window.focus();
         window.webContents.focus();
+        if (fullOutputOnly) return exerciseFullOutput(window, clipboard, tileUI);
         return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
+      }
+      if (localImagesOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.focus();
+        contents.focus();
+        window.setContentSize(1280, 800);
+        await selectSession(contents, orchard, station, {expected: localImageTurn.heading});
+        return exerciseLocalImages(contents, join(root, 'orchard'), theme => { nativeTheme.themeSource = theme; },
+          {clickButton, chooseByKeyboard, expectPage, pressKey, screenshot});
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
       if (steerOnly) return exerciseSteer(window);

@@ -1,7 +1,7 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
@@ -12,7 +12,8 @@ import {
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
-import {localPngPath} from './localPng';
+import {localImagePath} from './localImage';
+import {isMermaidPreviewSource} from './mermaid';
 
 const MAX_MESSAGE_LENGTH = 65_536;
 const MAX_ANSWER_VALUES = 256;
@@ -138,6 +139,21 @@ function isNodeId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_NODE_ID.length &&
     !/[^0-9]/.test(value) && value[0] !== '0' &&
     (value.length < MAX_NODE_ID.length || value <= MAX_NODE_ID);
+}
+
+function parseFullOutputId(value: unknown): [sessionId: string, callId: string] {
+  if (typeof value !== 'string' || value.length > 149) throw new TypeError('Invalid full output reference');
+  const colon = value.indexOf(':');
+  if (colon < 1 || !isNodeId(value.slice(colon + 1))) throw new TypeError('Invalid full output reference');
+  return [parseSessionId(value.slice(0, colon)), value];
+}
+
+export function parseFullOutputRef(value: unknown): FullOutputRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('Invalid full output reference');
+  const {callId, status} = value as Record<string, unknown>;
+  if (status === 'unavailable' && callId === undefined) return {status};
+  if (status === undefined) return {callId: parseFullOutputId(callId)[1]};
+  throw new TypeError('Invalid full output reference');
 }
 
 function parseAnswer([id, decision, values, reason]: readonly unknown[]): [string, string, string[], string] {
@@ -287,10 +303,10 @@ function parseSaveProjectNote([project, revision, text, shared]: readonly unknow
   return [parseNoteProject(project), revision, text, shared];
 }
 
-function parseSessionPng([id, destination]: readonly unknown[]): [string, string] {
-  if (typeof destination !== 'string') throw new TypeError('Invalid local PNG reference');
-  const path = localPngPath(destination);
-  if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local PNG reference');
+function parseSessionImage([id, destination]: readonly unknown[]): [string, string] {
+  if (typeof destination !== 'string') throw new TypeError('Invalid local image reference');
+  const path = localImagePath(destination, process.platform === 'win32');
+  if (path === 'unsupported' || path === 'disallowed') throw new TypeError('Invalid local image reference');
   return [parseSessionId(id), destination];
 }
 
@@ -326,6 +342,15 @@ export const requests = {
     [parseSessionId(id), project === null ? null : parseNoteProject(project)]),
   deleteSession: request<[string]>('deleteSession', 1, ([id]) => [parseSessionId(id)]),
   transcript: request<[string]>('transcript', 1, ([id]) => [parseSessionId(id)]),
+  renderMermaidPreview: request<[string]>('renderMermaidPreview', 1, ([source]) => {
+    if (typeof source !== 'string' || !isMermaidPreviewSource(source)) throw new TypeError('Invalid Mermaid preview source');
+    return [source];
+  }),
+  copyFullOutput: request<[string, string]>('copyFullOutput', 2, ([id, value]) => {
+    const [scope, callId] = parseFullOutputId(value);
+    if (scope !== parseSessionId(id)) throw new TypeError('Full output reference belongs to a different session');
+    return [scope, callId];
+  }),
   sentImage: request<[string, string]>('sentImage', 2, ([id, key]) => [parseSessionId(id), parseSentImageKey(key)]),
   harnesses: request<[]>('harnesses', 0, () => []),
   startSession: {channel: 'omgui:startSession', parse(args: readonly unknown[]): [string, SessionLaunchChoices?, string?] {
@@ -352,8 +377,8 @@ export const requests = {
   saveUserTile: request<[UserTileInput]>('saveUserTile', 1, ([definition]) => [parseSaveUserTile(definition)]),
   grantUserTile: request('grantUserTile', 2, parseGrantUserTile),
   runUserTile: request('runUserTile', 4, parseRunUserTile),
-  probeSessionPng: request('probeSessionPng', 2, parseSessionPng),
-  readSessionPng: request('readSessionPng', 2, parseSessionPng),
+  probeSessionImage: request('probeSessionImage', 2, parseSessionImage),
+  readSessionImage: request('readSessionImage', 2, parseSessionImage),
   listNoteProjects: request<[]>('listNoteProjects', 0, () => []),
   chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
   loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
@@ -572,16 +597,18 @@ function parseTranscriptActivity(value: unknown): TranscriptActivity {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity');
   }
-  const {kind, label, status, durationMs, preview} = value as Record<string, unknown>;
+  const {kind, label, status, durationMs, preview, fullOutput} = value as Record<string, unknown>;
   if ((kind !== 'file' && kind !== 'search' && kind !== 'command' && kind !== 'agent' && kind !== 'tool' && kind !== 'thought') ||
       typeof label !== 'string' ||
-      (status !== null && status !== 'pending' && status !== 'running' && status !== 'streaming' &&
-        status !== 'done' && status !== 'error' && status !== 'cancelled') ||
+      (status !== null && status !== 'pending' && status !== 'awaiting-approval' && status !== 'running' &&
+        status !== 'streaming' && status !== 'done' && status !== 'error' && status !== 'denied' && status !== 'cancelled') ||
       (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0))) {
     throw new TypeError('Invalid transcript activity');
   }
-  return preview === undefined ? {kind, label, status, durationMs}
-    : {kind, label, status, durationMs, preview: parseTranscriptActivityPreview(preview)};
+  return {kind, label, status, durationMs,
+    ...(preview === undefined ? {} : {preview: parseTranscriptActivityPreview(preview)}),
+    ...(fullOutput === undefined ? {} : {fullOutput: parseFullOutputRef(fullOutput)}),
+  };
 }
 
 function parseTranscriptTodos(value: unknown): NonNullable<Transcript['todos']> {

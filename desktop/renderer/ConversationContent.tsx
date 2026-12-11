@@ -4,29 +4,38 @@ import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useC
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
+import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
+import Temml from 'temml';
 import type {TranscriptActivity} from '../shared/api';
-import {isPngLink, localPngPath, type LocalPngStatus, referenceName} from '../shared/localPng';
+import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
+import {parseTranscriptFileLink} from '../shared/transcriptFileLink';
+import {FullOutputAction} from './FullOutputAction';
 import {ImageInspector} from './ImageInspector';
+import {MermaidPreview} from './MermaidPreview';
+import {ProjectFileLink} from './ProjectFileLink';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
+import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
+const FootnoteScopeContext = createContext('');
 const unavailable = {
   missing: 'File not found in this session folder.',
-  unsupported: 'Not a supported PNG, or the image is too large.',
-  disallowed: 'Only safe PNG files in this local session folder can be opened.',
+  unsupported: 'Only still PNG, JPEG, and WebP images within the size limit can be previewed.',
+  disallowed: 'Only safe images in this local session folder can be opened.',
 };
 
 // A standalone image and a same-file link often mount together. Share only
 // outstanding metadata probes, never cached verdicts or image bytes.
-const pendingProbes = new Map<string, Promise<LocalPngStatus>>();
-function probePng(session: string, target: string, path: string): Promise<LocalPngStatus> {
+const pendingProbes = new Map<string, Promise<LocalImageStatus>>();
+function probeImage(session: string, target: string, path: string): Promise<LocalImageStatus> {
   const key = `${session}\0${path}`;
   const pending = pendingProbes.get(key);
   if (pending) return pending;
-  const request = window.omgui.probeSessionPng(session, target).finally(() => { pendingProbes.delete(key); });
+  const request = window.omgui.probeSessionImage(session, target).finally(() => { pendingProbes.delete(key); });
   pendingProbes.set(key, request);
   return request;
 }
@@ -34,10 +43,10 @@ function probePng(session: string, target: string, path: string): Promise<LocalP
 function ImageReference({session, target, description}: {session: string; target: string; description: string}) {
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
-  const path = localPngPath(target);
+  const path = localImagePath(target, navigator.platform.startsWith('Win'));
   const blocked = path === 'unsupported' || path === 'disallowed';
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{attempt: number; status: LocalPngStatus}>();
+  const [result, setResult] = useState<{attempt: number; status: LocalImageStatus}>();
   const retry = useRef<HTMLButtonElement>(null);
   const control = useRef<HTMLSpanElement>(null);
   const moveFocus = useRef(false);
@@ -47,12 +56,12 @@ function ImageReference({session, target, description}: {session: string; target
   useEffect(() => {
     if (blocked) return;
     let cancelled = false;
-    function finish(status: LocalPngStatus) {
+    function finish(status: LocalImageStatus) {
       if (cancelled) return;
       if (status === 'ready') moveFocus.current = retry.current === document.activeElement;
       setResult({attempt, status});
     }
-    void probePng(session, target, path).then(finish, () => finish('disallowed'));
+    void probeImage(session, target, path).then(finish, () => finish('disallowed'));
     return () => { cancelled = true; };
   }, [attempt, blocked, path, session, target]);
 
@@ -65,7 +74,7 @@ function ImageReference({session, target, description}: {session: string; target
   if (status === 'ready') {
     return <Text as="span" type="inherit" ref={control}>
       <ImageInspector label={`Open ${label}`} alt={description || name}
-        load={() => window.omgui.readSessionPng(session, target)} />
+        load={() => window.omgui.readSessionImage(session, target)} />
     </Text>;
   }
   return <>
@@ -85,13 +94,73 @@ function textLabel(node: ReactNode): string {
     ? node.props.alt ?? textLabel(node.props.children) : '';
 }
 
+function containsImage(node: ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(containsImage);
+  return isValidElement<{children?: ReactNode}>(node)
+    && (node.type === markdownComponents.image || containsImage(node.props.children));
+}
+
+const maxMathLength = 4_096;
+
+function TranscriptMath({value, display}: {value: string; display: 'inline' | 'block'}) {
+  const ref = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const delimiter = display === 'block' ? '$$' : '$';
+    const source = `${delimiter}${value}${delimiter}`;
+    let rendered = false;
+    if (value.length <= maxMathLength) {
+      try {
+        Temml.render(value, node, {
+          displayMode: display === 'block',
+          trust: false,
+          throwOnError: true,
+          maxExpand: 500,
+          maxSize: [20, 200],
+        });
+        const math = node.firstElementChild;
+        // Equation references can produce links even without trust.
+        rendered = math?.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
+          && math.localName === 'math' && !math.querySelector('a');
+      } catch (error) {
+        if (!(error instanceof Temml.ParseError || error instanceof RangeError)) throw error;
+      }
+    }
+
+    if (rendered) {
+      node.dataset.transcriptMath = source;
+      node.style.userSelect = 'all';
+      node.style.whiteSpace = '';
+    } else {
+      delete node.dataset.transcriptMath;
+      node.style.userSelect = '';
+      node.style.whiteSpace = 'pre-wrap';
+      node.textContent = source;
+    }
+  }, [display, value]);
+
+  // Temml owns the wrapper's contents, so React leaves it empty.
+  return <Text as="span" type="inherit" color="inherit" display={display} ref={ref}>{null}</Text>;
+}
+
 // Raw HTML stays text, and these overrides never emit URLs or navigation targets.
 const markdownComponents: MarkdownComponents = {
+  math: TranscriptMath,
   link: function Link({href, children}) {
     const session = useContext(SessionContext);
-    return session && isPngLink(href)
-      ? <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />
-      : <>{children}</>;
+    if (session && isRasterLink(href)) {
+      return <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />;
+    }
+    if (session) {
+      const path = parseTranscriptFileLink(href);
+      // An image child can render its own button; don't nest it in another one.
+      if (path && !containsImage(children)) {
+        return <ProjectFileLink key={`${session}\0${href}`} session={session} path={path}>{children}</ProjectFileLink>;
+      }
+    }
+    return <>{children}</>;
   },
   image: function Image({src, alt}) {
     const session = useContext(SessionContext);
@@ -101,7 +170,89 @@ const markdownComponents: MarkdownComponents = {
   },
 };
 
+type MermaidFence = MarkdownExtensionNode<'mermaid', 'diagram', string, 'block'>;
+
+const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'], MermaidFence>({
+  languages: ['mermaid'],
+  createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
+});
+
+const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
+  name: 'mermaid',
+  apiVersion: 1,
+  // Astryx's transform fast path looks for a language immediately after the
+  // fence marker. The Markdown parser also accepts whitespace before it.
+  transform: (document, context) => mermaidFenceTransform(document, context),
+  renderers: {
+    diagram: {
+      render: ({node}) => <MermaidPreview key={node.data} source={node.data} />,
+      toText: node => node.data,
+    },
+  },
+})];
+
+const mermaidFence = /(?:```|~~~)\s*mermaid(?=\s|$)/;
+
 const plainStyle = {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'} as const;
+const footnoteReferenceStyle = {verticalAlign: 'super'} as const;
+const footnoteStyle = {borderInlineStart: 'thin solid var(--color-border)', scrollMarginBlockStart: 'var(--spacing-2)'};
+
+function useFootnoteTargetId(number: number) {
+  return `${useContext(FootnoteScopeContext)}-footnote-${number}`;
+}
+
+function FootnoteReference({number}: {number: number}) {
+  const id = useFootnoteTargetId(number);
+  // Without an href, Link is a native button: it supports Enter and Space
+  // without exposing a navigation target.
+  return <Link label={`Footnote ${number}`} aria-controls={id} type="inherit" size="xsm" hasUnderline
+    style={footnoteReferenceStyle} onClick={event => {
+      const note = event.currentTarget.ownerDocument.getElementById(id);
+      if (!note) return;
+      note.focus({preventScroll: true});
+      note.scrollIntoView({block: 'start', inline: 'nearest'});
+    }}>{number}</Link>;
+}
+
+function FootnoteNote({number, content}: {number: number; content: string}) {
+  const id = useFootnoteTargetId(number);
+  return <HStack as="aside" role="doc-footnote" id={id} aria-label={`Footnote ${number}`} tabIndex={-1}
+    gap={2} align="start" paddingInlineStart={2} style={footnoteStyle}>
+    <Text color="secondary" weight="semibold" aria-hidden="true">{number}.</Text>
+    <Markdown density="compact" headingLevelStart={4} components={markdownComponents}
+      plugins={mermaidFence.test(content) ? mermaidPlugins : undefined}>{content}</Markdown>
+  </HStack>;
+}
+
+const footnotePlugins = [createTranscriptFootnotes({
+  reference: {
+    render: ({node: {source, data: {label, number}}}) => number === undefined
+      ? source ?? `[^${label}]` : <FootnoteReference number={number} />,
+    toText: ({source, data: {label}}) => source ?? `[^${label}]`,
+  },
+  note: {
+    render: ({node: {source, data: {number, content}}}) => number === undefined
+      ? <Text as="p" display="block" style={plainStyle}>{source ?? content}</Text>
+      : <FootnoteNote number={number} content={content} />,
+    toText: ({source, data: {content}}) => source ?? content,
+  },
+})] as const;
+const footnoteAndMermaidPlugins = [...footnotePlugins, ...mermaidPlugins];
+
+function AssistantMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
+  const scope = useId();
+  const footnotes = text.includes('[^');
+  const mermaid = mermaidFence.test(text);
+  const plugins = footnotes ? (mermaid ? footnoteAndMermaidPlugins : footnotePlugins) : (mermaid ? mermaidPlugins : undefined);
+  return <SessionContext.Provider value={sessionId}>
+    <FootnoteScopeContext.Provider value={scope}>
+      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>
+        {text}
+      </Markdown>
+    </FootnoteScopeContext.Provider>
+  </SessionContext.Provider>;
+}
+
 const outputStyle = {...plainStyle, maxHeight: '18rem', overflow: 'auto'} as const;
 const maxPreviewLength = 1_200;
 const maxPreviewLines = 12;
@@ -127,7 +278,7 @@ function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
 
   return (
     <VStack gap={2} style={{minWidth: 0}}>
-      <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'}
+      <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'} data-transcript-message=""
         tabIndex={expanded && hasMore ? 0 : undefined} style={outputStyle}>
         {hasMore && !expanded ? `${text.slice(0, end)}\n…` : text}
       </Text>
@@ -189,20 +340,23 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
     return () => window.clearTimeout(timer);
   }, [startedAt, commandFooter]);
 
+  if (status === 'awaiting-approval' || status === 'denied') return null;
   const elapsed = durationMs ?? (clock && clock.startedAt === startedAt ? clock.ms : null);
   if (elapsed === null) return null;
   return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
 }
 
-function ActivityRow({activity, text, autoExpandPreview, working}: {
-  activity: TranscriptActivity; text: string; autoExpandPreview: boolean; working: boolean;
+function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
+  activity: TranscriptActivity; text: string; sessionId?: string; autoExpandPreview: boolean; working: boolean;
 }) {
   const {kind, label, status, preview} = activity;
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();
   const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
   const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
-  const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+  const statusText = status === 'awaiting-approval' ? 'Awaiting approval'
+    : status === 'denied' ? 'Denied — not run'
+    : status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
     : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;
@@ -226,7 +380,8 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       </HStack>}>
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
-    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
+    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}
+      data-transcript-message={expanded && preview ? '' : undefined}>
       {filePreview && <header className="transcript-file-header">
         <Icon icon={FileIcon} size="xsm" />
         <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
@@ -239,6 +394,7 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       </header>}
       {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {expanded && activity.fullOutput && <FullOutputAction sessionId={sessionId} output={activity.fullOutput} />}
       {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
         execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>
       </footer>}
@@ -249,11 +405,8 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
 export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
-  if (role === 'assistant') {
-    return <SessionContext.Provider value={sessionId}>
-      <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
-    </SessionContext.Provider>;
-  }
-  if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
-  return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
+  if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
+  if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}
+    autoExpandPreview={autoExpandPreview} working={working} />;
+  return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;
 });

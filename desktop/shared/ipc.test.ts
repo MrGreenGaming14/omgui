@@ -395,6 +395,16 @@ test('transcript activities preserve ordered summaries and distinguish unknown f
   }
 });
 
+test('transcript activities preserve awaiting approval and denied states', () => {
+  for (const status of ['awaiting-approval', 'denied']) {
+    const activity = {kind: 'command', label: 'Bash: pwd', status, durationMs: null};
+    const transcript = parseTranscript(JSON.stringify({
+      messages: [{id: '1', role: 'tool', text: '', activity}], status: '', working: true, decisions: [],
+    }));
+    assert.deepEqual(transcript.messages[0]?.activity, activity);
+  }
+});
+
 test('transcript previews preserve literal input, streamed output, file paths and actual start timestamps', () => {
   const command = {kind: 'command', input: "printf '<tool>\\n'", output: '<tool>\n', startedAt: 1_771_236_000_000};
   const edit = {kind: 'edit', input: '*** Update File: notes.md\n-old\n+new', output: ''};

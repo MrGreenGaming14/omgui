@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {localImageReply, localImageTurn} from './image-smoke.mjs';
 
 export const orchard = {
   prompt: 'Plan the orchard pilot',
@@ -155,6 +156,8 @@ async function serve() {
         if (images.length) {
           // Receipt is enough: do not emit any assistant content for attachment tests.
           finish('completed');
+        } else if (text === localImageTurn.prompt) {
+          finish('completed', localImageReply(process.cwd()));
         } else if (text === feedbackTurn) {
           notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
           await checkpoint('read-timetable');

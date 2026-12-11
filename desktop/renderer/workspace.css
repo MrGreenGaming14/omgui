@@ -280,6 +280,31 @@ body,
   padding-block: var(--spacing-2);
 }
 
+.conversation-find {
+  padding-inline: var(--spacing-6);
+}
+
+.conversation-find-field {
+  min-inline-size: 0;
+}
+
+.conversation-find-status {
+  flex: none;
+  min-inline-size: 9ch;
+  text-align: center;
+  white-space: nowrap;
+}
+
+::highlight(omgui-transcript-matches) {
+  background-color: var(--color-accent-muted);
+  color: var(--color-text-primary);
+}
+
+::highlight(omgui-transcript-active-match) {
+  background-color: var(--color-warning);
+  color: var(--color-on-warning);
+}
+
 .chat-details {
   min-inline-size: 0;
 }
@@ -513,7 +538,8 @@ body,
 }
 
 @container conversation-pane (width < 52rem) {
-  .chat-header-row {
+  .chat-header-row,
+  .conversation-find {
     padding-inline: var(--spacing-3);
   }
 }

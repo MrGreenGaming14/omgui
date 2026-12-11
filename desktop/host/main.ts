@@ -9,6 +9,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
 import type {DeliveryOutcome, SendOutcome} from '../shared/api';
+import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
@@ -25,7 +26,7 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
-import {localPngPath, type LocalPngStatus} from '../shared/localPng';
+import {localImagePath, type InspectedImage, type LocalImageStatus} from '../shared/localImage';
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
@@ -43,6 +44,8 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   moveSession(dataDir: string, id: string, project?: string): Promise<void>;
   deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
+  renderMermaidPreview(source: string): Promise<MermaidPreview>;
+  readFullOutput(dataDir: string, id: string, callId: string): Promise<string | null | undefined>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
@@ -63,8 +66,8 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   reviewUserTile(dataDir: string, id: string): Promise<string>;
   grantUserTile(dataDir: string, id: string, allow: boolean, reviewedJson?: string): Promise<void>;
   runUserTile(dataDir: string, instance: string, session: string | null, eventJson: string | null, revision: string): Promise<string>;
-  probeSessionPng(dataDir: string, id: string, path: string): Promise<LocalPngStatus>;
-  readSessionPng(dataDir: string, id: string, path: string): Promise<Buffer | null | undefined>;
+  probeSessionImage(dataDir: string, id: string, path: string): Promise<LocalImageStatus>;
+  readSessionImage(dataDir: string, id: string, path: string): Promise<InspectedImage | null | undefined>;
   updatesAppHandoff(dataDir: string): Promise<string | null | undefined>;
   migrateLegacyData(dataDir: string): Promise<void>;
   initWorkload(): string | null;
@@ -153,14 +156,15 @@ async function start(): Promise<void> {
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
-    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
+    "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "interrupt", "answer",
-    "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
+    "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -266,10 +270,10 @@ async function start(): Promise<void> {
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
-  handle(requests.probeSessionPng, async (_window, id, destination) =>
-    native.probeSessionPng(dataDir, id, localPngPath(destination)).catch(() => 'disallowed'));
-  handle(requests.readSessionPng, async (_window, id, destination) =>
-    (await native.readSessionPng(dataDir, id, localPngPath(destination)).catch(() => null)) ?? null);
+  handle(requests.probeSessionImage, async (_window, id, destination) =>
+    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed'));
+  handle(requests.readSessionImage, async (_window, id, destination) =>
+    (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));
@@ -295,6 +299,13 @@ async function start(): Promise<void> {
     const view = parseTranscript(await native.transcript(dataDir, id));
     if (view.cwd) view.branch = await workspaceBranch(view.cwd);
     return view;
+  });
+  handle(requests.renderMermaidPreview, (_window, source) => native.renderMermaidPreview(source));
+  handle(requests.copyFullOutput, async (_window, id, callId) => {
+    const text = await native.readFullOutput(dataDir, id, callId);
+    if (text == null) return {status: 'unavailable'};
+    await clipboard.writeText(text);
+    return {status: 'copied'};
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));

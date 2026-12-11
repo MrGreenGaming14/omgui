@@ -2,6 +2,7 @@
 
 use crate::agent_run::{Activity, RunDetails, RunResult, RunRetry, RunTool, transcript_ref};
 use omgui_core::{CallStatus, Dom, ElementKind, JobKind, JobStatus, Node, NodeId, attr};
+use omgui_core::schema::native_attr::OMP_FULL_OUTPUT;
 use serde::{Deserialize, Serialize};
 
 const TITLE_CHARS: usize = 240;
@@ -142,6 +143,63 @@ pub struct AgentItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FullOutputRef {
+    Result { #[serde(rename = "callId")] call_id: String },
+    Unavailable { status: FullOutputStatus },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullOutputStatus {
+    Unavailable,
+}
+
+pub const MAX_FULL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Use only the final, structured OMP Bash producer metadata; never inspect its displayed text.
+pub fn omp_bash_spill(result: &serde_json::Value) -> Option<String> {
+    let truncation = result.pointer("/details/meta/truncation")?.as_object()?;
+    let id = truncation.get("artifactId").and_then(serde_json::Value::as_str);
+    let bytes = truncation.get("totalBytes").and_then(serde_json::Value::as_u64);
+    let Some((id, bytes)) = id.zip(bytes).filter(|(id, bytes)| {
+        (1..=MAX_FULL_OUTPUT_BYTES).contains(bytes)
+            && id.parse::<u64>().is_ok_and(|n| n.to_string() == *id)
+            && truncation.get("artifactError").is_none_or(serde_json::Value::is_null)
+            && truncation.get("artifactElidedBytes").is_none_or(|value| value.as_u64() == Some(0))
+    }) else { return Some(String::new()); };
+    Some(format!("{id}:{bytes}"))
+}
+
+pub fn full_output_ref(dom: &Dom, call: &Node) -> Option<FullOutputRef> {
+    let root = dom.root()?;
+    let session = root.str_attr(attr::ID)?;
+    let result = dom.children_of_kind(call.id, ElementKind::Result).last()?;
+    let spill = omp_bash_result(dom, result)?;
+    Some(if spill.is_empty() {
+        FullOutputRef::Unavailable { status: FullOutputStatus::Unavailable }
+    } else {
+        FullOutputRef::Result { call_id: format!("{session}:{}", result.id.0) }
+    })
+}
+
+pub fn omp_bash_result<'a>(dom: &Dom, result: &'a Node) -> Option<&'a str> {
+    let root = dom.root()?;
+    let call = dom.get(result.parent)?;
+    if root.str_attr(attr::HARNESS) != Some("omp") || result.kind != ElementKind::Result
+        || call.kind != ElementKind::Call || call.str_attr(attr::TOOL) != Some("bash")
+        || !matches!(call.str_attr(attr::STATUS).and_then(CallStatus::parse), Some(CallStatus::Done | CallStatus::Error)) {
+        return None;
+    }
+    let marker = result.str_attr(OMP_FULL_OUTPUT)?;
+    // Versions of the GUI journal inherited by a fork must not point at a newly
+    // allocated, same-numbered log in the fork's different artifact namespace.
+    let spill = root.str_attr(attr::NATIVE_ID).and_then(|id| marker.strip_prefix(id))
+        .and_then(|suffix| suffix.strip_prefix(':')).unwrap_or_default();
+    Some(spill)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundJobItem {
     pub node_id: u64,
@@ -161,6 +219,8 @@ pub struct BackgroundJobItem {
     pub output: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_preview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_output: Option<FullOutputRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -844,6 +904,8 @@ pub fn project_session_activity(
                 can_stop: !detached && can_stop_job(job),
                 output: job.text.clone(),
                 output_preview: output_preview(&job.text),
+                full_output: job.int_attr(attr::CALL).and_then(|id| u64::try_from(id).ok())
+                    .and_then(|id| dom.get(NodeId(id))).and_then(|call| full_output_ref(dom, call)),
             }
         })
         .collect();

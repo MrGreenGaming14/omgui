@@ -1,5 +1,5 @@
 export type KeyModifier = 'primary' | 'ctrl' | 'alt' | 'shift' | 'meta';
-export type ShortcutScope = 'workspace' | 'layout';
+export type ShortcutScope = 'workspace' | 'layout' | 'conversation';
 
 export interface KeyChord {
   readonly key: string;
@@ -136,6 +136,14 @@ export const KEYMAP = [
     label: 'Focus pane below',
     keys: {key: 'ArrowDown', code: 'ArrowDown', modifiers: ['ctrl', 'alt']},
     scope: 'layout',
+    global: true,
+  },
+  // Conversation commands are handled by the visible transcript, in its owner document.
+  {
+    id: 'conversation.find',
+    label: 'Find in conversation',
+    keys: {key: 'f', code: 'KeyF', modifiers: ['primary']},
+    scope: 'conversation',
     global: true,
   },
 ] as const satisfies readonly KeymapEntry[];

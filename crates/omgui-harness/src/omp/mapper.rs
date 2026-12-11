@@ -3,6 +3,7 @@ use super::rpc::{AskAnswer, AskQuestion, AssistantEvent, CompactionResult, Event
 use super::todo::{self, CurrentTodos};
 use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
+use omgui_contracts_base::session_activity::omp_bash_spill;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
@@ -198,6 +199,7 @@ pub struct Mapper {
     status_items: BTreeMap<String, String>,
     current_message: Option<String>,
     commands: Option<Json>,
+    pub(super) native_output_scope: String,
     titled: bool,
     rename: Rename,
     retrying: Option<NodeId>,
@@ -207,7 +209,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, delivered: HashMap::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, delivered: HashMap::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, native_output_scope: String::new(), titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
@@ -625,6 +627,14 @@ impl Mapper {
                 attrs.push((native_attr::OMP_EDIT_DIFF, diff.into()));
             }
             if let Some(result) = result {
+                if self.open.tools[id] == "bash" && let Some(spill) = omp_bash_spill(result) {
+                    let marker = if spill.is_empty() || self.native_output_scope.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}:{spill}", self.native_output_scope)
+                    };
+                    attrs.push((native_attr::OMP_FULL_OUTPUT, marker.into()));
+                }
                 w.insert(call, K::Result, attrs, tool_text(result))?;
             }
             self.open.pending_calls.remove(&call);

@@ -117,6 +117,15 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
   assert.equal(matchShortcut(keyEvent({key: '/', code: 'Slash', metaKey: true}), {platform: 'MacIntel'})?.id, 'keymap.show');
 });
 
+test('conversation find works from the composer without taking the sidebar chord or bypassing a picker', () => {
+  const ctrlFind = {key: 'f', code: 'KeyF', ctrlKey: true, target: mockTarget({tagName: 'TEXTAREA'})};
+  assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'Linux x86_64'})?.id, 'conversation.find');
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, ctrlKey: false, metaKey: true}), {platform: 'MacIntel'})?.id, 'conversation.find');
+  assert.equal(matchShortcut(keyEvent(ctrlFind), {platform: 'MacIntel'}), null);
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, shiftKey: true}))?.id, 'sidebar.search');
+  assert.equal(matchShortcut(keyEvent({...ctrlFind, target: mockTarget({docQueryMatches: ['[popover]:popover-open']})})), null);
+});
+
 test('matchShortcut does not query the DOM or layout for non-shortcut keys', () => {
   const calls: string[] = [];
   const target: ShortcutTarget = {
