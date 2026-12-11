@@ -358,6 +358,28 @@ test('projects transcript data and rejects malformed messages or status', () => 
   }
 });
 
+test('transcript todos preserve order, state and optional phase without forwarding extra fields', () => {
+  const transcript = {messages: [], status: '', working: false, decisions: []};
+  const parse = (todos: unknown) => parseTranscript(JSON.stringify({...transcript, todos}));
+  const active = {id: '9', text: 'Review changes', state: 'in_progress', phase: ' Phase 2 '};
+  const todos = [
+    active,
+    {id: '5', text: 'Write tests', state: 'pending'},
+    {id: '4', text: 'First draft', state: 'done'},
+    {id: '7', text: 'Await credentials', state: 'blocked'},
+    {id: '6', text: 'Superseded task', state: 'cancelled'},
+  ];
+  assert.deepEqual(parse([{...active, internal: true}, ...todos.slice(1)]), {...transcript, todos});
+  assert.deepEqual(parse(undefined), transcript);
+  assert.deepEqual(parse([]), {...transcript, todos: []});
+  for (const invalid of [
+    null, {}, [null], [[]], [{...active, id: 9}], [{...active, text: false}],
+    [{...active, state: 'running'}], [{...active, phase: null}],
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript todo/);
+  }
+});
+
 test('transcript activities preserve ordered summaries and distinguish unknown from a zero duration', () => {
   const read = {id: '1', role: 'tool', text: 'read\n\nResult:\nFull file content',
     activity: {kind: 'file', label: 'Read 1 file', status: 'done', durationMs: 0}};
