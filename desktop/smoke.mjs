@@ -494,6 +494,7 @@ async function exerciseFeedback(window) {
     page.main.querySelector('.composer-status')?.innerText.toLowerCase().includes(term);
   const advance = name => writeFile(join(process.env.OMGUI_SMOKE_ROOT, name), '');
   await expectPage(contents, 'active reasoning at the composer', statusIncludes, 'thinking');
+  assert.ok(!await evaluate(contents, ({main}) => main.querySelector('.conversation-composer')?.innerText.includes('Message accepted by the session.')));
   await screenshot(contents, 'thinking');
   await advance('read-timetable');
   await expectPage(contents, 'the running tool at the composer', statusIncludes, 'read');

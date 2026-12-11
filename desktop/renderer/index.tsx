@@ -42,7 +42,7 @@ interface OperationState {
   interrupt?: boolean;
   reconnect?: boolean;
   error?: string;
-  sendFeedback?: SendFeedback | {receipt: string};
+  sendFeedback?: SendFeedback;
   deliveryFailure?: SendFeedback;
   revision?: number;
 }
@@ -433,12 +433,9 @@ function Workspace() {
     setDrafts(current => new Map(current).set(session, restoreDraft(submitted, current.get(session))));
   }
 
-  function finishDelivery(session: string, submitted: Draft, result: DeliveryOutcome, receipt?: string) {
+  function finishDelivery(session: string, submitted: Draft, result: DeliveryOutcome, wasQueued = false) {
     let feedback: SendFeedback | undefined;
     switch (result.state) {
-      case 'accepted':
-        feedback = {message: 'Message accepted by the session.'};
-        break;
       case 'rejected':
         bringBackDraft(session, submitted);
         feedback = {failed: true, message: `Message not sent. ${result.message} Your draft was restored.`};
@@ -446,15 +443,13 @@ function Workspace() {
       case 'unconfirmed':
         feedback = {failed: true, message: `Could not confirm delivery. ${result.message} Check the conversation before sending again.`};
         break;
+      case 'accepted':
       case 'withdrawn':
         break;
     }
     patchOperation(session, current => ({
       ...current, revision: (current.revision ?? 0) + 1,
-      ...(receipt === undefined ? {send: false, sendFeedback: feedback} : {
-        sendFeedback: current.sendFeedback && 'receipt' in current.sendFeedback && current.sendFeedback.receipt === receipt ? feedback : current.sendFeedback,
-        deliveryFailure: feedback?.failed ? feedback : current.deliveryFailure,
-      }),
+      ...(wasQueued ? {deliveryFailure: feedback ?? current.deliveryFailure} : {send: false, sendFeedback: feedback}),
     }));
     refreshHistory();
   }
@@ -476,8 +471,7 @@ function Workspace() {
     }));
     if (!active) return;
     updateQueue(session, queue => queue.set(rowId, {receipt, draft: submitted}));
-    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1,
-      sendFeedback: {receipt}}));
+    patchOperation(session, current => ({...current, send: false, revision: (current.revision ?? 0) + 1}));
     refreshHistory();
     const outcome = await delivery;
     const item = pendingDeliveries.current.get(session)?.get(rowId);
@@ -487,7 +481,7 @@ function Workspace() {
       bringBackDraft(session, item.draft);
       if (navigation.current === item.withdrawal.navigation) focusEditor();
     }
-    finishDelivery(session, item.draft, outcome, receipt);
+    finishDelivery(session, item.draft, outcome, true);
   }
 
   async function start(sendDraft: boolean) {
@@ -611,7 +605,7 @@ function Workspace() {
     interrupting: operation?.interrupt ?? false,
     reconnecting: operation?.reconnect ?? false,
     error: operation?.error,
-    sendFeedback: operation?.deliveryFailure ?? (operation?.sendFeedback && 'message' in operation.sendFeedback ? operation.sendFeedback : undefined),
+    sendFeedback: operation?.deliveryFailure ?? operation?.sendFeedback,
     newSession: {harness, harnesses, loadFailed, starting,
       chooseHarness: choice => { didSelectInitial.current = true; setHarness(choice); },
       retryHarnesses: () => requestHarnesses(request => request + 1), start: sendDraft => void start(sendDraft)},
