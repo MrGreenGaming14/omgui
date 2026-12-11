@@ -6,6 +6,9 @@ import {approvalTurn, interruptTurn, orchard, seedInterruptTurn, station} from '
 
 const counterTitle = 'Orchard tally';
 const transcriptTitle = 'Selected session notes';
+const checklistTitle = 'Orchard checklist';
+const newItemSelector = 'input[placeholder="Add an item"]';
+const completedChecklist = [['Pick apples', 'normal'], ['Water the trees', 'muted']];
 const emptyNotes = 'Session notes are unavailable.';
 const notGranted = 'Session access not granted.';
 const granted = 'Session access granted.';
@@ -46,6 +49,33 @@ function expectCount(contents, expectPage, tile, count, caption = 'Tally score')
   }, tile, `${caption}: ${count}`);
 }
 
+function expectChecklist(contents, expectPage, checklist, rows = [], draft = '') {
+  const description = checklist ? `the original checklist pane with draft ${JSON.stringify(draft)} and rows ${JSON.stringify(rows)}`
+    : 'a read-only checklist preview';
+  return expectPage(contents, description,
+    ({author, button, name, paneFor, ready, userTileFor, visible}, checklist, selector, rows, draft) => {
+      const mount = checklist ? userTileFor(checklist.instance) : author?.querySelector('[aria-label="Live preview"]');
+      if (!visible(mount)) return false;
+      if (checklist) {
+        const pane = paneFor(checklist.instance);
+        if (pane?.dataset.pane !== checklist.pane || pane.dataset.activeTile !== checklist.instance) return false;
+      }
+      const input = mount.querySelector(selector);
+      const checkbox = mount.querySelector('input[type="checkbox"]');
+      const add = button('Add', mount);
+      const labeled = (control, label) => visible(control) &&
+        (control.getAttribute('aria-label') ?? Array.from(control.labels, node => node.textContent.trim()).join(' ')) === label;
+      if (!labeled(input, 'New item') || !labeled(checkbox, 'All done') || !add || input.value !== draft ||
+          !ready(input) || input.readOnly !== !checklist || ready(checkbox) !== !!checklist ||
+          ready(add) !== (!!checklist && draft !== '')) return false;
+      const items = [...mount.querySelectorAll('button')].filter(item => item !== add && visible(item));
+      return items.length === rows.length && items.every((item, index) => {
+        const [label, tone] = rows[index];
+        return ready(item) && name(item) === label && item.querySelector('[data-tone]')?.dataset.tone === tone;
+      });
+    }, checklist, newItemSelector, rows, draft);
+}
+
 function assertPrivateTextAbsent(text, hide = privateText) {
   // Inspect only the user tile: the built-in Chat may still display this text.
   // Use textContent so hidden DOM does not count as a successful redaction.
@@ -79,7 +109,7 @@ async function expectSavedCounters(appData, waitFor, counters) {
 const instancePattern = /^user:([\w-]+):[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
-  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, screenshot, selectSession, typeMessage, waitFor} = ui;
+  const {appData, clickButton, clickTab, evaluate, expectPage, mouseClick, pressKey, screenshot, selectSession, typeMessage, waitFor} = ui;
   const contents = window.webContents;
   const authorClick = label => clickButton(contents, label, 'author');
   async function openAuthor(label) {
@@ -113,10 +143,18 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     }, text);
   }
 
-  async function createTile(starter, title, customize) {
+  async function startTile(starter, title) {
     await openAuthor('Create tile');
     await authorClick(starter);
     await editField('Title', () => title);
+  }
+  async function saveTile(title) {
+    await authorClick('Save tile');
+    await expectPage(contents, `${title} saved by the editor`,
+      ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+  }
+  async function createTile(starter, title, customize) {
+    await startTile(starter, title);
     if (starter === 'Counter') {
       const original = await evaluate(contents, ({field}) => field('Rhai source').value);
       await editField('Rhai source', () => 'fn view(state, ctx) {');
@@ -126,9 +164,7 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
     } else {
       await editField('Rhai source', customize);
     }
-    await authorClick('Save tile');
-    await expectPage(contents, `${title} saved by the editor`,
-      ({author, visible}) => visible(author) && author.innerText.includes('Tile saved.'));
+    await saveTile(title);
     await closeAuthor();
   }
   function selectedUserTile(pane, title) {
@@ -138,21 +174,20 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
         return visible(tab) && name(tab) === title ? tab.dataset.tile : null;
       }, pane, title);
   }
-  async function addCounter(pane) {
+  async function addUserTile(pane, title) {
     await clickButton(contents, 'Add tile', {pane});
-    await clickButton(contents, counterTitle, 'menu');
-    return selectedUserTile(pane, counterTitle);
+    await clickButton(contents, title, 'menu');
+    return selectedUserTile(pane, title);
   }
 
   await openAuthor('Manage tiles');
   await expectPage(contents, 'an empty user tile catalog in the isolated profile',
     ({author, visible}) => visible(author) && author.innerText.includes('No user tiles yet.'));
   await closeAuthor();
-
   await createTile('Counter', counterTitle, source => replaceStarter(
     replaceStarter(source, 'state.count += 1;', 'state.count += 3;'), 'Count: ${state.count}', 'Tally score: ${state.count}'));
-  const first = await addCounter('chat');
-  const second = await addCounter('composer');
+  const first = await addUserTile('chat', counterTitle);
+  const second = await addUserTile('composer', counterTitle);
   const counterDefinition = instancePattern.exec(first)?.[1];
   assert.ok(counterDefinition, 'The first counter needs a namespaced definition and a generated instance ID');
   assert.equal(instancePattern.exec(second)?.[1], counterDefinition);
@@ -325,14 +360,74 @@ export async function exerciseUserTiles(window, BrowserWindow, consent, ui) {
   await changeAccess(null);
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
   assert.equal(consent.prompts.length, 2, 'Revocation must not require native confirmation');
-  return {first, second, transcript};
+
+  const fixture = await readFile(new URL('../crates/omgui-tile-api/tests/fixtures/v1/checklist/tile.rhai', import.meta.url));
+  const promptsBeforeChecklist = consent.prompts.length;
+  await startTile('Counter', checklistTitle);
+  await editField('Rhai source', () => fixture.toString('utf8'));
+  await expectChecklist(contents, expectPage, null);
+  assert.equal(await evaluate(contents, ({field}) => field('Request read-only session access')?.checked), false,
+    'The local checklist should not request session access');
+  await saveTile(checklistTitle);
+  assert.ok(await evaluate(contents, ({author, button}) =>
+    !button('Grant session access', author) && !button('Revoke session access', author)),
+    'The saved local checklist should have no session permission controls');
+  await closeAuthor();
+
+  const pane = await expectPage(contents, 'the composer pane ID', ({paneFor}) => paneFor('composer')?.dataset.pane);
+  const instance = await addUserTile('composer', checklistTitle);
+  const checklist = {instance, pane};
+  const checklistDefinition = instancePattern.exec(instance)?.[1];
+  assert.ok(checklistDefinition && checklistDefinition !== counterDefinition && checklistDefinition !== transcriptDefinition,
+    'The checklist needs its own definition and instance ID');
+  const checklistScripts = (await readdir(scripts)).filter(name => name.startsWith(`${checklistDefinition}-`));
+  assert.equal(checklistScripts.length, 1, 'The checklist should have its own saved script');
+  assert.deepEqual(await readFile(join(scripts, checklistScripts[0])), fixture, 'The author must save the fixture byte-for-byte');
+  await expectChecklist(contents, expectPage, checklist);
+
+  async function focusNewItem() {
+    mouseClick(contents, await expectPage(contents, 'a clickable New item input', ({point, userTileFor}, key, selector) =>
+      point(userTileFor(key)?.querySelector(selector)), instance, newItemSelector));
+    await expectPage(contents, 'focus in New item', ({userTileFor}, key, selector) =>
+      document.activeElement === userTileFor(key)?.querySelector(selector), instance, newItemSelector);
+  }
+  const [[pointerItem], [keyboardItem]] = completedChecklist;
+  const afterPointer = [[pointerItem, 'normal']];
+  await focusNewItem();
+  await contents.insertText(pointerItem);
+  await expectChecklist(contents, expectPage, checklist, [], pointerItem);
+  await clickButton(contents, 'Add', {userTile: instance});
+  await expectChecklist(contents, expectPage, checklist, afterPointer);
+
+  await focusNewItem();
+  // Enter must use the last edit without waiting for another host view.
+  await contents.insertText(keyboardItem.slice(0, -1));
+  await contents.insertText(keyboardItem.slice(-1));
+  pressKey(contents, 'Enter');
+  await expectChecklist(contents, expectPage, checklist, [...afterPointer, [keyboardItem, 'normal']]);
+  await clickButton(contents, keyboardItem, {userTile: instance});
+  // The unchanged fixture toggles only when select sends the correct item ID.
+  await expectChecklist(contents, expectPage, checklist, completedChecklist);
+
+  await clickTab(contents, 'composer');
+  await expectPage(contents, 'the composer active in the original checklist pane',
+    ({paneFor, userTileFor, visible}, {instance, pane}) => {
+      const composerPane = paneFor('composer');
+      return composerPane?.dataset.pane === pane && composerPane.dataset.activeTile === 'composer' && !visible(userTileFor(instance));
+    }, checklist);
+  await clickTab(contents, instance);
+  await expectChecklist(contents, expectPage, checklist, completedChecklist);
+  assert.equal(consent.prompts.length, promptsBeforeChecklist, 'Authoring and using a local checklist must not prompt for access');
+  await screenshot(contents, 'checklist');
+  return {first, second, transcript, checklist};
 }
 
-export async function exerciseUserTileRestart(window, consent, ui, {first, second, transcript}) {
+export async function exerciseUserTileRestart(window, consent, ui, {first, second, transcript, checklist}) {
   const {clickTab, expectPage, selectSession} = ui;
   const contents = window.webContents;
   await selectSession(contents, orchard, station);
   await expectNotes(contents, expectPage, transcript, {empty: true, allow: false});
+  await expectChecklist(contents, expectPage, checklist, completedChecklist);
   await clickTab(contents, first);
   await clickTab(contents, second);
   await expectCount(contents, expectPage, first, 6);
