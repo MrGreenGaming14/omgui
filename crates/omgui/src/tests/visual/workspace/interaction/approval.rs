@@ -1,7 +1,8 @@
 use super::*;
 use iced::event::Status;
 use iced::keyboard::{Key, Modifiers};
-use iced_test::simulator::press_key;
+use iced_test::selector::{Selector as _, is_focused};
+use iced_test::simulator::{click, press_key, typewrite};
 use omgui_bus::SessionId;
 use omgui_contracts_harness::Answer;
 use omgui_core::{NodeId, Value, answer};
@@ -41,7 +42,13 @@ impl ApprovalUi {
     }
 
     fn events(&mut self, events: &[Event]) -> Vec<Status> {
-        let (cache, _, statuses) = frame(&mut self.test, &mut self.renderer, std::mem::take(&mut self.cache), events);
+        self.events_at(events, mouse::Cursor::Unavailable)
+    }
+
+    fn events_at(&mut self, events: &[Event], cursor: mouse::Cursor) -> Vec<Status> {
+        let (cache, _, statuses) = frame_with_cursor(
+            &mut self.test, &mut self.renderer, std::mem::take(&mut self.cache), events, cursor,
+        );
         self.cache = cache;
         statuses
     }
@@ -54,6 +61,17 @@ impl ApprovalUi {
         self.press(Event::Keyboard(event));
     }
     fn draft(&self) -> String { chat::draft_text(&self.test.app, Some(&self.session)) }
+
+    fn focused_center(&mut self) -> iced::Point {
+        use iced::advanced::widget::{Operation as _, operation::Outcome};
+        let main = self.test.app.shell.windows.main.unwrap();
+        let mut ui = UserInterface::build(self.test.app.view_window(main), WORKSPACE_SIZE, std::mem::take(&mut self.cache), &mut self.renderer);
+        let mut focused = is_focused().find();
+        ui.operate(&self.renderer, &mut operation::black_box(&mut focused));
+        self.cache = ui.into_cache();
+        let Outcome::Some(Some(target)) = focused.finish() else { panic!("the composer should have focus"); };
+        target.visible_bounds().expect("the composer should be visible").center()
+    }
 
     fn assert_waiting(&self) {
         assert!(self.test.harness.seen().answers.is_empty(), "the harness must not receive an answer yet");
@@ -128,4 +146,20 @@ fn approval_keyboard_focus_and_answers() {
     assert_eq!(ui.digit("3"), Status::Captured);
     assert_eq!(ui.enter(), Status::Captured);
     ui.assert_answer(answer::DENY, Some("1"));
+}
+
+#[test]
+fn approval_clicking_back_into_composer_disarms_enter() {
+    let mut ui = ApprovalUi::waiting("pwd", true);
+    let composer = ui.focused_center();
+    ui.tab(Modifiers::SHIFT);
+    assert_eq!(ui.digit("1"), Status::Captured);
+    ui.assert_waiting();
+
+    ui.events_at(&click().collect::<Vec<_>>(), mouse::Cursor::Available(composer));
+    ui.events(&typewrite("draft").collect::<Vec<_>>());
+    assert_eq!(ui.draft(), "draft", "clicking back into the composer restores typing");
+    assert_eq!(ui.enter(), Status::Captured);
+    ui.assert_waiting();
+    assert!(ui.draft().is_empty(), "Enter submits the composer draft, not the approval");
 }

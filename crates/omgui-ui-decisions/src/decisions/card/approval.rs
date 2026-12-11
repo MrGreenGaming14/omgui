@@ -87,14 +87,14 @@ impl Widget<CardMsg, Theme, Renderer> for Choices<'_> {
         let state = tree.state.downcast_mut::<State>();
         state.hidden.set(visible.is_none());
         let before = (state.focused, state.selected);
-        let pressed_at = match event {
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => cursor.position(),
-            Event::Touch(touch::Event::FingerPressed { position, .. }) => Some(*position),
-            _ => None,
+        let disarm = match event {
+            // Scrollable can forward an outside press with a levitating cursor.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => !visible.is_some_and(|area| cursor.is_over(area)),
+            Event::Touch(touch::Event::FingerPressed { position, .. }) => !visible.is_some_and(|area| area.contains(*position)),
+            Event::Window(window::Event::Unfocused) => true,
+            _ => visible.is_none(),
         };
-        if visible.is_none() || matches!(event, Event::Window(window::Event::Unfocused))
-            || pressed_at.is_some_and(|point| !visible.is_some_and(|area| area.contains(point)))
-        {
+        if disarm {
             state.unfocus();
         }
         if state.focused && !shell.is_event_captured()

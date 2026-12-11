@@ -82,13 +82,19 @@ const WORKSPACE_SIZE: Size = Size::new(1600., 1000.);
 fn frame(
     test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event],
 ) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
+    frame_with_cursor(test, renderer, cache, events, mouse::Cursor::Unavailable)
+}
+
+fn frame_with_cursor(
+    test: &mut TestApp, renderer: &mut Renderer, cache: Cache, events: &[Event], cursor: mouse::Cursor,
+) -> (Cache, Option<Id>, Vec<iced::event::Status>) {
     use iced::advanced::widget::{Operation as _, operation::Outcome};
     use iced::event::Status;
     use iced_runtime::Action;
     let main = test.app.shell.windows.main.unwrap();
     let mut ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
     let mut messages = Vec::new();
-    let (state, statuses) = ui.update(events, mouse::Cursor::Unavailable, renderer, &mut clipboard::Null, &mut messages);
+    let (state, statuses) = ui.update(events, cursor, renderer, &mut clipboard::Null, &mut messages);
     // Match the desktop subscriptions for window events and ignored key presses.
     messages.extend(events.iter().zip(&statuses).filter_map(|(event, status)| match (event, status) {
         (Event::Keyboard(event @ iced::keyboard::Event::KeyPressed { .. }), Status::Ignored) => Some(Message::Key(event.clone())),
