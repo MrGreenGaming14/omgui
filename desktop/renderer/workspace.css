@@ -462,7 +462,8 @@ body,
 }
 
 [data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
-  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-info) 20%);
+  --preview-fill: var(--color-syntax-background, var(--color-background-surface));
+  --preview-stroke: color-mix(in srgb, var(--preview-fill), var(--color-text-primary) 18%);
 }
 
 .transcript-activity-detail:has(.transcript-command-clock) {
@@ -523,11 +524,11 @@ body,
 }
 
 .transcript-activity-preview [data-diff='added'] {
-  color: var(--color-text-success);
-  background-color: var(--color-success-muted);
+  color: var(--color-syntax-string);
+  background-color: color-mix(in srgb, var(--color-syntax-string) 14%, transparent);
 }
 
 .transcript-activity-preview [data-diff='removed'] {
   color: var(--color-text-error);
-  background-color: var(--color-error-muted);
+  background-color: color-mix(in srgb, var(--color-text-error) 14%, transparent);
 }
