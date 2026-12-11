@@ -5,6 +5,7 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {Stack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
 import {
   PLUGIN_HARNESSES, TOOLS_REFRESH_MS,
   type AuditRow, type Capability, type HostForm, type HostLimits, type HostPrompt, type ImportResult, type ImportRow, type ImportScan,
@@ -98,6 +99,7 @@ function ServerTools({server, onToggle, busy}: {server: ServerRow; onToggle: (to
  */
 let sandboxState: Load<SandboxSnapshot> = {};
 let sandboxPending: Promise<void> | undefined;
+let sandboxRevision = 0;
 const sandboxListeners = new Set<() => void>();
 
 function publishSandbox(next: Load<SandboxSnapshot>) {
@@ -111,11 +113,12 @@ function subscribeSandbox(notify: () => void) {
 }
 
 function fetchSandbox(recheck: boolean): Promise<void> {
-  if (sandboxPending) return sandboxPending;
+  if (sandboxPending) return recheck ? sandboxPending.catch(() => undefined).then(() => fetchSandbox(true)) : sandboxPending;
+  const revision = sandboxRevision;
   const pending = window.omgui.sandboxSnapshot(recheck).then(value => {
-    publishSandbox({value});
+    if (revision === sandboxRevision) publishSandbox({value});
   }, cause => {
-    publishSandbox({...sandboxState, error: String(cause)});
+    if (revision === sandboxRevision) publishSandbox({...sandboxState, error: String(cause)});
     throw cause;
   }).finally(() => {
     if (sandboxPending === pending) sandboxPending = undefined;
@@ -127,6 +130,8 @@ function fetchSandbox(recheck: boolean): Promise<void> {
 async function saveSandbox(settings: SandboxSettings): Promise<boolean> {
   const value = await window.omgui.sandboxSave(settings);
   if (!value) return false;
+  // A poll that began before this save may still resolve with the previous settings.
+  sandboxRevision++;
   publishSandbox({value});
   return true;
 }
@@ -180,6 +185,13 @@ function RunDetailCard({detail, applying, onApply}: {detail: SandboxRunDetail; a
       : detail.applied ? <Note>This patch was applied to the workspace.</Note> : null}
   </>;
 }
+
+const GUEST_FIELDS = [
+  ['firecrackerKernel', 'Firecracker kernel'],
+  ['firecrackerRootfs', 'Firecracker root filesystem'],
+  ['vmDisk', 'QEMU guest disk'],
+  ['vmKernel', 'QEMU guest kernel (optional)'],
+] as const;
 
 /** Saved sandbox settings and the providers this machine can actually run. */
 export function SandboxPanel({shown = true, detached = false}: {shown?: boolean; detached?: boolean}) {
@@ -262,7 +274,7 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     setNotice(undefined);
     setError(undefined);
     try {
-      if (await saveSandbox({dockerImage: draft.dockerImage.trim(), dockerNetwork: draft.dockerNetwork, sshHosts: draft.sshHosts})) {
+      if (await saveSandbox({...draft, dockerImage: draft.dockerImage.trim()})) {
         setDirty(false);
         setNotice('Sandbox settings saved.');
       } else {
@@ -293,11 +305,14 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={() => void check()} />
   </>}>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
-    <Text type="supporting" color="secondary">Sessions get sandbox_task only while their harness runs with full access — omp Full access or Claude Code Bypass permissions. Other sessions can&apos;t be given the tool.</Text>
+    <Text type="supporting" color="secondary">Local, top-level omp sessions in Full access can choose a ready provider with sandbox_task. Start or reconnect the session after changing these settings. Provider checks do not boot guests or mount a checkout.</Text>
     <ul className="tools-details">{snapshot.value?.statuses.map(status => <li key={status.kind}>
       <Text as="span" type="inherit" color="inherit" className={toneClass(availabilityTone(status.availability))}>{status.label}</Text>
       <Text as="span" type="inherit" color="inherit">{availabilityLabel(status.availability)} · {status.detail}</Text>
     </li>)}</ul>
+    {snapshot.value?.isolationBackend === 'ovnfs'
+      ? <Note>Change isolation will try an ovnfs checkout. If the mount fails, the run stops without editing your original files.</Note>
+      : <Note>Change isolation uses a separate Git checkout. Install ovnfs on Linux or macOS to prefer a copy-on-write checkout.</Note>}
     <Text as="span" type="inherit" color="inherit" className="tools-field-label">Runs</Text>
     {snapshot.value?.runs.length
       ? <ul className="tools-list">{snapshot.value.runs.map(run => <li key={run.run}>
@@ -326,7 +341,13 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
       </label>
       <Switch label="Give the container network access" value={draft.dockerNetwork} isDisabled={busy}
         onChange={dockerNetwork => {setDirty(true); setDraft({...draft, dockerNetwork});}} />
-      <Text as="span" type="inherit" color="inherit" className="tools-field-label">SSH hosts</Text>
+      <Note>Docker needs a local Linux daemon, a compatible image already on the machine, and the sandbox stub.</Note>
+      <Text as="span" type="inherit" color="inherit" className="tools-field-label">Virtual machines</Text>
+      <Note>Use trusted guest files and absolute paths. The Linux guest must run the sandbox stub on its first serial port. Firecracker requires KVM; desktop virtual machines run without network access.</Note>
+      {GUEST_FIELDS.map(([key, label]) => <TextInput key={key} htmlName={key} label={label} width="100%"
+        value={draft[key]} isDisabled={busy} autoComplete="off"
+        onChange={value => {setDirty(true); setDraft(current => current && {...current, [key]: value});}} />)}
+      <Text as="span" type="inherit" color="inherit" className="tools-field-label">Saved SSH hosts (Iced only)</Text>
       {draft.sshHosts.length === 0 ? <Note>No SSH hosts saved for sandbox runs.</Note> : <ul className="tools-chips">{draft.sshHosts.map(alias =>
         <li key={alias}><Text as="span" type="inherit" color="inherit">{alias}</Text><Button size="sm" variant="ghost" label={`Remove ${alias}`} isDisabled={busy}
           onClick={() => {setDirty(true); setDraft({...draft, sshHosts: draft.sshHosts.filter(item => item !== alias)});}} /></li>)}</ul>}

@@ -970,7 +970,7 @@ function Workspace() {
           : tile === 'tools'
             ? <section className="standalone-tools" aria-label="Tools"><ToolsPanel shown={visible.has(tile)} detached={detached} /></section>
           : tile === 'sandbox'
-            ? <section className="standalone-sandbox" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
+            ? <section className="standalone-sandbox tools-panel" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : <ConversationTile tile={tile} visible={visible} detached={detached} />}
