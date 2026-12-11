@@ -582,12 +582,28 @@ function parseTranscriptActivity(value: unknown): TranscriptActivity {
     : {kind, label, status, durationMs, preview: parseTranscriptActivityPreview(preview)};
 }
 
+function parseTranscriptTodos(value: unknown): NonNullable<Transcript['todos']> {
+  if (!Array.isArray(value)) throw new TypeError('Invalid transcript todos');
+  return value.map((todo: unknown) => {
+    if (typeof todo !== 'object' || todo === null || Array.isArray(todo)) {
+      throw new TypeError('Invalid transcript todo');
+    }
+    const {id, text, state, phase} = todo as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof text !== 'string' ||
+        (state !== 'pending' && state !== 'in_progress' && state !== 'done' && state !== 'blocked' && state !== 'cancelled') ||
+        (phase !== undefined && typeof phase !== 'string')) {
+      throw new TypeError('Invalid transcript todo');
+    }
+    return {id, text, state, ...(phase === undefined ? {} : {phase})};
+  });
+}
+
 export function parseTranscript(json: string): Transcript {
   const transcript: unknown = JSON.parse(json);
   if (typeof transcript !== 'object' || transcript === null || Array.isArray(transcript)) {
     throw new TypeError('Invalid transcript');
   }
-  const { messages, status, working, decisions, cwd, mode, composerActivity, disconnect } = transcript as Record<string, unknown>;
+  const { messages, status, working, decisions, cwd, mode, composerActivity, disconnect, todos } = transcript as Record<string, unknown>;
   if (!Array.isArray(messages) || typeof status !== 'string' || typeof working !== 'boolean' || !Array.isArray(decisions)) {
     throw new TypeError('Invalid transcript');
   }
@@ -628,6 +644,7 @@ export function parseTranscript(json: string): Transcript {
     working,
     ...(disconnect !== undefined && {disconnect}),
     ...(activity && {composerActivity: activity}),
+    ...(todos !== undefined && {todos: parseTranscriptTodos(todos)}),
     decisions: decisions.map(parsePendingDecision),
   };
 }

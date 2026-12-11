@@ -1,8 +1,15 @@
 import type {Transcript} from '../shared/api';
 
 export function sameTranscript(previous: Transcript, next: Transcript) {
+  const before = previous.todos;
+  const after = next.todos;
   return previous.cwd === next.cwd && previous.branch === next.branch && previous.mode === next.mode && previous.working === next.working && previous.status === next.status
     && previous.disconnect === next.disconnect
+    && (before?.length ?? 0) === (after?.length ?? 0)
+    && (!before?.length || before.every(({id, text, state, phase}, index) => {
+      const other = after![index];
+      return id === other.id && text === other.text && state === other.state && phase === other.phase;
+    }))
     && previous.composerActivity?.kind === next.composerActivity?.kind
     && previous.composerActivity?.detail === next.composerActivity?.detail
     && previous.messages.length === next.messages.length
