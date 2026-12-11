@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 
 const commandPrompt = 'Check the orchard irrigation lines';
 const filePrompt = 'Write the orchard checklist and add a pressure check';
-const orchardPath = 'orchard.md';
+const orchardPath = 'orchard.tsx';
 const zones = Array.from({length: 21}, (_, i) => String(i + 1).padStart(2, '0'));
 const readings = zones.map((zone, i) => `zone ${zone}: ${23 + i % 3}.${(i * 3) % 10} PSI`).join(' · ');
 
@@ -25,20 +25,20 @@ const commandChunks = [commandStart, commandAppend,
   ...rowChunks(zones.map((zone, i) => `Zone ${zone}: ${23 + i % 3} PSI · valve open`), 3),
   `\n${commandLong}`, ...rowChunks(commandTail, 2)];
 
-const writeStart = '# Irrigation';
-const writeAppend = ' checklist for the orchard';
-const writeStep = '- Inspect both valves';
-const writeLong = `- File the baseline readings: ${readings}`;
-const writeTail = '- Log water use in the orchard ledger';
+const writeStart = 'export function';
+const writeAppend = ' checkIrrigation(zone: string) {';
+const writeStep = '  const status = "ready";';
+const writeLong = `  logReadings("Baseline: ${readings}");`;
+const writeTail = '  return <Checklist status={status} />; }';
 const writeChunks = [writeStart, writeAppend,
-  ...rowChunks([writeStep, ...zones.map(zone => `- Inspect the valve and drip lines in zone ${zone}`)], 4),
+  ...rowChunks([writeStep, ...zones.map(zone => `  inspectValve("zone ${zone}");`)], 4),
   `\n${writeLong}`, `\n${writeTail}`];
 
-const editStart = '- Record';
-const editAppend = ' manifold pressure before opening the valves';
-const editSteps = zones.map(zone => `- Recheck the pressure and flow rate in zone ${zone}`);
-const editLong = `- Compare the manifold readings with the baseline: ${readings}`;
-const editTail = '- Save the signed pressure report';
+const editStart = '  const pressure =';
+const editAppend = ' measurePressure("manifold");';
+const editSteps = zones.map(zone => `  checkFlow("zone ${zone}");`);
+const editLong = `  logReadings("Compare with baseline: ${readings}");`;
+const editTail = '  savePressureReport(pressure);';
 const patchEnd = '*** End Patch';
 const editChunks = [`*** Begin Patch\n[${orchardPath}#A204]\nCUT 3.=3\nPUT >2:\n+${editStart}`, editAppend,
   ...rowChunks(editSteps.map(line => `+${line}`), 4),
@@ -46,8 +46,8 @@ const editChunks = [`*** Begin Patch\n[${orchardPath}#A204]\nCUT 3.=3\nPUT >2:\n
 const diffStart = `+3 ${editStart}`;
 const diffLong = `+${editSteps.length + 4} ${editLong}`;
 const diffTail = `+${editSteps.length + 5} ${editTail}`;
-const removedStep = `-3 - Inspect the valve and drip lines in zone ${zones[0]}`;
-const diffContext = `${editSteps.length + 6} - Inspect the valve and drip lines in zone ${zones[1]}`;
+const removedStep = '-3   const pressure = readPressure("manifold");';
+const diffContext = `${editSteps.length + 6}   inspectValve("zone ${zones[1]}");`;
 const diffChunks = [` 1 ${writeStart}${writeAppend}\n 2 ${writeStep}\n${removedStep}\n${diffStart}`, editAppend,
   ...rowChunks(editSteps.map((line, i) => `+${i + 4} ${line}`), 7),
   `\n${diffLong}`, `\n${diffTail}\n ${diffContext}`];
@@ -159,19 +159,30 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
     ];
   await contents.executeJavaScript(`(${trackMidLineReveals})(${JSON.stringify(streams)})`);
   pressKey(contents, 'Enter');
-  const previewLine = (kind, part, expected) => expectPage(contents, `${kind} ${part} line: ${expected}`,
-    ({transcript}, kind, part, expected) => {
-      const lines = transcript?.querySelectorAll(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part} > code`);
-      return lines && Array.from(lines).some(line => line.textContent.trim() === expected);
-    }, kind, part, expected);
+  const previewLine = (kind, part, expected, tokens) => expectPage(contents, `${kind} ${part} line: ${expected}`,
+    ({transcript}, kind, part, expected, tokens) => {
+      const pane = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part}`);
+      const line = [...(pane?.children ?? [])].find(line => line.textContent.trim() === expected.trim());
+      if (!line || !tokens) return !!line;
+      const painted = [...line.querySelectorAll('[class^="astryx-token-"]')];
+      if (!tokens.length) return painted.length === 0;
+      const matches = tokens.map(([type, text]) => painted.find(token =>
+        token.classList.contains(`astryx-token-${type}`) && token.textContent === text));
+      return matches.every(Boolean) && new Set(matches.map(token => getComputedStyle(token).color)).size > 1;
+    }, kind, part, expected, tokens ?? null);
+  const fileHeader = kind => expectPage(contents, `${kind} file header with the exact target path`, ({transcript}, kind, path) => {
+    const target = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-file-header samp`);
+    return target?.textContent === path && target.title === path;
+  }, kind, orchardPath);
   const clippedLine = (kind, part, fullLine, following) => expectPage(contents,
-    `${kind} ${part} with an ellipsized line and visible rows below it`, ({transcript}, kind, part, fullLine, following) => {
+    `${kind} ${part} with an ellipsized line and visible rows below it`, ({transcript}, kind, part, fullLine, following, scheme) => {
       const region = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part}`);
       const body = region?.closest('.transcript-activity-preview');
-      if (!body || body.scrollHeight <= body.clientHeight || body.scrollWidth !== body.clientWidth ||
+      const frame = body?.closest('.transcript-activity-detail');
+      if (!frame || body.scrollHeight <= body.clientHeight || body.scrollWidth !== body.clientWidth ||
         transcript.scrollWidth !== transcript.clientWidth ||
         [...body.children].some(pane => pane.scrollHeight > pane.clientHeight + 1)) return false;
-      const clipped = Array.from(region.children).find(line => line.textContent.trim() === fullLine);
+      const clipped = Array.from(region.children).find(line => line.textContent.trim() === fullLine.trim());
       if (!clipped || clipped.scrollWidth <= clipped.clientWidth) return false;
       if (!getComputedStyle(clipped).fontFamily.startsWith('"JetBrains Mono"') ||
         !Array.from(document.fonts).some(face => face.family.includes('JetBrains Mono') && face.status === 'loaded')) return false;
@@ -179,6 +190,32 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
       if (textOverflow !== 'ellipsis' || !['hidden', 'clip'].includes(overflowX)) return false;
       const viewport = body.getBoundingClientRect();
       const first = clipped.getBoundingClientRect();
+      const inner = frame.getBoundingClientRect();
+      const style = getComputedStyle(frame);
+      const corners = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
+      const borders = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+      if (!corners.every(radius => parseFloat(radius) > 0) || !borders.every(width => parseFloat(width) === 0)) return false;
+      if (scheme === 'dark') {
+        const canvas = document.createElement('canvas').getContext('2d');
+        const measure = fill => {
+          canvas.clearRect(0, 0, 1, 1);
+          canvas.fillStyle = fill;
+          canvas.fillRect(0, 0, 1, 1);
+          const [r, g, b, alpha] = canvas.getImageData(0, 0, 1, 1).data;
+          return {light: r * .2126 + g * .7152 + b * .0722, alpha};
+        };
+        let backdrop;
+        for (let node = transcript; node; node = node.parentElement) {
+          const candidate = measure(getComputedStyle(node).backgroundColor);
+          if (candidate.alpha === 255) { backdrop = candidate; break; }
+        }
+        const fill = measure(style.backgroundColor);
+        if (!backdrop || fill.alpha !== 255 || fill.light <= backdrop.light) return false;
+      }
+      const scrollbar = body.offsetWidth - body.clientWidth;
+      const reachesEdges = rect => Math.abs(rect.left - inner.left) <= 1 &&
+        Math.abs(rect.right - (inner.right - scrollbar)) <= 1;
+      if (!reachesEdges(first)) return false;
       const lineHeight = parseFloat(getComputedStyle(clipped).lineHeight);
       if (viewport.height > 10 * lineHeight + 1) return false;
       const inView = (line, rect) => rect.height > 0 && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
@@ -188,16 +225,17 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
       let bottom = first.bottom;
       for (const expected of following) {
         line = line.nextElementSibling;
-        if (line?.textContent.trim() !== expected) return false;
+        if (line?.textContent.trim() !== expected.trim()) return false;
         const rect = line.getBoundingClientRect();
-        if (Math.abs(rect.height - first.height) > 1 || rect.top < bottom - 1 || !inView(line, rect)) return false;
+        if (!reachesEdges(rect) || Math.abs(rect.height - first.height) > 1 || rect.top < bottom - 1 || !inView(line, rect)) return false;
         bottom = rect.bottom;
       }
       return true;
-    }, kind, part, fullLine, following);
+    }, kind, part, fullLine, following, scheme);
   if (mode === 'command') {
     const [[kind, part, start, end]] = streams;
-    await previewLine(kind, part, start);
+    await previewLine(kind, 'input', './check-irrigation --beds east,west', []);
+    await previewLine(kind, part, start, []);
     const initial = await expectPage(contents, 'the running command duration', ({transcript}) =>
       transcript?.querySelector('[data-preview-kind="command"][data-status="running"] .transcript-activity-duration')?.textContent);
     await previewLine(kind, part, end);
@@ -216,12 +254,18 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
   } else {
     const [[write, input, writeStart, writeEnd], [edit, , editStart, editEnd], [, output, diffStart, diffEnd]] = streams;
     await previewLine(write, input, writeStart);
-    await previewLine(write, input, writeEnd);
-    await previewLine(write, input, '- Inspect the valve and drip lines in zone 10');
-    await previewLine(write, input, '- Inspect the valve and drip lines in zone 21');
+    await fileHeader(write);
+    await previewLine(write, input, writeEnd, [['keyword', 'export'], ['function', 'checkIrrigation']]);
+    await previewLine(write, input, 'inspectValve("zone 10");', [['function', 'inspectValve'], ['string', '"zone 10"']]);
+    await previewLine(write, input, 'inspectValve("zone 21");');
     await clippedLine(write, input, writeLong, [writeTail]);
+    await previewLine(write, input, writeTail, [['keyword', 'return'], ['type', 'Checklist'], ['operator', '<']]);
     await previewLine(edit, input, editStart);
-    await previewLine(edit, input, editEnd);
+    await fileHeader(edit);
+    await previewLine(edit, input, `[${orchardPath}#A204]`, []);
+    await previewLine(edit, input, 'PUT >2:', []);
+    await previewLine(edit, input, 'CUT 3.=3', []);
+    await previewLine(edit, input, editEnd, [['keyword', 'const'], ['function', 'measurePressure'], ['string', '"manifold"']]);
     await previewLine(edit, input, `+${editSteps[9]}`);
     await previewLine(edit, input, `+${editSteps[20]}`);
     await clippedLine(edit, input, `+${editLong}`, [`+${editTail}`, patchEnd]);
@@ -239,7 +283,16 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
           : r > g && r > b && br > bg && br > bb;
       });
     }, removedStep, diffStart);
-    await previewLine(edit, output, diffEnd);
+    await previewLine(edit, output, diffEnd, [['keyword', 'const'], ['function', 'Pressure'], ['string', '"manifold"']]);
+    await expectPage(contents, 'only the changed parts of the two replacement lines have stronger diff paint', ({transcript}, removed, added) => {
+      const lines = [...(transcript?.querySelectorAll('[data-preview-kind="edit"] .transcript-activity-preview-output > code') ?? [])];
+      return [[removed, 'read'], [added, 'measure']].every(([text, expected]) => {
+        const line = lines.find(node => node.textContent === text);
+        const changes = [...(line?.querySelectorAll('[data-diff-fragment]') ?? [])];
+        return changes.map(fragment => fragment.textContent).join('') === expected &&
+          changes.every(fragment => getComputedStyle(fragment).backgroundColor !== 'rgba(0, 0, 0, 0)');
+      });
+    }, removedStep, diffEnd);
     await previewLine(edit, output, `+17 ${editSteps[13]}`);
     await clippedLine(edit, output, diffLong, [diffTail, diffContext]);
     await expectPage(contents, 'the previous write collapsed', ({transcript}) => !!transcript?.querySelector('[data-preview-kind="write"] [aria-expanded="false"]'));

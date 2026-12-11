@@ -10,6 +10,7 @@ export function sameTranscript(previous: Transcript, next: Transcript) {
       return message.id === other.id && message.role === other.role && message.text === other.text
         && a?.kind === b?.kind && a?.label === b?.label && a?.status === b?.status && a?.durationMs === b?.durationMs
         && a?.preview?.kind === b?.preview?.kind && a?.preview?.input === b?.preview?.input
+        && a?.preview?.path === b?.preview?.path
         && a?.preview?.output === b?.preview?.output && a?.preview?.startedAt === b?.preview?.startedAt
         && message.images?.length === other.images?.length
         && (!message.images || message.images.every((image, i) =>

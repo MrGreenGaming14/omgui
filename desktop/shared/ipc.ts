@@ -475,13 +475,14 @@ function parseTranscriptActivityPreview(value: unknown): TranscriptActivityPrevi
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity preview');
   }
-  const {kind, input, output, startedAt} = value as Record<string, unknown>;
+  const {kind, input, output, path, startedAt} = value as Record<string, unknown>;
   if ((kind !== 'command' && kind !== 'edit' && kind !== 'write') ||
       typeof input !== 'string' || typeof output !== 'string' ||
+      (path !== undefined && typeof path !== 'string') ||
       (startedAt !== undefined && (typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt < 0))) {
     throw new TypeError('Invalid transcript activity preview');
   }
-  return startedAt === undefined ? {kind, input, output} : {kind, input, output, startedAt};
+  return {kind, input, output, ...(path === undefined ? {} : {path}), ...(startedAt === undefined ? {} : {startedAt})};
 }
 
 function parseTranscriptActivity(value: unknown): TranscriptActivity {

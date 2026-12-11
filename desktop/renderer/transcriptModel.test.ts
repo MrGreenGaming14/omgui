@@ -7,7 +7,7 @@ function call(id: string, preview: TranscriptActivityPreview, status: 'pending' 
   return {id, role: 'tool', text: '', activity: {kind: 'tool', label: id, status, durationMs: null, preview}};
 }
 
-test('transcript polling does not discard input, output or start changes on an existing call', () => {
+test('transcript polling does not discard input, output, path or start changes on an existing call', () => {
   const command = {kind: 'command', input: 'printf first', output: 'first\n'} as const;
   const snapshot = (preview: TranscriptActivityPreview): Transcript => ({
     messages: [call('command', preview, 'running')], status: '', working: true, decisions: [],
@@ -21,6 +21,8 @@ test('transcript polling does not discard input, output or start changes on an e
     assert.equal(sameTranscript(previous, snapshot(update)), false);
   }
   assert.equal(sameTranscript(previous, snapshot({...command})), true);
+  const write = {kind: 'write', input: 'const value = 1;', output: ''} as const;
+  assert.equal(sameTranscript(snapshot(write), snapshot({...write, path: 'orchard.ts'})), false);
 });
 
 test('a pending edit or write takes over the default preview without a start time', () => {

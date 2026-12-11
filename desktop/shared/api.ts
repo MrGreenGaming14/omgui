@@ -42,6 +42,7 @@ export interface TranscriptActivityPreview {
   kind: 'command' | 'edit' | 'write';
   input: string;
   output: string;
+  path?: string;
   startedAt?: number;
 }
 

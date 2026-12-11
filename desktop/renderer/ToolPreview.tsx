@@ -1,6 +1,7 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {tokenize} from '@astryxdesign/core/CodeBlock';
 import {VStack} from '@astryxdesign/core/Layout';
 import type {TranscriptActivityPreview} from '../shared/api';
 import {type PreviewReveal, updatePreviewReveal} from './toolPreviewModel';
@@ -41,52 +42,196 @@ function usePreviewText(text: string, animate: boolean, animateInitially: boolea
     return () => window.clearTimeout(timer);
   }, [steps]);
 
-  return end === text.length ? text : text.slice(0, end);
+  return end;
 }
 
-function PreviewLine({line, diff, patchInput}: {line: string; diff: boolean; patchInput: boolean}) {
-  const tone = !diff ? undefined : line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
-    : (line.startsWith('-') && !line.startsWith('--- ')) ||
-      (patchInput && (/^CUT \d/.test(line) || line === 'REM' || line.startsWith('*** Delete File: '))) ? 'removed' : undefined;
-  return <code data-diff={tone}>{line}</code>;
+type PreviewMode = 'plain' | 'source' | 'patch' | 'diff';
+type TextRange = {start: number; end: number};
+interface PreviewRow {
+  line: string;
+  start: number;
+  tone?: 'added' | 'removed';
+  sourceStart?: number;
+  language?: string;
+  changed?: TextRange;
 }
 
-const PreviewText = memo(function PreviewText({shown, label, part, diff}: {
-  shown: string; label: string; part: 'input' | 'output'; diff: boolean;
-}) {
-  const lastBreak = shown.lastIndexOf('\n');
-  const completed = lastBreak < 0 ? undefined : shown.slice(0, lastBreak);
-  const lines = useMemo(() => completed?.split('\n').map((line, index) => (
-    // Keep the actual separator in the DOM for copying; the code blocks break visually.
-    <Fragment key={index}><PreviewLine line={line} diff={diff} patchInput={part === 'input'} />{'\n'}</Fragment>
-  )), [completed, diff, part]);
+function fileLanguage(path: string | undefined) {
+  const extension = path && /\.([\w+]+)$/.exec(path)?.[1].toLowerCase();
+  switch (extension) {
+    case 'cts': case 'mts': return 'ts';
+    case 'cjs': case 'mjs': return 'js';
+    case 'h': return 'c';
+    case 'rs': return 'rust';
+    default: return extension || undefined;
+  }
+}
 
-  if (!shown) return null;
-  return <pre className={`transcript-activity-preview-${part}`} aria-label={label}>
-    {lines}<PreviewLine line={shown.slice(lastBreak + 1)} diff={diff} patchInput={part === 'input'} /></pre>;
+function patchPath(line: string) {
+  return /^\[(.+)#[\da-f]{4}\]\r?$/i.exec(line)?.[1]
+    ?? /^\*\*\* (?:Add|Update|Delete) File: ([^\r]+)/.exec(line)?.[1];
+}
+
+function patchLanguage(input: string) {
+  let language: string | undefined;
+  let foundFile = false;
+  for (const line of input.split('\n')) {
+    const path = patchPath(line);
+    if (!path) continue;
+    const next = fileLanguage(path);
+    if (foundFile && language !== next) return undefined;
+    language = next;
+    foundFile = true;
+  }
+  return language;
+}
+
+function markReplacement(before: PreviewRow, after: PreviewRow) {
+  if (before.sourceStart === undefined || after.sourceStart === undefined) return;
+  const oldText = before.line.slice(before.sourceStart);
+  const newText = after.line.slice(after.sourceStart);
+  if (oldText === newText) return;
+  const limit = Math.min(oldText.length, newText.length);
+  let prefix = 0;
+  while (prefix < limit && oldText[prefix] === newText[prefix]) prefix++;
+  if (prefix > 0 && oldText.codePointAt(prefix - 1)! > 0xffff) prefix--;
+  let suffix = 0;
+  while (prefix + suffix < limit && oldText.at(-1 - suffix) === newText.at(-1 - suffix)) suffix++;
+  if (suffix > 0 && oldText.codePointAt(oldText.length - suffix - 1)! > 0xffff) suffix--;
+  if (prefix === 0 && suffix === 0) return;
+  before.changed = {start: before.sourceStart + prefix, end: before.line.length - suffix};
+  after.changed = {start: after.sourceStart + prefix, end: after.line.length - suffix};
+}
+
+function previewRows(text: string, mode: PreviewMode, language: string | undefined) {
+  const lines = text.split('\n');
+  const isDiff = mode === 'patch' || mode === 'diff';
+  const unified = isDiff && /^(?:diff --git |@@(?: |$)|--- .*\n\+\+\+ )/m.test(text);
+  let start = 0;
+  const rows = lines.map((line, index): PreviewRow => {
+    const row: PreviewRow = {line, start};
+    start += line.length + 1;
+    if (mode === 'source') {
+      row.sourceStart = 0;
+    } else if (isDiff) {
+      const oldHeader = line.startsWith('--- ') && lines[index + 1]?.startsWith('+++ ');
+      const newHeader = line.startsWith('+++ ') && lines[index - 1]?.startsWith('--- ');
+      const path = oldHeader || newHeader ? /^(?:---|\+\+\+) (?:[ab]\/)?([^\t\r]+)/.exec(line)?.[1]
+        : mode === 'patch' ? patchPath(line) : undefined;
+      if (path && path !== '/dev/null') language = fileLanguage(path);
+      const patchDeletion = mode === 'patch' && (/^CUT \d/.test(line) || line.trimEnd() === 'REM' ||
+        line.startsWith('*** Delete File: '));
+      if (patchDeletion) {
+        row.tone = 'removed';
+      } else if (!oldHeader && !newHeader) {
+        const numbered = mode === 'diff' && !unified ? /^[ +\-] *\d+ /.exec(line) : null;
+        if (line.startsWith('+')) row.tone = 'added';
+        else if (line.startsWith('-')) row.tone = 'removed';
+        if (row.tone || numbered || unified && line.startsWith(' ')) row.sourceStart = numbered?.[0].length ?? 1;
+      }
+    }
+    if (row.sourceStart !== undefined) row.language = language;
+    return row;
+  });
+
+  if (mode === 'diff') {
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i - 1].tone === 'removed' && rows[i].tone === 'added' &&
+          rows[i - 2]?.tone !== 'removed') {
+        markReplacement(rows[i - 1], rows[i]);
+      }
+    }
+  }
+  return rows;
+}
+
+const PreviewLine = memo(function PreviewLine({row, length}: {row: PreviewRow; length: number}) {
+  const {line, tone, sourceStart, language, changed} = row;
+  const tokens = useMemo(() => language && sourceStart !== undefined
+    ? tokenize(line.slice(sourceStart), language)[0] : undefined, [line, sourceStart, language]);
+  if (!tokens?.length && !changed) return <code data-diff={tone}>{line.slice(0, length)}</code>;
+
+  const parts: ReactNode[] = [];
+  function append(start: number, end: number, className?: string, diffFragment?: boolean) {
+    if (start >= end) return;
+    const value = line.slice(start, end);
+    parts.push(className || diffFragment
+      ? <span key={start} className={className} data-diff-fragment={diffFragment || undefined}>{value}</span> : value);
+  }
+  function paint(start: number, end: number, type?: string) {
+    end = Math.min(end, length);
+    const className = type && `astryx-token-${type}`;
+    if (changed && changed.start < changed.end && start < changed.end && end > changed.start) {
+      append(start, Math.min(end, changed.start), className);
+      append(Math.max(start, changed.start), Math.min(end, changed.end), className, true);
+      append(Math.max(start, changed.end), end, className);
+    } else append(start, end, className);
+  }
+  let offset = 0;
+  if (sourceStart !== undefined && tokens) {
+    for (const token of tokens) {
+      const start = sourceStart + token.start;
+      if (start >= length) break;
+      paint(offset, start);
+      offset = sourceStart + token.end;
+      paint(start, offset, token.type);
+    }
+  }
+  paint(offset, length);
+  return <code data-diff={tone}>{parts}</code>;
 });
 
-export const ToolPreview = memo(function ToolPreview({kind, input, output, live, animateInitially}: TranscriptActivityPreview & {
+const PreviewText = memo(function PreviewText({text, end, label, part, mode, language}: {
+  text: string; end: number; label: string; part: 'input' | 'output'; mode: PreviewMode; language?: string;
+}) {
+  const rows = useMemo(() => previewRows(text, mode, language), [text, mode, language]);
+  const lastBreak = end > 0 ? text.lastIndexOf('\n', end - 1) : -1;
+  const completed = useMemo(() => {
+    const lines = [];
+    for (const row of rows) {
+      if (row.start > lastBreak) break;
+      // Keep the actual separator in the DOM for copying; the code blocks break visually.
+      lines.push(<Fragment key={row.start}><PreviewLine row={row} length={row.line.length} />{'\n'}</Fragment>);
+    }
+    return lines;
+  }, [rows, lastBreak]);
+
+  if (!end) return null;
+  const tail = rows[completed.length];
+  return <pre className={`transcript-activity-preview-${part}`} aria-label={label}>
+    {completed}
+    <Fragment key={tail.start}><PreviewLine row={tail} length={end - tail.start} /></Fragment>
+  </pre>;
+});
+
+export const ToolPreview = memo(function ToolPreview({kind, input, output, path, live, animateInitially}: TranscriptActivityPreview & {
   live: boolean; animateInitially: boolean;
 }) {
   const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
   const reduceMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
   const animate = live && !reduceMotion;
-  const shownInput = usePreviewText(input, animate, animateInitially);
-  const shownOutput = usePreviewText(output, animate, animateInitially);
+  const inputEnd = usePreviewText(input, animate, animateInitially);
+  const outputEnd = usePreviewText(output, animate, animateInitially);
+  const language = fileLanguage(path);
+  const editPatch = kind === 'edit' && (!path || /^(?:\*{1,3}(?: |$)|\[[^\n]*#|diff --git |@@|[+-])/m.test(input));
+  const showEditOutput = kind === 'edit' && output.length > 0;
+  const outputLanguage = useMemo(() => showEditOutput ? language ?? patchLanguage(input) : undefined,
+    [showEditOutput, language, input]);
   const viewport = useRef<HTMLDivElement>(null);
   const follows = useRef(live);
   useLayoutEffect(() => {
     const element = viewport.current;
     if (element && follows.current) element.scrollTop = element.scrollHeight;
-  }, [shownInput, shownOutput]);
+  }, [input, inputEnd, output, outputEnd]);
 
   return <VStack ref={viewport} gap={0} className="transcript-activity-preview" role="region"
     aria-label={label} tabIndex={0} onScroll={event => {
       const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
       follows.current = scrollHeight - scrollTop - clientHeight <= 1;
     }}>
-    <PreviewText shown={shownInput} label={label} part="input" diff={kind === 'edit'} />
-    <PreviewText shown={shownOutput} label="Tool output" part="output" diff={kind === 'edit'} />
+    <PreviewText text={input} end={inputEnd} label={label} part="input" language={language}
+      mode={kind === 'command' ? 'plain' : editPatch ? 'patch' : 'source'} />
+    <PreviewText text={output} end={outputEnd} label="Tool output" part="output" language={outputLanguage}
+      mode={kind === 'edit' ? 'diff' : 'plain'} />
   </VStack>;
 });

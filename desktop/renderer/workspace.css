@@ -450,10 +450,10 @@ body,
 
 .transcript-activity-detail:has(.transcript-activity-preview) {
   --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
-  --preview-stroke: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 40%);
   position: relative;
-  padding: var(--spacing-2);
-  border: thin solid var(--preview-stroke);
+  padding: var(--spacing-2) 0;
+  border: 0;
+  border-radius: var(--radius-container);
   background: var(--preview-fill);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: var(--text-code-size);
@@ -462,8 +462,31 @@ body,
 }
 
 [data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
-  --preview-fill: var(--color-syntax-background, var(--color-background-surface));
-  --preview-stroke: color-mix(in srgb, var(--preview-fill), var(--color-text-primary) 18%);
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 16%);
+}
+
+.transcript-file-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-2);
+  margin-block-end: var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+/* Truncate the directory end first; keep the filename visible in narrow tiles. */
+.transcript-file-header samp {
+  direction: rtl;
+  text-align: start;
+  font: inherit;
+  color: var(--color-syntax-function);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transcript-file-header + .transcript-activity-preview {
+  max-block-size: 9lh;
 }
 
 .transcript-activity-detail:has(.transcript-command-clock) {
@@ -479,6 +502,7 @@ body,
   align-items: center;
   gap: var(--spacing-1);
   padding-inline: var(--spacing-1);
+  border-radius: var(--radius-element);
   background: var(--color-background-body);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
@@ -497,6 +521,7 @@ body,
 .transcript-activity-preview-output {
   box-sizing: border-box;
   min-inline-size: 0;
+  inline-size: 100%;
   max-inline-size: 100%;
   margin: 0;
   padding: 0;
@@ -508,7 +533,7 @@ body,
 }
 
 .transcript-activity-preview-input + .transcript-activity-preview-output {
-  border-block-start: thin solid var(--color-border);
+  margin-block-start: var(--spacing-1);
 }
 
 .transcript-activity .transcript-activity-detail .transcript-activity-preview :is(pre, code) {
@@ -517,6 +542,7 @@ body,
 
 .transcript-activity-preview > pre > code {
   display: block;
+  padding-inline: var(--spacing-2);
   min-block-size: 1lh;
   overflow: hidden;
   white-space: pre;
@@ -524,11 +550,18 @@ body,
 }
 
 .transcript-activity-preview [data-diff='added'] {
-  color: var(--color-syntax-string);
-  background-color: color-mix(in srgb, var(--color-syntax-string) 14%, transparent);
+  --diff-ink: var(--color-syntax-string);
 }
 
 .transcript-activity-preview [data-diff='removed'] {
-  color: var(--color-text-error);
-  background-color: color-mix(in srgb, var(--color-text-error) 14%, transparent);
+  --diff-ink: var(--color-text-error);
+}
+
+.transcript-activity-preview [data-diff] {
+  color: var(--diff-ink);
+  background: color-mix(in srgb, var(--diff-ink) 18%, transparent);
+}
+
+.transcript-activity-preview [data-diff-fragment] {
+  background: color-mix(in srgb, var(--diff-ink) 24%, transparent);
 }

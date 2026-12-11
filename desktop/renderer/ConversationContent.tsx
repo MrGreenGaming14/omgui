@@ -218,6 +218,11 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
+      {expanded && preview?.path && preview.kind !== 'command' && <header className="transcript-file-header">
+        <Icon icon={FileIcon} size="xsm" />
+        <strong>{preview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
+        <samp title={preview.path}><bdi>{preview.path}</bdi></samp>
+      </header>}
       {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
       {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">

@@ -224,9 +224,33 @@ fn preview_input(kind: &str, input: &Node) -> Option<String> {
     json_field(text, names)
 }
 
-fn with_preview(mut activity: Value, kind: &str, input: String, output: &str, started_at: Option<i64>) -> Value {
+fn single_patch_path(input: &str) -> Option<&str> {
+    let mut target = None;
+    let mut lines = input.lines().peekable();
+    while let Some(line) = lines.next() {
+        let anchor = line.strip_prefix('[').and_then(|line| line.strip_suffix(']'))
+            .and_then(|line| line.rsplit_once('#'))
+            .filter(|(_, tag)| tag.len() == 4 && tag.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .map(|(path, _)| path);
+        let unified = line.strip_prefix("--- ").and_then(|old| {
+            let new = (*lines.peek()?).strip_prefix("+++ ")?.split('\t').next()?;
+            lines.next();
+            let (path, prefix) = if new == "/dev/null" { (old.split('\t').next()?, "a/") } else { (new, "b/") };
+            Some(path.strip_prefix(prefix).unwrap_or(path))
+        });
+        let path = anchor.or(unified).or_else(|| ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+            .into_iter().find_map(|prefix| line.strip_prefix(prefix)));
+        let Some(path) = path.filter(|path| !path.is_empty()) else { continue; };
+        if target.is_some_and(|target| target != path) { return None; }
+        target = Some(path);
+    }
+    target
+}
+
+fn with_preview(mut activity: Value, kind: &str, input: String, output: &str, path: Option<String>, started_at: Option<i64>) -> Value {
     if !input.is_empty() || !output.is_empty() || started_at.is_some() {
         let mut preview = serde_json::json!({ "kind": kind, "input": input, "output": output });
+        if let Some(path) = path { preview["path"] = path.into(); }
         if let Some(started_at) = started_at { preview["startedAt"] = started_at.into(); }
         activity["preview"] = preview;
     }
@@ -309,7 +333,7 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
     let command = if kind == "command" && title.is_none() {
         summary_line(&preview_input).map(|line| format!("Ran {line}"))
     } else { None };
-    let file = if matches!(preview_kind, Some("write" | "edit")) && title.is_none() {
+    let file = if matches!(preview_kind, Some("write" | "edit")) {
         input.and_then(|input| json_field(&input.text, &["path", "file_path"]))
     } else { None };
     let label = command.unwrap_or_else(|| {
@@ -324,7 +348,10 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
             .or_else(|| (preview_kind == "command").then(|| shell_output(dom, call)).flatten())
             .unwrap_or_default();
         let started_at = call.int_attr(attr::STARTED).filter(|_| status != Some("pending"));
-        with_preview(meta, preview_kind, preview_input, output, started_at)
+        let path = file.or_else(|| if preview_kind == "edit" {
+            single_patch_path(&preview_input).map(str::to_owned)
+        } else { None });
+        with_preview(meta, preview_kind, preview_input, output, path, started_at)
     } else { meta };
     projected
 }
@@ -365,7 +392,7 @@ fn project_job(job: &Node) -> Value {
     let mut projected = row(job, "tool", text);
     let meta = activity(kind, &label, status, duration(job, status));
     projected["activity"] = if is_shell(job) {
-        with_preview(meta, "command", job.str_attr(attr::COMMAND).unwrap_or_default().to_owned(), &job.text, job.int_attr(attr::STARTED))
+        with_preview(meta, "command", job.str_attr(attr::COMMAND).unwrap_or_default().to_owned(), &job.text, None, job.int_attr(attr::STARTED))
     } else { meta };
     projected
 }
@@ -535,7 +562,7 @@ mod tests {
         })));
         assert_eq!(pending["messages"][0]["activity"], json!({
             "kind":"file","label":"Wrote notes.txt","status":"pending","durationMs":null,
-            "preview":{"kind":"write","input":"draft","output":""}
+            "preview":{"kind":"write","input":"draft","output":"","path":"notes.txt"}
         }));
         let next = frame(30, tool_block(0, "toolcall_delta", json!({"delta":r#"\uDE80\nrow"#})));
         assert_eq!(next["messages"][0]["activity"]["preview"]["input"], "draft🚀\nrow");
@@ -545,14 +572,15 @@ mod tests {
         assert_eq!(finalized["messages"][0]["activity"]["preview"]["input"], "ready 🚀\n");
         assert!(finalized["messages"][0]["activity"]["preview"].get("startedAt").is_none());
         frame(80, json!({"type":"tool_execution_start","toolCallId":"write","toolName":"write",
-            "args":{"path":"notes.txt","content":"ready 🚀\n"}
+            "intent":"Save the notes","args":{"path":"notes.txt","content":"ready 🚀\n"}
         }));
         let writing = frame(90, json!({"type":"tool_execution_update","toolCallId":"write","toolName":"write",
             "partialResult":{"content":[{"type":"text","text":"Writing 11 bytes to notes.txt..."}]}
         }));
+        assert_eq!(writing["messages"][0]["activity"]["label"], "Wrote Save the notes");
         assert_eq!(&writing["messages"][0]["id"], &pending["messages"][0]["id"]);
         assert_eq!(writing["messages"][0]["activity"]["preview"], json!({
-            "kind":"write","input":"ready 🚀\n","output":"Writing 11 bytes to notes.txt...","startedAt":80
+            "kind":"write","input":"ready 🚀\n","output":"Writing 11 bytes to notes.txt...","path":"notes.txt","startedAt":80
         }));
     }
 
@@ -569,7 +597,7 @@ mod tests {
             "update":{"streaming":true,"files":[{"path":"notes.txt","diff":"-old\n+new"}]}
         }));
         assert_eq!(updating["messages"][0]["activity"]["preview"], json!({
-            "kind":"edit","input":input,"output":"-old\n+new"
+            "kind":"edit","input":input,"output":"-old\n+new","path":"notes.txt"
         }));
         frame(30, tool_block(0, "toolcall_end", json!({
             "toolCall":{"id":"edit","name":"edit","arguments":{"input":input},"type":"toolCall"}
@@ -590,6 +618,14 @@ mod tests {
         assert_eq!(stopped["messages"][1]["activity"]["preview"], json!({
             "kind":"edit","input":"+different\nline","output":""
         }));
+    }
+
+    #[test]
+    fn patch_header_only_names_a_single_target() {
+        assert_eq!(single_patch_path("[src/notes#draft.tsx#ABCD]\nPUT >2:\n+new\n[src/notes#draft.tsx#CAFE]"),
+            Some("src/notes#draft.tsx"));
+        assert_eq!(single_patch_path("--- a/src/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old"), Some("src/old.ts"));
+        assert_eq!(single_patch_path("*** Add File: src/new.ts\n+new\n[docs/notes.md#ABCD]\nREM"), None);
     }
 
     #[test]
