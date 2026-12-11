@@ -13,6 +13,7 @@ import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
+const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -20,12 +21,21 @@ const desktop = dirname(script);
 const renderer = new URL('./dist/renderer/index.html', import.meta.url);
 const appData = () => join(process.env.XDG_DATA_HOME, 'omgui');
 
-async function childRun(name, executable, args, env, timeout) {
-  const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit'});
+async function childRun(name, executable, args, env, timeout, {processGroup = false} = {}) {
+  const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit', detached: processGroup});
+  const stop = () => {
+    if (!processGroup) return child.kill('SIGKILL');
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  };
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill('SIGKILL');
+    stop();
   }, timeout);
   try {
     const [code, signal] = await once(child, 'close');
@@ -33,6 +43,8 @@ async function childRun(name, executable, args, env, timeout) {
     assert.equal(code, 0, `${name} failed (${signal ?? `exit ${code}`})`);
   } finally {
     clearTimeout(timer);
+    // If startup or an assertion failed, don't leave Chromium helpers running.
+    if (processGroup) stop();
   }
 }
 
@@ -71,6 +83,9 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
+    const electron = join(electronPackage, 'dist', executable);
+    const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
     const harness = liveToolsFlag ? 'omp' : 'codex';
     const fixture = fileURLToPath(new URL(liveToolsFlag ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
     await Promise.all([
@@ -79,12 +94,10 @@ async function launch() {
     ]);
     if (!liveToolsFlag) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
-    const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', '--session-feedback-only', liveToolsFlag, '--dark'].includes(flag))];
-    const electronEnv = {...env, LP_NUM_THREADS: '1'};
     await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
     if (liveToolsFlag) {
       console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
@@ -106,6 +119,35 @@ async function launch() {
   } finally {
     await rm(temporary, {recursive: true, force: true});
   }
+}
+
+async function replayWorkbenchReset(electron, env) {
+  const layout = join(env.XDG_DATA_HOME, 'omgui', 'electron-layout.json');
+  const snapshot = async () => {
+    // Startup input focus can change independently of the saved arrangement.
+    const {focus, ...arrangement} = JSON.parse(await readFile(layout, 'utf8'));
+    return arrangement;
+  };
+  const run = phase => childRun(`Workbench reset: ${phase}`, electron,
+    ['--disable-background-networking', '--disable-breakpad', script, '--workbench-reset-only'],
+    {...env, OMGUI_SMOKE_RESET_PHASE: phase}, 20_000, {processGroup: true});
+
+  await run('arrange');
+  const customized = await snapshot();
+  await run('cancel');
+  assert.deepEqual(await snapshot(), customized, 'Cancel and Escape must leave the saved arrangement unchanged after quit');
+
+  await run('confirm');
+  const reset = await snapshot();
+  const {root} = reset;
+  assert.deepEqual(
+    [root.axis, root.first.tabs, root.first.active, root.second.tabs, root.second.active],
+    ['row', ['sidebar'], 'sidebar', ['chat'], 'chat'],
+    'Confirmed reset must write the default layout, not merely fall back to it on launch',
+  );
+  await run('relaunch');
+  assert.deepEqual(await snapshot(), reset, 'Relaunch must keep the saved default arrangement');
+  console.log('Desktop workbench reset smoke passed: Cancel and Escape preserve the customized layout; confirmed reset persists');
 }
 
 async function waitFor(check, describe) {
@@ -168,6 +210,7 @@ function inPage(action, args) {
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
   const menu = document.querySelector('[popover]:popover-open');
   const main = [...document.querySelectorAll('main, [role="main"]')].find(visible);
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
@@ -204,7 +247,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneRect, point, ready, resetDialog, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -327,6 +370,117 @@ async function screenshot(contents, variant) {
   assert.ok(!image.isEmpty(), `Chromium returned no screenshot for ${path}`);
   await mkdir(dirname(path), {recursive: true});
   await writeFile(path, image.toPNG());
+}
+
+function resetReplayGeometry({nav, paneRect, visible}, customized) {
+  const workbench = document.querySelector('.tile-workbench[data-compact="false"]');
+  if (!workbench || innerWidth !== 1280 || innerHeight !== 800 || !visible(nav)) return null;
+  const panes = [...workbench.querySelectorAll('[data-pane]')].filter(visible).map(pane => ({
+    tabs: [...pane.querySelectorAll('.tile-bar [role="tab"]')].map(tab => [
+      tab.dataset.tile, tab.getAttribute('aria-selected') === 'true',
+    ]),
+    bounds: paneRect(pane.dataset.activeTile),
+  }));
+  const tabs = [[['sidebar', true]], [['chat', true]]];
+  if (customized) tabs.push([['decisions', true], ['composer', false]]);
+  if (JSON.stringify(panes.map(pane => pane.tabs)) !== JSON.stringify(tabs)) return null;
+
+  const [sidebar, chat, bottom] = panes;
+  if (sidebar.bounds.right > chat.bounds.left + 1) return null;
+  if (customized && (chat.bounds.bottom > bottom.bounds.top + 1 ||
+      Math.abs(chat.bounds.left - bottom.bounds.left) > 1 ||
+      !visible(document.querySelector('[aria-label="Pending decisions"]')))) return null;
+  return panes;
+}
+
+async function exerciseWorkbenchReset(window, phase) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1280, 800);
+  window.focus();
+  contents.focus();
+  const checkpoint = join(process.env.OMGUI_SMOKE_ROOT, 'workbench-reset-smoke.json');
+  const geometry = (description, customized) => expectPage(contents, description, resetReplayGeometry, customized);
+  const defaults = () => geometry('the default Sidebar and Chat panes', false);
+  const custom = () => geometry('the resized workspace with Decisions selected above its Composer content tab', true);
+
+  if (phase === 'arrange') {
+    const initial = await defaults();
+    for (const tile of ['Notes', 'Composer']) {
+      await clickButton(contents, 'Add tile', {pane: 'chat'});
+      await clickButton(contents, tile, 'menu');
+    }
+    await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+    await clickButton(contents, 'Split vertically', 'menu');
+    await clickButton(contents, 'Decisions', 'menu');
+    const before = await expectPage(contents, 'a Decisions pane below Chat', ({paneRect}) => {
+      const chat = paneRect('chat');
+      const decisions = paneRect('decisions');
+      return chat && decisions && chat.bottom <= decisions.top + 1 && chat.height;
+    });
+    await resizeBetween(contents, 'chat', 'decisions', {x: 0, y: 56});
+    await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
+    await chooseByKeyboard(contents, 'Move tile here');
+    await chooseByKeyboard(contents, 'Composer');
+    await clickButton(contents, 'Close Notes', {pane: 'chat'});
+    await clickTab(contents, 'decisions');
+    const customized = await custom();
+    assert.ok(customized[1].bounds.height > before + 30, 'The customized layout must retain the dragged divider');
+    await screenshot(contents, 'reset-custom');
+    await writeFile(checkpoint, JSON.stringify({initial, customized}));
+    return;
+  }
+
+  const {initial, customized} = JSON.parse(await readFile(checkpoint, 'utf8'));
+  if (phase === 'relaunch') {
+    assert.deepEqual(await defaults(), initial, 'Relaunch after confirmation must show the original default geometry');
+    await screenshot(contents, 'reset-default');
+    return;
+  }
+
+  assert.deepEqual(await custom(), customized, `Relaunch before ${phase} must restore the exact customized arrangement`);
+  const expectDialog = () => expectPage(contents, 'the Reset layout? dialog with initial focus on Cancel',
+    ({button, menu, ready, resetDialog, visible}) => !menu && visible(resetDialog) &&
+      ready(button('Reset layout', resetDialog)) && document.activeElement === button('Cancel', resetDialog));
+  const openReset = async () => {
+    await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
+    await clickButton(contents, 'Reset layout', 'menu');
+    await expectDialog();
+  };
+  const expectDismissal = () => expectPage(contents, 'the confirmation dismissed',
+    ({resetDialog, visible}) => !visible(resetDialog));
+  const expectArrangeFocus = () => expectPage(contents, 'focus returned to the Decisions Arrange button',
+    ({button, paneFor}) => document.activeElement === button('Arrange layout', paneFor('decisions')));
+  await openReset();
+  if (phase === 'cancel') {
+    if (process.env.OMGUI_SCREENSHOT) {
+      await evaluate(contents, async ({resetDialog}) => {
+        await Promise.all(resetDialog.getAnimations().map(animation => animation.finished));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      await screenshot(contents, 'reset-dialog');
+    }
+    await clickButton(contents, 'Cancel', 'resetDialog');
+    await expectDismissal();
+    await expectArrangeFocus();
+    assert.deepEqual(await custom(), customized, 'Cancel must preserve the panes, tabs, selection and divider');
+
+    await openReset();
+    pressKey(contents, 'B', ['control']); // Sidebar shortcut must not rearrange the background.
+    await expectDialog();
+    pressKey(contents, 'Escape');
+    await expectDismissal();
+    await expectArrangeFocus();
+    assert.deepEqual(await custom(), customized, 'Escape must preserve the panes, tabs, selection and divider');
+  } else {
+    assert.equal(phase, 'confirm');
+    await clickButton(contents, 'Reset layout', 'resetDialog');
+    await expectDismissal();
+    await expectPage(contents, 'focus on the default Chat tab after confirmation', ({tabFor}) =>
+      document.activeElement === tabFor('chat') && !!tabFor('chat')?.closest('[data-focused="true"]'));
+    assert.deepEqual(await defaults(), initial, 'Explicit confirmation must restore the original default geometry');
+  }
 }
 
 function lockedGeometry({paneFor, paneRect}) {
@@ -788,9 +942,10 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = join(root, 'user-tile-smoke.json');
     async function run(window) {
+      if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
