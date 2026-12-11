@@ -7,8 +7,10 @@ import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/fonts.css';
 import '@astryxdesign/theme-neutral/theme.css';
 import {Button} from '@astryxdesign/core/Button';
-import {Dialog} from '@astryxdesign/core/Dialog';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {List, ListItem} from '@astryxdesign/core/List';
 import {PlusIcon} from './SidebarIcons';
 import {Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
@@ -20,9 +22,11 @@ import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
 import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
+import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
+import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
-import {PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
@@ -84,11 +88,11 @@ function Workspace() {
   const compact = useCompact();
   const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: SidebarPage; selection?: UsageSelection; rules?: boolean} | null>(null);
+  const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
-    setPage({name, selection});
+    setPage(name === 'Accounts' ? {name: 'Settings', accounts: true} : {name, selection});
   }, []);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, cancel, markSeen, remove}] = useState(() => createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
@@ -157,6 +161,9 @@ function Workspace() {
   const tileRequest = useRef(0);
   const tileRevision = useRef<string | null>(null);
   const [tileAuthor, setTileAuthor] = useState<{initial?: TileAuthorStart}>();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
@@ -316,27 +323,55 @@ function Workspace() {
     return result;
   }, [groups, searching, expanded, id, projectPins, selectedProject]);
 
-  const workspaceShortcut = useCallback((event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
-    if (event.key === 'Tab' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
-      const target = event.target as Element | null;
-      if (event.isComposing || picker || page || tileAuthor ||
-        (target?.nodeType === Node.ELEMENT_NODE && target.closest('dialog, [role="dialog"], [role="alertdialog"]'))) return;
-      event.preventDefault();
-      if (event.repeat) return;
-      const previous = previousVisibleSession(sections, id);
-      if (previous !== undefined) select(previous);
-      return;
-    }
-    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey
-      || event.repeat || event.key.toLowerCase() !== 'n') return;
-    event.preventDefault();
-    select(null);
-  }, [id, page, picker, sections, select, tileAuthor]);
+  const showPicker = useCallback(() => {
+    setPicker(true);
+    refreshHistory();
+  }, [refreshHistory]);
+
+  const dialogOpen = Boolean(picker || page || tileAuthor || shortcutsOpen);
+
   useEffect(() => {
-    window.addEventListener('keydown', workspaceShortcut);
-    return () => window.removeEventListener('keydown', workspaceShortcut);
-  }, [workspaceShortcut]);
+    function onKeyDown(event: KeyboardEvent) {
+      const match = matchShortcut(event, {platform: navigator.platform, dialogOpen});
+      if (!match || match.scope !== 'workspace') return;
+      event.preventDefault();
+      switch (match.id) {
+        case 'session.new':
+          select(null);
+          break;
+        case 'session.next': {
+          const next = nextVisibleSession(sections, id);
+          if (next !== undefined) select(next);
+          break;
+        }
+        case 'session.previous': {
+          const previous = previousVisibleSession(sections, id);
+          if (previous !== undefined) select(previous);
+          break;
+        }
+        case 'project.next': {
+          const next = stepProjectSession(sections, id, true);
+          if (next !== undefined) select(next);
+          break;
+        }
+        case 'project.previous': {
+          const previous = stepProjectSession(sections, id, false);
+          if (previous !== undefined) select(previous);
+          break;
+        }
+        case 'sidebar.search':
+          if (compact) showPicker();
+          else setRevealSidebarRequest(request => request + 1);
+          setSearchFocusRequest(request => request + 1);
+          break;
+        case 'keymap.show':
+          setShortcutsOpen(true);
+          break;
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [compact, dialogOpen, id, sections, select, showPicker]);
 
   const harness = harnesses?.find(row => row.id === preferredHarness && row.unavailableReason === null)?.id
     ?? harnesses?.find(row => row.unavailableReason === null)?.id ?? '';
@@ -533,14 +568,9 @@ function Workspace() {
     }
   }
 
-  function showPicker() {
-    setPicker(true);
-    refreshHistory();
-  }
-
   const sidebarProps = {
     history, sections, search, searching, onSearch: setSearch, onSetProjectExpanded: setProjectExpanded,
-    selection: id, newSessionIcon,
+    selection: id, newSessionIcon, searchFocusRequest,
     pins, pinError, projectPins, onRetryPins: loadPins,
     projectListError, onRetryProjects: loadProjects,
     onPin: (session: string, pinned: boolean) => changePin('session', session, pinned),
@@ -643,11 +673,15 @@ function Workspace() {
   });
 
   return (
-    <div className="workspace" onKeyDown={event => workspaceShortcut(event.nativeEvent)}>
+    <div className="workspace">
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+        revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
+          : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
+          : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
@@ -658,9 +692,25 @@ function Workspace() {
       {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setPage(null); }}>
         <div className="page-dialog-body">
-          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel /> : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} />}
+          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel />
+            : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} initialSettings={page.accounts ? 'Accounts' : undefined} />}
         </div>
         <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+      </Dialog>}
+      {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
+        onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
+        <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />
+        <VStack className="page-dialog-body" gap={0}>
+          <List edge="flush" density="compact" hasDividers>
+            {KEYMAP.map(entry => (
+              <ListItem key={entry.id} label={entry.label}
+                endContent={<Text type="code" color="secondary">{formatShortcut(entry.keys, navigator.platform)}</Text>} />
+            ))}
+          </List>
+        </VStack>
+        <HStack hAlign="end">
+          <Button label="Close" size="sm" variant="secondary" onClick={() => setShortcutsOpen(false)} />
+        </HStack>
       </Dialog>}
       {tileAuthor && <UserTileAuthor definitions={tileCatalog.definitions} catalogNotices={tileCatalog.notices}
         initial={tileAuthor.initial} onChanged={reloadTiles} onClose={() => setTileAuthor(undefined)} />}

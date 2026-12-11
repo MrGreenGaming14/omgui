@@ -21,6 +21,9 @@ export const TILE_CATALOG = [
   {id: 'jam', title: 'Jam', icon: 'folder'},
   {id: 'jam.board', title: 'Jam Board', icon: 'chat'},
   {id: 'jam.graph', title: 'Jam Graph', icon: 'viewColumns'},
+  {id: 'usage', title: 'Usage', icon: 'clock'},
+  {id: 'screen.updates', title: 'Updates', icon: 'arrowUp'},
+  {id: 'appearance', title: 'Appearance', icon: 'wrench'},
 ] as const satisfies readonly TileCatalogEntry[];
 
 export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];
@@ -116,9 +119,107 @@ function cutPane(node: Tree, pane: Pane): Cut | undefined {
   if (second) return {...second, root: {...node, second: second.root}};
 }
 
-function adjacentPane(node: Tree, last: boolean): Pane {
+export function adjacentPane(node: Tree, last: boolean): Pane {
   while (node.type === 'split') node = last ? node.second : node.first;
   return node;
+}
+
+export type PaneDirection = 'left' | 'right' | 'up' | 'down';
+
+type PaneRect = {
+  readonly id: string;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+};
+
+const GEOMETRY_EPSILON = 1e-9;
+
+function collectPaneRects(
+  node: Tree,
+  left = 0,
+  top = 0,
+  width = 1,
+  height = 1,
+  result: PaneRect[] = [],
+): PaneRect[] {
+  if (node.type === 'pane') {
+    result.push({id: node.id, left, top, right: left + width, bottom: top + height});
+    return result;
+  }
+  if (node.axis === 'row') {
+    const firstWidth = width * node.ratio;
+    collectPaneRects(node.first, left, top, firstWidth, height, result);
+    collectPaneRects(node.second, left + firstWidth, top, width - firstWidth, height, result);
+  } else {
+    const firstHeight = height * node.ratio;
+    collectPaneRects(node.first, left, top, width, firstHeight, result);
+    collectPaneRects(node.second, left, top + firstHeight, width, height - firstHeight, result);
+  }
+  return result;
+}
+
+/** Finds the closest adjacent pane in `direction` using normalized split-tree geometry. */
+export function adjacentPaneInDirection(
+  tree: Tree,
+  paneId: string,
+  direction: PaneDirection,
+): string | null {
+  const rects = collectPaneRects(tree);
+  const source = rects.find(rect => rect.id === paneId);
+  if (!source) return null;
+
+  const horizontal = direction === 'left' || direction === 'right';
+  const sourceCenter = horizontal
+    ? (source.top + source.bottom) / 2
+    : (source.left + source.right) / 2;
+
+  let best: {
+    id: string;
+    gap: number;
+    overlap: number;
+    centerDist: number;
+    top: number;
+    left: number;
+  } | null = null;
+
+  for (const candidate of rects) {
+    if (candidate.id === source.id) continue;
+    const gap = direction === 'left' ? source.left - candidate.right
+      : direction === 'right' ? candidate.left - source.right
+      : direction === 'up' ? source.top - candidate.bottom
+      : candidate.top - source.bottom;
+    if (gap < -GEOMETRY_EPSILON) continue;
+
+    const overlap = horizontal
+      ? Math.min(candidate.bottom, source.bottom) - Math.max(candidate.top, source.top)
+      : Math.min(candidate.right, source.right) - Math.max(candidate.left, source.left);
+    if (overlap <= GEOMETRY_EPSILON) continue;
+
+    const candidateCenter = horizontal
+      ? (candidate.top + candidate.bottom) / 2
+      : (candidate.left + candidate.right) / 2;
+    const centerDist = Math.abs(candidateCenter - sourceCenter);
+
+    if (
+      !best ||
+      gap < best.gap - GEOMETRY_EPSILON ||
+      (Math.abs(gap - best.gap) <= GEOMETRY_EPSILON && (
+        overlap > best.overlap + GEOMETRY_EPSILON ||
+        (Math.abs(overlap - best.overlap) <= GEOMETRY_EPSILON && (
+          centerDist < best.centerDist - GEOMETRY_EPSILON ||
+          (Math.abs(centerDist - best.centerDist) <= GEOMETRY_EPSILON && (
+            candidate.top < best.top - GEOMETRY_EPSILON ||
+            (Math.abs(candidate.top - best.top) <= GEOMETRY_EPSILON && candidate.left < best.left - GEOMETRY_EPSILON)
+          ))
+        ))
+      ))
+    ) {
+      best = {id: candidate.id, gap, overlap, centerDist, top: candidate.top, left: candidate.left};
+    }
+  }
+  return best?.id ?? null;
 }
 
 function afterCut(state: LayoutState, pane: Pane, cut: Cut): LayoutState {

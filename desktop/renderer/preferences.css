@@ -4,6 +4,10 @@
   gap: var(--spacing-3);
 }
 
+.preferences-panel .appearance-settings {
+  inline-size: 100%;
+}
+
 .preferences-panel .preferences-content,
 .preferences-panel .preferences-fields {
   display: grid;

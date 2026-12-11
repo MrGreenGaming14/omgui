@@ -1,4 +1,4 @@
-import {memo, useId, useState, type ReactNode, type SVGProps} from 'react';
+import {memo, useEffect, useId, useRef, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -30,7 +30,7 @@ function SettingsIcon(props: SVGProps<SVGSVGElement>) {
   </svg>;
 }
 
-export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings';
+export type SidebarPage = 'Usage' | 'Updates' | 'Configs' | 'Settings' | 'Accounts';
 
 interface SidebarProps {
   history: HistoryState;
@@ -56,6 +56,7 @@ interface SidebarProps {
   onRetry: () => void;
   onOpenPage: (page: SidebarPage, selection?: UsageSelection) => void;
   onClose?: () => void;
+  searchFocusRequest?: number;
 }
 
 import {FolderIcon} from './SidebarIcons';
@@ -138,11 +139,40 @@ export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
   onNewInProject, onSessionChanged, onProjectChanged,
-  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose,
+  selection, newSessionIcon, onSelect, onRetry, onOpenPage, onClose, searchFocusRequest,
 }: SidebarProps) {
   const [action, setAction] = useState<SessionAction>();
   const [projectAction, setProjectAction] = useState<ProjectAction>();
   const [projectNotes, setProjectNotes] = useState<string>();
+  const searchInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!searchFocusRequest) return;
+    let cancelled = false;
+    let frame2 = 0;
+    const focusSearch = () => {
+      if (cancelled) return;
+      const input = searchInput.current;
+      if (!input) return;
+      if (!input.isConnected) {
+        frame2 = requestAnimationFrame(() => {
+          if (!cancelled && searchInput.current?.isConnected) {
+            searchInput.current.focus();
+            searchInput.current.select();
+          }
+        });
+        return;
+      }
+      input.focus();
+      input.select();
+    };
+    const frame1 = requestAnimationFrame(focusSearch);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame1);
+      cancelAnimationFrame(frame2);
+    };
+  }, [searchFocusRequest]);
   const pinnedProjectStatuses = new Map<string, 'Running' | 'Done'>();
   if (projects.length) for (const row of pinned) {
     const project = row.project?.trim();
@@ -201,7 +231,7 @@ export const Sidebar = memo(function Sidebar({
         />
         <label className="session-search">
           <Icon icon="search" size="sm" color="secondary" aria-hidden />
-          <input type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
+          <input ref={searchInput} type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={event => onSearch(event.target.value)} />
         </label>
       </VStack>
       <section className="sidebar-list" aria-label="Session history">
@@ -281,7 +311,7 @@ export const Sidebar = memo(function Sidebar({
         <NotesPanel project={projectNotes} onClose={() => setProjectNotes(undefined)} />
       </Dialog>}
       <VStack as="section" gap={0.5} className="sidebar-tools" aria-label="Workspace tools">
-        <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} />
+        <UsageSummary onOpen={selection => onOpenPage('Usage', selection)} onAccounts={() => onOpenPage('Accounts')} />
         <Divider />
         <UpdatesButton onOpen={() => onOpenPage('Updates')} />
         <Button label="Configs" size="sm" variant="ghost" icon={<Icon icon={ConfigsIcon} color="secondary" />} onClick={() => onOpenPage('Configs')} />

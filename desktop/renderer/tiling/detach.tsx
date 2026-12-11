@@ -1,9 +1,9 @@
 import {Button} from '@astryxdesign/core/Button';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import type {Tile} from './model';
-import {isLayoutLockShortcut} from './shortcut';
+import {matchShortcut, type LayoutShortcutId} from '../keymap';
 import {attachTheme} from '../liveTheme';
+import type {Tile} from './model';
 
 export interface DetachedWindow {
   readonly popup: Window;
@@ -41,10 +41,13 @@ function prepareDocument(child: Document, title: string) {
       if (value === null) target.removeAttribute(name);
       else target.setAttribute(name, value);
     }
+    const chatWidth = source.style.getPropertyValue('--omgui-chat-width');
+    if (chatWidth) target.style.setProperty('--omgui-chat-width', chatWidth);
+    else target.style.removeProperty('--omgui-chat-width');
   }
   syncTheme();
   const observer = new MutationObserver(syncTheme);
-  observer.observe(source, {attributes: true, attributeFilter: themeAttributes});
+  observer.observe(source, {attributes: true, attributeFilter: [...themeAttributes, 'style']});
   const root = child.createElement('section');
   root.id = 'root';
   child.body.append(root);
@@ -151,12 +154,12 @@ export function useDetachedTiles(onRestore: (tile: Tile) => void) {
   return {windows, open, focus, redock, closeAll};
 }
 
-export function DetachedTile({tile, window: detached, mount, onReturn, onToggleLock, locked}: {
+export function DetachedTile({tile, window: detached, mount, onReturn, onLayoutCommand, locked}: {
   tile: Tile;
   window: DetachedWindow;
   mount: HTMLElement;
   onReturn: () => void;
-  onToggleLock?: () => void;
+  onLayoutCommand?: (command: LayoutShortcutId) => void;
   locked: boolean;
 }) {
   const body = useRef<HTMLElement>(null);
@@ -169,16 +172,17 @@ export function DetachedTile({tile, window: detached, mount, onReturn, onToggleL
   }, [detached.root, mount]);
 
   useEffect(() => {
-    if (!onToggleLock) return;
+    if (!onLayoutCommand) return;
     const popup = detached.popup;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isLayoutLockShortcut(event, popup.navigator.platform)) return;
+      const match = matchShortcut(event, {platform: popup.navigator.platform});
+      if (!match || match.scope !== 'layout') return;
       event.preventDefault();
-      onToggleLock();
+      onLayoutCommand(match.id);
     };
     popup.addEventListener('keydown', onKeyDown);
     return () => popup.removeEventListener('keydown', onKeyDown);
-  }, [detached.popup, onToggleLock]);
+  }, [detached.popup, onLayoutCommand]);
 
   return createPortal(
     <section className="detached-tile" data-detached-tile={tile} aria-label={detached.title}>
