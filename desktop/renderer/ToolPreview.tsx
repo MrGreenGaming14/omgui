@@ -83,7 +83,7 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, live,
   const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
   const reduceMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
   const animate = live && !reduceMotion;
-  return <VStack gap={1} className="transcript-activity-preview">
+  return <VStack gap={0} className="transcript-activity-preview">
     <PreviewText text={input} label={label} part="input" diff={kind === 'edit'} live={live}
       animate={animate} animateInitially={animateInitially} />
     <PreviewText text={output} label="Tool output" part="output" diff={kind === 'edit'} live={live}

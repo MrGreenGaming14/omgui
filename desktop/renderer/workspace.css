@@ -440,8 +440,40 @@ body,
   border-inline-start: thin solid var(--color-border);
 }
 
+.transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
+  --preview-stroke: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 40%);
+  position: relative;
+  padding: var(--spacing-2);
+  border: thin solid var(--preview-stroke);
+  background: var(--preview-fill);
+  font-family: var(--omgui-font-mono, ui-monospace), 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: var(--text-code-size);
+  line-height: 1.4;
+  font-variant-ligatures: none;
+}
+
+.transcript-activity-detail:has(.transcript-command-clock) {
+  margin-block-end: var(--spacing-2);
+}
+
+.transcript-command-clock {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: var(--spacing-3);
+  transform: translateY(50%);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding-inline: var(--spacing-1);
+  background: var(--color-background-body);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .transcript-activity-preview {
   min-inline-size: 0;
+  max-block-size: 10lh;
 }
 
 .transcript-activity-preview-input,
@@ -450,16 +482,23 @@ body,
   min-inline-size: 0;
   max-inline-size: 100%;
   margin: 0;
-  padding: var(--spacing-2);
-  max-block-size: 18rem;
+  padding: 0;
+  min-block-size: 1lh;
+  flex: 0 1 auto;
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   scrollbar-width: thin;
   white-space: normal;
   tab-size: 4;
-  border-radius: var(--radius-element);
-  background: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 7%);
+}
+
+.transcript-activity-preview-input + .transcript-activity-preview-output {
+  border-block-start: thin solid var(--color-border);
+}
+
+.transcript-activity .transcript-activity-detail .transcript-activity-preview :is(pre, code) {
+  font: inherit;
 }
 
 .transcript-activity-preview > pre > code {

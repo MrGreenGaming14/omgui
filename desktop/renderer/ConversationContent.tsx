@@ -164,25 +164,27 @@ function formatDuration(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean) {
+function useActivityDuration({status, durationMs, preview}: TranscriptActivity, working: boolean, commandFooter: boolean) {
   const active = working && (status === 'running' || status === 'streaming');
   const startedAt = active && durationMs === null ? preview?.startedAt : undefined;
   const [clock, setClock] = useState<{startedAt: number; ms: number}>();
   useEffect(() => {
     if (startedAt === undefined) return;
     const start = startedAt;
+    const interval = commandFooter ? 100 : 1000;
     let timer: number;
     function tick() {
       const age = Math.max(0, Date.now() - start);
-      setClock({startedAt: start, ms: Math.floor(age / 1000) * 1000});
-      timer = window.setTimeout(tick, 1000 - age % 1000);
+      setClock({startedAt: start, ms: age - age % interval});
+      timer = window.setTimeout(tick, interval - age % interval);
     }
     tick();
     return () => window.clearTimeout(timer);
-  }, [startedAt]);
+  }, [startedAt, commandFooter]);
 
-  if (durationMs !== null) return formatDuration(durationMs);
-  return clock && clock.startedAt === startedAt ? formatDuration(clock.ms) : null;
+  const elapsed = durationMs ?? (clock && clock.startedAt === startedAt ? clock.ms : null);
+  if (elapsed === null) return null;
+  return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
 }
 
 function ActivityRow({activity, text, autoExpandPreview, working}: {
@@ -197,18 +199,20 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
     : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;
-  const duration = useActivityDuration(activity, working);
+  const commandFooter = expanded && preview?.kind === 'command';
+  const duration = useActivityDuration(activity, working, commandFooter);
+  const headerDuration = !commandFooter && duration;
 
   return <VStack gap={1} className="transcript-activity" data-kind={kind} data-status={status ?? undefined}
     data-preview-kind={preview?.kind}>
     <Button size="sm" variant="ghost" className="transcript-activity-trigger"
-      label={statusText ? `${label} · ${statusText}${duration ? ` · ${duration}` : ''}` : duration ? `${label} · ${duration}` : label}
+      label={[label, statusText, headerDuration].filter(Boolean).join(' · ')}
       aria-expanded={expanded} aria-controls={id} onClick={() => setManualExpansion(!expanded)}
       icon={<Icon icon={activityIcons[kind]} color={status === 'error' ? 'error' : 'secondary'} size="sm" />}
       endContent={<HStack as="span" gap={2} vAlign="center">
         {statusText && <Text type="supporting" color="secondary" className="transcript-activity-status">{statusText}</Text>}
-        {duration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
-          hasTabularNumbers>{duration}</Text>}
+        {headerDuration && <Text type="supporting" color="secondary" className="transcript-activity-duration"
+          hasTabularNumbers>{headerDuration}</Text>}
         <Icon icon={expanded ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" />
       </HStack>}>
       <Text type="supporting" color="secondary">{label}</Text>
@@ -216,6 +220,9 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
     <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
       {expanded && (preview ? <ToolPreview {...preview} live={live} animateInitially={manualExpansion === undefined} />
         : <Output role={kind === 'thought' ? 'reasoning' : 'tool'} text={text} />)}
+      {commandFooter && duration && <footer className="transcript-command-clock" aria-label="Command execution time">
+        execute · <Icon icon="clock" size="xsm" /><time className="transcript-activity-duration">{duration}</time>
+      </footer>}
     </section>
   </VStack>;
 }

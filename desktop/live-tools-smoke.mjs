@@ -172,6 +172,9 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
       if (textOverflow !== 'ellipsis' || !['hidden', 'clip'].includes(overflowX)) return false;
       const viewport = region.getBoundingClientRect();
       const first = clipped.getBoundingClientRect();
+      const body = region.closest('.transcript-activity-preview');
+      const lineHeight = parseFloat(getComputedStyle(clipped).lineHeight);
+      if (!body || body.getBoundingClientRect().height > 10 * lineHeight + 1) return false;
       const inView = (line, rect) => rect.height > 0 && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
         line.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
       if (!inView(clipped, first)) return false;
@@ -193,8 +196,13 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
       transcript?.querySelector('[data-preview-kind="command"][data-status="running"] .transcript-activity-duration')?.textContent);
     await previewLine(kind, part, end);
     await expectPage(contents, 'elapsed time advancing with the command still running', ({transcript}, first) => {
-      const clock = transcript?.querySelector('[data-preview-kind="command"][data-status="running"] .transcript-activity-duration');
-      return clock?.textContent && clock.textContent !== first;
+      const row = transcript?.querySelector('[data-preview-kind="command"][data-status="running"]');
+      const frame = row?.querySelector('.transcript-activity-detail');
+      const clock = frame?.querySelector('footer .transcript-activity-duration');
+      if (!clock || row.querySelector('button .transcript-activity-duration')) return false;
+      const {top, bottom} = clock.getBoundingClientRect();
+      const edge = frame.getBoundingClientRect().bottom;
+      return top < edge && bottom > edge && clock.textContent !== first;
     }, initial);
     await previewLine(kind, part, 'Zone 09: 25 PSI · valve open');
     await previewLine(kind, part, 'Zone 18: 25 PSI · valve open');
