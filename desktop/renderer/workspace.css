@@ -47,6 +47,16 @@ body,
   overscroll-behavior: contain;
 }
 
+/* Astryx clips its dialog content column, so the page scrolls itself and Close stays visible. */
+.page-dialog-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
 .pane-session-title {
   display: block;
   inline-size: min(100%, 43.75rem);
