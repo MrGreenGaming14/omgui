@@ -138,16 +138,42 @@ fn bounded_dimensions(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
+#[cfg(windows)]
+fn strip_windows_root<'a>(target: &'a Path, root: &Path) -> Option<&'a Path> {
+    use std::path::Prefix;
+    let mut root = root.components();
+    let mut target = target.components();
+    let (Some(Component::Prefix(root_prefix)), Some(Component::Prefix(target_prefix))) =
+        (root.next(), target.next()) else { return None };
+    // A recorded root may have a verbatim disk prefix; authored targets may not.
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = root_prefix.kind() else { return None };
+    if target_prefix.kind() != Prefix::Disk(drive) { return None; }
+    // Do not fold directory case: case-sensitive Windows directories can coexist.
+    for part in root {
+        if target.next() != Some(part) { return None; }
+    }
+    Some(target.as_path())
+}
+
 fn open_image(root: Option<&Path>, target: &Path) -> ImageResult<(File, [u8; HEADER_BYTES], usize, Format)> {
     let root = root.ok_or(Unavailable::Disallowed)?;
     let name = target.as_os_str().as_encoded_bytes();
-    if name.len() > 4096 || name.starts_with(b"//") || name.iter().any(|&b| b < b' ' || b"\\:?#".contains(&b))
+    #[cfg(windows)]
+    let drive_absolute = matches!(name, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    #[cfg(not(windows))]
+    let drive_absolute = false;
+    let (path_text, forbidden): (&[u8], &[u8]) = if drive_absolute { (&name[2..], b":?#") } else { (name, b"\\:?#") };
+    if name.len() > 4096 || name.starts_with(b"//") || path_text.iter().any(|&b| b < b' ' || forbidden.contains(&b))
         || target.components().any(|part| part == Component::ParentDir) {
         return Err(Unavailable::Disallowed);
     }
     let format = Format::for_target(target).ok_or(Unavailable::Unsupported)?;
     let path = if target.is_absolute() {
-        target.strip_prefix(root).map_err(|_| Unavailable::Disallowed)?
+        #[cfg(windows)]
+        let relative = strip_windows_root(target, root);
+        #[cfg(not(windows))]
+        let relative = target.strip_prefix(root).ok();
+        relative.ok_or(Unavailable::Disallowed)?
     } else { target };
     let mut parts = path.components();
     if parts.clone().next() == Some(Component::CurDir) { parts.next(); }
@@ -253,9 +279,45 @@ mod tests {
         assert_eq!(local_root(&dom, "session-a", "owner"), None);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\
         \0\0\0\x0dIDAT\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99\x3d\x1d\0\0\0\0IEND\xae\x42\x60\x82";
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_absolute_images_use_the_recorded_root_for_probe_and_read() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let parent = omgui_util::fs::canonicalize(temp.path()).unwrap();
+        let scope = parent.join("session");
+        let sibling = parent.join("session-other");
+        fs::create_dir_all(scope.join("images")).unwrap();
+        fs::create_dir(&sibling).unwrap();
+        let inside = scope.join("images/orbit.png");
+        let outside = sibling.join("orbit.png");
+        fs::write(&inside, PNG).unwrap();
+        fs::write(&outside, PNG).unwrap();
+
+        let backslash = inside.to_str().unwrap().replace('/', "\\");
+        let slash = backslash.replace('\\', "/");
+        let verbatim_root = scope.canonicalize().unwrap();
+        for root in [&scope, &verbatim_root] {
+            for target in [&backslash, &slash] {
+                let target = Path::new(target);
+                assert_eq!(probe(Some(root), target), Ok(()));
+                assert_eq!(read(Some(root), target), Some((PNG.to_vec(), Format::Png, (1, 1))));
+            }
+        }
+
+        let traversal = scope.join("../session-other/orbit.png");
+        let stream = format!("{slash}:hidden.png");
+        for target in [outside.as_path(), &traversal, Path::new(&stream), Path::new("C:orbit.png"),
+            Path::new(r"\\server\share\orbit.png"), Path::new(r"\\?\C:\session\orbit.png"),
+            Path::new(r"\\.\C:\session\orbit.png"), Path::new(r"\session\orbit.png")] {
+            assert_eq!(probe(Some(&scope), target), Err(Unavailable::Disallowed), "{target:?}");
+            assert_eq!(read(Some(&scope), target), None, "{target:?}");
+        }
+    }
 
     #[cfg(unix)]
     #[test]

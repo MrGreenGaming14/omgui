@@ -10,6 +10,7 @@ use iced::{Color, Element, Fill, Padding};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LineRole, SpaceRole as Sp, TextRole as T, TokenSet, generation, line, pad_x, sp, syntax_color, tokens};
 use omgui_ui_kit::widgets::{NativeElement, NativeTheme, typed_plain};
+use pulldown_cmark::{BrokenLink, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -17,39 +18,109 @@ use std::rc::Rc;
 #[derive(Debug, Default)]
 pub struct Streamed {
     content: markdown::Content,
+    settled: Vec<Item>,
+    settled_at: usize,
     math: bool,
     fed: usize,
 }
 
 impl Streamed {
     pub fn new(text: &str) -> Self {
-        let transformed = math::preprocess(text);
-        let (math, src) = match transformed.as_deref() {
-            Some(t) => (true, t),
-            None => (false, text),
-        };
-        Self {
-            content: markdown::Content::parse(&hard_breaks(src)),
-            math,
-            fed: text.len(),
-        }
+        let mut streamed = Self::default();
+        streamed.reparse(text, false);
+        streamed
     }
 
-    fn push(&mut self, chunk: &str) {
-        self.content.push_str(&hard_breaks(chunk));
-        self.fed += chunk.len();
+    fn reparse(&mut self, text: &str, settle: bool) {
+        let source = &text[self.settled_at..];
+        let transformed = math::preprocess(source);
+        self.math = transformed.is_some();
+        let normalized = hard_breaks(transformed.as_deref().unwrap_or(source));
+        let mut tail = normalized.as_str();
+        // Display math can synthesize new lines and fences; don't infer raw
+        // source checkpoints from that transformed tail.
+        if settle && !self.math {
+            let split = settled_prefix(tail);
+            if split != 0 {
+                let (prefix, rest) = tail.split_at(split);
+                // The split is at a complete LF-terminated line. Hard breaks
+                // change its byte offset, but not its line number.
+                let lines = prefix.bytes().filter(|&b| b == b'\n').count();
+                self.settled_at += source.match_indices('\n').nth(lines - 1).unwrap().0 + 1;
+                self.settled.extend(markdown::parse(prefix));
+                tail = rest;
+            }
+        }
+        self.content = markdown::Content::parse(tail);
+        self.fed = text.len();
     }
 
     pub fn append(&mut self, text: &str, chunk: &str) {
-        // Iced emits an inline image as its own item, draining the preceding
-        // spans. Its incremental reparse can then lose those spans or duplicate
-        // the image when more text arrives in the same block.
-        let incremental = !self.math && self.content.images().is_empty() && !chunk.contains('$')
-            && self.fed + chunk.len() == text.len() && text.ends_with(chunk);
-        if incremental { self.push(chunk) } else { *self = Self::new(text) }
+        if self.fed + chunk.len() != text.len() || !text.ends_with(chunk) {
+            *self = Self::new(text);
+            return;
+        }
+        // One source block can produce several Iced items around an image.
+        // Replacing only the last emitted item can drop spans or duplicate images.
+        let image_stream = self.settled_at != 0 || !self.content.images().is_empty();
+        let split_crlf = chunk.starts_with('\n') && text[..self.fed].ends_with('\r');
+        if image_stream || self.math || chunk.contains('$') || split_crlf {
+            self.reparse(text, image_stream);
+        } else {
+            self.content.push_str(&hard_breaks(chunk));
+            self.fed = text.len();
+        }
     }
 
-    pub fn items(&self) -> &[Item] { self.content.items() }
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.settled.iter().chain(self.content.items())
+    }
+}
+
+fn settled_prefix(source: &str) -> usize {
+    // Use the same block extensions as Iced. A blank line is only a safe
+    // checkpoint after a root paragraph, not inside a quote, list or fence.
+    let options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
+        | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    // Reference definitions are document-wide. Keep definitions and the
+    // sections that use them together, including unresolved references.
+    let reference_at = Cell::new(source.len());
+    let parser = Parser::new_with_broken_link_callback(source, options, Some(|link: BrokenLink<'_>| {
+        reference_at.set(reference_at.get().min(link.span.start));
+        None
+    }));
+    if let Some(first) = parser.reference_definitions().iter().map(|(_, def)| def.span.start).min() {
+        reference_at.set(first);
+    }
+    let (mut depth, mut split) = (0, 0);
+    let end_of_content = source.trim_end().len();
+    for (event, range) in parser.into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                depth += 1;
+                if let Tag::Link { link_type, .. } | Tag::Image { link_type, .. } = tag
+                    && matches!(link_type, LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut)
+                {
+                    reference_at.set(reference_at.get().min(range.start));
+                }
+            }
+            Event::End(tag) => {
+                depth -= 1;
+                if depth == 0 && tag == TagEnd::Paragraph
+                    && range.end < reference_at.get()
+                    && let Some((blank, _)) = source[range.end..].split_once('\n')
+                    && blank.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+                {
+                    let next = range.end + blank.len() + 1;
+                    if next <= reference_at.get() && next < end_of_content {
+                        split = next;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    split
 }
 
 pub fn hard_breaks(text: &str) -> String {

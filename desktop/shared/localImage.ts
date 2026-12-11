@@ -32,10 +32,13 @@ export function isRasterLink(destination: string): boolean {
 
 // A Markdown destination is untrusted pathname text, not a URL. Decode exactly
 // once, reject ambiguous forms, and leave the absolute boundary to the host.
-export function localImagePath(destination: string): string | 'unsupported' | 'disallowed' {
+export function localImagePath(destination: string, windows: boolean): string | 'unsupported' | 'disallowed' {
   const path = decodePath(destination);
-  if (!path || path.startsWith('//') || /[:\\?#]/.test(path) || invalidText.test(path) ||
-      path.split('/').includes('..')) return 'disallowed';
+  if (!path || invalidText.test(path)) return 'disallowed';
+  const driveAbsolute = windows && /^[a-z]:[/\\]/i.test(path);
+  if ((!driveAbsolute && (path.startsWith('//') || path.includes('\\'))) ||
+      /[:?#]/.test(driveAbsolute ? path.slice(2) : path) ||
+      /(?:^|[/\\])\.\.(?:$|[/\\])/.test(path)) return 'disallowed';
   if (!rasterExtension.test(path)) return 'unsupported';
   return path;
 }

@@ -31,7 +31,10 @@ fn code_selection_and_copy_exclude_line_numbers() {
         ("go", "- x\n  ```go\n  func main() {\n\té()\n  }\n  ```".into(), "func main() {\n  é()\n}\n"),
     ] {
         let mut streamed = Streamed::default();
-        for (index, ch) in source.char_indices() { streamed.push(&source[index..index + ch.len_utf8()]); }
+        for (index, ch) in source.char_indices() {
+            let end = index + ch.len_utf8();
+            streamed.append(&source[..end], &source[index..end]);
+        }
         for target in ["gutter", "code", "last line"] {
             let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(640.0, 480.0), view(&streamed, &source, look, None));
             ui.find(if language.is_empty() { "text" } else { language }).unwrap();
@@ -98,6 +101,77 @@ fn streamed_image_keeps_alt_code_and_surrounding_links_independent() {
         Message::OpenImage("chart.png".into()),
         Message::Copy("![Fenced image](chart.png)\n".into()),
     ]);
+}
+
+#[test]
+fn streamed_image_retains_settled_paragraphs_and_links() {
+    let chunks = [
+        "> [Before](before.md) ![Diagram](chart",
+        ".png)",
+        " [After](after.md)\r",
+        "\n> Second line\n\nFirst paragraph",
+        "\n\nSecond paragraph",
+    ];
+    let (mut source, mut streamed) = (String::new(), Streamed::default());
+    for chunk in chunks {
+        source.push_str(chunk);
+        streamed.append(&source, chunk);
+    }
+    let style = Look::new(&tokens()).markdown.style;
+    let alt = |streamed: &Streamed| {
+        let mut images = streamed.items().flat_map(|item| match item {
+            Item::Quote(items) => items.as_slice(),
+            _ => std::slice::from_ref(item),
+        }).filter_map(|item| match item {
+            Item::Image { url, alt, .. } => Some((url, alt)),
+            _ => None,
+        });
+        let (url, alt) = images.next().unwrap();
+        assert_eq!(url, "chart.png");
+        assert!(images.next().is_none(), "one source image must render once");
+        alt.spans(style)
+    };
+    // Iced caches these spans on the parsed Text. Their identity detects a
+    // reparse even when it happens to generate identical visible output.
+    let first_alt = alt(&streamed);
+    assert!(first_alt.iter().any(|s| &*s.text == "Before" && s.link.as_deref() == Some("before.md")));
+    for i in 0..64 {
+        let chunk = format!("\n\nParagraph {i}");
+        source.push_str(&chunk);
+        streamed.append(&source, &chunk);
+        assert!(std::sync::Arc::ptr_eq(&first_alt, &alt(&streamed)), "settled image reparsed at paragraph {i}");
+    }
+
+    let Item::Quote(items) = streamed.items().next().unwrap() else { panic!("expected the image's quote") };
+    let Item::Paragraph(after) = items.last().unwrap() else { panic!("expected text after the image") };
+    let after = after.spans(style);
+    assert!(after.iter().any(|s| &*s.text == "After" && s.link.as_deref() == Some("after.md")));
+    assert!(after.iter().any(|s| &*s.text == "\n"), "a split CRLF remains a hard break");
+    assert!(after.iter().any(|s| &*s.text == "Second line"));
+    let Item::Paragraph(last) = streamed.items().last().unwrap() else { panic!("expected the final paragraph") };
+    assert_eq!(&*last.spans(style)[0].text, "Paragraph 63");
+}
+
+#[test]
+fn streamed_image_keeps_reference_definitions_in_scope() {
+    let (mut source, mut streamed) = (String::new(), Streamed::default());
+    for chunk in [
+        "![Diagram](chart.png)\n\n[Before][file]",
+        "\n\nAnother paragraph\n\nA later paragraph",
+        "\n\n[file]: notes.md",
+        "\n\n[After][file]",
+    ] {
+        source.push_str(chunk);
+        streamed.append(&source, chunk);
+    }
+    let style = Look::new(&tokens()).markdown.style;
+    let links: Vec<_> = streamed.items().filter_map(|item| match item {
+        Item::Paragraph(text) => text.spans(style).iter().find_map(|span| {
+            span.link.as_ref().map(|link| (span.text.to_string(), link.clone()))
+        }),
+        _ => None,
+    }).collect();
+    assert_eq!(links, [("Before".to_owned(), "notes.md".to_owned()), ("After".to_owned(), "notes.md".to_owned())]);
 }
 
 #[test]

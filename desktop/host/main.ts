@@ -267,9 +267,9 @@ async function start(): Promise<void> {
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
   handle(requests.probeSessionImage, async (_window, id, destination) =>
-    native.probeSessionImage(dataDir, id, localImagePath(destination)).catch(() => 'disallowed'));
+    native.probeSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => 'disallowed'));
   handle(requests.readSessionImage, async (_window, id, destination) =>
-    (await native.readSessionImage(dataDir, id, localImagePath(destination)).catch(() => null)) ?? null);
+    (await native.readSessionImage(dataDir, id, localImagePath(destination, process.platform === 'win32')).catch(() => null)) ?? null);
 
   handle(requests.listNoteProjects, async () => {
     const projects: unknown = JSON.parse(await native.listNoteProjects(dataDir));

@@ -35,6 +35,6 @@ fn streaming_matches_reopen() {
             streamed.append(&acc, chunk);
         }
         let reopened = Streamed::new(&acc);
-        assert_eq!(format!("{:?}", streamed.items()), format!("{:?}", reopened.items()), "input: {acc:?}");
+        assert_eq!(format!("{:?}", streamed.items().collect::<Vec<_>>()), format!("{:?}", reopened.items().collect::<Vec<_>>()), "input: {acc:?}");
     }
 }

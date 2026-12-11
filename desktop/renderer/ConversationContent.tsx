@@ -34,7 +34,7 @@ function probeImage(session: string, target: string, path: string): Promise<Loca
 function ImageReference({session, target, description}: {session: string; target: string; description: string}) {
   const name = referenceName(target) || description || 'Unnamed image';
   const label = description && description !== name ? `${name} — ${description}` : name;
-  const path = localImagePath(target);
+  const path = localImagePath(target, navigator.platform.startsWith('Win'));
   const blocked = path === 'unsupported' || path === 'disallowed';
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{attempt: number; status: LocalImageStatus}>();
