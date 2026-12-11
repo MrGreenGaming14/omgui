@@ -121,9 +121,16 @@ export interface UserTileDef extends UserTileInput {
   revision: string;
 }
 
+export interface UnavailableUserTile {
+  id: string;
+  title: string;
+  scriptPath: string;
+}
+
 export interface UserTileCatalog {
   revision: string;
   definitions: UserTileDef[];
+  unavailable: UnavailableUserTile[];
   notices: string[];
 }
 

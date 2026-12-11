@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, extname, join, resolve} from 'node:path';
@@ -13,19 +13,39 @@ import {exerciseTheme} from './theme-smoke.mjs';
 import {exerciseLiveTools} from './live-tools-smoke.mjs';
 
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
+const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
+const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
+const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
 const desktop = dirname(script);
 const renderer = new URL('./dist/renderer/index.html', import.meta.url);
-const appData = () => join(process.env.XDG_DATA_HOME, 'omgui');
+const appData = (env = process.env) => join(env.XDG_DATA_HOME, 'omgui');
+const tileCheckpoint = root => join(root, 'user-tile-smoke.json');
 
-async function childRun(name, executable, args, env, timeout) {
-  const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit'});
+function restartTileScript(env, scriptPath) {
+  return {
+    original: join(appData(env), 'profiles', 'default', scriptPath),
+    backup: join(env.OMGUI_SMOKE_ROOT, 'held-user-tile.rhai'),
+  };
+}
+
+async function childRun(name, executable, args, env, timeout, {processGroup = false} = {}) {
+  const child = spawn(executable, args, {cwd: desktop, env, stdio: 'inherit', detached: processGroup});
+  const stop = () => {
+    if (!processGroup) return child.kill('SIGKILL');
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  };
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill('SIGKILL');
+    stop();
   }, timeout);
   try {
     const [code, signal] = await once(child, 'close');
@@ -33,6 +53,8 @@ async function childRun(name, executable, args, env, timeout) {
     assert.equal(code, 0, `${name} failed (${signal ?? `exit ${code}`})`);
   } finally {
     clearTimeout(timer);
+    // If startup or an assertion failed, don't leave Chromium helpers running.
+    if (processGroup) stop();
   }
 }
 
@@ -71,21 +93,42 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
-    const harness = liveToolsFlag ? 'omp' : 'codex';
-    const fixture = fileURLToPath(new URL(liveToolsFlag ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
+    const electron = join(electronPackage, 'dist', executable);
+    const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
+    const harness = liveToolsFlag && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const fixture = fileURLToPath(new URL(harness === 'omp' ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
+    // In the empty profile, reject the normal version probe and record any
+    // attempted session launch without running a harness.
+    const harnessScript = paneSplitMenuOnly
+      ? `#!/bin/sh\nif [ "$#" -ne 1 ] || [ "$1" != --version ]; then\n  printf '%s\\n' '{"event":"harness-launch"}' >> ${shellQuote(protocolLog(root))}\nfi\nexit 127\n`
+      : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`;
     await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
-      writeFile(join(env.PATH, harness), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
+      writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
-    if (!liveToolsFlag) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
+    if (!liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
-    const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', '--session-feedback-only', liveToolsFlag, '--dark'].includes(flag))];
-    const electronEnv = {...env, LP_NUM_THREADS: '1'};
-    await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
+      ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
+        liveToolsFlag, '--dark'].includes(flag))];
+    if (workspaceFocusOnly) {
+      await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
+      await childRun('Desktop workspace focus relaunch', electron,
+        [...electronArgs, '--workspace-focus-relaunch'], electronEnv, 12_000);
+      console.log('Desktop workspace focus smoke passed: fresh Message autofocus and restored Decisions focus after window close');
+      return;
+    }
+    const smokeName = paneSplitMenuOnly ? 'Desktop pane split menu smoke' : tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke';
+    await childRun(smokeName, electron, electronArgs, electronEnv, 35_000);
+    if (paneSplitMenuOnly) {
+      assert.deepEqual(await protocolFrames(root), [], 'Using pane menus must not launch or contact a harness');
+      console.log('Desktop pane split menu smoke passed: Add tab, Split right, Split down, and Arrange split');
+      return;
+    }
     if (liveToolsFlag) {
       console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
       return;
@@ -95,17 +138,49 @@ async function launch() {
     const stopped = frames.filter(frame => frame.event === 'stdin-closed' || (feedbackOnly && frame.event === 'unexpected-exit')).map(frame => frame.threadId);
     assert.deepEqual(stopped.sort(), resumed.sort(), 'Every resumed harness must exit');
     if (themeOnly || feedbackOnly) return;
+    const {scriptPath} = JSON.parse(await readFile(tileCheckpoint(root), 'utf8'));
+    const {original, backup} = restartTileScript(env, scriptPath);
+    await rename(original, backup);
     await childRun('Desktop user tile restart smoke', electron,
       [...electronArgs, '--user-tile-restart'], electronEnv, 12_000);
     assert.deepEqual(await protocolFrames(root), frames, 'Reading restored tiles must not launch or contact a harness');
     if (tilesOnly) {
-      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and restart');
+      console.log('Desktop user tile smoke passed: draft preview, native live reload, detached windows, permissions, and missing-script recovery after restart');
       return;
     }
     console.log('Desktop smoke passed: stored chats, drafts, resume, interrupt, approval denial, tiling, detached windows, layout persistence, compact navigation, user tile authoring and permissions, and harness shutdown');
   } finally {
     await rm(temporary, {recursive: true, force: true});
   }
+}
+
+async function replayWorkbenchReset(electron, env) {
+  const layout = join(env.XDG_DATA_HOME, 'omgui', 'electron-layout.json');
+  const snapshot = async () => {
+    // Startup input focus can change independently of the saved arrangement.
+    const {focus, ...arrangement} = JSON.parse(await readFile(layout, 'utf8'));
+    return arrangement;
+  };
+  const run = phase => childRun(`Workbench reset: ${phase}`, electron,
+    ['--disable-background-networking', '--disable-breakpad', script, '--workbench-reset-only'],
+    {...env, OMGUI_SMOKE_RESET_PHASE: phase}, 20_000, {processGroup: true});
+
+  await run('arrange');
+  const customized = await snapshot();
+  await run('cancel');
+  assert.deepEqual(await snapshot(), customized, 'Cancel and Escape must leave the saved arrangement unchanged after quit');
+
+  await run('confirm');
+  const reset = await snapshot();
+  const {root} = reset;
+  assert.deepEqual(
+    [root.axis, root.first.tabs, root.first.active, root.second.tabs, root.second.active],
+    ['row', ['sidebar'], 'sidebar', ['chat'], 'chat'],
+    'Confirmed reset must write the default layout, not merely fall back to it on launch',
+  );
+  await run('relaunch');
+  assert.deepEqual(await snapshot(), reset, 'Relaunch must keep the saved default arrangement');
+  console.log('Desktop workbench reset smoke passed: Cancel and Escape preserve the customized layout; confirmed reset persists');
 }
 
 async function waitFor(check, describe) {
@@ -168,6 +243,7 @@ function inPage(action, args) {
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
   const menu = document.querySelector('[popover]:popover-open');
   const main = [...document.querySelectorAll('main, [role="main"]')].find(visible);
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
@@ -187,6 +263,7 @@ function inPage(action, args) {
   const ready = element => visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true';
   const tabFor = tile => document.querySelector(`[role="tab"][data-tile="${tile}"]`);
   const paneFor = tile => tabFor(tile)?.closest('[data-pane]');
+  const paneIds = () => [...document.querySelectorAll('[data-pane]')].filter(visible).map(pane => pane.dataset.pane);
   const paneRect = tile => {
     const pane = paneFor(tile);
     if (!visible(pane)) return null;
@@ -204,7 +281,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -327,6 +404,187 @@ async function screenshot(contents, variant) {
   assert.ok(!image.isEmpty(), `Chromium returned no screenshot for ${path}`);
   await mkdir(dirname(path), {recursive: true});
   await writeFile(path, image.toPNG());
+}
+
+async function exercisePaneSplitMenu(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.focus();
+  contents.focus();
+  window.setContentSize(1280, 800);
+
+  const initial = await expectPage(contents, 'the Chat pane in the empty workspace', ({paneFor, paneIds, tabFor, visible}) => {
+    const chat = tabFor('chat');
+    return innerWidth === 1280 && innerHeight === 800 && visible(chat) && chat.getAttribute('aria-selected') === 'true' &&
+      {chat: paneFor('chat').dataset.pane, panes: paneIds()};
+  });
+  const expectChoice = (pane, title, added) => expectPage(contents, `the ${title} choice in the open ${pane} split menu`,
+    ({button, menu, paneFor, paneIds, ready, visible}, pane, title, count) =>
+      visible(menu) && menu.closest('[data-pane]') === paneFor(pane) && ready(button(title, menu)) && paneIds().length === count,
+    pane, title, initial.panes.length + added);
+  const expectNeighbor = (pane, paneId, tile, side, added) => expectPage(contents, `a new ${tile} pane ${side} of ${pane}`,
+    ({menu, paneFor, paneIds, paneRect, tabFor}, pane, paneId, tile, side, count) => {
+      const source = paneRect(pane);
+      const neighbor = paneRect(tile);
+      const id = paneFor(tile)?.dataset.pane;
+      if (menu || paneIds().length !== count || paneFor(pane)?.dataset.pane !== paneId || !id || id === paneId ||
+          !source || !neighbor?.width || !neighbor.height || tabFor(tile).getAttribute('aria-selected') !== 'true') return null;
+      const aligned = (a, b) => Math.abs(a - b) <= 1;
+      const placed = side === 'right'
+        ? source.right <= neighbor.left + 1 && aligned(source.top, neighbor.top) && aligned(source.bottom, neighbor.bottom)
+        : source.bottom <= neighbor.top + 1 && aligned(source.left, neighbor.left) && aligned(source.right, neighbor.right);
+      return placed && id;
+    }, pane, paneId, tile, side, initial.panes.length + added);
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  const labels = await expectPage(contents, 'the opened Chat Plus menu', ({menu, paneFor, visible}) =>
+    visible(menu) && menu.closest('[data-pane]') === paneFor('chat') && menu.innerText.split('\n').map(line => line.trim()));
+  const [right, down, catalog] = ['Split right', 'Split down', 'Add tile'].map(label => labels.indexOf(label));
+  assert.ok(right >= 0 && right < down && down < catalog, `Expected Split right, Split down, then Add tile; got ${labels.join(', ')}`);
+  // OMGUI_SCREENSHOT=workbench.png writes workbench-pane-split-menu.png
+  // here and workbench-pane-split-layout.png after all three splits.
+  await screenshot(contents, 'pane-split-menu');
+  await clickButton(contents, 'Decisions', 'menu');
+  await expectPage(contents, 'Decisions selected as a second Chat pane tab with no extra pane',
+    ({menu, paneFor, paneIds, tabFor, visible}, {chat, panes}) => {
+      const decisions = tabFor('decisions');
+      const ids = paneIds();
+      return !menu && visible(decisions) && decisions.getAttribute('aria-selected') === 'true' &&
+        tabFor('chat')?.getAttribute('aria-selected') === 'false' && paneFor('chat')?.dataset.pane === chat &&
+        paneFor('decisions')?.dataset.pane === chat && ids.length === panes.length && ids.every((id, index) => id === panes[index]);
+    }, initial);
+  await clickTab(contents, 'chat');
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Split right', 'menu');
+  await expectChoice('chat', 'Composer', 0);
+  await clickButton(contents, 'Composer', 'menu');
+  const composerPane = await expectNeighbor('chat', initial.chat, 'composer', 'right', 1);
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Split down', 'menu');
+  await expectChoice('chat', 'Notes', 1);
+  await chooseByKeyboard(contents, 'Notes');
+  await expectNeighbor('chat', initial.chat, 'notes', 'below', 2);
+
+  await clickButton(contents, 'Arrange layout', {pane: 'composer'});
+  await clickButton(contents, 'Split vertically', 'menu');
+  await expectChoice('composer', 'Decisions', 2);
+  await clickButton(contents, 'Decisions', 'menu');
+  await expectNeighbor('composer', composerPane, 'decisions', 'below', 3);
+  await screenshot(contents, 'pane-split-layout');
+}
+
+function resetReplayGeometry({nav, paneRect, visible}, customized) {
+  const workbench = document.querySelector('.tile-workbench[data-compact="false"]');
+  if (!workbench || innerWidth !== 1280 || innerHeight !== 800 || !visible(nav)) return null;
+  const panes = [...workbench.querySelectorAll('[data-pane]')].filter(visible).map(pane => ({
+    tabs: [...pane.querySelectorAll('.tile-bar [role="tab"]')].map(tab => [
+      tab.dataset.tile, tab.getAttribute('aria-selected') === 'true',
+    ]),
+    bounds: paneRect(pane.dataset.activeTile),
+  }));
+  const tabs = [[['sidebar', true]], [['chat', true]]];
+  if (customized) tabs.push([['decisions', true], ['composer', false]]);
+  if (JSON.stringify(panes.map(pane => pane.tabs)) !== JSON.stringify(tabs)) return null;
+
+  const [sidebar, chat, bottom] = panes;
+  if (sidebar.bounds.right > chat.bounds.left + 1) return null;
+  if (customized && (chat.bounds.bottom > bottom.bounds.top + 1 ||
+      Math.abs(chat.bounds.left - bottom.bounds.left) > 1 ||
+      !visible(document.querySelector('[aria-label="Pending decisions"]')))) return null;
+  return panes;
+}
+
+async function exerciseWorkbenchReset(window, phase) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.setContentSize(1280, 800);
+  window.focus();
+  contents.focus();
+  const checkpoint = join(process.env.OMGUI_SMOKE_ROOT, 'workbench-reset-smoke.json');
+  const geometry = (description, customized) => expectPage(contents, description, resetReplayGeometry, customized);
+  const defaults = () => geometry('the default Sidebar and Chat panes', false);
+  const custom = () => geometry('the resized workspace with Decisions selected above its Composer content tab', true);
+
+  if (phase === 'arrange') {
+    const initial = await defaults();
+    for (const tile of ['Notes', 'Composer']) {
+      await clickButton(contents, 'Add tile', {pane: 'chat'});
+      await clickButton(contents, tile, 'menu');
+    }
+    await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+    await clickButton(contents, 'Split vertically', 'menu');
+    await clickButton(contents, 'Decisions', 'menu');
+    const before = await expectPage(contents, 'a Decisions pane below Chat', ({paneRect}) => {
+      const chat = paneRect('chat');
+      const decisions = paneRect('decisions');
+      return chat && decisions && chat.bottom <= decisions.top + 1 && chat.height;
+    });
+    await resizeBetween(contents, 'chat', 'decisions', {x: 0, y: 56});
+    await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
+    await chooseByKeyboard(contents, 'Move tile here');
+    await chooseByKeyboard(contents, 'Composer');
+    await clickButton(contents, 'Close Notes', {pane: 'chat'});
+    await clickTab(contents, 'decisions');
+    const customized = await custom();
+    assert.ok(customized[1].bounds.height > before + 30, 'The customized layout must retain the dragged divider');
+    await screenshot(contents, 'reset-custom');
+    await writeFile(checkpoint, JSON.stringify({initial, customized}));
+    return;
+  }
+
+  const {initial, customized} = JSON.parse(await readFile(checkpoint, 'utf8'));
+  if (phase === 'relaunch') {
+    assert.deepEqual(await defaults(), initial, 'Relaunch after confirmation must show the original default geometry');
+    await screenshot(contents, 'reset-default');
+    return;
+  }
+
+  assert.deepEqual(await custom(), customized, `Relaunch before ${phase} must restore the exact customized arrangement`);
+  const expectDialog = () => expectPage(contents, 'the Reset layout? dialog with initial focus on Cancel',
+    ({button, menu, ready, resetDialog, visible}) => !menu && visible(resetDialog) &&
+      ready(button('Reset layout', resetDialog)) && document.activeElement === button('Cancel', resetDialog));
+  const openReset = async () => {
+    await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
+    await clickButton(contents, 'Reset layout', 'menu');
+    await expectDialog();
+  };
+  const expectDismissal = () => expectPage(contents, 'the confirmation dismissed',
+    ({resetDialog, visible}) => !visible(resetDialog));
+  const expectArrangeFocus = () => expectPage(contents, 'focus returned to the Decisions Arrange button',
+    ({button, paneFor}) => document.activeElement === button('Arrange layout', paneFor('decisions')));
+  await openReset();
+  if (phase === 'cancel') {
+    if (process.env.OMGUI_SCREENSHOT) {
+      await evaluate(contents, async ({resetDialog}) => {
+        await Promise.all(resetDialog.getAnimations().map(animation => animation.finished));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      await screenshot(contents, 'reset-dialog');
+    }
+    await clickButton(contents, 'Cancel', 'resetDialog');
+    await expectDismissal();
+    await expectArrangeFocus();
+    assert.deepEqual(await custom(), customized, 'Cancel must preserve the panes, tabs, selection and divider');
+
+    await openReset();
+    pressKey(contents, 'B', ['control']); // Sidebar shortcut must not rearrange the background.
+    await expectDialog();
+    pressKey(contents, 'Escape');
+    await expectDismissal();
+    await expectArrangeFocus();
+    assert.deepEqual(await custom(), customized, 'Escape must preserve the panes, tabs, selection and divider');
+  } else {
+    assert.equal(phase, 'confirm');
+    await clickButton(contents, 'Reset layout', 'resetDialog');
+    await expectDismissal();
+    await expectPage(contents, 'focus on the default Chat tab after confirmation', ({tabFor}) =>
+      document.activeElement === tabFor('chat') && !!tabFor('chat')?.closest('[data-focused="true"]'));
+    assert.deepEqual(await defaults(), initial, 'Explicit confirmation must restore the original default geometry');
+  }
 }
 
 function lockedGeometry({paneFor, paneRect}) {
@@ -483,6 +741,108 @@ async function exerciseTiling(window, BrowserWindow) {
   await clickButton(contents, 'Arrange layout', {pane: 'chat'});
   await clickButton(contents, 'Unlock layout', 'menu');
   await expectPage(contents, 'unlocked edit controls restored', ({button, ready}) => ready(button('Add tile')));
+}
+
+function workspaceFocusGeometry({hasMessage, paneFor, paneRect, visible}, replies) {
+  const lower = paneFor('decisions');
+  if (!lower || lower !== paneFor('composer') || !visible(lower.querySelector('[aria-label="Pending decisions"]')) ||
+      !replies.some(hasMessage)) return null;
+  const pane = tile => ({
+    id: paneFor(tile).dataset.pane,
+    bounds: paneRect(tile),
+    tabs: [...paneFor(tile).querySelectorAll('[role="tab"]')].map(tab => [tab.dataset.tile, tab.getAttribute('aria-selected')]),
+  });
+  return {viewport: [innerWidth, innerHeight], sidebar: pane('sidebar'), chat: pane('chat'), decisions: pane('decisions')};
+}
+
+function decisionsKeyboardFocus({tabFor, visible}) {
+  const active = document.activeElement;
+  const tab = tabFor('decisions');
+  const panel = document.getElementById(tab.getAttribute('aria-controls'));
+  return {
+    decisions: visible(active) && (active === tab || visible(panel) && panel.contains(active)),
+    message: active.matches('textarea[aria-label="Message"]'),
+    target: active.getAttribute('aria-label') || active.id || active.tagName,
+  };
+}
+
+async function exerciseWorkspaceFocus(window, checkpoint) {
+  const contents = window.webContents;
+  const loaded = once(contents, 'did-finish-load');
+  window.setContentSize(1280, 800);
+  await loaded;
+  assert.equal(contents.getURL(), renderer.href);
+  const replies = [orchard.reply, station.reply];
+  const observeLayout = () => expectPage(contents, 'Chat with its stored history above the visible Decisions stack',
+    workspaceFocusGeometry, replies);
+  const layoutPath = join(appData(), 'electron-layout.json');
+  if (process.argv.includes('--workspace-focus-relaunch')) {
+    const before = JSON.parse(await readFile(checkpoint, 'utf8'));
+    const geometry = await observeLayout();
+    assert.deepEqual(geometry, before.geometry, 'Relaunch must restore the viewport, pane bounds, tab order and selection');
+    // Sample focus after the initial session has rendered and its scheduled
+    // focus work has run. Neither the window nor the renderer receives input.
+    await evaluate(contents, () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const focus = await evaluate(contents, decisionsKeyboardFocus);
+    await screenshot(contents, 'workspace-focus-relaunch');
+    assert.ok(!focus.message, 'Chat Message must not autofocus when the saved pane is Decisions');
+    assert.ok(focus.decisions, `Relaunch must focus the selected Decisions tab or its content, not ${focus.target}`);
+    assert.deepEqual(JSON.parse(await readFile(layoutPath, 'utf8')), before.layout, 'Relaunch must retain the saved layout and pane focus');
+    return;
+  }
+
+  await expectPage(contents, 'fresh workspace startup with keyboard focus on Chat Message',
+    ({composer, hasMessage, paneFor, ready}, replies) => innerWidth === 1280 && innerHeight === 800 &&
+      replies.some(hasMessage) && ready(composer) && paneFor('chat')?.contains(composer) && document.activeElement === composer, replies);
+  window.focus();
+  contents.focus();
+  await clickButton(contents, 'Arrange layout', {pane: 'chat'});
+  await clickButton(contents, 'Split vertically', 'menu');
+  await clickButton(contents, 'Decisions', 'menu');
+  // The inline Message editor is not a Composer tile until it is added.
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Composer', 'menu');
+  await clickButton(contents, 'Arrange layout', {pane: 'decisions'});
+  await chooseByKeyboard(contents, 'Move tile here');
+  await chooseByKeyboard(contents, 'Composer');
+  const heightBefore = await expectPage(contents, 'Composer selected in the new stack below Chat', ({paneFor, paneRect, tabFor}) => {
+    const chat = paneRect('chat');
+    const lower = paneRect('decisions');
+    return chat && lower && chat.bottom <= lower.top + 1 && Math.abs(chat.left - lower.left) <= 1 &&
+      paneFor('decisions') === paneFor('composer') && tabFor('composer').getAttribute('aria-selected') === 'true' && chat.height;
+  });
+  await resizeBetween(contents, 'chat', 'decisions', {x: 0, y: 56});
+  await expectPage(contents, 'a taller Chat pane after resizing the divider',
+    ({paneRect}, height) => paneRect('chat')?.height > height + 30, heightBefore);
+  await clickTab(contents, 'chat');
+  await clickTab(contents, 'decisions');
+  const geometry = await observeLayout();
+  assert.deepEqual(geometry.sidebar.tabs, [['sidebar', 'true']]);
+  assert.deepEqual(geometry.chat.tabs, [['chat', 'true']]);
+  assert.deepEqual(geometry.decisions.tabs, [['decisions', 'true'], ['composer', 'false']]);
+  const chatHeight = geometry.chat.bounds.height;
+  const stackHeight = chatHeight + geometry.decisions.bounds.height;
+  const matchesPane = (pane, {id, tabs}) => pane?.id === id && pane.tabs?.length === tabs.length &&
+    tabs.every(([tile, selected], index) => pane.tabs[index] === tile && (pane.active === tile) === (selected === 'true'));
+
+  // An earlier queued save can already have Decisions focused. Wait for the
+  // final tab move and divider resize too, allowing for CSS pixel rounding.
+  let saved;
+  const layout = await waitFor(async () => {
+    const raw = await readFile(layoutPath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    saved = raw && JSON.parse(raw);
+    const stack = saved?.root.second;
+    return saved?.focus === geometry.decisions.id && matchesPane(saved.root.first, geometry.sidebar) &&
+      matchesPane(stack?.first, geometry.chat) && matchesPane(stack?.second, geometry.decisions) &&
+      Math.abs(stack.ratio * stackHeight - chatHeight) <= 1 && saved;
+  }, () => `The host did not save the resized layout with Decisions focused: ${JSON.stringify(saved)}`);
+  const focus = await evaluate(contents, decisionsKeyboardFocus);
+  assert.ok(focus.decisions, `Decisions must have keyboard focus before closing the window, not ${focus.target}`);
+  await screenshot(contents, 'workspace-focus-before');
+  await writeFile(checkpoint, JSON.stringify({geometry, layout}));
 }
 
 const tileUI = {
@@ -788,9 +1148,11 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = interceptSessionConsent(dialog);
-    const checkpoint = join(root, 'user-tile-smoke.json');
+    const consent = resetLayoutOnly ? undefined : interceptSessionConsent(dialog);
+    const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
+      if (paneSplitMenuOnly) return exercisePaneSplitMenu(window);
       if (liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
@@ -799,6 +1161,7 @@ function runInElectron() {
         window.webContents.focus();
         return exerciseLiveTools(window, liveToolsFlag === '--live-command' ? 'command' : 'files', tileUI);
       }
+      if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);
       if (process.argv.includes('--user-tile-restart')) {
         const contents = window.webContents;
@@ -807,7 +1170,9 @@ function runInElectron() {
         window.focus();
         contents.focus();
         window.setContentSize(1280, 800);
-        await exerciseUserTileRestart(window, consent, tileUI, JSON.parse(await readFile(checkpoint, 'utf8')));
+        const saved = JSON.parse(await readFile(checkpoint, 'utf8'));
+        const {original, backup} = restartTileScript(process.env, saved.scriptPath);
+        await exerciseUserTileRestart(window, consent, tileUI, saved, () => rename(backup, original));
       } else {
         let instances;
         if (process.argv.includes('--user-tiles-only') || process.argv.includes('--themes-only')) {
@@ -854,7 +1219,8 @@ function runInElectron() {
     app.once('browser-window-created', (_event, window) => {
       void run(window).then(() => {
         completed = true;
-        app.quit();
+        if (workspaceFocusOnly) window.close();
+        else app.quit();
       }, async error => {
         try {
           await screenshot(window.webContents, 'failure');

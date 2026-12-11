@@ -829,6 +829,65 @@ test('catalog and existing tile instance recover from external profile and scrip
   assert.equal(await text(recovered.definitions[0].revision, press), 'Tally 2');
 });
 
+test('a missing script retains its declaration and restores the same ungranted instance', async t => {
+  const dataDir = await temporaryDataDir(t);
+  const profileDir = join(dataDir, 'profiles', 'default');
+  const scripts = join(profileDir, 'scripts', 'nested');
+  const profile = join(profileDir, 'profile.toml');
+  const script = join(scripts, 'counter.rhai');
+  const siblingOnly = `
+name = "Test profile"
+[[tiles]]
+id = "sibling"
+api = 1
+title = "Sibling"
+file = "sibling.rhai"
+`;
+  await mkdir(scripts, {recursive: true});
+  await writeFile(join(profileDir, 'scripts', 'sibling.rhai'), counter);
+  await writeFile(script, counter);
+  await writeFile(profile, `${siblingOnly}
+[[tiles]]
+id = "counter"
+api = 1
+title = "Local tally"
+file = "nested/counter.rhai"
+capabilities = ["session.read"]
+`);
+
+  const read = async known => JSON.parse(await userTiles(dataDir, known));
+  const key = instance('counter');
+  const press = JSON.stringify({kind: 'press', id: 'add', value: null});
+  const text = async (revision, event = null) =>
+    JSON.parse(await runUserTile(dataDir, key, null, event, revision)).children[0].props.text;
+  const original = await read();
+  const sibling = original.definitions.find(definition => definition.id === 'sibling');
+  const definition = original.definitions.find(definition => definition.id === 'counter');
+  assert.deepEqual(original.unavailable, []);
+  assert.equal(await text(definition.revision, press), '1');
+  const reviewed = await reviewUserTile(dataDir, 'counter');
+
+  await rm(script);
+  const missing = await read(original.revision);
+  assert.deepEqual(missing.definitions, [sibling]);
+  assert.deepEqual(missing.unavailable, [{id: 'counter', title: 'Local tally', scriptPath: 'scripts/nested/counter.rhai'}]);
+  await assert.rejects(text(definition.revision), /missing script for tile `counter`/i);
+  await assert.rejects(grantUserTile(dataDir, 'counter', true, reviewed), /missing script for tile `counter`/i);
+
+  await writeFile(script, counter);
+  const restored = await read(missing.revision);
+  assert.deepEqual(restored.unavailable, []);
+  assert.deepEqual(restored.definitions.find(entry => entry.id === 'counter'), definition);
+  assert.equal(definition.granted, false);
+  assert.equal(await text(definition.revision), '1');
+
+  await writeFile(profile, siblingOnly); // The script is still present; only the declaration was removed.
+  const undeclared = await read(restored.revision);
+  assert.deepEqual(undeclared.definitions, [sibling]);
+  assert.deepEqual(undeclared.unavailable, []);
+  await assert.rejects(text(definition.revision), /no user tile `counter` in the active profile/i);
+});
+
 test('preview has no session access and a replaced script cannot inherit a grant', async t => {
   const dataDir = await temporaryDataDir(t);
   await cp(journals, join(dataDir, 'sessions'), {recursive: true});
