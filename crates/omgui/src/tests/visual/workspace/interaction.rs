@@ -523,6 +523,106 @@ fn long_session_scrolls_back_to_earlier_messages_on_a_narrow_screen() {
     assert!(ui.find("Jump to latest ↓").is_ok());
 }
 
+#[test]
+fn workspace_pastes_selected_inline_math_into_the_composer() {
+    use iced::Point;
+    use iced::advanced::Clipboard;
+    use iced_runtime::{Action, clipboard::Action::Write};
+
+    #[derive(Default)]
+    struct StandardClipboard(Option<String>);
+
+    impl Clipboard for StandardClipboard {
+        fn read(&self, kind: clipboard::Kind) -> Option<String> {
+            (kind == clipboard::Kind::Standard).then(|| self.0.clone()).flatten()
+        }
+
+        fn write(&mut self, kind: clipboard::Kind, text: String) {
+            assert_eq!(kind, clipboard::Kind::Standard);
+            self.0 = Some(text);
+        }
+    }
+
+    let capture = env::var_os("OMGUI_MATH_SELECTION_CAPTURE_DIR").map(PathBuf::from);
+    let redraw = || Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let mut renderer = tiny_skia();
+    for variant in [Variant::Light, Variant::Dark] {
+        for (name, first, last, expected) in [
+            ("sentence", "before", "after", "before $x+1$ after"),
+            ("paragraphs", "ALPHA", "BETA", "ALPHA\n\nbefore $x+1$ after\n\nBETA"),
+        ] {
+            let mut test = workspace();
+            let session = test.session("Show a short equation.");
+            let active = test.app.sessions().active().unwrap();
+            let turn = sessions::turns(&active.dom).last().unwrap().id;
+            let reply = active.dom.children_of_kind(turn, K::Message).last().unwrap().id;
+            let source = "ALPHA\n\nbefore $x+1$ after\n\nBETA";
+            DomWriter::new(active.writer.as_deref().unwrap()).set_text(reply, source).unwrap();
+            test.until("the equation arrives in Chat", |app| {
+                app.sessions().active().unwrap().dom.get(reply).is_some_and(|node| node.text == source)
+            });
+            let tokens = builtin_tokens(variant);
+            set_active((*tokens).clone());
+            let theme = tokens.theme();
+            let base = theme.base();
+            let size = Size::new(1280., 800.);
+            let mut sim = iced_test::Simulator::with_size(iced::Settings::default(), size, shell::view(&test.app));
+            let bounds = |sim: &mut iced_test::Simulator<'_, Message>, needle| {
+                sim.find(|candidate: Candidate<'_>| match candidate {
+                    Candidate::Text { bounds, content, .. } if content.trim() == needle => Some(bounds),
+                    _ => None,
+                }).unwrap()
+            };
+            let (first, last) = (bounds(&mut sim, first), bounds(&mut sim, last));
+            drop(sim);
+            let start = Point::new(first.x + 0.5, first.center_y());
+            let end = Point::new(last.x + last.width - 0.5, last.center_y());
+
+            let primary = test.app.shell.keymap.platform().primary();
+            let mut clipboard = StandardClipboard::default();
+            let mut messages = Vec::new();
+            let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), &mut renderer);
+            for (event, position) in [
+                (redraw(), start),
+                (Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), start),
+                (Event::Mouse(mouse::Event::CursorMoved { position: end }), end),
+                (Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), end),
+            ] {
+                ui.update(&[event], mouse::Cursor::Available(position), &mut renderer, &mut clipboard, &mut messages);
+            }
+            if let Some(dir) = &capture {
+                ui.draw(&mut renderer, &theme, &renderer::Style { text_color: base.text_color }, mouse::Cursor::Unavailable);
+                let rgba = renderer.screenshot(Size::new(1280, 800), 1., base.background_color);
+                let file = fs::File::create(dir.join(format!("{}-{name}.png", variant.as_str()))).unwrap();
+                PngEncoder::new(file).write_image(&rgba, 1280, 800, ExtendedColorType::Rgba8).unwrap();
+            }
+            ui.update(&chord("c", primary), mouse::Cursor::Unavailable, &mut renderer, &mut clipboard, &mut messages);
+            let cache = ui.into_cache();
+            for message in messages.drain(..) {
+                let task = { let _entered = test.runtime.enter(); test.app.update(message) };
+                if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+                    futures::executor::block_on(async {
+                        while let Some(action) = stream.next().await {
+                            if let Action::Clipboard(Write { target, contents }) = action {
+                                clipboard.write(target, contents);
+                            }
+                        }
+                    });
+                }
+            }
+
+            let focus = test.app.update(Message::Run("composer.focus".into()));
+            let mut ui = UserInterface::build(shell::view(&test.app), size, cache, &mut renderer);
+            widget_actions(focus, &mut ui, &renderer);
+            ui.update(&chord("v", primary), mouse::Cursor::Unavailable, &mut renderer, &mut clipboard, &mut messages);
+            drop(ui);
+            for message in messages { test.send(message); }
+            assert_eq!(chat::draft_text(&test.app, Some(&session.as_str().into())), expected,
+                "{} {name}", variant.as_str());
+        }
+    }
+}
+
 /// Match the webview spike's 18 completed turns and 16 streamed updates. Measure layout,
 /// not journal delivery, the test subscription pump, glyph rasterization or presentation.
 #[test]

@@ -139,24 +139,24 @@ impl<'a> Prose<'a> {
         let is_math = |s: &iced::widget::text::Span<'_, _>| s.highlight.is_some() && s.text.starts_with(math::INLINE_SENTINEL);
         let table_cell = self.cell_cap.is_some();
         if !spans.iter().any(is_math) {
-            let spans = spans.iter().cloned().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
+            let spans = spans.into_iter().map(|s| if s.highlight.is_some() { s.size(settings.code_size) } else { s }).collect();
             return self.selection.text(spans, size, line_height, settings.style.font, table_cell);
         }
+        let block = self.selection.block(table_cell);
         let mut parts = Vec::<NativeElement<'a, Message>>::new();
         let mut run = Vec::new();
-        for s in spans.iter() {
+        for s in spans {
             if let Some(tex) = s.highlight.and_then(|_| s.text.strip_prefix(math::INLINE_SENTINEL)) {
                 if !run.is_empty() {
-                    parts.push(self.selection.text(std::mem::take(&mut run), size, line_height, settings.style.font, table_cell));
+                    parts.push(block.text(std::mem::take(&mut run), size, line_height, settings.style.font));
                 }
-                parts.push(math::view_inline(tex, size.0, self.text_color));
+                parts.push(block.atom(format!("${tex}$"), math::view_inline(tex, size.0, self.text_color)));
             } else {
-                let span = s.clone();
-                run.push(if span.highlight.is_some() { span.size(settings.code_size) } else { span });
+                run.push(if s.highlight.is_some() { s.size(settings.code_size) } else { s });
             }
         }
         if !run.is_empty() {
-            parts.push(self.selection.text(run, size, line_height, settings.style.font, table_cell));
+            parts.push(block.text(run, size, line_height, settings.style.font));
         }
         row(parts).align_y(Vertical::Center).wrap().into()
     }
