@@ -2,6 +2,7 @@ import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from
 import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon, type IconName} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
@@ -224,10 +225,10 @@ function showPanePopover(element: HTMLElement, invoker?: HTMLElement | null) {
 }
 
 function ArrangeMenu({id, pane, panes, available, reveal, hidden, locked, canAdd, canSplit, canClose, windowLabel, maximizeLabel,
-  dispatch, closeDetached, onClose, onWindow, reset, titleFor, choiceFor, author, editDefinition, splitRequest, takeSplitRequest}: {
+  dispatch, closeDetached, onClose, onWindow, onRequestReset, titleFor, choiceFor, author, editDefinition, splitRequest, takeSplitRequest}: {
   id: string; pane: Pane; panes: readonly Pane[]; available: readonly TileChoice[]; reveal: readonly TileChoice[]; hidden: readonly Pane[];
   locked: boolean; canAdd: boolean; canSplit: boolean; canClose: boolean; windowLabel: string; maximizeLabel?: string; dispatch: Dispatch;
-  closeDetached: (tile: Tile) => void; onClose: (tile: Tile) => void; onWindow: () => void; reset: () => void;
+  closeDetached: (tile: Tile) => void; onClose: (tile: Tile) => void; onWindow: () => void; onRequestReset: () => void;
   titleFor: (tile: Tile) => string; choiceFor: (tile: Tile) => TileChoice; author: AuthorControls; editDefinition?: string;
   splitRequest?: SplitRequest;
   takeSplitRequest: (nonce: number) => boolean;
@@ -315,8 +316,7 @@ function ArrangeMenu({id, pane, panes, available, reveal, hidden, locked, canAdd
         <MenuItem label="Lock layout" onClick={() => apply({type: 'lock'})} />
         <MenuItem label="Reset layout" onClick={() => {
           popover.current?.hidePopover();
-          reset();
-          refocusTab();
+          onRequestReset();
         }} />
       </> : <>
         <MenuItem label="Back" icon="chevronLeft" onClick={back} />
@@ -504,7 +504,13 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   const [detachError, setDetachError] = useState<Tile>();
   const [splitRequest, setSplitRequest] = useState<SplitRequest>();
   const lastSplitNonce = useRef(0);
+  const [resetFrom, setResetFrom] = useState<string>();
+  const cancelResetButton = useRef<HTMLButtonElement>(null);
   const lastRevealSidebar = useRef(0);
+
+  useEffect(() => {
+    if (resetFrom) cancelResetButton.current?.focus();
+  }, [resetFrom]);
 
   const root = layout?.root;
   const allPanes = useMemo(() => root ? panesIn(root) : [], [root]);
@@ -679,6 +685,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   }, [revealSidebarRequest, restoreTile, showWindow, windows]);
 
   const handleLayoutCommand = useCallback((command: LayoutShortcutId) => {
+    if (resetFrom) return;
     if (command === 'layout.lock.toggle') {
       toggleLock();
       return;
@@ -717,7 +724,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         refocusTab();
       }
     }
-  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, restoreTile, showWindow, toggleLock, windows]);
+  }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, restoreTile, showWindow, toggleLock, windows]);
 
   useEffect(() => {
     function onKeyDown(event: globalThis.KeyboardEvent) {
@@ -732,6 +739,20 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
+  function cancelReset(arrangeId: string) {
+    setResetFrom(undefined);
+    requestAnimationFrame(() => {
+      workbench.current?.querySelector<HTMLButtonElement>(`button[popovertarget="${CSS.escape(arrangeId)}"]`)?.focus();
+    });
+  }
+  function confirmReset() {
+    setResetFrom(undefined);
+    closeAll();
+    setDetachError(undefined);
+    dispatch({type: 'reset'});
+    // The dialog may restore focus to a surviving pane as it unmounts.
+    requestAnimationFrame(() => document.getElementById(tabId('chat'))?.focus());
+  }
   function closeDetached(tile: Tile) {
     if (windows.has(tile)) redock(tile);
   }
@@ -865,11 +886,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
         locked={locked} canAdd={canAdd} canSplit={canSplit} canClose={canClose} dispatch={dispatch} windowLabel={windowLabel} maximizeLabel={maximizeLabel}
         titleFor={titleFor} choiceFor={choiceFor} author={author} editDefinition={editDefinition}
         splitRequest={splitRequest?.pane === pane.id ? splitRequest : undefined} takeSplitRequest={takeSplitRequest}
-        closeDetached={closeDetached} onClose={closeTile} onWindow={toggleWindow} reset={() => {
-          closeAll();
-          setDetachError(undefined);
-          dispatch({type: 'reset'});
-        }} />
+        closeDetached={closeDetached} onClose={closeTile} onWindow={toggleWindow} onRequestReset={() => setResetFrom(arrangeId)} />
       {!locked && <AddMenu id={addId} pane={pane} available={available} reveal={reveal} hidden={hidden} canAdd={canAdd}
         canSplit={canSplit} titleFor={titleFor} dispatch={dispatch} author={author} onSplit={side => requestSplit(pane, side, addId)} />}
       {detachError === pane.active && <Text role="status" className="tile-error">Could not open {titleFor(pane.active)} in a window.</Text>}
@@ -881,6 +898,17 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
 
   return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" data-compact={compact} data-locked={locked}>
     {compact ? body('chat') : renderGrid(maximized ?? layout.root)}
+    {resetFrom && <Dialog aria-label="Reset layout?" isOpen purpose="info" width="min(90vw, 27rem)"
+      onOpenChange={open => { if (!open) cancelReset(resetFrom); }}>
+      <VStack gap={3}>
+        <DialogHeader title="Reset layout?" />
+        <Text as="p">Restore the default pane, tab, and divider arrangement? Any detached tile windows will close.</Text>
+        <HStack gap={2} hAlign="end">
+          <Button ref={cancelResetButton} label="Cancel" variant="ghost" onClick={() => cancelReset(resetFrom)} />
+          <Button label="Reset layout" variant="destructive" onClick={confirmReset} />
+        </HStack>
+      </VStack>
+    </Dialog>}
     {Array.from(windows, ([tile, record]) => {
       const title = titleFor(tile);
       return <DetachedTile key={tile} tile={tile} window={title === record.title ? record : {...record, title}} mount={mountFor(tile)}
