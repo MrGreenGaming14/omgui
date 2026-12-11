@@ -515,4 +515,5 @@ body,
 
 .transcript-activity-preview [data-diff='removed'] {
   color: var(--color-text-error);
+  background-color: var(--color-error-muted);
 }

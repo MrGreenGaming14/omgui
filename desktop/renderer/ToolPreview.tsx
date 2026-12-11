@@ -44,9 +44,10 @@ function usePreviewText(text: string, animate: boolean, animateInitially: boolea
   return end === text.length ? text : text.slice(0, end);
 }
 
-function PreviewLine({line, diff}: {line: string; diff: boolean}) {
+function PreviewLine({line, diff, patchInput}: {line: string; diff: boolean; patchInput: boolean}) {
   const tone = !diff ? undefined : line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
-    : line.startsWith('-') && !line.startsWith('--- ') ? 'removed' : undefined;
+    : (line.startsWith('-') && !line.startsWith('--- ')) ||
+      (patchInput && (/^CUT \d/.test(line) || line === 'REM' || line.startsWith('*** Delete File: '))) ? 'removed' : undefined;
   return <code data-diff={tone}>{line}</code>;
 }
 
@@ -66,15 +67,15 @@ function PreviewText({text, label, part, diff, live, animate, animateInitially}:
   const completed = lastBreak < 0 ? undefined : shown.slice(0, lastBreak);
   const lines = useMemo(() => completed?.split('\n').map((line, index) => (
     // Keep the actual separator in the DOM for copying; the code blocks break visually.
-    <Fragment key={index}><PreviewLine line={line} diff={diff} />{'\n'}</Fragment>
-  )), [completed, diff]);
+    <Fragment key={index}><PreviewLine line={line} diff={diff} patchInput={part === 'input'} />{'\n'}</Fragment>
+  )), [completed, diff, part]);
 
   if (!text) return null;
   return <pre ref={ref} className={`transcript-activity-preview-${part}`} aria-label={label} role="region"
     tabIndex={0} onScroll={event => {
       const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
       follows.current = scrollHeight - scrollTop - clientHeight <= 1;
-    }}>{lines}<PreviewLine line={shown.slice(lastBreak + 1)} diff={diff} /></pre>;
+    }}>{lines}<PreviewLine line={shown.slice(lastBreak + 1)} diff={diff} patchInput={part === 'input'} /></pre>;
 }
 
 export const ToolPreview = memo(function ToolPreview({kind, input, output, live, animateInitially}: TranscriptActivityPreview & {

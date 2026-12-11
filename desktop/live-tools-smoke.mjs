@@ -40,14 +40,15 @@ const editSteps = zones.map(zone => `- Recheck the pressure and flow rate in zon
 const editLong = `- Compare the manifold readings with the baseline: ${readings}`;
 const editTail = '- Save the signed pressure report';
 const patchEnd = '*** End Patch';
-const editChunks = [`*** Begin Patch\n[${orchardPath}#A204]\nPUT >2:\n+${editStart}`, editAppend,
+const editChunks = [`*** Begin Patch\n[${orchardPath}#A204]\nCUT 3.=3\nPUT >2:\n+${editStart}`, editAppend,
   ...rowChunks(editSteps.map(line => `+${line}`), 4),
   `\n+${editLong}`, `\n+${editTail}\n${patchEnd}`];
 const diffStart = `+3 ${editStart}`;
 const diffLong = `+${editSteps.length + 4} ${editLong}`;
 const diffTail = `+${editSteps.length + 5} ${editTail}`;
-const diffContext = `${editSteps.length + 6} - Inspect the valve and drip lines in zone ${zones[0]}`;
-const diffChunks = [` 1 ${writeStart}${writeAppend}\n 2 ${writeStep}\n${diffStart}`, editAppend,
+const removedStep = `-3 - Inspect the valve and drip lines in zone ${zones[0]}`;
+const diffContext = `${editSteps.length + 6} - Inspect the valve and drip lines in zone ${zones[1]}`;
+const diffChunks = [` 1 ${writeStart}${writeAppend}\n 2 ${writeStep}\n${removedStep}\n${diffStart}`, editAppend,
   ...rowChunks(editSteps.map((line, i) => `+${i + 4} ${line}`), 7),
   `\n${diffLong}`, `\n${diffTail}\n ${diffContext}`];
 
@@ -220,6 +221,17 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
     await previewLine(edit, input, `+${editSteps[20]}`);
     await clippedLine(edit, input, `+${editLong}`, [`+${editTail}`, patchEnd]);
     await previewLine(edit, output, diffStart);
+    await expectPage(contents, 'red deletion directive and removed line, distinct from the addition', ({transcript}, removed) => {
+      const edit = transcript?.querySelector('[data-preview-kind="edit"]');
+      const lines = [...(edit?.querySelectorAll('code') ?? [])];
+      return ['CUT 3.=3', removed].every(text => {
+        const line = lines.find(node => node.textContent === text);
+        if (!line) return false;
+        const paint = getComputedStyle(line);
+        const [r, g, b] = (paint.color.match(/\d+/g) ?? []).map(Number);
+        return r > g && r > b && paint.backgroundColor !== 'rgba(0, 0, 0, 0)';
+      });
+    }, removedStep);
     await previewLine(edit, output, diffEnd);
     await previewLine(edit, output, `+17 ${editSteps[13]}`);
     await clippedLine(edit, output, diffLong, [diffTail, diffContext]);
