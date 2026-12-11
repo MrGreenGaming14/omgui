@@ -35,6 +35,10 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   profiles: [
     'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
   ],
+  // Profile buttons appear in the chat topbar, the composer bar and the Buttons tile.
+  chat: ['profilesPrepareButton'],
+  composer: ['profilesPrepareButton'],
+  buttons: ['profilesPrepareButton'],
 } as const;
 
 const allowlists: ReadonlyMap<string, ReadonlySet<string>> = new Map(

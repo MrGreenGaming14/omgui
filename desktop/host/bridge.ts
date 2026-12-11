@@ -117,6 +117,9 @@ export function createOmguiBridge(
       if (name === 'profilesDelete' && !hasGesture(name)) {
         return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
       }
+      if (name === 'profilesPrepareButton' && !hasGesture(name)) {
+        return Promise.reject(new Error('Running a profile button requires a user gesture.'));
+      }
       return invoke(request, args);
     }])) as unknown as FeatureApi,
     listSessions: (...args: unknown[]) => invoke(requests.listSessions, args),

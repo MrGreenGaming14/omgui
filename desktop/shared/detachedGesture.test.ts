@@ -90,3 +90,13 @@ test('each detached tile owns only its narrowed gesture actions', () => {
     assert.equal(DETACHED_GESTURE_ACTIONS.has(action), false);
   }
 });
+
+test('tiles that show profile buttons may borrow a gesture only to prepare a run', () => {
+  for (const tile of ['buttons', 'chat', 'composer']) {
+    assert.equal(allowsDetachedGesture(tile, 'profilesPrepareButton'), true, tile);
+    assert.equal(allowsDetachedGesture(tile, 'profilesRunButtonShell'), false, tile);
+    assert.equal(allowsDetachedGesture(tile, 'profilesFinishButton'), false, tile);
+  }
+  assert.equal(allowsDetachedGesture('profiles', 'profilesPrepareButton'), false);
+  assert.equal(allowsDetachedGesture('terminal', 'profilesPrepareButton'), false);
+});

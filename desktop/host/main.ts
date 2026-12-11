@@ -173,8 +173,8 @@ async function start(): Promise<void> {
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
     "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
+    "profilesPrepareButton", "profilesRunButtonShell", "profilesFinishButton",
     "interrupt", "answer",
-<<<<<<< HEAD
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
@@ -278,9 +278,10 @@ async function start(): Promise<void> {
   registerUsage(handle, native, dataDir);
   const preferencesProject = registerPreferences(handle, native, dataDir);
   registerDomainScreens(handle, native, dataDir, preferencesProject, (window, options) => dialog.showMessageBox(window, options));
-  registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
+  const profiles = registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
     showSaveDialog: (window, options) => dialog.showSaveDialog(window, options),
     showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+    showMessageBox: (window, options) => dialog.showMessageBox(window, options),
   }, () => quitState !== "running");
   registerProcessManager(handle, native, dataDir);
   registerTools(handle, native, dataDir, url => shell.openExternal(url));
@@ -528,6 +529,7 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });

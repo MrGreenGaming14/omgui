@@ -49,6 +49,11 @@ export function refreshTheme() {
   void store.refresh(true);
 }
 
+/** The active theme ID for button scripts, or an empty string before the first snapshot. */
+export function activeThemeId(): string {
+  return store.getSnapshot().snapshot?.active ?? '';
+}
+
 export const editTheme = store.edit;
 
 export function useLiveTheme() {

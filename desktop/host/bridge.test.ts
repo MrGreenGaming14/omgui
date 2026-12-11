@@ -382,3 +382,40 @@ test('a failing detached gesture lookup rejects instead of reaching privileged I
   await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
   assert.equal(invoke.mock.callCount(), 0);
 });
+
+test('preparing a profile button requires a user gesture, including the Buttons tile gesture', async () => {
+  const context = {
+    session: null, busy: false, project: null, cwd: '', profile: 'work',
+    theme: 'dark', tiles: ['chat'], draft: '',
+  };
+  let active = false;
+  let detachedAllowed = false;
+  let detached = false;
+  const invoke = mock.fn(async (..._args: unknown[]) => null);
+  const api = createOmguiBridge(
+    {invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')},
+    () => active,
+    action => {
+      detached = detachedAllowed && action === 'profilesPrepareButton';
+      return detached;
+    },
+  );
+
+  await assert.rejects(api.profilesPrepareButton('work', 'run', context), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await api.profilesPrepareButton('work', 'run', context);
+  assert.deepEqual(invoke.mock.calls[0].arguments, [
+    'omgui:profilesPrepareButton', 'work', 'run', context,
+  ]);
+
+  active = false;
+  detachedAllowed = true;
+  await api.profilesPrepareButton('work', 'run', context);
+  assert.equal(detached, true);
+  assert.equal(invoke.mock.callCount(), 2);
+  await assert.rejects(api.profilesPrepareButton('Work', 'run', context), /Invalid profile slug/);
+  await assert.rejects(Reflect.apply(api.profilesPrepareButton, undefined, ['work', 'run', context, '/tmp']),
+    /expects 3 arguments/);
+});
