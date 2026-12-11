@@ -796,6 +796,134 @@ fn composer_action_row_keeps_send_and_stop_reachable() {
     check(&welcome, Size::new(1440.0, 900.0), false);
 }
 
+fn command_catalog_session() -> TestApp {
+    use omgui_core::{DomWriter, ElementKind, attr};
+    use serde_json::json;
+
+    let mut test = TestApp::test("omp");
+    let id = test.session("Start the catalog session");
+    let session = test.app.sessions().get(&id).unwrap();
+    // Publish the same journal extension as the live harness. Put annotate after the old cap.
+    let commands: Vec<_> = (0..72).map(|i| json!({ "name": format!("catalog-{i:02}"), "description": "Catalog fixture" }))
+        .chain(std::iter::once(json!({ "name": "annotate", "description": "Annotate the draft" }))).collect();
+    let advertised = DomWriter::new(session.writer.as_deref().unwrap()).insert(
+        session.dom.root().unwrap().id, ElementKind::Ext, [(attr::HARNESS, "omp"), (attr::TYPE, sessions::COMMANDS_EXT)],
+        json!({ "commands": commands }).to_string(),
+    ).unwrap();
+    test.until("the live session receives its command catalog", |app| app.sessions().get(&id).unwrap().dom.contains(advertised));
+    test
+}
+
+fn command_catalog_view(app: &App) -> iced_test::Simulator<'_, Message> {
+    iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1440.0, 900.0), shell::view(app))
+}
+
+fn command_catalog_row(ui: &mut iced_test::Simulator<'_, Message>, label: &str) -> iced::Rectangle {
+    ui.find(label).unwrap_or_else(|_| panic!("missing command row {label}")).visible_bounds()
+        .unwrap_or_else(|| panic!("command row {label} is not visible"))
+}
+
+fn command_catalog_draft(test: &mut TestApp, draft: &str) {
+    let key = test.app.sessions().active.clone();
+    test.send(composer::own(&key, composer::Message::Edit(Action::SelectAll)));
+    test.send(composer::own(&key, composer::Message::Edit(Action::Edit(Edit::Paste(Arc::new(draft.to_owned()))))));
+}
+
+fn command_catalog_key(test: &mut TestApp, key: Named) {
+    use iced_test::selector::{Candidate, Target};
+
+    let mut ui = command_catalog_view(&test.app);
+    let controls = ui.find(iced::widget::Id::new("composer.controls")).unwrap().bounds();
+    // Focus the actual editor in each fresh simulator before sending the keyboard event.
+    ui.click(|candidate: Candidate<'_>| match candidate {
+        Candidate::Focusable { bounds, .. } if bounds.y < controls.y
+            && bounds.x >= controls.x && bounds.x + bounds.width <= controls.x + controls.width => Some(Target::from(candidate)),
+        _ => None,
+    }).expect("the composer editor");
+    assert_eq!(ui.tap_key(Key::Named(key)), iced::event::Status::Captured);
+    for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+}
+
+#[test]
+fn composer_command_catalog_wraps_past_fifty_and_filters() {
+    let mut test = command_catalog_session();
+    let (_, first, _) = omgui_ui_core::commands::slash_rows(&test.app).next().expect("an app command precedes the harness catalog");
+    let first = format!("/{first}");
+
+    command_catalog_draft(&mut test, "/");
+    command_catalog_row(&mut command_catalog_view(&test.app), &first);
+    command_catalog_key(&mut test, Named::ArrowUp);
+    command_catalog_row(&mut command_catalog_view(&test.app), "/annotate");
+    command_catalog_key(&mut test, Named::ArrowDown);
+    command_catalog_row(&mut command_catalog_view(&test.app), &first);
+    command_catalog_key(&mut test, Named::Tab);
+    assert_eq!(test.composer(), format!("{first} "), "Down from the last command wraps to the first");
+
+    command_catalog_draft(&mut test, "/");
+    command_catalog_key(&mut test, Named::ArrowUp);
+    command_catalog_key(&mut test, Named::ArrowUp);
+    command_catalog_row(&mut command_catalog_view(&test.app), "/catalog-71");
+    command_catalog_key(&mut test, Named::Tab);
+    assert_eq!(test.composer(), "/catalog-71 ", "Tab accepts a row beyond index 49");
+
+    command_catalog_draft(&mut test, "/anno");
+    command_catalog_row(&mut command_catalog_view(&test.app), "/annotate");
+    command_catalog_key(&mut test, Named::Tab);
+    assert_eq!(test.composer(), "/annotate ");
+    assert_eq!(test.harness.seen().prompts, ["Start the catalog session"], "completion only edits the draft");
+}
+
+#[test]
+fn composer_command_catalog_wheel_browses_without_scrolling_the_transcript() {
+    use iced::mouse::{Event as MouseEvent, ScrollDelta};
+    use omgui_core::{DomWriter, ElementKind, TodoState, attr};
+
+    let mut test = command_catalog_session();
+    let session = test.app.sessions().active().unwrap();
+    let turn = sessions::turns(&session.dom).next().unwrap().id;
+    let writer = DomWriter::new(session.writer.as_deref().unwrap());
+    let mut last = turn;
+    for i in 0..32 {
+        last = writer.insert(turn, ElementKind::Todo, [(attr::STATE, TodoState::Pending.as_str())], format!("Catalog history {i:02}")).unwrap();
+    }
+    test.until("the transcript overflows the viewport", |app| app.sessions().active().unwrap().dom.contains(last));
+
+    let wheel = |y| iced::Event::Mouse(MouseEvent::WheelScrolled { delta: ScrollDelta::Pixels { x: 0.0, y } });
+    command_catalog_draft(&mut test, "/catalog-");
+    let messages = {
+        let mut ui = command_catalog_view(&test.app);
+        let point = command_catalog_row(&mut ui, "/catalog-00").center();
+        ui.point_at(point);
+        ui.simulate(std::iter::once(wheel(64.0)).chain(std::iter::repeat_n(wheel(-64.0), 55)));
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    assert!(!messages.iter().any(|message| matches!(message.feature::<chat::Msg>(),
+        Some(chat::Msg::Transcript(_, chat::transcript::Message::Scrolled { direct: true, .. })))), "the popup consumes wheel input instead of scrolling history");
+    for message in messages { test.send(message); }
+    assert_eq!(test.composer(), "/catalog-", "browsing leaves the typed draft alone");
+    command_catalog_row(&mut command_catalog_view(&test.app), "/catalog-55");
+    command_catalog_key(&mut test, Named::Tab);
+    assert_eq!(test.composer(), "/catalog-55 ", "wheel selection clamps at the first row and advances one row per event");
+
+    command_catalog_draft(&mut test, "/anno");
+    let messages = {
+        let mut ui = command_catalog_view(&test.app);
+        let history = ui.find("Catalog history 01").unwrap().visible_bounds().unwrap();
+        let header = ui.find("Commands").unwrap().visible_bounds().unwrap();
+        assert!(history.y + history.height < header.y, "the pointer is outside the popup");
+        ui.point_at(history.center());
+        ui.simulate([wheel(-256.0)]);
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    assert!(messages.iter().any(|message| matches!(message.feature::<chat::Msg>(),
+        Some(chat::Msg::Transcript(_, chat::transcript::Message::Scrolled { direct: true, metrics })) if metrics.offset > 0.0)),
+        "wheel input outside the popup still scrolls the transcript");
+    for message in messages { test.send(message); }
+    command_catalog_row(&mut command_catalog_view(&test.app), "/annotate");
+    assert_eq!(test.composer(), "/anno");
+    assert_eq!(test.harness.seen().prompts, ["Start the catalog session"], "wheel input does not submit the draft");
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");

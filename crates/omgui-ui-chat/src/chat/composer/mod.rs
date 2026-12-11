@@ -12,6 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use iced::Alignment::Center;
+use iced::mouse::ScrollDelta;
 use iced::widget::text_editor::{self, Action, Content, Cursor, Edit, Position};
 use iced::widget::{self as w, button, column, container, row, space};
 use iced::{Border, ContentFit, Element, Length, Padding, Subscription, Task, Theme};
@@ -36,7 +37,7 @@ use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Tr
 pub use working::Activity;
 
 const MAX_EDITOR_HEIGHT: f32 = 240.0;
-const MAX_ITEMS: usize = 50;
+const MAX_NON_COMMAND_ITEMS: usize = 50;
 const VISIBLE_POPUP_ROWS: usize = 8;
 pub(super) const STEER: &str = "steer";
 pub(super) const STEER_ABOUT: &str = "Steer the running turn: /steer <message>";
@@ -65,6 +66,7 @@ pub enum Message {
     Undo,
     Redo,
     PopupStep(isize),
+    PopupWheel(ScrollDelta),
     PopupAccept(Option<usize>),
     PopupClose,
     MoreOpen(&'static str),
@@ -727,7 +729,7 @@ fn refresh_popup(app: &mut App, key: &Key) {
     state.dismissed = None;
     let previous = state.popup.take().filter(|p| p.trigger.same_anchor(&trigger));
     let selected = previous.as_ref().filter(|p| p.trigger.query == trigger.query).map_or(0, |p| p.selected);
-    let rows: Vec<(String, String)> = match trigger.kind {
+    let mut rows: Vec<(String, String)> = match trigger.kind {
         PopupKind::Command => {
             let dom = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).map(|s| &s.dom);
             let native: HashSet<String> = dom.map(sessions::native_command_names).unwrap_or_default().into_iter().collect();
@@ -749,8 +751,12 @@ fn refresh_popup(app: &mut App, key: &Key) {
         }
         PopupKind::Model => (session_hooks::configuration(app).model_completions)(app).into_iter().map(|model| (model, String::new())).collect(),
     };
-    let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), MAX_ITEMS);
-    let matches: Vec<(String, String)> = hits.into_iter().map(|i| rows[i].clone()).collect();
+    let limit = match trigger.kind {
+        PopupKind::Command => rows.len(),
+        PopupKind::File | PopupKind::Model => MAX_NON_COMMAND_ITEMS,
+    };
+    let hits = omgui_ui_kit::text::filter(&trigger.query, rows.iter().map(|(name, _)| name.as_str()), limit);
+    let matches: Vec<(String, String)> = hits.into_iter().map(|i| std::mem::take(&mut rows[i])).collect();
     if let Some(state) = composer(app, key) {
         state.popup = Some(Popup { selected: selected.min(matches.len().saturating_sub(1)), trigger, matches });
     }
@@ -1004,11 +1010,11 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         | Message::MentionPressed | Message::GhostAccept | Message::DictationStopped(..)
         | Message::RemoveImage(_) | Message::RemoveFile(_));
     let is_local = local(app, &key);
-    let can_accept_steer = matches!(msg, Message::PopupAccept(_) | Message::PopupStep(_)) && steer_available(app, key.as_ref());
+    let can_accept_steer = matches!(msg, Message::PopupAccept(_) | Message::PopupStep(_) | Message::PopupWheel(_)) && steer_available(app, key.as_ref());
     let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
-    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::PromptPredicted(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::PromptPredicted(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..) | Message::PopupWheel(_));
     let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
     let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
     let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
@@ -1074,6 +1080,20 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
                 p.step(by);
                 if !can_accept_steer && popup_selects_steer(p, None) { p.step(by) }
             });
+            Task::none()
+        }
+        Message::PopupWheel(delta) => {
+            if let Some(p) = state.popup.as_mut().filter(|p| p.trigger.kind == PopupKind::Command && !p.matches.is_empty()) {
+                let y = match delta { ScrollDelta::Lines { y, .. } | ScrollDelta::Pixels { y, .. } => y };
+                let selectable = |(name, _): &(String, String)| can_accept_steer || name != STEER;
+                let next = if y < 0.0 {
+                    let start = p.selected + 1;
+                    p.matches[start..].iter().position(selectable).map(|i| start + i)
+                } else if y > 0.0 {
+                    p.matches[..p.selected].iter().rposition(selectable)
+                } else { None };
+                if let Some(next) = next { p.selected = next; }
+            }
             Task::none()
         }
         Message::PopupAccept(row) => {
@@ -1343,6 +1363,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local,
         scoped: pinned || sessions::shows_pinned_chat(app), selection: state.content.cursor().selection.is_some(),
         ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
+    let command_popup = popup.is_some_and(|p| p.trigger.kind == PopupKind::Command);
     let harness = if pinned { key.and_then(|id| app.sessions().get(id.as_str())).and_then(sessions::Session::harness_id) }
         else { harness::current(app) };
     let placeholder = match (state.predicted(), harness) {
@@ -1415,6 +1436,9 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
     let popup = popup.filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own, can_steer));
+    let popup = if command_popup {
+        popup.map(|panel| w::mouse_area(panel).on_scroll(move |delta| own(Message::PopupWheel(delta))).into())
+    } else { popup };
     if pinned {
         return popover(column![slot(queue), frame].spacing(sp(Sp::Xs)), popup).into();
     }
