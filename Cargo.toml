@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor/iced_tiny_skia"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +33,11 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[patch.crates-io]
+# iced_tiny_skia 0.14.1 with iced-rs/iced@23170119b048584a3cc659dd3b04d83bffd87c14
+# (always clip editor text) and matching editor damage bounds.
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 
 [profile.dev]
 opt-level = 1

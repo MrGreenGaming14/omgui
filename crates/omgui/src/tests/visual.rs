@@ -19,6 +19,8 @@ use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{self, ColorRole as C, SpaceRole as Sp, TextRole as T, Variant, builtin_tokens, set_active, sp, text_size};
 use omgui_ui_kit::{fonts, widgets};
 
+#[cfg(target_os = "linux")]
+mod composer_viewport;
 mod workspace;
 
 const FIELD_ID: &str = "astryx-visual-title";
