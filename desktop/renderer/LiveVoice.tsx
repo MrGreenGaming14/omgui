@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
@@ -29,11 +30,11 @@ function message(error: unknown, fallback: string): string {
 }
 
 /** The keyed child ends its capture before controls for another session can start one. */
-export function LiveVoice({session}: {session: string | null}) {
-  return session === null ? null : <SessionVoice key={session} session={session} />;
+export function LiveVoice({session, idleHost}: {session: string | null; idleHost: HTMLElement}) {
+  return session === null ? null : <SessionVoice key={session} session={session} idleHost={idleHost} />;
 }
 
-function SessionVoice({session}: {session: string}) {
+function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLElement}) {
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
   const [status, setStatus] = useState<VoiceStatus | null>(null);
@@ -144,38 +145,45 @@ function SessionVoice({session}: {session: string}) {
 
   const phase = interaction === 'idle' ? 'ended' : status?.phase ?? (interaction === 'stopping' ? 'stopping' : 'connecting');
   const problem = error ?? status?.error;
-  if (phase === 'ended' && !available && !problem) return null;
+  const idleTrigger = phase === 'ended' && available
+    ? <Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />} onClick={() => void start()} />
+    : null;
+  const showPanel = phase !== 'ended' || Boolean(problem) || Boolean(status?.turns.length);
+  if (!idleTrigger && !showPanel) return null;
   return (
-    <VStack className="live-voice" gap={2}>
-      {phase === 'ended' ? available && (
-        <HStack><Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />} onClick={() => void start()} /></HStack>
-      ) : (
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <Text type="supporting" color="secondary" role="status">{labels[phase]}</Text>
-          {status?.voice != null && phase !== 'stopping' && (
-            <>
-              <meter aria-label="Microphone level" min={0} max={1} value={status.input} />
-              <meter aria-label="Speaker level" min={0} max={1} value={status.output} />
-              <Button label={status.muted ? 'Unmute' : 'Mute'} variant="secondary" size="sm"
-                isDisabled={muteRequest || status.mutePending} onClick={() => void toggleMute()} />
-            </>
+    <>
+      {idleTrigger && createPortal(idleTrigger, idleHost)}
+      {showPanel && (
+        <VStack className="live-voice" gap={2}>
+          {phase !== 'ended' && (
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Text type="supporting" color="secondary" role="status">{labels[phase]}</Text>
+              {status?.voice != null && phase !== 'stopping' && (
+                <>
+                  <meter aria-label="Microphone level" min={0} max={1} value={status.input} />
+                  <meter aria-label="Speaker level" min={0} max={1} value={status.output} />
+                  <Button label={status.muted ? 'Unmute' : 'Mute'} variant="secondary" size="sm"
+                    isDisabled={muteRequest || status.mutePending} onClick={() => void toggleMute()} />
+                </>
+              )}
+              <Button label="End live voice" variant="secondary" size="sm" isDisabled={phase === 'stopping'}
+                onClick={() => { if (active.current) void end(active.current); }} />
+            </HStack>
           )}
-          <Button label="End live voice" variant="secondary" size="sm" isDisabled={phase === 'stopping'}
-            onClick={() => { if (active.current) void end(active.current); }} />
-        </HStack>
-      )}
-      {problem && <Text role="alert" type="supporting">{problem}</Text>}
-      {Boolean(status?.turns.length) && (
-        <VStack as="ol" gap={1} className="live-voice-turns" aria-label="Live voice transcript">
-          {status?.turns.map(line => (
-            <VStack as="li" key={`${line.turn}:${line.role}`}>
-              <Text type="supporting" color={line.isFinal ? 'primary' : 'secondary'}>
-                <Text type="inherit" weight="semibold">{line.role === 'user' ? 'You: ' : 'Assistant: '}</Text>{line.text}
-              </Text>
+          {problem && <Text role="alert" type="supporting">{problem}</Text>}
+          {Boolean(status?.turns.length) && (
+            <VStack as="ol" gap={1} className="live-voice-turns" aria-label="Live voice transcript">
+              {status?.turns.map(line => (
+                <VStack as="li" key={`${line.turn}:${line.role}`}>
+                  <Text type="supporting" color={line.isFinal ? 'primary' : 'secondary'}>
+                    <Text type="inherit" weight="semibold">{line.role === 'user' ? 'You: ' : 'Assistant: '}</Text>{line.text}
+                  </Text>
+                </VStack>
+              ))}
             </VStack>
-          ))}
+          )}
         </VStack>
       )}
-    </VStack>
+    </>
   );
 }
