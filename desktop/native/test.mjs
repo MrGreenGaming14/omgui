@@ -520,14 +520,16 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       await waitFor(async () => (await chat()).working);
       assert.equal((await native.send(data, id, first, [Buffer.from(png, 'base64')], 'queue')).state, 'queued');
       assert.equal((await native.send(data, id, second, undefined, 'queue')).state, 'queued');
+      assert.deepEqual((await chat()).messages.filter(message => message.role === 'queued').map(message => message.text), [first, second]);
       assert.deepEqual((await frames()).map(frame => frame.message), [opening]);
 
       assert.equal((await native.send(data, id, steering, [Buffer.from(png, 'base64')], 'steer')).state, 'accepted');
       const messages = await waitFor(async () => {
         const {messages, working} = await chat();
-        return !working && messages.some(message => message.text === second) && messages;
+        return !working && messages.some(message => message.role === 'user' && message.text === second) && messages;
       });
       assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.text), [opening, steering, first, second]);
+      assert.ok(!messages.some(message => message.role === 'queued'));
       for (const text of [steering, first]) {
         const [{key}] = messages.find(message => message.text === text).images;
         assert.equal((await native.sentImage(data, id, key)).toString('base64'), png);

@@ -142,6 +142,14 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             if let Some(reason) = app.session_disconnect(&id) {
                 projected["disconnect"] = Value::String(reason);
             }
+        } else {
+            let rows = projected["messages"].as_array_mut().expect("transcript message list");
+            app.visit_queued_prompts(&id, |sequence, text, images| {
+                let preview = if text.trim().is_empty() && images > 0 {
+                    format!("{images} image attachment{}", if images == 1 { "" } else { "s" })
+                } else { text.to_owned() };
+                rows.push(serde_json::json!({"id": format!("queue:{sequence}"), "role": "queued", "text": preview}));
+            });
         }
         Ok(projected.to_string())
     }).await

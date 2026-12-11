@@ -26,12 +26,14 @@ pub(super) enum Admission {
 }
 
 struct QueuedPrompt {
+    sequence: u64,
     prompt: Prompt,
     receipt: oneshot::Sender<Delivery>,
 }
 
 #[derive(Default)]
 pub(super) struct PromptQueue {
+    sequence: u64,
     prompts: VecDeque<QueuedPrompt>,
     task: Option<AbortHandle>,
 }
@@ -63,6 +65,17 @@ pub(super) fn busy(running: &dyn HarnessSession, writer: &SessionWriter) -> bool
 }
 
 impl Application {
+    /// Pending prompts in delivery order. Never expose attachment bytes or paths.
+    pub fn visit_queued_prompts(&self, id: &str, mut visit: impl FnMut(u64, &str, usize)) {
+        let Some(slot) = self.existing_slot(id) else { return };
+        let state = slot.state.locked();
+        let Some(bound) = &state.bound else { return };
+        if state.closing || bound.running.state() == SessionState::Closed { return }
+        for queued in &bound.prompts.prompts {
+            visit(queued.sequence, &queued.prompt.text, queued.prompt.sent_images.len());
+        }
+    }
+
     pub(super) fn admit_prompt(&self, id: &str, slot: &Slot, running: &Arc<dyn HarnessSession>, busy: bool, prompt: Prompt)
         -> Result<Admission, DeliveryError>
     {
@@ -73,7 +86,8 @@ impl Application {
             return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "This session's message queue is full")));
         }
         let (receipt, received) = oneshot::channel();
-        queue.prompts.push_back(QueuedPrompt { prompt, receipt });
+        queue.sequence += 1;
+        queue.prompts.push_back(QueuedPrompt { sequence: queue.sequence, prompt, receipt });
         if queue.task.is_none() {
             let task = tokio::spawn(drain(Arc::downgrade(&self.0), id.to_owned(), running.clone(), self.subscribe()));
             queue.task = Some(task.abort_handle());
@@ -161,7 +175,7 @@ async fn dispatch_next(app: &Application, id: &str, expected: &Arc<dyn HarnessSe
     if running.state() != SessionState::Idle { return Ok(Drain::WaitHarness); }
     if running.has_pending_input() || live.writer.with_dom(dom_busy) { return Ok(Drain::WaitJournal); }
     let queued = current_queue(&mut slot.state.locked(), &running).and_then(|queue| queue.prompts.pop_front());
-    let Some(QueuedPrompt { prompt, receipt }) = queued else { return Ok(Drain::Done); };
+    let Some(QueuedPrompt { prompt, receipt, .. }) = queued else { return Ok(Drain::Done); };
     let delivery = match app.require_adapter(running.harness()).and_then(|reg| app.check_send_plan(&reg, &running, &live)) {
         Ok(plan) => app.dispatch_prompt(id, &running, &live, plan, true, prompt, None).await,
         Err(error) => Err(DeliveryError::Rejected(error)),

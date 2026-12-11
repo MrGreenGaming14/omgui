@@ -123,6 +123,16 @@ function useTranscript(id: string | null, revision: number, sending: boolean) {
 
 const Message = memo(function Message({sessionId, role, text, images, activity}:
   Transcript['messages'][number] & {sessionId: string}) {
+  if (role === 'queued') return (
+    <ChatMessage sender="user">
+      <ChatMessageBubble className="user-bubble queued-bubble">
+        <VStack gap={1}>
+          <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
+          <MessageContent role={role} text={text} />
+        </VStack>
+      </ChatMessageBubble>
+    </ChatMessage>
+  );
   if (role === 'user') {
     let parts: ReactNode[] | undefined;
     let numberByIndex: number[] | undefined;

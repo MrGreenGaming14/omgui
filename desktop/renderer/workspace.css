@@ -345,6 +345,11 @@ body,
   overflow-wrap: anywhere;
 }
 
+.user-bubble.queued-bubble {
+  border: var(--border-width) dashed var(--color-border-control);
+  background: transparent;
+}
+
 .conversation-composer {
   --composer-frame-inset: var(--spacing-4);
   --composer-input-lines: 3lh;

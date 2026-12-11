@@ -503,8 +503,9 @@ async function exerciseFeedback(window) {
     /steer/i.test(main.querySelector('.action-error')?.textContent) && composer.value === 'Also compare weekend arrivals.');
   await screenshot(contents, 'send-error');
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'queue acknowledgement without losing the running tool', ({composer, main}) =>
-    !composer.value && /queued/i.test(main.innerText) && /read/i.test(main.querySelector('.composer-status')?.innerText));
+  await expectPage(contents, 'the unsent message in its own queued chat bubble while the tool runs', ({composer, main, transcript}) =>
+    !composer.value && /Queued · Not sent yet\s+Also compare weekend arrivals\./.test(transcript.querySelector('.queued-bubble')?.innerText) &&
+    /read/i.test(main.querySelector('.composer-status')?.innerText));
   await screenshot(contents, 'queued');
   await advance('retry-provider');
   await expectPage(contents, 'provider retry at the composer', statusIncludes, 'retry');
@@ -512,7 +513,7 @@ async function exerciseFeedback(window) {
   await advance('exit-harness');
   await expectPage(contents, 'the exit cause and undelivered queue, without a stale activity spinner', ({main, hasMessage}) =>
     /exit[^\n]*23/i.test(main.innerText) && hasMessage('One queued message was not sent') &&
-    !main.querySelector('.composer-status[data-phase="working"]'));
+    !main.querySelector('.queued-bubble, .composer-status[data-phase="working"]'));
   await screenshot(contents, 'disconnect');
   await typeMessage(contents, orchard.prompt);
   pressKey(contents, 'Enter');
