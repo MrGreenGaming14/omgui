@@ -208,7 +208,7 @@ fn call_operation(tool: &str) -> (&str, &str, &str) {
         (&["glob", "find", "ls"], "search", "Listed", "1 pattern"),
         (&["fetch", "webfetch", "web_fetch"], "file", "Fetched", "1 page"),
         (&["websearch", "web_search"], "search", "Searched the web for", "1 query"),
-        (&["task", "agent"], "agent", "Ran", "1 agent"),
+        (&["task", "agent"], "agent", "Ran", "1 agent call"),
     ];
     OPERATIONS.iter().find_map(|&(names, kind, verb, count)| {
         names.iter().any(|name| tool.eq_ignore_ascii_case(name)).then_some((kind, verb, count))
@@ -569,6 +569,37 @@ mod tests {
         let done = sink.with_dom(project);
         assert_eq!(done["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"done","durationMs":4}));
         assert_eq!(done["messages"][0]["text"], "read\n\nResult:\nError:\n[interrupted]");
+    }
+
+    #[test]
+    fn omp_task_batch_labels_the_call_and_keeps_same_type_jobs_separate() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [(attr::TOOL, Attr::from("task")), (attr::STATUS, CallStatus::Done.into())], "").unwrap();
+        let input = r#"{"agent":"builder","tasks":[{"id":"build-a","task":"Build A"},{"id":"build-b","task":"Build B"}]}"#;
+        w.insert(call, ElementKind::Input, [(attr::FORMAT, "json")], input).unwrap();
+        w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "Batch finished.").unwrap();
+        let [first, second] = [("build-a", JobStatus::Done), ("build-b", JobStatus::Error)].map(|(id, status)| {
+            w.insert(turn, ElementKind::Job, [
+                (attr::KIND, Attr::from(JobKind::Subagent)), (attr::CALL, call.into()), (attr::ID, id.into()),
+                (attr::AGENT, "builder".into()), (attr::STATUS, status.into()),
+            ], "").unwrap()
+        });
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id":call.to_string(), "role":"tool", "text":format!("task\n\nInput:\n{input}\n\nResult:\nBatch finished."),
+                "activity":{"kind":"agent","label":"Ran 1 agent call","status":"done","durationMs":null}},
+            {"id":first.to_string(), "role":"tool", "text":"builder",
+                "activity":{"kind":"agent","label":"Agent: builder","status":"done","durationMs":null}},
+            {"id":second.to_string(), "role":"tool", "text":"builder · Failed",
+                "activity":{"kind":"agent","label":"Agent: builder","status":"error","durationMs":null}},
+        ]));
+
+        w.set(call, attr::TITLE, "Build modules").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"][0]["activity"]["label"], "Ran Build modules");
     }
 
     fn omp_preview_fixture() -> (MemorySink, Mapper) {
