@@ -139,7 +139,7 @@ fn linked_call<'a>(dom: &'a Dom, node: &Node) -> Option<&'a Node> {
         .or_else(|| call(node.parent))
 }
 
-fn collect_approvals(dom: &Dom) -> ApprovalLookup<'_> {
+fn collect_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
     let mut approvals = ApprovalLookup::default();
     let Some(root) = dom.root() else { return approvals; };
     let owner = root.str_attr(attr::NODE);
