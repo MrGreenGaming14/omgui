@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use omgui_core::{CallStatus, DecisionKind, DecisionStatus, Dom, ElementKind, JobKind, JobStatus, MessageStatus, Node, NodeId, Role, TodoState, TurnStatus, answer, attr, current_todos};
 use omgui_core::schema::native_attr;
 use omgui_contracts_harness::DraftAttachments;
+use omgui_harness::omp::{HARNESS, mapper::{COMMANDS_SINCE, latest_commands}};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
@@ -77,6 +78,27 @@ pub(crate) fn project(dom: &Dom) -> Value {
         }
     }
     Value::Object(view)
+}
+
+pub(crate) fn project_commands(dom: &Dom, binding_harness: Option<&str>) -> Option<Value> {
+    if binding_harness != Some(HARNESS) { return None; }
+    let root = dom.root().filter(|root| root.str_attr(attr::HARNESS) == Some(HARNESS))?;
+    let since = root.int_attr(COMMANDS_SINCE).and_then(|id| u64::try_from(id).ok()).unwrap_or_default();
+    let commands = latest_commands(dom, NodeId(since))?.into_iter().filter_map(|mut command| {
+        let object = command.as_object_mut()?;
+        object.get("name")?.as_str()?;
+        object.retain(|key, value| match key {
+            "name" => true,
+            "description" => value.is_string(),
+            "aliases" => value.as_array_mut().is_some_and(|aliases| {
+                aliases.retain(Value::is_string);
+                true
+            }),
+            _ => false,
+        });
+        Some(command)
+    });
+    Some(Value::Array(commands.collect()))
 }
 
 fn project_todo(node: &Node) -> Value {
@@ -790,6 +812,55 @@ mod tests {
     fn omp_frame(sink: &MemorySink, mapper: &mut Mapper, at: i64, frame: Value) -> Value {
         mapper.apply(Input::Frame(Incoming::from_json(frame)), &DomWriter::new(sink).at(at)).unwrap();
         sink.with_dom(project)
+    }
+
+    #[test]
+    fn projects_updates_from_both_omp_command_wire_shapes() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let commands = |harness| sink.with_dom(|dom| project_commands(dom, harness));
+        let first = json!([
+            {"name":"skill:Docs/write","description":"Write docs","aliases":["Write","write-docs"]},
+            {"name":"resume"}, {"name":"branch"}
+        ]);
+        omp_frame(&sink, &mut mapper, 2, json!({"type":"available_commands_update","commands":first}));
+        assert_eq!(commands(Some(HARNESS)), Some(first));
+        assert_eq!(commands(None), None, "history is not a live command source");
+        assert_eq!(commands(Some("acp")), None);
+
+        omp_frame(&sink, &mut mapper, 3, json!({"type":"available_commands_update","availableCommands":[
+            {"name":"/MiXeD","description":7,"aliases":["Raw",7],"internal":true},
+            {"aliases":["alias-without-a-name"]}
+        ]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([{"name":"/MiXeD","aliases":["Raw"]}])));
+        omp_frame(&sink, &mut mapper, 4, json!({"type":"available_commands_update","availableCommands":[{"name":"new"}]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([{"name":"new"}])));
+        omp_frame(&sink, &mut mapper, 5, json!({"type":"available_commands_update","availableCommands":[]}));
+        assert_eq!(commands(Some(HARNESS)), Some(json!([])));
+    }
+
+    #[test]
+    fn does_not_project_stale_or_foreign_omp_command_advertisements() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        let writer = DomWriter::new(&sink);
+        let commands = || sink.with_dom(|dom| project_commands(dom, Some(HARNESS)));
+        let frame = json!({"type":"available_commands_update","commands":[{"name":"old"}]});
+        omp_frame(&sink, &mut mapper, 2, frame.clone());
+        assert_eq!(commands(), Some(json!([{"name":"old"}])));
+
+        let (root, since) = sink.with_dom(|dom| (dom.root().unwrap().id, dom.next_id()));
+        writer.set(root, COMMANDS_SINCE, since).unwrap();
+        assert_eq!(commands(), None, "a rebound session must advertise again");
+        omp_frame(&sink, &mut Mapper::new(root), 3, frame);
+        assert_eq!(commands(), Some(json!([{"name":"old"}])));
+
+        use omgui_harness::omp::mapper::COMMANDS;
+        writer.ext(root, "acp", COMMANDS, json!({"commands":[{"name":"foreign"}]})).unwrap();
+        assert_eq!(commands(), None, "a foreign update cannot revive the prior list");
+        writer.ext(root, HARNESS, COMMANDS, "{not json").unwrap();
+        assert_eq!(commands(), None, "a malformed update invalidates the inventory");
+        writer.set(root, attr::HARNESS, "acp").unwrap();
+        writer.ext(root, HARNESS, COMMANDS, json!({"commands":[{"name":"wrong-root"}]})).unwrap();
+        assert_eq!(commands(), None);
     }
 
     fn tool_block(index: u32, kind: &str, fields: Value) -> Value {

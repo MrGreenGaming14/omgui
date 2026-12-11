@@ -26,6 +26,9 @@ import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, im
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
+import {commandSuggestions, completionInsertion, sameCompletion, slashCompletion, type CompletionToken} from './composerCompletion';
+import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggestions';
+import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
@@ -416,6 +419,7 @@ type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
     | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   todos?: Transcript['todos'];
+  commands?: Transcript['commands'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
   cliReady: boolean;
@@ -433,7 +437,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, todos, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, commands, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -442,6 +446,36 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
   const {draft, error} = useSyncExternalStore(subscribe, getSnapshot);
+  const [completion, setCompletion] = useState<{session: string; token: CompletionToken} | null>(null);
+  const composingCompletion = useRef(false);
+  const slash = completion?.session === id && harness === 'omp' && !isNonlocal ? completion.token : null;
+  const query = slash?.query;
+  const suggestionRows = useMemo(() => commands && query !== undefined ? commandSuggestions(commands, query) : [], [commands, query]);
+  function readCompletion(input: HTMLTextAreaElement) {
+    const token = id && harness === 'omp' && !isNonlocal && !composingCompletion.current && input.ownerDocument.activeElement === input
+      ? slashCompletion(input.value, input.selectionStart, input.selectionEnd) : null;
+    setCompletion(current => id && token
+      ? current?.session === id && sameCompletion(current.token, token) ? current : {session: id, token}
+      : null);
+  }
+  function acceptCompletion(row: ComposerSuggestion) {
+    const input = editor.current;
+    if (!input || !slash) return;
+    const token = slashCompletion(input.value, input.selectionStart, input.selectionEnd);
+    if (!token || !sameCompletion(slash, token)) return;
+    const insert = completionInsertion(input.value, token, row.label);
+    const following = input.value[token.end];
+    const end = following === ' ' || following === '\t' ? token.end + 1 : token.end;
+    const replacement = end === token.end ? insert : insert + following;
+    input.setSelectionRange(token.start, end);
+    if (!input.ownerDocument.execCommand('insertText', false, replacement)) {
+      input.setRangeText(replacement, token.start, end, 'end');
+      updateDraft(id, changeDraftText(getSnapshot().draft, input.value));
+    }
+    setCompletion(null);
+  }
+  const suggestions = useComposerSuggestions({rows: suggestionRows, popup: suggestionRows.length ? 'commands' : null,
+    accept: acceptCompletion, dismiss: () => setCompletion(null)});
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
@@ -479,6 +513,7 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (suggestions.onKeyDown(event)) return;
     if (event.defaultPrevented || event.metaKey || event.altKey || event.shiftKey
       || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Escape' && !event.ctrlKey && canEscapeInterrupt) {
@@ -587,25 +622,48 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
                 Documents and binary files are shared as local file references; the harness reads them using its tools and permissions.
               </Text>
             </VStack>}
-            <ComposerTextarea
-              ref={editor}
-              aria-label="Message"
-              aria-describedby={shortcuts}
-              aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
-              className="composer-input"
-              placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
-              enterKeyHint="send"
-              rows={1}
-              value={draft.text}
-              onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
-              onPaste={event => {
-                const files = Array.from(event.clipboardData.files);
-                if (!files.length) return; // Ordinary clipboard text stays native.
-                event.preventDefault();
-                void attachFiles(files);
-              }}
-              onKeyDown={onEditorKey}
-            />
+            <div className="composer-suggestion-anchor">
+              {suggestions.listbox}
+              <ComposerTextarea
+                ref={editor}
+                aria-label="Message"
+                aria-autocomplete={suggestions.controls ? 'list' : undefined}
+                aria-controls={suggestions.controls}
+                aria-activedescendant={suggestions.activeDescendant}
+                aria-describedby={shortcuts}
+                aria-keyshortcuts={canEscapeInterrupt ? 'Enter Control+Enter Shift+Enter Escape' : canSubmit ? 'Enter Control+Enter Shift+Enter' : undefined}
+                className="composer-input"
+                placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
+                enterKeyHint="send"
+                rows={1}
+                value={draft.text}
+                onChange={event => {
+                  updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value));
+                  readCompletion(event.currentTarget);
+                }}
+                onFocus={event => readCompletion(event.currentTarget)}
+                onSelect={event => readCompletion(event.currentTarget)}
+                onBlur={() => {
+                  composingCompletion.current = false;
+                  setCompletion(null);
+                }}
+                onCompositionStart={() => {
+                  composingCompletion.current = true;
+                  setCompletion(null);
+                }}
+                onCompositionEnd={event => {
+                  composingCompletion.current = false;
+                  readCompletion(event.currentTarget);
+                }}
+                onPaste={event => {
+                  const files = Array.from(event.clipboardData.files);
+                  if (!files.length) return; // Ordinary clipboard text stays native.
+                  event.preventDefault();
+                  void attachFiles(files);
+                }}
+                onKeyDown={onEditorKey}
+              />
+            </div>
             {voice}
           </VStack>
         }
@@ -914,7 +972,7 @@ export function useConversationTiles(options: ConversationOptions) {
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} todos={data?.todos}
+      {createPortal(<Composer options={options} todos={data?.todos} commands={readFailed ? undefined : data?.commands}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
         working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}

@@ -180,9 +180,12 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
     validate_session_id(&id)?;
     Lease::acquire(data_dir).await?.history(move |app| {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
+        let binding = app.binding(&id);
         let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
         let mut projected = transcript::project(&dom);
-        let binding = app.binding(&id);
+        if let Some(commands) = transcript::project_commands(&dom, binding.as_deref().map(|binding| binding.harness())) {
+            projected["commands"] = commands;
+        }
         if binding.as_ref().is_some_and(|binding| binding.state() == omgui_contracts_harness::SessionState::Running)
             && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core::ElementKind::Turn).last())
                 .filter(|turn| turn.str_attr(omgui_core::attr::STATUS) == Some(omgui_core::TurnStatus::Running.as_str()))
