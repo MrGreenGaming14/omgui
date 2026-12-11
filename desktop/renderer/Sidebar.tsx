@@ -1,4 +1,4 @@
-import {memo, useState, type ReactNode, type SVGProps} from 'react';
+import {memo, useId, useState, type ReactNode, type SVGProps} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -102,6 +102,38 @@ function RowAction({label, target, icon, onClick, isDisabled}: {
     className="sidebar-row-action" icon={icon} isDisabled={isDisabled} clickAction={onClick} />;
 }
 
+function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick, children, actions}: {
+  label: string;
+  kind: 'Session' | 'Project';
+  status?: RowStatus;
+  active?: boolean;
+  expanded?: boolean;
+  isDisabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  actions: ReactNode;
+}) {
+  const [showActions, setShowActions] = useState(false);
+  const actionsId = useId();
+  return (
+    <HStack className="session-entry" data-active={active ? 'true' : undefined}
+      data-actions-open={showActions ? '' : undefined} gap={0} vAlign="center">
+      <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
+        aria-current={kind === 'Session' && active ? 'true' : undefined} aria-expanded={expanded}
+        className="session-row" variant="ghost" size="sm" isDisabled={isDisabled} onClick={onClick}>
+        {children}
+      </Button>
+      <Button label={`${kind} actions: ${label}`} aria-expanded={showActions} aria-controls={actionsId}
+        variant="ghost" size="sm" isIconOnly icon={<Icon icon="moreHorizontal" size="sm" />}
+        className="sidebar-row-action sidebar-action-toggle" onClick={() => setShowActions(open => !open)} />
+      <HStack id={actionsId} gap={0} vAlign="center" className="sidebar-row-actions">
+        {actions}
+      </HStack>
+      {status && <StatusIndicator status={status} />}
+    </HStack>
+  );
+}
+
 export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
@@ -127,23 +159,8 @@ export const Sidebar = memo(function Sidebar({
     const label = project ? `${title} · ${project}` : title;
     const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : isPinned ? 'Pinned' : undefined;
     return (
-      <HStack key={row.id} className="session-entry" data-active={row.id === selection ? 'true' : undefined} gap={0} vAlign="center">
-        <StackItem size="fill">
-          <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
-            aria-current={row.id === selection ? 'true' : undefined} onClick={() => onSelect(row.id)}
-            className={project ? 'session-row pinned-project-row' : 'session-row'} variant="ghost" size="sm" width="100%">
-            <HStack gap={2} vAlign="center" className="row-label">
-              <StackItem size="fill">
-                <VStack gap={0}>
-                  <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
-                  {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
-                </VStack>
-              </StackItem>
-              {null}
-            </HStack>
-          </Button>
-        </StackItem>
-        <HStack gap={0} vAlign="center" className="sidebar-row-actions">
+      <SidebarRow key={row.id} label={label} kind="Session" status={status} active={row.id === selection}
+        onClick={() => onSelect(row.id)} actions={<>
           <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
             onClick={() => setAction({kind: 'move', row})} />
           <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
@@ -152,9 +169,12 @@ export const Sidebar = memo(function Sidebar({
             icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!pins} onClick={() => onPin(row.id, !isPinned)} />
           <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
             onClick={() => setAction({kind: 'delete', row})} />
-        </HStack>
-        {status && <StatusIndicator status={status} />}
-      </HStack>
+        </>}>
+        <VStack gap={0} className="row-label">
+          <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
+          {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
+        </VStack>
+      </SidebarRow>
     );
   }
 
@@ -217,21 +237,9 @@ export const Sidebar = memo(function Sidebar({
                 : isPinned ? 'Pinned' : undefined;
               return (
                 <section key={project} className="project-group" aria-label={project}>
-                  <HStack className="session-entry" data-active={active ? 'true' : undefined} gap={0} vAlign="center">
-                    <StackItem size="fill">
-                      <Button label={project} variant="ghost" size="sm" width="100%"
-                        className="session-row project-row"
-                        aria-expanded={open} aria-description={status} isDisabled={searching}
-                        onClick={() => onSetProjectExpanded(project, !open)}
-                      >
-                        <HStack gap={2} vAlign="center" className="row-label">
-                          <Icon icon={FolderIcon} size="sm" color="secondary" aria-hidden />
-                          <StackItem size="fill"><Text maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
-                          <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" aria-hidden />
-                        </HStack>
-                      </Button>
-                    </StackItem>
-                    <HStack gap={0} vAlign="center" className="sidebar-row-actions">
+                  <SidebarRow label={project} kind="Project" status={status} active={active && !open}
+                    expanded={open} isDisabled={searching} onClick={() => onSetProjectExpanded(project, !open)}
+                    actions={<>
                       <RowAction label="New session in project" target={project} icon={newSessionIcon}
                         onClick={() => onNewInProject(project)} />
                       <RowAction label="Project notes" target={project} icon={<Icon icon={NotesIcon} size="xsm" />}
@@ -242,9 +250,13 @@ export const Sidebar = memo(function Sidebar({
                         icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!projectPins} onClick={() => onPinProject(project, !isPinned)} />
                       <RowAction label="Delete project" target={project} icon={<Icon icon="close" size="xsm" />}
                         onClick={() => setProjectAction({kind: 'delete', project})} />
+                    </>}>
+                    <HStack gap={1} vAlign="center" className="row-label">
+                      <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" aria-hidden />
+                      <Icon icon={FolderIcon} size="sm" color="secondary" aria-hidden />
+                      <StackItem size="fill"><Text weight={active ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
                     </HStack>
-                    {status && <StatusIndicator status={status} />}
-                  </HStack>
+                  </SidebarRow>
                   {open && <VStack gap={0.5} className="project-sessions">{rows.map(sessionRow)}</VStack>}
                 </section>
               );
