@@ -859,9 +859,6 @@ fn slash_popup_keeps_the_keyboard_selection_visible_until_tab_accepts_it() {
         ui.update(&events.into_iter().collect::<Vec<_>>(), cursor, renderer, &mut clipboard::Null, &mut messages);
         drop(ui);
         for message in messages { test.send(message); }
-        if let Some(label) = highlighted {
-            assert_eq!(test.composer(), format!("{label} "), "Tab must insert the highlighted command");
-        }
     }
 
     omgui_ui_kit::fonts::load_builtin();
@@ -885,13 +882,33 @@ fn slash_popup_keeps_the_keyboard_selection_visible_until_tab_accepts_it() {
             }
         }
         replay(&mut test, &mut renderer, size, tap_key(Named::Tab, None), Some("/fork"));
+        assert_eq!(test.composer(), "/fork ", "Tab must insert the highlighted command");
     }
+
+    let (_, last, _) = omgui_ui_core::commands::slash_rows(&test.app).last().expect("slash commands");
+    let wrapped = format!("/{last}");
+    for accept in [Named::Tab, Named::Enter] {
+        test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+        replay(&mut test, &mut renderer, compact, typewrite("/"), None);
+        let batch = tap_key(Named::ArrowUp, None).into_iter().chain(tap_key(accept, None));
+        replay(&mut test, &mut renderer, compact, batch, Some("/new"));
+        assert_eq!(test.composer(), "/", "{accept:?} must not accept the off-screen wrapped selection");
+        replay(&mut test, &mut renderer, compact, tap_key(accept, None), Some(&wrapped));
+        assert_eq!(test.composer(), format!("{wrapped} "), "{accept:?} must accept the wrapped selection after redraw");
+    }
+
+    test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+    replay(&mut test, &mut renderer, compact, typewrite("/"), None);
+    let batch = typewrite("new").into_iter().chain(tap_key(Named::Tab, None));
+    replay(&mut test, &mut renderer, compact, batch, Some("/new"));
+    assert_eq!(test.composer(), "/new", "Tab must wait for redraw even when the edited trigger keeps the same selection");
 
     test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
     replay(&mut test, &mut renderer, compact, typewrite("/"), None);
     replay(&mut test, &mut renderer, compact, tap_key(Named::ArrowDown, None), None);
     replay(&mut test, &mut renderer, compact, typewrite("new"), None);
     replay(&mut test, &mut renderer, compact, tap_key(Named::Tab, None), Some("/new"));
+    assert_eq!(test.composer(), "/new ");
 }
 
 fn predicting_test() -> TestApp {

@@ -189,7 +189,7 @@ fn a_follow_up_edited_to_steer_returns_to_the_draft_when_the_turn_ends() {
     let task = release(&mut test.app, &key);
     test.run(task);
     assert_eq!(test.harness.seen().prompts, ["first", "Next follow-up"]);
-    test.send(own(&key, Message::PopupAccept(Some(0))));
+    test.send(own(&key, Message::PopupAccept(PopupTarget::Row(0))));
     let state = composer(&mut test.app, &key).unwrap();
     assert_eq!(state.draft(), "/steer Change direction\n\n/ren");
     assert_eq!(state.files, [PathBuf::from("notes.txt")]);

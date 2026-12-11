@@ -67,7 +67,7 @@ pub enum Message {
     Undo,
     Redo,
     PopupStep(isize),
-    PopupAccept(Option<usize>),
+    PopupAccept(PopupTarget),
     PopupClose,
     MoreOpen(&'static str),
     MoreSelect(usize),
@@ -91,6 +91,14 @@ pub enum Message {
     RemoveQueued(QueueKind, String),
     PromoteQueued(Weak<dyn HarnessSession>, String),
     QueueCall(Result<bool, String>),
+}
+
+#[derive(Clone, Debug)]
+#[doc(hidden)]
+pub enum PopupTarget {
+    Row(usize),
+    // Several key presses can come from the same view before it is rebuilt.
+    Highlighted { trigger: Trigger, name: String },
 }
 
 #[derive(Clone, Debug)]
@@ -549,12 +557,21 @@ impl State {
         Prompt { text: message.to_owned(), attachments, editor_files: DraftAttachments { mentions, images, files: names }, ..Prompt::default() }
     }
 
-    fn accept(&mut self, row: Option<usize>) {
-        let Some(popup) = self.visible_popup() else { return };
-        let Some((name, _)) = popup.matches.get(row.unwrap_or(popup.selected)) else { return };
-        let trigger = popup.trigger.clone();
+    fn accept(&mut self, target: PopupTarget, can_steer: bool) -> bool {
+        let Some(popup) = self.visible_popup() else { return false };
+        let row = match &target {
+            PopupTarget::Row(row) => *row,
+            PopupTarget::Highlighted { trigger, name }
+                if &popup.trigger == trigger
+                    && popup.matches.get(popup.selected).is_some_and(|(current, _)| current == name)
+                    && self.trigger().as_ref() == Some(trigger) => popup.selected,
+            PopupTarget::Highlighted { .. } => return false,
+        };
+        let Some((name, _)) = popup.matches.get(row) else { return false };
+        let Trigger { kind, line, start, end, .. } = popup.trigger;
+        if !can_steer && kind == PopupKind::Command && name == STEER { return false }
         let before = self.snapshot();
-        let replacement = match trigger.kind {
+        let replacement = match kind {
             PopupKind::Command => format!("/{name} "),
             PopupKind::Model => format!("{name} "),
             PopupKind::File => {
@@ -564,12 +581,14 @@ impl State {
                 format!("{token} ")
             }
         };
+        self.clear_ghost();
         self.history.break_group();
-        let at = |column| Position { line: trigger.line, column };
-        self.content.move_to(Cursor { position: at(trigger.end), selection: Some(at(trigger.start)) });
+        let at = |column| Position { line, column };
+        self.content.move_to(Cursor { position: at(end), selection: Some(at(start)) });
         self.content.perform(Action::Edit(Edit::Paste(Arc::new(replacement))));
         self.history.begin(EditKind::Other, before);
         (self.popup, self.dismissed) = (None, None);
+        true
     }
 
     fn trigger(&self) -> Option<Trigger> {
@@ -997,7 +1016,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         Message::Focus => return composer(app, &key).map_or_else(Task::none, |state| state.focus()),
         _ => {}
     }
-    let focus = matches!(msg, Message::Send | Message::PopupAccept(Some(_)) | Message::MentionPressed);
+    let focus = matches!(msg, Message::Send | Message::PopupAccept(PopupTarget::Row(_)) | Message::MentionPressed);
     let refresh = matches!(msg, Message::Edit(_) | Message::Undo | Message::Redo | Message::MentionPressed | Message::RemoveImage(_));
     if matches!(&msg, Message::Edit(action) if !matches!(action, Action::Scroll { .. })) {
         omgui_ui_core::shell::picker::close(app);
@@ -1010,7 +1029,7 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
     let composing = app.chat().composing;
     let Some(state) = composer(app, &key) else { return Task::none() };
     let editor = state.editor.clone();
-    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::PromptPredicted(..) | Message::GhostAccept | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
+    let quiet = matches!(msg, Message::Predicted(..) | Message::PredictDue(..) | Message::PromptPredicted(..) | Message::GhostAccept | Message::PopupAccept(_) | Message::UploadFile | Message::FileChosen(..) | Message::PasteImage | Message::ImagePasted(_) | Message::DictationStarted(..) | Message::DictationStopped(..));
     let typing = matches!(&msg, Message::Edit(Action::Edit(_)));
     let positional = matches!(&msg, Message::Edit(action) if !matches!(action, Action::Edit(_)));
     let cleared = (!quiet && !positional).then(|| state.clear_ghost()).flatten();
@@ -1074,12 +1093,12 @@ pub fn update(app: &mut App, key: Key, msg: Message) -> Task<AppMessage> {
         Message::PopupStep(by) => {
             state.popup.iter_mut().for_each(|p| {
                 p.step(by);
-                if !can_accept_steer && popup_selects_steer(p, None) { p.step(by) }
+                if !can_accept_steer && popup_selects_steer(p) { p.step(by) }
             });
             Task::none()
         }
-        Message::PopupAccept(row) => {
-            if can_accept_steer || !state.visible_popup().is_some_and(|p| popup_selects_steer(p, row)) { state.accept(row); }
+        Message::PopupAccept(target) => {
+            if !state.accept(target, can_accept_steer) { return Task::none(); }
             Task::none()
         }
         Message::PopupClose => {
@@ -1345,7 +1364,8 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local,
         scoped: pinned || sessions::shows_pinned_chat(app), selection: state.content.cursor().selection.is_some(),
         ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
-    let (popup, popup_fits) = popup.filter(|_| app.shell.picker.is_none()).map(|popup| {
+    let shown_popup = popup.filter(|_| app.shell.picker.is_none());
+    let (popup, popup_fits) = shown_popup.map(|popup| {
         let fits = Rc::new(Cell::new(false));
         (popup_view(popup, own.clone(), can_steer, fits.clone()), fits)
     }).unzip();
@@ -1364,7 +1384,7 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let confirming = shell::confirming_script(app);
     let editor = editor.key_binding(move |press| {
         if confirming { return None; }
-        input::bind(press, ctx, popup_fits.as_ref().is_some_and(|fits| fits.get()), &bind)
+        input::bind(press, ctx, shown_popup.filter(|_| popup_fits.as_ref().is_some_and(|fits| fits.get())), &bind)
     });
     let phase = if state.keyword() && !omgui_ui_kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
@@ -1550,9 +1570,9 @@ fn queued_row<'a>(text: &'a str, kind: QueueKind, first: bool, binding: Option<&
     line.into()
 }
 
-fn popup_selects_steer(popup: &Popup, row: Option<usize>) -> bool {
+fn popup_selects_steer(popup: &Popup) -> bool {
     popup.trigger.kind == PopupKind::Command
-        && popup.matches.get(row.unwrap_or(popup.selected)).is_some_and(|(name, _)| name == STEER)
+        && popup.matches.get(popup.selected).is_some_and(|(name, _)| name == STEER)
 }
 
 fn popup_view<'a>(popup: &'a Popup, own: impl Fn(Message) -> AppMessage + 'a, can_steer: bool, fits: Rc<Cell<bool>>) -> Element<'a, AppMessage> {
@@ -1578,7 +1598,7 @@ fn popup_view<'a>(popup: &'a Popup, own: impl Fn(Message) -> AppMessage + 'a, ca
         let padding = if available - padding.y() < row_height { padding.vertical(0.0) } else { padding };
         let room = available - padding.y();
         let row_fits = room >= row_height;
-        fits.set(row_fits);
+        fits.set(row_fits && (can_steer || !popup_selects_steer(popup)));
         if !row_fits { return space().into(); }
         let show_title = room >= header_height + gap + row_height;
         let room = if show_title { room - header_height - gap } else { room };
@@ -1598,7 +1618,7 @@ fn popup_view<'a>(popup: &'a Popup, own: impl Fn(Message) -> AppMessage + 'a, ca
             let selected = n == popup.selected;
             let kind = ButtonKind::Row { selected };
             button(content.align_y(Center)).padding(row_padding[selected as usize]).style(kit::button(kind))
-                .width(Length::Fill).height(row_height).clip(true).on_press(own(Message::PopupAccept(Some(n)))).into()
+                .width(Length::Fill).height(row_height).clip(true).on_press(own(Message::PopupAccept(PopupTarget::Row(n)))).into()
         });
         let header = show_title.then(|| container(label(title, T::Caption, Tone::Muted)).padding(header_padding).height(header_height));
         container(column![header, column(rows).spacing(gap)].spacing(gap)).padding(padding)

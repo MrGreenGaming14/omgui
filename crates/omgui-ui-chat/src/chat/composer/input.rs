@@ -1,4 +1,4 @@
-use super::Message;
+use super::{Message, PopupTarget};
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::text_editor::{Binding, Cursor, KeyPress, Motion, Position, Status};
@@ -231,7 +231,7 @@ pub struct KeyContext {
     pub alternative: bool,
 }
 
-pub fn bind(press: KeyPress, ctx: KeyContext, popup_fits: bool, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
+pub fn bind(press: KeyPress, ctx: KeyContext, shown_popup: Option<&Popup>, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }
@@ -258,8 +258,9 @@ pub fn bind(press: KeyPress, ctx: KeyContext, popup_fits: bool, own: impl Fn(Mes
     let message = match named {
         Some(Named::Enter) if m.shift() => return Some(Binding::Enter),
         Some(Named::Enter | Named::Tab) if ctx.popup_open && !m.shift() => {
-            if !popup_fits { return None; }
-            Message::PopupAccept(None)
+            let popup = shown_popup?;
+            let (name, _) = popup.matches.get(popup.selected)?;
+            Message::PopupAccept(PopupTarget::Highlighted { trigger: popup.trigger.clone(), name: name.clone() })
         }
         Some(Named::Enter) => Message::Submit,
         Some(Named::Tab) if ctx.ghost && m.is_empty() => Message::GhostAccept,

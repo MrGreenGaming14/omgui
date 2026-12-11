@@ -14,8 +14,9 @@ fn the_model_argument_completes_only_its_own_token() {
     state.set_text("/model ant");
     let trigger = input::detect(0, "/model ant", "/model ant".len()).expect("the model argument");
     assert_eq!((trigger.kind, trigger.start, trigger.end, trigger.query.as_str()), (PopupKind::Model, 7, 10, "ant"));
-    state.popup = Some(Popup { selected: 0, trigger, matches: vec![("anthropic/claude-opus".into(), String::new())] });
-    state.accept(None);
+    let name = "anthropic/claude-opus".to_owned();
+    state.popup = Some(Popup { selected: 0, trigger: trigger.clone(), matches: vec![(name.clone(), String::new())] });
+    state.accept(PopupTarget::Highlighted { trigger, name }, false);
     assert_eq!(state.draft(), "/model anthropic/claude-opus ");
 
     let command = input::detect(0, "/mod", 4).expect("the command name");
@@ -43,7 +44,7 @@ fn recovered_mentions_require_an_original_binding_or_an_explicit_file_selection(
     // Accept the very same filename in the visible file picker.
     state.popup = Some(Popup { selected: 0, trigger: Trigger { kind: PopupKind::File, line: 0, start: 0, end: 10, query: "local.png".into() },
         matches: vec![("local.png".into(), String::new())] });
-    state.accept(None);
+    state.accept(PopupTarget::Row(0), false);
     let text = state.draft();
     assert_eq!(state.prompt(&text, &visible, Vec::new(), true).editor_files.mentions, ["local.png", "original.png"]);
     state.step(History::undo);
