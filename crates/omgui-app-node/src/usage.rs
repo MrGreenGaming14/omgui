@@ -169,10 +169,12 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     let read = |result: std::result::Result<quota::Usage, String>| result.unwrap_or_else(|error| quota::Usage {
         report_error: Some(error), ..quota::Usage::default()
     });
-    let usage = if live {
+    // agy keeps no usage history, so both modes read its current quota. The sidebar summary
+    // uses history mode and would otherwise never show Antigravity.
+    let agy_path = antigravity_program(&config);
+    let (mut usage, agy) = if live {
         let rpc = OmpService::new(OmpLaunch { executable: path.clone().into(), ..OmpLaunch::default() });
         let accounts: Vec<_> = HARNESSES.iter().filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned())).collect();
-        let agy_path = antigravity_program(&config);
         let (report, inventory, agy) = tokio::join!(
             quota::fetch_live(&path),
             subscription_accounts(&rpc, &accounts),
@@ -180,13 +182,14 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
         );
         let mut usage = read(report);
         quota::merge(&mut usage, inventory);
-        if let Ok(agy) = agy {
-            merge_antigravity(&mut usage, agy, omgui_util::time::now_ms());
-        }
-        usage
+        (usage, agy)
     } else {
-        read(quota::fetch_history(&path).await)
+        let (report, agy) = tokio::join!(quota::fetch_history(&path), antigravity::usage::fetch_live(&agy_path));
+        (read(report), agy)
     };
+    if let Ok(agy) = agy {
+        merge_antigravity(&mut usage, agy, omgui_util::time::now_ms());
+    }
     export(usage, show_summary)
 }
 
