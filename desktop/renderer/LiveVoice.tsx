@@ -30,11 +30,11 @@ function message(error: unknown, fallback: string): string {
 }
 
 /** The keyed child ends its capture before controls for another session can start one. */
-export function LiveVoice({session, idleHost}: {session: string | null; idleHost?: HTMLElement}) {
+export function LiveVoice({session, idleHost}: {session: string | null; idleHost: HTMLElement}) {
   return session === null ? null : <SessionVoice key={session} session={session} idleHost={idleHost} />;
 }
 
-function SessionVoice({session, idleHost}: {session: string; idleHost?: HTMLElement}) {
+function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLElement}) {
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
   const [status, setStatus] = useState<VoiceStatus | null>(null);
@@ -152,7 +152,7 @@ function SessionVoice({session, idleHost}: {session: string; idleHost?: HTMLElem
   if (!idleTrigger && !showPanel) return null;
   return (
     <>
-      {idleTrigger && (idleHost ? createPortal(idleTrigger, idleHost) : <HStack>{idleTrigger}</HStack>)}
+      {idleTrigger && createPortal(idleTrigger, idleHost)}
       {showPanel && (
         <VStack className="live-voice" gap={2}>
           {phase !== 'ended' && (
