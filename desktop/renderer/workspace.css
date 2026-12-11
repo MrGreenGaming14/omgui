@@ -461,6 +461,10 @@ body,
   font-variant-ligatures: none;
 }
 
+[data-theme='dark'] .transcript-activity-detail:has(.transcript-activity-preview) {
+  --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-info) 20%);
+}
+
 .transcript-activity-detail:has(.transcript-command-clock) {
   margin-block-end: var(--spacing-2);
 }
@@ -520,6 +524,7 @@ body,
 
 .transcript-activity-preview [data-diff='added'] {
   color: var(--color-text-success);
+  background-color: var(--color-success-muted);
 }
 
 .transcript-activity-preview [data-diff='removed'] {

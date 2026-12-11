@@ -226,17 +226,19 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
     await previewLine(edit, input, `+${editSteps[20]}`);
     await clippedLine(edit, input, `+${editLong}`, [`+${editTail}`, patchEnd]);
     await previewLine(edit, output, diffStart);
-    await expectPage(contents, 'red deletion directive and removed line, distinct from the addition', ({transcript}, removed) => {
+    await expectPage(contents, 'red deletions and green additions with distinct line highlights', ({transcript}, removed, added) => {
       const edit = transcript?.querySelector('[data-preview-kind="edit"]');
       const lines = [...(edit?.querySelectorAll('code') ?? [])];
-      return ['CUT 3.=3', removed].every(text => {
-        const line = lines.find(node => node.textContent === text);
+      return ['CUT 3.=3', removed, added].every(text => {
+        const line = lines.find(node => text === added ? node.textContent.startsWith(added) : node.textContent === text);
         if (!line) return false;
         const paint = getComputedStyle(line);
         const [r, g, b] = (paint.color.match(/\d+/g) ?? []).map(Number);
-        return r > g && r > b && paint.backgroundColor !== 'rgba(0, 0, 0, 0)';
+        const [br, bg, bb] = (paint.backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
+        return text === added ? g > r && g > b && bg > br && bg > bb
+          : r > g && r > b && br > bg && br > bb;
       });
-    }, removedStep);
+    }, removedStep, diffStart);
     await previewLine(edit, output, diffEnd);
     await previewLine(edit, output, `+17 ${editSteps[13]}`);
     await clippedLine(edit, output, diffLong, [diffTail, diffContext]);
