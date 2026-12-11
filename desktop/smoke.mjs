@@ -14,6 +14,7 @@ import {exerciseLiveTools} from './live-tools-smoke.mjs';
 
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files'].includes(flag));
 const workspaceFocusOnly = process.argv.includes('--workspace-focus-only');
+const paneSplitMenuOnly = process.argv.includes('--pane-split-menu-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -80,20 +81,26 @@ async function launch() {
     if (process.env.OMGUI_SCREENSHOT) env.OMGUI_SCREENSHOT = resolve(process.env.OMGUI_SCREENSHOT);
     await Promise.all(['bin', 'home', 'tmp', 'data', 'config', 'cache', 'runtime', 'electron', 'orchard', 'station']
       .map(name => mkdir(join(root, name), {mode: 0o700})));
-    const harness = liveToolsFlag ? 'omp' : 'codex';
-    const fixture = fileURLToPath(new URL(liveToolsFlag ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
+    const harness = liveToolsFlag && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const fixture = fileURLToPath(new URL(harness === 'omp' ? './live-tools-smoke.mjs' : './smoke-codex.mjs', import.meta.url));
+    // In the empty profile, reject the normal version probe and record any
+    // attempted session launch without running a harness.
+    const harnessScript = paneSplitMenuOnly
+      ? `#!/bin/sh\nif [ "$#" -ne 1 ] || [ "$1" != --version ]; then\n  printf '%s\\n' '{"event":"harness-launch"}' >> ${shellQuote(protocolLog(root))}\nfi\nexit 127\n`
+      : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`;
     await Promise.all([
       symlink(process.execPath, join(env.PATH, 'node')),
-      writeFile(join(env.PATH, harness), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixture)} "$@"\n`, {mode: 0o700}),
+      writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
-    if (!liveToolsFlag) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
+    if (!liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath, [script, '--seed'], env, 8_000);
     await writeFile(protocolLog(root), '');
     const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
     const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag =>
-      ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', liveToolsFlag, '--dark'].includes(flag))];
+      ['--themes-only', '--user-tiles-only', '--session-feedback-only', '--workspace-focus-only', '--pane-split-menu-only',
+        liveToolsFlag, '--dark'].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     if (workspaceFocusOnly) {
       await childRun('Desktop workspace focus setup', electron, electronArgs, electronEnv, 35_000);
@@ -102,7 +109,13 @@ async function launch() {
       console.log('Desktop workspace focus smoke passed: fresh Message autofocus and restored Decisions focus after window close');
       return;
     }
-    await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
+    const smokeName = paneSplitMenuOnly ? 'Desktop pane split menu smoke' : tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke';
+    await childRun(smokeName, electron, electronArgs, electronEnv, 35_000);
+    if (paneSplitMenuOnly) {
+      assert.deepEqual(await protocolFrames(root), [], 'Using pane menus must not launch or contact a harness');
+      console.log('Desktop pane split menu smoke passed: Add tab, Split right, Split down, and Arrange split');
+      return;
+    }
     if (liveToolsFlag) {
       console.log(`Desktop ${liveToolsFlag.slice(2)} preview smoke passed`);
       return;
@@ -207,6 +220,7 @@ function inPage(action, args) {
   const ready = element => visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true';
   const tabFor = tile => document.querySelector(`[role="tab"][data-tile="${tile}"]`);
   const paneFor = tile => tabFor(tile)?.closest('[data-pane]');
+  const paneIds = () => [...document.querySelectorAll('[data-pane]')].filter(visible).map(pane => pane.dataset.pane);
   const paneRect = tile => {
     const pane = paneFor(tile);
     if (!visible(pane)) return null;
@@ -224,7 +238,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
+    paneFor, paneIds, paneRect, point, ready, sessionPicker, tabFor, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -347,6 +361,76 @@ async function screenshot(contents, variant) {
   assert.ok(!image.isEmpty(), `Chromium returned no screenshot for ${path}`);
   await mkdir(dirname(path), {recursive: true});
   await writeFile(path, image.toPNG());
+}
+
+async function exercisePaneSplitMenu(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  window.focus();
+  contents.focus();
+  window.setContentSize(1280, 800);
+
+  const initial = await expectPage(contents, 'the Chat pane in the empty workspace', ({paneFor, paneIds, tabFor, visible}) => {
+    const chat = tabFor('chat');
+    return innerWidth === 1280 && innerHeight === 800 && visible(chat) && chat.getAttribute('aria-selected') === 'true' &&
+      {chat: paneFor('chat').dataset.pane, panes: paneIds()};
+  });
+  const expectChoice = (pane, title, added) => expectPage(contents, `the ${title} choice in the open ${pane} split menu`,
+    ({button, menu, paneFor, paneIds, ready, visible}, pane, title, count) =>
+      visible(menu) && menu.closest('[data-pane]') === paneFor(pane) && ready(button(title, menu)) && paneIds().length === count,
+    pane, title, initial.panes.length + added);
+  const expectNeighbor = (pane, paneId, tile, side, added) => expectPage(contents, `a new ${tile} pane ${side} of ${pane}`,
+    ({menu, paneFor, paneIds, paneRect, tabFor}, pane, paneId, tile, side, count) => {
+      const source = paneRect(pane);
+      const neighbor = paneRect(tile);
+      const id = paneFor(tile)?.dataset.pane;
+      if (menu || paneIds().length !== count || paneFor(pane)?.dataset.pane !== paneId || !id || id === paneId ||
+          !source || !neighbor?.width || !neighbor.height || tabFor(tile).getAttribute('aria-selected') !== 'true') return null;
+      const aligned = (a, b) => Math.abs(a - b) <= 1;
+      const placed = side === 'right'
+        ? source.right <= neighbor.left + 1 && aligned(source.top, neighbor.top) && aligned(source.bottom, neighbor.bottom)
+        : source.bottom <= neighbor.top + 1 && aligned(source.left, neighbor.left) && aligned(source.right, neighbor.right);
+      return placed && id;
+    }, pane, paneId, tile, side, initial.panes.length + added);
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  const labels = await expectPage(contents, 'the opened Chat Plus menu', ({menu, paneFor, visible}) =>
+    visible(menu) && menu.closest('[data-pane]') === paneFor('chat') && menu.innerText.split('\n').map(line => line.trim()));
+  const [right, down, catalog] = ['Split right', 'Split down', 'Add tile'].map(label => labels.indexOf(label));
+  assert.ok(right >= 0 && right < down && down < catalog, `Expected Split right, Split down, then Add tile; got ${labels.join(', ')}`);
+  // OMGUI_SCREENSHOT=workbench.png writes workbench-pane-split-menu.png
+  // here and workbench-pane-split-layout.png after all three splits.
+  await screenshot(contents, 'pane-split-menu');
+  await clickButton(contents, 'Decisions', 'menu');
+  await expectPage(contents, 'Decisions selected as a second Chat pane tab with no extra pane',
+    ({menu, paneFor, paneIds, tabFor, visible}, {chat, panes}) => {
+      const decisions = tabFor('decisions');
+      const ids = paneIds();
+      return !menu && visible(decisions) && decisions.getAttribute('aria-selected') === 'true' &&
+        tabFor('chat')?.getAttribute('aria-selected') === 'false' && paneFor('chat')?.dataset.pane === chat &&
+        paneFor('decisions')?.dataset.pane === chat && ids.length === panes.length && ids.every((id, index) => id === panes[index]);
+    }, initial);
+  await clickTab(contents, 'chat');
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Split right', 'menu');
+  await expectChoice('chat', 'Composer', 0);
+  await clickButton(contents, 'Composer', 'menu');
+  const composerPane = await expectNeighbor('chat', initial.chat, 'composer', 'right', 1);
+
+  await clickButton(contents, 'Add tile', {pane: 'chat'});
+  await clickButton(contents, 'Split down', 'menu');
+  await expectChoice('chat', 'Notes', 1);
+  await chooseByKeyboard(contents, 'Notes');
+  await expectNeighbor('chat', initial.chat, 'notes', 'below', 2);
+
+  await clickButton(contents, 'Arrange layout', {pane: 'composer'});
+  await clickButton(contents, 'Split vertically', 'menu');
+  await expectChoice('composer', 'Decisions', 2);
+  await clickButton(contents, 'Decisions', 'menu');
+  await expectNeighbor('composer', composerPane, 'decisions', 'below', 3);
+  await screenshot(contents, 'pane-split-layout');
 }
 
 function lockedGeometry({paneFor, paneRect}) {
@@ -904,6 +988,7 @@ function runInElectron() {
     const consent = interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (paneSplitMenuOnly) return exercisePaneSplitMenu(window);
       if (liveToolsFlag) {
         dialog.showOpenDialog = async () => ({canceled: false, filePaths: [join(root, 'orchard')]});
         await once(window.webContents, 'did-finish-load');
