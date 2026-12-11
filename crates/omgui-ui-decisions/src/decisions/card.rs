@@ -169,7 +169,13 @@ impl Card {
         };
         let warning = d.kind == K::Approval && d.is_waiting();
         let glyph = if warning { colored(glyph, ts(T::Body), tokens().color(C::OnWarnFill)) } else { icon(glyph, ts(T::Body)).style(kit::tint(Tone::Muted)) };
-        let mut head = row![glyph, plain(format!("{} {what}", d.harness.as_deref().unwrap_or("The agent")), T::Label)];
+        let harness = d.harness.as_deref();
+        let heading = if d.kind == K::Approval && !warning {
+            format!("Approval request from {}", harness.unwrap_or("the agent"))
+        } else {
+            format!("{} {what}", harness.unwrap_or("The agent"))
+        };
+        let mut head = row![glyph, plain(heading, T::Label)];
         head = head.push(d.tool.as_deref().map(|tool| plain(tool, T::Label)));
         if !(d.kind == K::Approval && d.tool.is_some()) {
             head = head.push(d.title.as_deref().map(|t| plain(t, T::Label)));

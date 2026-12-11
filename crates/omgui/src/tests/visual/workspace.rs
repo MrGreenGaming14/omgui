@@ -277,3 +277,169 @@ fn changing_tile_presentation_keeps_the_chat_and_the_pending_approval() {
         assert_eq!(test.app.sessions().active, active);
     }
 }
+
+#[test]
+fn omp_bash_activity_distinguishes_approval_from_execution() {
+    use iced_test::selector::{Candidate, Target};
+
+    fn render(app: &App) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(iced::Settings::default(), APPROVAL_VIEWPORT, shell::view(app))
+    }
+    fn containing(needle: &str) -> impl FnMut(Candidate<'_>) -> Option<Target> + '_ {
+        move |candidate| match candidate {
+            Candidate::Text { content, .. } if content.contains(needle) => Some(candidate.into()),
+            _ => None,
+        }
+    }
+    fn visible(ui: &mut iced_test::Simulator<'_, Message>, text: &str) -> bool {
+        ui.find(containing(text)).is_ok_and(|found| found.visible_bounds().is_some())
+    }
+    macro_rules! click {
+        ($test:ident, $target:expr) => {{
+            let mut ui = render(&$test.app);
+            ui.click($target).unwrap();
+            for msg in ui.into_messages() { $test.send(msg); }
+        }};
+    }
+
+    const AWAITING: &str = "Awaiting approval";
+    const DENIED: &str = "Denied — not run";
+    const RAN: &str = "Ran 1 command";
+    let capture = env::var_os("OMGUI_WORKSPACE_CAPTURE_DIR").map(PathBuf::from);
+    let mut renderer = capture.as_ref().map(|dir| {
+        fs::create_dir_all(dir).unwrap();
+        tiny_skia()
+    });
+    fonts::load_builtin();
+
+    for variant in [Variant::Light, Variant::Dark] {
+        let mut capture_frame = |app: &App, phase: &str| {
+            if let Some((dir, renderer)) = capture.as_ref().zip(renderer.as_mut()) {
+                capture_approval_frame(app, renderer, &dir.join(format!("{}-bash-{phase}.png", variant.as_str())));
+            }
+        };
+        for (choice, wire_answer, settled, footer, result) in [
+            ("Deny", "Deny", DENIED, "Denied", "Rejected by user"),
+            ("Allow once", "Approve", RAN, "Allowed", "/fixture/project"),
+        ] {
+            let denied = choice == "Deny";
+            let (mut test, fake) = omp_bash_approval(variant, denied, result);
+            test.until("the linked Bash approval can be answered", decisions::focused);
+
+            // Live activity may start expanded; use its real disclosure to test the collapsed row.
+            if visible(&mut render(&test.app), "Shell") {
+                click!(test, containing(AWAITING));
+            }
+            {
+                let mut ui = render(&test.app);
+                assert!(visible(&mut ui, AWAITING));
+                assert!(!visible(&mut ui, "Shell"), "the activity is collapsed");
+                assert!(visible(&mut ui, "omp wants to run"));
+                assert!(visible(&mut ui, "Command: pwd"));
+                for absent in ["Ran ", "running", "failed", DENIED] {
+                    assert!(ui.find(containing(absent)).is_err(), "pending activity shows {absent:?}");
+                }
+            }
+            if denied { capture_frame(&test.app, "awaiting"); }
+            click!(test, choice);
+
+            // The offline OMP process waits for the clicked answer, then delivers the native result.
+            test.until("the command result and answer reach the transcript", |app| {
+                app.sessions().active().is_some_and(|session| {
+                    !session.busy()
+                        && session.dom.iter().any(|n| n.kind == K::Result && n.text == result)
+                        && session.dom.iter().any(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("answered"))
+                })
+            });
+            assert!(fake.received().iter().any(|frame| frame["id"] == "pwd-approval" && frame["value"] == wire_answer));
+            assert!(!decisions::focused(&test.app));
+            {
+                let mut ui = render(&test.app);
+                let footer = format!("{footer} by {}", test.app.services.node.label);
+                for expected in [settled, "Approval request from omp", "Command: pwd", &footer] {
+                    assert!(visible(&mut ui, expected), "missing {expected:?} after {choice}");
+                }
+                for absent in [AWAITING, "omp needs approval", "omp wants to run", "Allow once", "running", "failed", if denied { "Ran " } else { DENIED }] {
+                    assert!(ui.find(containing(absent)).is_err(), "resolved activity shows {absent:?}");
+                }
+                assert!(ui.find(result).is_err(), "the settled activity is collapsed");
+            }
+            capture_frame(&test.app, if denied { "denied" } else { "allowed" });
+            if !denied {
+                click!(test, containing(RAN));
+                click!(test, "Ran pwd");
+                assert!(visible(&mut render(&test.app), result), "the allowed command's output is visible");
+            }
+        }
+    }
+}
+
+const APPROVAL_VIEWPORT: Size = Size::new(1280., 800.);
+
+fn omp_bash_approval(variant: Variant, denied: bool, result: &str) -> (TestApp, omgui_harness::testing::FakeProcess) {
+    use std::sync::Arc;
+    use omgui_contracts_harness::{Adapter, Prompt};
+    use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
+    use omgui_harness::testing::{FakeProcess, handshake_v2};
+
+    let mut test = workspace();
+    test.command(&format!("theme.{}", variant.as_str()));
+    let mut script = handshake_v2();
+    let reply = |script: &mut String, command: &str, data: &str| {
+        script.push_str(&format!("< {command} reply\n> {{\"type\":\"response\",\"id\":\"{{{{reply}}}}\",\"command\":\"{command}\",\"success\":true,\"data\":{data}}}\n"));
+    };
+    for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog"] { reply(&mut script, command, "{}"); }
+    reply(&mut script, "get_state", r#"{"sessionId":"native-pwd","isStreaming":false}"#);
+    reply(&mut script, "live_stop", "null");
+    reply(&mut script, "prompt", r#"{"agentInvoked":true}"#);
+    script.push_str(r#"> {"type":"agent_start"}
+> {"type":"tool_execution_start","toolCallId":"pwd-call","toolName":"bash","intent":"pwd","args":{"command":"pwd"}}
+> {"type":"extension_ui_request","id":"pwd-approval","method":"select","title":"Allow tool: bash\nCommand: pwd","options":["Approve","Deny"]}
+"#);
+    reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
+    script.push_str("< extension_ui_response\n");
+    writeln!(script, "> {}", serde_json::json!({
+        "type": "tool_execution_end", "toolCallId": "pwd-call", "result": result, "isError": denied
+    })).unwrap();
+    script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+
+    let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
+    let adapter = Arc::new(OmpAdapter::new(OmpAdapterConfig {
+        executable: fake.executable().to_owned(),
+        approval_mode: Some("always-ask".into()),
+        ..OmpAdapterConfig::new(test.app.services.node.key.as_str(), test.dir.path().join("state"))
+    }));
+    let id = omgui_bus::SessionId::from(sessions::new_session_id());
+    let library = test.app.services.library.clone();
+    let start: sessions::SpawnStart = Arc::new(move |mut config| {
+        config.executable = None;
+        config.host_tools.clear();
+        config.named = true;
+        let (adapter, library) = (adapter.clone(), library.clone());
+        Box::pin(async move {
+            let live = library.create(&config.session_id).map_err(|error| error.msg)?;
+            let running = adapter.start(config, live.writer.clone()).await.map_err(|error| error.msg)?;
+            running.send(Prompt { text: "Show the current directory.".into(), ..Prompt::default() }).await.map_err(|error| error.msg)?;
+            Ok(Arc::from(running))
+        })
+    });
+    let launch = {
+        let _entered = test.runtime.enter();
+        sessions::spawn(&mut test.app, sessions::Spawn { id, harness: "omp".into(), start, prompt: None, delegated: None })
+    };
+    test.run(launch);
+    (test, fake)
+}
+
+fn capture_approval_frame(app: &App, renderer: &mut Renderer, path: &Path) {
+    let mut ui = UserInterface::build(shell::view(app), APPROVAL_VIEWPORT, Cache::default(), renderer);
+    let cursor = mouse::Cursor::Unavailable;
+    let events = [Event::Window(window::Event::Unfocused), Event::Window(window::Event::RedrawRequested(Instant::now()))];
+    let _ = ui.update(&events, cursor, renderer, &mut clipboard::Null, &mut Vec::new());
+    let theme = &app.shell.theme;
+    let base = theme.base();
+    ui.draw(renderer, theme, &renderer::Style { text_color: base.text_color }, cursor);
+    let size = Size::new(APPROVAL_VIEWPORT.width as u32, APPROVAL_VIEWPORT.height as u32);
+    let rgba = renderer.screenshot(size, 1., base.background_color);
+    PngEncoder::new(fs::File::create(path).unwrap()).write_image(&rgba, size.width, size.height, ExtendedColorType::Rgba8).unwrap();
+}

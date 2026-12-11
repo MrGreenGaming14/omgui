@@ -1,3 +1,4 @@
+use super::approval::{Approval, Approvals, explicit_call};
 use super::prose::{self, Look, Streamed};
 use super::selection::selectable;
 use super::{Item, ItemKind, LINE, Message, PADDING, ROW};
@@ -29,6 +30,7 @@ pub struct RowCtx<'a> {
     /// Characters assumed per wrapped line for height estimates.
     pub chars_per_line: usize,
     pub(super) activity: Option<&'a super::ActivityView>,
+    pub(super) approvals: &'a Approvals,
     /// Manual opens in the usual view, or manual folds in the expanded view.
     pub(super) entry_overrides: &'a HashSet<NodeId>,
     pub(super) expand_activity: bool,
@@ -218,14 +220,13 @@ fn is_failed(dom: &Dom, call: &Node) -> bool {
     call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) || dom.children_of_kind(call.id, ElementKind::Result).any(|r| r.bool_attr(attr::IS_ERROR) == Some(true))
 }
 
-fn call_label(dom: &Dom, calls: &[NodeId]) -> String {
-    let first = dom.get(calls[0]);
-    let tool = first.and_then(|n| n.str_attr(attr::TOOL)).unwrap_or("Tool");
+fn call_label(first: &Node, count: usize) -> String {
+    let tool = first.str_attr(attr::TOOL).unwrap_or("Tool");
     let (verb, one, many) = tool_words(tool);
-    match first.and_then(|n| n.str_attr(attr::TITLE)) {
-        Some(title) if calls.len() == 1 => format!("{verb} {title}"),
-        _ if calls.len() == 1 && verb == tool => tool.to_owned(),
-        _ => format!("{verb} {} {}", calls.len(), if calls.len() == 1 { one } else { many }),
+    match first.str_attr(attr::TITLE) {
+        Some(title) if count == 1 => format!("{verb} {title}"),
+        _ if count == 1 && verb == tool => tool.to_owned(),
+        _ => format!("{verb} {count} {}", if count == 1 { one } else { many }),
     }
 }
 
@@ -252,12 +253,11 @@ fn clock<'a>(ms: Option<i64>) -> Option<Element<'a, Message>> {
 }
 
 // OMP journals predating explicit job references paired shell siblings by native ID.
-fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, Vec<&'a Node>)> {
-    let omp = entries.first().and_then(|id| dom.ancestors(*id).find(|n| n.kind == ElementKind::Session))
-        .and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp");
+fn activity_invocations<'a>(dom: &Dom, entries: &[&'a Node]) -> Vec<(&'a Node, Vec<&'a Node>)> {
+    let omp = dom.root().and_then(|session| session.str_attr(attr::HARNESS)) == Some("omp");
     let mut calls = HashMap::new();
     let mut shell_calls = HashMap::new();
-    for node in entries.iter().filter_map(|id| dom.get(*id)).filter(|n| n.kind == ElementKind::Call) {
+    for node in entries.iter().copied().filter(|n| n.kind == ElementKind::Call) {
         calls.insert(node.id, node);
         if omp && matches!(node.str_attr(attr::TOOL), Some("bash" | "shell" | "exec" | "remote_bash"))
             && let Some(id) = node.str_attr(attr::CALL_ID)
@@ -267,7 +267,7 @@ fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, 
     }
     let mut groups: Vec<(&Node, Vec<&Node>)> = Vec::new();
     let mut indices = HashMap::new();
-    for node in entries.iter().filter_map(|id| dom.get(*id)) {
+    for node in entries.iter().copied() {
         let call = if node.kind != ElementKind::Job {
             None
         } else if let Some(id) = node.int_attr(attr::CALL) {
@@ -478,20 +478,41 @@ pub(super) struct ActivitySummary {
     label: String,
     progress: Progress,
     started: Option<i64>,
+    subject: Option<String>,
+    blocked_jobs: HashMap<NodeId, Approval>,
+}
+
+fn job_approval(approvals: &Approvals, job: &Node) -> Option<Approval> {
+    approvals.get(explicit_call(job)?)
+}
+
+fn append_label(label: &mut String, part: &str) {
+    if !label.is_empty() { label.push_str(" · "); }
+    label.push_str(part);
 }
 
 impl ActivitySummary {
-    fn new(dom: &Dom, entries: &[NodeId], mixed: bool) -> Self {
+    fn new(dom: &Dom, approvals: &Approvals, entries: &[NodeId], mixed: bool) -> Self {
         let (thoughts, calls): (Vec<&Node>, Vec<&Node>) = entries.iter().filter_map(|id| dom.get(*id)).partition(|n| n.is_thinking());
-        let call_ids: Vec<NodeId> = calls.iter().map(|n| n.id).collect();
-        let invocations = activity_invocations(dom, &call_ids);
-        let (icon, label) = if mixed {
-            let thoughts = match thoughts.len() {
-                0 => None,
-                1 => Some("1 thought".to_owned()),
-                n => Some(format!("{n} thoughts")),
-            };
-            let label = Some(activity_label(&invocations)).filter(|l| !l.is_empty()).into_iter().chain(thoughts).collect::<Vec<_>>().join(" · ");
+        let mut invocations = activity_invocations(dom, &calls);
+        let mut blocked = [0usize; 2];
+        let mut blocked_jobs = HashMap::new();
+        invocations.retain(|(node, members)| {
+            let approval = if node.kind == ElementKind::Call { approvals.get(node.id) } else { job_approval(approvals, node) };
+            let Some(approval) = approval else { return true };
+            blocked[approval as usize] += 1;
+            for job in members.iter().filter(|n| n.kind == ElementKind::Job) {
+                blocked_jobs.insert(job.id, approval);
+            }
+            false
+        });
+        let (icon, mut label) = if mixed {
+            let mut label = activity_label(&invocations);
+            match thoughts.len() {
+                0 => {}
+                1 => append_label(&mut label, "1 thought"),
+                n => append_label(&mut label, &format!("{n} thoughts")),
+            }
             (Icon::Wrench, label)
         } else {
             let tool = dom.get(entries[0]).and_then(|n| n.str_attr(attr::TOOL)).unwrap_or_default();
@@ -501,10 +522,21 @@ impl ActivitySummary {
                 "agent" => Icon::Cpu,
                 _ => Icon::FileText,
             };
-            (icon, call_label(dom, entries))
+            (icon, invocations.first().map_or_else(String::new, |(call, _)| call_label(call, invocations.len())))
         };
-        let started = thoughts.iter().chain(&calls).filter_map(|n| started_at(n)).min();
-        Self { icon, label, progress: activity_status(dom, &invocations, &thoughts), started }
+        for (approval, count) in [Approval::Awaiting, Approval::Denied].into_iter().zip(blocked) {
+            match count {
+                0 => {}
+                1 => append_label(&mut label, approval.label()),
+                n => append_label(&mut label, &format!("{} ({n})", approval.label())),
+            }
+        }
+        let subject = (!mixed && entries.len() == 1 && invocations.is_empty()).then(|| {
+            let call = calls[0];
+            call.str_attr(attr::TITLE).or_else(|| call.str_attr(attr::TOOL)).unwrap_or("Tool").to_owned()
+        });
+        let started = thoughts.iter().copied().chain(invocations.iter().flat_map(|(_, members)| members.iter().copied())).filter_map(started_at).min();
+        Self { icon, label, progress: activity_status(dom, &invocations, &thoughts), started, subject, blocked_jobs }
     }
 }
 
@@ -512,13 +544,13 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
     let toggle = Message::Toggle(item.key);
     let hide_timing = quiet && !cx.expanded;
     if !item.mixed && cx.node.kind == ElementKind::Job {
-        return job(cx.node, toggle, cx.expanded, hide_timing);
+        return job(cx.node, toggle, cx.expanded, hide_timing, job_approval(cx.approvals, cx.node));
     }
     if is_lone_thought(item, cx.node) {
         return thought(cx.node, toggle, cx.expanded, hide_timing);
     }
     let activity = cx.activity.unwrap();
-    let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, &item.entries, item.mixed));
+    let summary = activity.summary.get_or_init(|| ActivitySummary::new(cx.dom, cx.approvals, &item.entries, item.mixed));
     let body = cx.expanded.then(|| {
         let range = activity.range(item.entries.len());
         let entries = &item.entries[range.clone()];
@@ -542,11 +574,11 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
                 let toggle = Message::ToggleActivityEntry(*id);
                 let expanded = cx.entry_open(*id);
                 if node.kind == ElementKind::Job {
-                    job(node, toggle, expanded, false)
+                    job(node, toggle, expanded, false, summary.blocked_jobs.get(id).copied())
                 } else if node.is_thinking() {
                     thought(node, toggle, expanded, false)
                 } else {
-                    let summary = ActivitySummary::new(cx.dom, std::slice::from_ref(id), false);
+                    let summary = ActivitySummary::new(cx.dom, cx.approvals, std::slice::from_ref(id), false);
                     activity_row(&summary, toggle, expanded.then(|| call_details(cx, node, apps)), false)
                 }
             });
@@ -557,9 +589,12 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
 }
 
 fn activity_row<'a>(summary: &ActivitySummary, toggle: Message, body: Option<Element<'a, Message>>, hide_timing: bool) -> Element<'a, Message> {
-    let ActivitySummary { icon, ref label, progress: Progress { status, duration_ms, failed, thinking }, started } = *summary;
+    let ActivitySummary { icon, ref label, progress: Progress { status, duration_ms, failed, thinking }, started, ref subject, .. } = *summary;
     let mut parts: Vec<_> = clock(started.filter(|_| !hide_timing)).into_iter()
         .chain([glyph(icon, failed > 0), muted(label.clone()).into()]).collect();
+    if let Some(subject) = subject {
+        parts.push(muted(subject.clone()).into());
+    }
     match (status, duration_ms) {
         (Status::Running, _) => parts.push(muted(if thinking { "thinking…" } else { Status::Running.word() }).into()),
         (_, Some(ms)) if !hide_timing => parts.push(muted(format_duration(ms)).into()),
@@ -586,12 +621,20 @@ fn call_title<'a>(line: String, cx: &RowCtx<'a>) -> Element<'a, Message> {
 fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
     let dom = cx.dom;
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
-    let line = call.str_attr(attr::TITLE).map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0));
-    let mut col = column![row![clock(started_at(call)), call_title(line, cx)].spacing(sp(Sp::S)).align_y(Vertical::Center)].spacing(sp(Sp::Xs));
+    let approval = cx.approvals.get(call.id);
+    let title = call.str_attr(attr::TITLE);
+    let line = if approval.is_some() {
+        title.unwrap_or(tool).to_owned()
+    } else {
+        title.map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0))
+    };
+    let timing = if let Some(approval) = approval { Some(muted(approval.label()).into()) } else { clock(started_at(call)) };
+    let mut col = column![row![timing, call_title(line, cx)].spacing(sp(Sp::S)).align_y(Vertical::Center)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
-        let error = part.bool_attr(attr::IS_ERROR) == Some(true);
+        let error = approval.is_none() && part.bool_attr(attr::IS_ERROR) == Some(true);
         let label = match part.kind {
             ElementKind::Input => muted("Input"),
+            _ if approval.is_some() => muted("Diagnostic"),
             _ if error => label("Error", T::Body, Tone::Danger),
             _ => muted("Result"),
         };
@@ -601,7 +644,7 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
             col = col.push(omgui_ui_kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
         }
     }
-    let silent = call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
+    let silent = approval.is_none() && call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
     col.push(silent.then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
@@ -614,12 +657,20 @@ fn job_status(node: &Node) -> Status {
     }
 }
 
-fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -> Element<'a, Message> {
+fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool, approval: Option<Approval>) -> Element<'a, Message> {
     let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
     };
     let name = omgui_ui_session::sessions::jobs::job_label(node);
+    let body = |failed| (expanded && !node.text.is_empty()).then(|| {
+        let (shown, left_out) = trailing(&node.text);
+        let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
+        column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
+    });
+    if let Some(approval) = approval {
+        return foldable(vec![glyph(icon, false), muted(approval.label()).into(), muted(noun).into(), code(name, T::Label).into()], toggle, body(false));
+    }
     let status = job_status(node);
     let failed = status == Status::Error;
     let mut parts: Vec<_> = clock(started_at(node).filter(|_| !hide_timing)).into_iter().chain([glyph(icon, failed), muted(noun).into(), code(name, T::Label).into(), muted(status.word()).into()]).collect();
@@ -635,10 +686,5 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool) -
     if let Some(code) = node.int_attr(attr::EXIT_CODE).filter(|c| *c != 0) {
         parts.push(danger(format!("exit {code}")));
     }
-    let body = (expanded && !node.text.is_empty()).then(|| {
-        let (shown, left_out) = trailing(&node.text);
-        let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
-        column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
-    });
-    foldable(parts, toggle, body)
+    foldable(parts, toggle, body(failed))
 }

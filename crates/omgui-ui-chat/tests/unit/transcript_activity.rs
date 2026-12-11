@@ -1,6 +1,6 @@
 use super::{Message, State, rows};
 use iced::Element;
-use omgui_core::{Attrs, DecisionKind, Dom, Draft, ElementKind, IntoAttrs, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, Value, attr};
+use omgui_core::{Attrs, CallStatus, DecisionKind, DecisionStatus, Dom, Draft, ElementKind, IntoAttrs, JobKind, JobStatus, MessageKind, MessageStatus, NodeId, Role, TodoState, Value, answer, attr};
 
 #[test]
 fn activity_groups_stream_and_split_at_visible_boundaries() {
@@ -87,6 +87,129 @@ fn apply(dom: &mut Dom, state: &mut State, draft: Draft) -> NodeId {
 fn render<'a>(state: &'a State, dom: &'a Dom) -> Element<'a, Message> {
     let item = &state.items[0];
     rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[], false)
+}
+
+fn assert_activity(state: &State, dom: &Dom, key: NodeId, visible: &[&str], hidden: &[&str]) {
+    let item = &state.items[state.pos[&key]];
+    let mut ui = iced_test::simulator(rows::view(item, &state.cx(dom, item, false, false, None).unwrap(), &[], false));
+    for &text in visible { assert!(ui.find(text).is_ok(), "missing {text:?}"); }
+    for &text in hidden { assert!(ui.find(text).is_err(), "unexpected {text:?}"); }
+}
+
+#[test]
+fn linked_approval_updates_warm_activity_before_decision_status_and_on_replay() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("approval")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let call = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::TITLE, "printf output".into()),
+        (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, 1_000i64.into()),
+    ], ""));
+    let ran = "Ran printf output";
+    let waiting = "Awaiting approval";
+    let denied = "Denied — not run";
+    assert_activity(&state, &dom, call, &[ran, "running…"], &[waiting, denied]);
+
+    let decision = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Decision, [
+        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+        (attr::CALL, call.into()),
+    ], "Allow tool: bash"));
+    assert_activity(&state, &dom, call, &[waiting], &[ran, "running…", denied]);
+    apply(&mut dom, &mut state, Draft::clear(decision, attr::CALL));
+    assert_activity(&state, &dom, call, &[ran, "running…"], &[waiting]);
+    apply(&mut dom, &mut state, Draft::set(decision, attr::CALL, call));
+    assert_activity(&state, &dom, call, &[waiting], &[ran, "running…"]);
+
+    apply(&mut dom, &mut state, Draft::set(decision, attr::ANSWER, Value::List(vec![answer::ALLOW_ONCE.into()])));
+    assert_activity(&state, &dom, call, &[ran, "running…"], &[waiting, denied]);
+    apply(&mut dom, &mut state, Draft::clear(decision, attr::ANSWER));
+    assert_activity(&state, &dom, call, &[waiting], &[ran, "running…"]);
+    apply(&mut dom, &mut state, Draft::set(decision, attr::ANSWER, Value::List(vec![answer::DENY.into()])));
+    assert_activity(&state, &dom, call, &[denied], &[waiting, ran, "running…"]);
+    apply(&mut dom, &mut state, Draft::set(decision, attr::STATUS, DecisionStatus::Answered));
+    apply(&mut dom, &mut state, Draft::set(call, attr::ENDED, 4_000i64));
+    let result = apply(&mut dom, &mut state, Draft::insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], "Permission denied by user"));
+    apply(&mut dom, &mut state, Draft::set(call, attr::STATUS, CallStatus::Error));
+    assert_activity(&state, &dom, call, &[denied], &[ran, "1 failed", "running…", "3s", "Permission denied by user"]);
+
+    let mut replay = State::default();
+    replay.load(&dom);
+    assert_activity(&replay, &dom, call, &[denied], &[ran, "1 failed", "3s"]);
+    let _ = state.update(Message::Toggle(call));
+    assert_activity(&state, &dom, call, &["Diagnostic", "Permission denied by user"], &[ran, "Error", "Failed", "1 failed", "3s"]);
+    let _ = state.update(Message::Toggle(call));
+
+    apply(&mut dom, &mut state, Draft::clear(decision, attr::STATUS));
+    assert_activity(&state, &dom, call, &[denied], &[ran, "1 failed"]);
+    apply(&mut dom, &mut state, Draft::remove(decision));
+    assert_activity(&state, &dom, call, &[ran, "1 failed", "3s"], &[denied, waiting, "running…"]);
+    apply(&mut dom, &mut state, Draft::set(result, attr::IS_ERROR, false));
+    apply(&mut dom, &mut state, Draft::set(call, attr::STATUS, CallStatus::Done));
+    assert_activity(&state, &dom, call, &[ran, "3s"], &[denied, waiting, "running…", "1 failed"]);
+}
+
+#[test]
+fn mixed_activity_keeps_real_failure_and_running_work_beside_both_approval_states() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("mixed")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let completed = |tool, title| Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from(tool)), (attr::TITLE, Value::from(title)), (attr::STATUS, CallStatus::Done.into()),
+        (attr::STARTED, 1_000i64.into()), (attr::ENDED, 3_000i64.into()),
+    ], "");
+    let failed = apply(&mut dom, &mut state, completed("bash", "earlier command"));
+    apply(&mut dom, &mut state, Draft::insert(failed, ElementKind::Result, [(attr::IS_ERROR, true)], "real command error"));
+    let running = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("read")), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, 1_000i64.into()),
+    ], ""));
+    for tool in ["edit", "write", "grep"] {
+        apply(&mut dom, &mut state, completed(tool, "earlier work"));
+    }
+    let denied = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::TITLE, "denied command".into()),
+        (attr::STATUS, CallStatus::Error.into()), (attr::STARTED, 10_000i64.into()), (attr::ENDED, 90_000i64.into()),
+    ], ""));
+    apply(&mut dom, &mut state, Draft::insert(denied, ElementKind::Result, [(attr::IS_ERROR, true)], "request denied"));
+    let shell = |call, status| Draft::insert(turn, ElementKind::Job, [
+        (attr::KIND, Value::from(JobKind::Shell)), (attr::CALL, Value::from(call)), (attr::STATUS, Value::from(status)),
+    ], "");
+    apply(&mut dom, &mut state, shell(denied, JobStatus::Error));
+    let awaiting = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, "bash"), (attr::TITLE, "waiting command"), (attr::STATUS, "running"),
+    ], ""));
+    let waiting_decision = apply(&mut dom, &mut state, Draft::insert(awaiting, ElementKind::Decision, [
+        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+    ], ""));
+    // This job is in a different disclosure row from its call because the nested decision is a row.
+    let waiting_job = apply(&mut dom, &mut state, shell(awaiting, JobStatus::Running));
+    apply(&mut dom, &mut state, completed("read", "later work"));
+    apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Decision, [
+        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Answered.into()),
+        (attr::CALL, denied.into()), (attr::ANSWER, Value::List(vec![answer::DENY.into()])),
+    ], ""));
+
+    let summary = "Ran 1 command · Read 1 file · Edited 1 file · +2 more · Awaiting approval · Denied — not run";
+    assert_activity(&state, &dom, failed, &[summary, "1 failed", "running…"], &["2 failed", "3 failed"]);
+    assert_activity(&state, &dom, waiting_job, &["Read 1 file · Awaiting approval", "2s"], &["running…"]);
+    apply(&mut dom, &mut state, Draft::set(running, attr::ENDED, 3_000i64));
+    apply(&mut dom, &mut state, Draft::set(running, attr::STATUS, CallStatus::Done));
+    let _ = state.update(Message::Toggle(failed));
+    let _ = state.update(Message::ToggleActivityEntry(denied));
+    assert_activity(&state, &dom, failed,
+        &[summary, "1 failed", "2s", "Ran earlier command", "Awaiting approval", "waiting command", "Denied — not run", "denied command", "Diagnostic", "request denied"],
+        &["running…", "failed", "2 failed", "Ran waiting command", "Ran denied command", "Error"]);
+
+    apply(&mut dom, &mut state, Draft::set(waiting_decision, attr::ANSWER, Value::List(vec![answer::ALLOW_ONCE.into()])));
+    assert_activity(&state, &dom, waiting_job, &["Ran 1 shell job · Read 1 file", "running…"], &["Read 1 file · Awaiting approval"]);
+    assert_activity(&state, &dom, failed, &["Ran waiting command", "Denied — not run", "1 failed"], &["Awaiting approval", "2 failed"]);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod approval;
 mod links;
 mod math;
 mod prose;
@@ -12,6 +13,7 @@ use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harne
 use omgui_ui_kit::style::{self as kit, ButtonKind};
 use omgui_ui_kit::widgets::{Heights, VirtualList, plain, scrollable};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
+use approval::{Approval, Approvals, explicit_call};
 use prose::Streamed;
 use rows::RowCtx;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -106,6 +108,7 @@ pub struct State {
     measured: HashMap<NodeId, f32>,
     assistants: HashMap<NodeId, AssistantView>,
     activities: HashMap<NodeId, ActivityView>,
+    approvals: Approvals,
     expanded: HashSet<NodeId>,
     expanded_entries: HashSet<NodeId>,
     /// Nested activity entries the user folded while expansion is on.
@@ -145,6 +148,7 @@ impl Default for State {
             measured: HashMap::new(),
             assistants: HashMap::new(),
             activities: HashMap::new(),
+            approvals: Approvals::default(),
             expanded: HashSet::new(),
             expanded_entries: HashSet::new(),
             collapsed_entries: HashSet::new(),
@@ -258,6 +262,7 @@ impl State {
         self.measured.clear();
         self.assistants.clear();
         self.activities.clear();
+        self.approvals = Approvals::default();
         self.expanded.clear();
         self.expanded_entries.clear();
         self.collapsed_entries.clear();
@@ -343,7 +348,7 @@ impl State {
         let assistant = self.assistants.get(&item.key);
         let streamed = assistant.and_then(|a| if parse { Some(a.streamed.get_or_init(|| Streamed::new(&node.text))) } else { a.streamed.get() });
         let entry_overrides = if self.expand_activity { &self.collapsed_entries } else { &self.expanded_entries };
-        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), entry_overrides, expand_activity: self.expand_activity, root })
+        Some(RowCtx { dom, node, expanded: self.group_open(item), streamed, assistant_newlines: assistant.map_or(0, |a| a.newlines), look: self.look(), rewind, wide: self.line_length.is_some(), chars_per_line: self.line_length.map_or(rows::CHARS_PER_LINE, |n| n as usize), activity: self.activities.get(&item.key), approvals: &self.approvals, entry_overrides, expand_activity: self.expand_activity, root })
     }
 
     /// Renders the transcript; with a `root`, file references inside it link to the file.
@@ -542,7 +547,10 @@ impl State {
                 Some(Role::System) => ItemKind::System,
                 _ => ItemKind::Assistant,
             },
-            ElementKind::Decision => ItemKind::Decision,
+            ElementKind::Decision => {
+                self.record_approval(dom, node);
+                ItemKind::Decision
+            }
             ElementKind::Todo if Some(node.parent) == self.session => {
                 let root = dom.root().unwrap();
                 if is_harness_root_todo(root, node) {
@@ -582,6 +590,9 @@ impl State {
     }
 
     fn emit_activity(&mut self, dom: &Dom, top: NodeId, node: &Node, out: &mut Vec<Item>) {
+        if node.kind == ElementKind::Job {
+            self.approvals.set_job(node.id, explicit_call(node));
+        }
         let key = match out.last_mut() {
             Some(last) if last.kind == ItemKind::Activity && last.top == top => {
                 last.mixed |= dom.get(last.key).is_some_and(|first| rows::different_activity(first, node));
@@ -666,9 +677,14 @@ impl State {
             }
             for id in &old.entries {
                 if !dom.contains(*id) {
+                    self.approvals.set_job(*id, None);
                     self.expanded_entries.remove(id);
                     self.collapsed_entries.remove(id);
                 }
+            }
+            if old.kind == ItemKind::Decision && !dom.contains(old.key) {
+                let calls = self.approvals.set_decision(old.key, None);
+                invalidate_approvals(&self.approvals, &self.owner, &mut self.activities, calls);
             }
             if !kept.contains(&old.key) {
                 self.activities.remove(&old.key);
@@ -752,8 +768,18 @@ impl State {
         }
     }
 
+    fn record_approval(&mut self, dom: &Dom, node: &Node) {
+        let calls = self.approvals.set_decision(node.id, Approval::decision(dom, node));
+        invalidate_approvals(&self.approvals, &self.owner, &mut self.activities, calls);
+    }
+
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
         let Some(node) = dom.get(id) else { return };
+        match (node.kind, name) {
+            (ElementKind::Decision, attr::ANSWER | attr::STATUS | attr::CALL | attr::KIND) => self.record_approval(dom, node),
+            (ElementKind::Job, attr::CALL) => self.approvals.set_job(id, explicit_call(node)),
+            _ => {}
+        }
         if node.kind == ElementKind::Turn && name == attr::STATUS && !node.is_open_turn() {
             self.settle(dom, id);
         }
@@ -816,6 +842,16 @@ impl State {
 
     fn height_of(&self, dom: &Dom, row: &Item) -> f32 { self.measured.get(&row.key).copied().unwrap_or_else(|| self.estimate(dom, row)) }
     fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx, self.quiet.get())) + PADDING }
+}
+
+fn invalidate_approvals(approvals: &Approvals, owner: &HashMap<NodeId, NodeId>, activities: &mut HashMap<NodeId, ActivityView>, calls: [Option<NodeId>; 2]) {
+    for call in calls.into_iter().flatten() {
+        for id in approvals.affected(call) {
+            if let Some(activity) = owner.get(&id).and_then(|key| activities.get_mut(key)) {
+                activity.summary.take();
+            }
+        }
+    }
 }
 
 fn first_root_todo(dom: &Dom) -> Option<NodeId> {
