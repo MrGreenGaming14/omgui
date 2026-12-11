@@ -296,7 +296,12 @@ async fn omp_bridge_serves_omp_tools_over_mcp() {
     let omp = FakeProcess::install(dir.path(), &script).unwrap();
     let mut config = OmpBridgeConfig::new(dir.path(), dir.path().join("state"));
     (config.program, config.tools) = (omp.executable().to_owned(), vec!["read".into(), "edit".into()]);
-    let executor = OmpExecutor::start(&config).await.unwrap();
+    // Exercise the stock macOS Bash even when a newer Homebrew Bash is on PATH.
+    #[cfg(target_os = "macos")]
+    config.env.push(("PATH".into(), "/usr/bin:/bin".into()));
+    let executor = tokio::time::timeout(LIMIT, OmpExecutor::start(&config)).await
+        .expect("the fake OMP should negotiate and list tools without waiting for a production startup timeout")
+        .unwrap();
 
     let (server, client) = tokio::io::duplex(1 << 16);
     let (reader, writer) = tokio::io::split(server);

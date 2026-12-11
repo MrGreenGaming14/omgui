@@ -63,7 +63,15 @@ if command -v cygpath > /dev/null; then
 fi
 : > "$dir/stdin.log"
 : > "$dir/jam.log"
-declare -A ids
+# macOS ships Bash 3.2, which has indexed but not associative arrays.
+names=() ids=()
+remember() {
+  local i
+  for ((i=0; i<${#names[@]}; i++)); do
+    [[ "${names[i]}" == "$1" ]] && break
+  done
+  names[i]="$1" ids[i]="$2"
+}
 exec 9< "$dir/script"
 while IFS= read -r step <&9 || [[ -n "$step" ]]; do
   # Transcript fixtures may have CRLF when checked out on Windows.
@@ -77,7 +85,10 @@ while IFS= read -r step <&9 || [[ -n "$step" ]]; do
     '' | '#'*) ;;
     '> '*)
       out="${step:2}"
-      for k in "${!ids[@]}"; do out="${out//"{{$k}}"/${ids[$k]}}"; done
+      for ((i=0; i<${#names[@]}; i++)); do
+        key="{{${names[i]}}}"
+        out="${out//"$key"/${ids[i]}}"
+      done
       printf '%s\n' "$out" >&"$out_fd" ;;
     '< '*)
       spec="${step:2}"; want="${spec%% *}"; name=""
@@ -89,8 +100,8 @@ while IFS= read -r step <&9 || [[ -n "$step" ]]; do
       fi
       if [[ -n "$name" ]]; then
         # OMP appends the request ID after the payload, which can contain its own "id".
-        if [[ "$line" =~ \"id\":\"?([^\",{}]+)\"?\}$ || "$line" =~ \"id\":\"?([^\",}]*) ]]; then ids[$name]="${BASH_REMATCH[1]}"; fi
-        if [[ "$log" == jam && "$line" =~ \"attemptId\":\"([^\"]*)\" ]]; then ids[${name}_attempt]="${BASH_REMATCH[1]}"; fi
+        if [[ "$line" =~ \"id\":\"?([^\",{}]+)\"?\}$ || "$line" =~ \"id\":\"?([^\",}]*) ]]; then remember "$name" "${BASH_REMATCH[1]}"; fi
+        if [[ "$log" == jam && "$line" =~ \"attemptId\":\"([^\"]*)\" ]]; then remember "${name}_attempt" "${BASH_REMATCH[1]}"; fi
       fi ;;
     'await-file '*)
       gate="$dir/${step:11}"
