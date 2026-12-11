@@ -4,7 +4,7 @@ use omgui_contracts_harness::DraftAttachments;
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Map, Value};
 
-use crate::sent_images;
+use crate::{sent_files, sent_images};
 
 pub(crate) fn project(dom: &Dom) -> Value {
     let root = dom.root();
@@ -119,6 +119,11 @@ fn project_message(node: &Node) -> Option<Value> {
     let text = node.text.as_str();
     let status = node.str_attr(attr::STATUS).and_then(MessageStatus::parse);
     let images = if role == Role::User.as_str() { project_images(node) } else { Vec::new() };
+    let files = if role == Role::User.as_str() {
+        node.str_attr(attr::APP_CONTEXT).map(sent_files::parse_manifest_files).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let marker = match status {
         Some(MessageStatus::Error) if role == Role::Assistant.as_str() || text.trim().is_empty() => Some("Failed"),
         Some(MessageStatus::Cancelled) if role == Role::Assistant.as_str() => Some("[interrupted]"),
@@ -127,11 +132,14 @@ fn project_message(node: &Node) -> Option<Value> {
     let mut projected = match marker {
         Some(marker) if text.trim().is_empty() => row(node, role, marker),
         Some(marker) => row(node, role, format!("{text}\n\n{marker}")),
-        None if text.trim().is_empty() && images.is_empty() => return None,
+        None if text.trim().is_empty() && images.is_empty() && files.is_empty() => return None,
         None => row(node, role, text),
     };
     if !images.is_empty() {
         projected["images"] = Value::Array(images);
+    }
+    if !files.is_empty() {
+        projected["files"] = serde_json::to_value(&files).unwrap_or_else(|_| Value::Array(Vec::new()));
     }
     if role == "reasoning" {
         let label = if status == Some(MessageStatus::Streaming) { "Thinking…" } else { "Thought" };

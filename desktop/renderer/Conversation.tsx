@@ -1,4 +1,4 @@
-import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject} from 'react';
+import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
@@ -8,9 +8,11 @@ import {HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack} from '@a
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
+import {Token} from '@astryxdesign/core/Token';
 import {VisuallyHidden} from '@astryxdesign/core/VisuallyHidden';
 import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
+import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {MessageContent} from './ConversationContent';
 import {DecisionCard} from './DecisionCard';
 import type {Tile} from './tiling/model';
@@ -18,11 +20,11 @@ import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
-import {activeImages, changeDraftText, imageColor, imageTokens, pasteImages, removeImage, type Draft} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
-import {AttachImages} from './AttachImages';
+import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
@@ -110,7 +112,13 @@ type QueuedControls = {
   withdrawQueued: (sessionId: string, rowId: string, action: QueuedAction) => void;
 };
 
-const Message = memo(function Message({id, sessionId, role, text, images, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
+function FileChipIcon(props: SVGProps<SVGSVGElement>) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" {...props}>
+    <path d="M6 3h8l4 4v14H6z M14 3v5h4" />
+  </svg>;
+}
+
+const Message = memo(function Message({id, sessionId, role, text, images, files, activity, autoExpandPreview, working, withdrawQueued, withdrawing}:
   Transcript['messages'][number] & {
     sessionId: string; withdrawQueued?: QueuedControls['withdrawQueued']; withdrawing?: boolean;
     autoExpandPreview: boolean; working: boolean;
@@ -120,7 +128,14 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
       <ChatMessageBubble className="user-bubble queued-bubble">
         <VStack gap={1}>
           <Text type="supporting" weight="semibold" color="secondary">Queued · Not sent yet</Text>
-          <MessageContent role={role} text={text} />
+          {text && <MessageContent role={role} text={text} />}
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
           {withdrawQueued && <HStack gap={1} wrap="wrap">
             <Button label="Edit" aria-label="Edit queued message" size="sm" variant="ghost"
               isDisabled={withdrawing} onClick={() => withdrawQueued(sessionId, id, 'edit')} />
@@ -153,6 +168,13 @@ const Message = memo(function Message({id, sessionId, role, text, images, activi
         <ChatMessageBubble className="user-bubble">
           {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
             : text && <MessageContent role={role} text={text} />}
+          {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
+            {files.map((file, index) => (
+              <Token key={`${file.name}:${index}`} size="sm" label={file.name}
+                icon={<Icon icon={FileChipIcon} size="sm" />}
+                endContent={<Text type="supporting" color="secondary">{file.kind} · {formatFileSize(file.bytes)}</Text>} />
+            ))}
+          </HStack>}
           {images && images.length > 0 && <HStack gap={2} wrap="wrap" vAlign="center">
             {images.map(({key, label}, index) => {
               if (!key) return <Text key={index}>{label} unavailable</Text>;
@@ -204,7 +226,7 @@ function HarnessPicker({harness, harnesses, loadFailed, starting, chooseHarness,
   return (
     <>
       {options?.length ? (
-        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="above"
+        <Selector label="Harness" isLabelHidden size="sm" variant="secondary" placement="below"
           containerClassName="composer-harness" options={options} value={harness} isDisabled={starting || !harness}
           placeholder="No available harness" onChange={chooseHarness} />
       ) : (
@@ -284,12 +306,67 @@ interface ConversationOptions extends QueuedControls {
   onSettled: () => void;
 }
 
+type SessionContextProps = {
+  id: string | null;
+  title?: ReactNode;
+  project?: string | null;
+  harness?: string | null;
+  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+  newSession: NewSession;
+  canStart: boolean;
+  isSummary?: boolean;
+};
+
+function SessionContext({id, title, project, harness, context, newSession, canStart, isSummary = false}: SessionContextProps) {
+  const projectName = project?.trim() || (id?.startsWith('peer:') ? 'Remote workspace' : 'Local workspace');
+  const harnessLabel = harness ? (harnessNames[harness] ?? harness) : undefined;
+  const modeLabel = context?.mode && context.mode !== 'normal'
+    ? (context.mode === 'plan' ? 'Plan mode' : context.mode)
+    : undefined;
+  const showNewControls = !id && !isSummary;
+
+  return (
+    <VStack gap={1} className="session-context" aria-label="Session context">
+      <HStack gap={2} vAlign="center" hAlign="between" wrap="wrap" className="session-context-primary">
+        <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-leading">
+          <Text type="supporting" color="secondary" maxLines={1} className="session-context-project">{projectName}</Text>
+          {title && <Text type="supporting" color="secondary" aria-hidden="true" className="session-context-separator">/</Text>}
+          {title}
+        </HStack>
+        {(showNewControls || harnessLabel || modeLabel) && (
+          <HStack gap={2} vAlign="center" wrap="wrap" className="session-context-trailing">
+            {showNewControls ? (
+              <>
+                <HarnessPicker {...newSession} />
+                <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
+                  isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />
+              </>
+            ) : (
+              harnessLabel && <Token size="sm" label={harnessLabel} className="session-context-harness" />
+            )}
+            {modeLabel && <Token size="sm" color={context?.mode === 'plan' ? 'yellow' : 'default'} label={modeLabel} className="session-context-mode" />}
+          </HStack>
+        )}
+      </HStack>
+      {context?.cwd && (
+        <HStack gap={2} vAlign="center" className="session-context-directory">
+          <Icon icon={FolderIcon} size="sm" color="secondary" />
+          <Text type="supporting" color="secondary" maxLines={1} className="session-context-folder">{context.cwd}</Text>
+          {context.branch && <Token size="sm" label={context.branch} className="session-context-branch" />}
+        </HStack>
+      )}
+    </VStack>
+  );
+}
+
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
-    | 'project' | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
-  context?: Pick<Transcript, 'cwd' | 'branch' | 'mode'>;
+    | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
   voice: ReactNode;
+  voiceTrigger: ReactNode;
+  cliReady: boolean;
   canStart: boolean;
+  onModelReady: (ready: boolean) => void;
   sendBlock?: string;
   feedback?: ConversationOptions['sendFeedback'];
   sending: boolean;
@@ -301,8 +378,11 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, context, voice, editor, working, canStart: cliReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, voice, voiceTrigger, editor, working, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
+  const isNonlocal = Boolean(id?.startsWith('peer:'));
+  const draftSession = useRef(id);
+  draftSession.current = id;
   // Only the composer subscribes. Workspace reads the current draft at action time.
   const subscribe = useCallback((notify: () => void) => drafts.subscribe(id, notify), [drafts, id]);
   const getSnapshot = useCallback(() => drafts.getSnapshot(id), [drafts, id]);
@@ -310,10 +390,9 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
   const acknowledgement = sending ? 'Sending message…' : !feedback?.failed ? feedback?.message : undefined;
   const shortcuts = useId();
   const promptHarness = harness && (id ? harness : harnessNames[harness] ?? harness);
-  const [modelReady, setModelReady] = useState(false);
-  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
-  const canSubmit = Boolean(draft.text.trim()) && !sending && (id !== null || !newSession.starting);
+  const canSubmit = hasDraftContent(draft) && !sending && (id !== null || !newSession.starting);
   const images = useMemo(() => activeImages(draft), [draft]);
+  const attachedFiles = draft.files;
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
@@ -359,49 +438,59 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
     drafts.setError(id, undefined);
   }
 
-  function insertImages(files: File[]) {
-    const input = editor.current;
-    if (!input) return;
-    if (files.some(file => file.type !== 'image/png')) { drafts.setError(id, 'Choose PNG images.'); return; }
-    const paste = pasteImages(getSnapshot().draft, files, input.selectionStart, input.selectionEnd);
-    drafts.setError(id, paste.warning);
-    if (!paste.draft) return;
-    input.focus({preventScroll: true});
-    if (!input.ownerDocument.execCommand('insertText', false, paste.inserted)) {
-      input.setRangeText(paste.inserted, input.selectionStart, input.selectionEnd, 'end');
+  function removeAttachedFile(fileId: number) {
+    updateDraft(id, removeFile(getSnapshot().draft, fileId));
+    drafts.setError(id, undefined);
+  }
+
+  async function attachFiles(selected: File[]): Promise<string | undefined> {
+    if (!selected.length) return undefined;
+    if (isNonlocal) {
+      const message = 'File attachments are only supported in local sessions.';
+      drafts.setError(id, message);
+      return message;
     }
-    updateDraft(id, paste.draft);
+    const input = editor.current;
+    if (!input) return undefined;
+    const {value, selectionStart: start, selectionEnd: end} = input;
+    const classified = await Promise.all(selected.map(async file => ({file, isPng: await isPngFile(file)})));
+    if (draftSession.current !== id || editor.current !== input) return 'The conversation changed. Attach the files again.';
+    const pngs = classified.filter(entry => entry.isPng).map(entry => entry.file);
+    const others = classified.filter(entry => !entry.isPng).map(entry => entry.file);
+    const currentDraft = getSnapshot().draft;
+    if (pngs.length && (value !== input.value || start !== input.selectionStart || end !== input.selectionEnd)) {
+      const message = 'The draft or selection changed. Attach the images again.';
+      drafts.setError(id, message);
+      return message;
+    }
+    const imageResult = pngs.length ? pasteImages(currentDraft, pngs, start, end) : {draft: currentDraft, inserted: ''};
+    if (imageResult.warning || !imageResult.draft) {
+      drafts.setError(id, imageResult.warning);
+      return imageResult.warning;
+    }
+    const fileResult = others.length ? addFiles(imageResult.draft, others) : {draft: imageResult.draft};
+    if (fileResult.warning || !fileResult.draft) {
+      drafts.setError(id, fileResult.warning);
+      return fileResult.warning;
+    }
+    drafts.setError(id, undefined);
+    input.focus({preventScroll: true});
+    if (imageResult.inserted && !input.ownerDocument.execCommand('insertText', false, imageResult.inserted)) {
+      input.setRangeText(imageResult.inserted, start, end, 'end');
+    }
+    updateDraft(id, fileResult.draft);
+    return undefined;
   }
 
   return (
     <VStack gap={2} className="composer-area">
-      <HStack className="composer-context" gap={3} vAlign="center" hAlign="between" wrap="wrap" aria-label="Session context">
-        <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-leading">
-          {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
-          {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
-        </HStack>
-        {(context?.mode || !id) && (
-          <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-trailing">
-            {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
-            {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
-              isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
-          </HStack>
-        )}
-      </HStack>
-      {context?.cwd && <HStack gap={2} vAlign="center" className="composer-directory">
-        <Icon icon={FolderIcon} size="sm" color="secondary" />
-        <StackItem size="fill" className="composer-directory-path">
-          <Text color="secondary" maxLines={1}>{context.cwd}</Text>
-        </StackItem>
-        {context.branch && <Text color="secondary" maxLines={1} className="composer-branch">{context.branch}</Text>}
-      </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
-        density="balanced"
+        density="compact"
         elevation="none"
         className="conversation-composer"
         input={
@@ -412,6 +501,23 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
             {images.length > 0 && <HStack gap={2} wrap="wrap" className="composer-images" role="group" aria-label="Pasted images">
               {images.map(({file, number}) => <PastedImage key={number} file={file} number={number} remove={() => remove(number)} />)}
             </HStack>}
+            {attachedFiles.length > 0 && <VStack gap={1} className="composer-files">
+              <HStack gap={2} wrap="wrap" role="group" aria-label="Attached files">
+                {attachedFiles.map(({id: fileId, file}) => (
+                  <Token
+                    key={fileId}
+                    size="sm"
+                    label={file.name}
+                    icon={<Icon icon={FileChipIcon} size="sm" />}
+                    endContent={<Text type="supporting" color="secondary">{describePromptFileType(file.name)} · {formatFileSize(file.size)}</Text>}
+                    onRemove={() => removeAttachedFile(fileId)}
+                  />
+                ))}
+              </HStack>
+              <Text type="supporting" color="secondary">
+                Documents and binary files are shared as local file references; the harness reads them using its tools and permissions.
+              </Text>
+            </VStack>}
             <ComposerTextarea
               ref={editor}
               aria-label="Message"
@@ -420,14 +526,14 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               className="composer-input"
               placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
               enterKeyHint="send"
-              rows={2}
+              rows={1}
               value={draft.text}
               onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
               onPaste={event => {
-                const files = Array.from(event.clipboardData.files).filter(file => file.type === 'image/png');
+                const files = Array.from(event.clipboardData.files);
                 if (!files.length) return; // Ordinary clipboard text stays native.
                 event.preventDefault();
-                insertImages(files);
+                void attachFiles(files);
               }}
               onKeyDown={onEditorKey}
             />
@@ -436,9 +542,10 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
         }
         footerActions={(
           <>
-            <AttachImages insert={insertImages} />
+            <AttachFiles isNonlocal={isNonlocal} insert={attachFiles} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
-              onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
+              onModelReady={onModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined}
+              voiceTrigger={voiceTrigger} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
@@ -572,21 +679,22 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
   positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
+  canStart: boolean;
+  isSummary: boolean;
   composer?: ReactNode;
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, shown, positions, needsInput, status, composer, decisions}: ChatProps) {
-  const {title, project, compactNav, compactNew, retry, queued, withdrawQueued} = options;
+function Conversation({options, read, shown, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
-  const context = project?.trim() || 'Local workspace';
   const emptyState = id ? (
     <VStack gap={2} hAlign="center" className="chat-empty">
       {data
@@ -617,10 +725,9 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
         <HStack gap={3} vAlign="center" className="chat-header-row">
           {compactNav}
           <StackItem size="fill" className="chat-details">
-            <VStack gap={0}>
-              <Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>
-              <Text type="supporting" color="secondary" maxLines={1}>{context}</Text>
-            </VStack>
+            <SessionContext id={id} title={<Heading level={1} className="chat-title" maxLines={1}>{title}</Heading>}
+              project={project} harness={id ? harness : newSession.harness || null}
+              context={data} newSession={newSession} canStart={canStart} isSummary={isSummary} />
           </StackItem>
           {status && (
             <Text type="supporting" color="secondary" role="status" className="chat-status"
@@ -680,10 +787,12 @@ export function useConversationTiles(options: ConversationOptions) {
     lastTurn.current = {id, working};
   }, [id, data, working, onSettled]);
 
+  const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
   const needsInput = Boolean(decisions?.length || (working && data?.status === 'Waiting') || (!data && waiting));
   const starting = !id && newSession.starting;
-  const canStart = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const cliReady = Boolean(newSession.harness && !newSession.starting && !newSession.loadFailed);
+  const canStart = cliReady && (newSession.harness !== 'omp' || modelReady);
   const sendBlock = id
     ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
       : data?.disconnect ? 'Reconnect this session before sending.'
@@ -720,12 +829,16 @@ export function useConversationTiles(options: ConversationOptions) {
 
   const composer = usePaneSlot(requestEditorFocus);
   const voice = usePaneSlot();
+  const voiceTrigger = usePaneSlot();
   const decision = usePaneSlot();
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options} context={data} voice={<VStack ref={voice.attach} gap={0} />}
-        working={working} canStart={canStart} sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
+      {createPortal(<Composer options={options}
+        voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
+        voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
+        working={working} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}
           canInterrupt={canEscapeInterrupt} transcript={readFailed ? undefined : data} />}
@@ -745,7 +858,7 @@ export function useConversationTiles(options: ConversationOptions) {
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
@@ -753,7 +866,7 @@ export function useConversationTiles(options: ConversationOptions) {
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
-          needsInput={needsInput} status={status}
+          needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
@@ -763,6 +876,10 @@ export function useConversationTiles(options: ConversationOptions) {
             {shown && (
               <>
                 {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={options.retry} />}
+                <VStack gap={0} className="standalone-composer-context">
+                  <SessionContext id={id} project={options.project} harness={id ? options.harness : newSession.harness || null}
+                    context={data} newSession={newSession} canStart={canStart} />
+                </VStack>
                 {composerSlot}
               </>
             )}

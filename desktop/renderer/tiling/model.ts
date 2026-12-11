@@ -17,13 +17,21 @@ export const TILE_CATALOG = [
   {id: 'notes', title: 'Notes', icon: 'notes'},
   {id: 'files', title: 'Files', icon: 'folder'},
   {id: 'terminal', title: 'Terminal', icon: 'script'},
+  {id: 'process-manager', title: 'Process Manager', icon: 'arrowsUpDown'},
   {id: 'diff', title: 'Diff', icon: 'viewColumns'},
   {id: 'jam', title: 'Jam', icon: 'folder'},
   {id: 'jam.board', title: 'Jam Board', icon: 'chat'},
   {id: 'jam.graph', title: 'Jam Graph', icon: 'viewColumns'},
+  {id: 'agents', title: 'Live Agents', icon: 'viewColumns'},
+  {id: 'jobs', title: 'Background Jobs', icon: 'clock'},
+  {id: 'session', title: 'Session tree', icon: 'arrowsUpDown'},
+  {id: 'btw', title: 'Side questions', icon: 'chat'},
+  {id: 'harnesses', title: 'Harnesses', icon: 'wrench'},
   {id: 'usage', title: 'Usage', icon: 'clock'},
   {id: 'screen.updates', title: 'Updates', icon: 'arrowUp'},
   {id: 'appearance', title: 'Appearance', icon: 'wrench'},
+  {id: 'screen.sessions', title: 'Sessions', icon: 'viewColumns'},
+  {id: 'screen.projects', title: 'Projects', icon: 'folder'},
 ] as const satisfies readonly TileCatalogEntry[];
 
 export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];

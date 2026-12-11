@@ -122,23 +122,28 @@ test('Jam accepts empty and board/run revisions for live snapshots', async () =>
   assert.equal(await api.jamSnapshot('local-session', 'root:12:18446744073709551615', 'run-1', 30_000), null);
 });
 
-test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', async () => {
+test('sending a prompt forwards PNG bytes and general files while preserving two-argument text IPC', async () => {
   const invoke = mock.fn(async (..._args: unknown[]) => {});
   const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
 
   await api.send('local-session', 'Hello');
   await api.send('local-session', '', [png]);
   await api.send('local-session', 'Next', undefined, 'queue');
   await api.send('local-session', 'Instead', [png], 'steer');
+  await api.send('local-session', 'Inspect', [png], 'queue', [ppt]);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, 'interrupt']), /Invalid busy send mode/);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: '../bad.txt', bytes: ppt.bytes }]]), /Invalid prompt file name/);
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: 'deck.ppt', bytes: ppt.bytes, path: '/tmp/deck.ppt' }]]), /Invalid prompt file/);
 
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
     ['omgui:send', 'local-session', 'Hello'],
     ['omgui:send', 'local-session', '', [png]],
     ['omgui:send', 'local-session', 'Next', undefined, 'queue'],
     ['omgui:send', 'local-session', 'Instead', [png], 'steer'],
+    ['omgui:send', 'local-session', 'Inspect', [png], 'queue', [ppt]],
   ]);
 });
 
@@ -151,4 +156,59 @@ test('withdrawal uses the session receipt and rejects transcript row IDs before 
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
     ['omgui:withdrawQueuedMessage', 'local-session', receipt],
   ]);
+});
+
+test('Process Manager controls require user activation and reject arbitrary PIDs before IPC', async () => {
+  let active = false;
+  const invoke = mock.fn(async (..._args: unknown[]) => ({}));
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+  const ticket = '0123456789abcdef0123456789abcdef';
+
+  await api.processManagerSnapshot();
+  await assert.rejects(api.processManagerInterrupt('12'), /requires a user gesture/);
+  await assert.rejects(api.processManagerPause('12'), /requires a user gesture/);
+  await assert.rejects(api.processManagerResume('12'), /requires a user gesture/);
+  await assert.rejects(api.processManagerRequestStop('12'), /requires a user gesture/);
+  await assert.rejects(api.processManagerConfirmStop('12', ticket), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 1);
+
+  active = true;
+  await assert.rejects(api.processManagerInterrupt('0'), /Invalid workload group ID/);
+  await assert.rejects(api.processManagerPause('-1'), /Invalid workload group ID/);
+  await assert.rejects(api.processManagerConfirmStop('12', 'bad-ticket'), /Invalid workload stop confirmation/);
+  await assert.rejects(Reflect.apply(api.processManagerConfirmStop, undefined, ['12', ticket, 'extra']),
+    /expects 2 arguments/);
+  assert.equal(invoke.mock.callCount(), 1);
+
+  await api.processManagerInterrupt('12');
+  await api.processManagerConfirmStop('12', ticket);
+  assert.deepEqual(invoke.mock.calls.slice(1).map(call => call.arguments), [
+    ['omgui:processManagerInterrupt', '12'],
+    ['omgui:processManagerConfirmStop', '12', ticket],
+  ]);
+});
+
+test('session import/export and project folder dialogs require a user gesture and reject malformed args before IPC', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+
+  await assert.rejects(api.importSession(), /requires a user gesture/);
+  await assert.rejects(api.exportSession('s1', 'native'), /requires a user gesture/);
+  await assert.rejects(api.chooseProjectFolder(), /requires a user gesture/);
+  await assert.rejects(api.setProjectFolder('Orchard'), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await assert.rejects(api.exportSession('../s1', 'native'), /Invalid session ID/);
+  await assert.rejects(Reflect.apply(api.exportSession, undefined, ['s1', 'html']), /Invalid session export format/);
+  await assert.rejects(api.setProjectFolder(''), /Invalid project name/);
+  await assert.rejects(Reflect.apply(api.chooseProjectFolder, undefined, ['/tmp/other']), /expects 0 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  await api.importSession();
+  await api.exportSession('s1', 'xml');
+  await api.chooseProjectFolder();
+  await api.setProjectFolder('Orchard');
+  assert.equal(invoke.mock.callCount(), 4);
 });

@@ -200,7 +200,7 @@ const VERBS: &[(&[&str], &str, &str, &str)] = &[
     (&["glob", "find", "ls"], "Listed", "pattern", "patterns"),
     (&["fetch", "webfetch", "web_fetch"], "Fetched", "page", "pages"),
     (&["websearch", "web_search"], "Searched the web for", "query", "queries"),
-    (&["task", "agent"], "Ran", "agent call", "agent calls"),
+    (&["task", "agent"], "Ran", "agent", "agents"),
 ];
 
 fn tool_words(tool: &str) -> (&str, &'static str, &'static str) {
@@ -287,8 +287,6 @@ fn activity_invocations<'a>(dom: &'a Dom, entries: &[NodeId]) -> Vec<(&'a Node, 
     groups
 }
 
-const AGENT_WORDS: (&str, &str, &str) = ("Ran", "agent", "agents");
-
 fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
     let mut counts = Vec::new();
     for (node, members) in invocations {
@@ -301,22 +299,21 @@ fn activity_label(invocations: &[(&Node, Vec<&Node>)]) -> String {
                 match members.iter().find(|member| member.kind == ElementKind::Job)
                     .and_then(|job| job.str_attr(attr::KIND)).and_then(JobKind::parse)
                 {
-                    Some(JobKind::Subagent) => AGENT_WORDS,
+                    Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
                     Some(JobKind::Shell) => ("Ran", "command", "commands"),
                     None => ("Used", "tool", "tools"),
                 }
             }
         } else {
             match node.str_attr(attr::KIND).and_then(JobKind::parse) {
-                Some(JobKind::Subagent) => AGENT_WORDS,
+                Some(JobKind::Subagent) => ("Ran", "agent", "agents"),
                 _ => ("Ran", "shell job", "shell jobs"),
             }
         };
-        let (words, quantity) = if matches!(words.1, "agent" | "agent call") {
-            let agents = members.iter().filter(|member| member.kind == ElementKind::Job
-                && member.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())).count();
-            if agents > 0 { (AGENT_WORDS, agents) } else { (words, 1) }
-        } else { (words, 1) };
+        let quantity = if words.1 == "agent" {
+            members.iter().filter(|member| member.kind == ElementKind::Job
+                && member.str_attr(attr::KIND) == Some(JobKind::Subagent.as_str())).count().max(1)
+        } else { 1 };
         if let Some((_, count)) = counts.iter_mut().find(|(key, _)| *key == words) {
             *count += quantity;
         } else {
@@ -501,7 +498,7 @@ impl ActivitySummary {
             let icon = match tool_words(tool).1 {
                 "command" => Icon::Terminal,
                 "pattern" | "query" => Icon::Search,
-                "agent call" => Icon::Cpu,
+                "agent" => Icon::Cpu,
                 _ => Icon::FileText,
             };
             (icon, call_label(dom, entries))

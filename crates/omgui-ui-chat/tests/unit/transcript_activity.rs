@@ -177,53 +177,6 @@ fn activity_counts_linked_and_independent_jobs() {
 }
 
 #[test]
-fn task_batch_summary_distinguishes_calls_from_linked_jobs() {
-    for agents in [["explore", "review"], ["explore", "explore"]] {
-        let mut dom = Dom::new();
-        let mut state = State::default();
-        let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
-            (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
-            (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
-        ], ""));
-        let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
-        let call = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
-            (attr::TOOL, "task"), (attr::CALL_ID, "batch"), (attr::STATUS, "done"),
-        ], ""));
-        apply(&mut dom, &mut state, Draft::insert(call, ElementKind::Result, Attrs::new(), "task batch output"));
-        {
-            let mut ui = iced_test::simulator(render(&state, &dom));
-            assert!(ui.find("Ran 1 agent call").is_ok());
-        }
-
-        apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [(attr::TOOL, "read"), (attr::STATUS, "done")], ""));
-        {
-            let mut ui = iced_test::simulator(render(&state, &dom));
-            assert!(ui.find("Ran 1 agent call · Read 1 file").is_ok());
-        }
-
-        for (id, agent) in ["child-a", "child-b"].into_iter().zip(agents) {
-            apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Job, [
-                (attr::KIND, Value::from(JobKind::Subagent)), (attr::STATUS, JobStatus::Done.into()),
-                (attr::ID, id.into()), (attr::AGENT, agent.into()), (attr::CALL, call.into()),
-            ], ""));
-        }
-        let mut ui = iced_test::simulator(render(&state, &dom));
-        ui.click("Ran 2 agents · Read 1 file").unwrap();
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::Toggle(call)], "{agents:?}");
-        let _ = state.update(Message::Toggle(call));
-
-        let mut ui = iced_test::simulator(render(&state, &dom));
-        assert!(ui.find("task batch output").is_err());
-        ui.click("Ran 1 agent call").unwrap();
-        assert_eq!(ui.into_messages().collect::<Vec<_>>(), [Message::ToggleActivityEntry(call)]);
-        let _ = state.update(Message::ToggleActivityEntry(call));
-
-        let mut ui = iced_test::simulator(render(&state, &dom));
-        assert!(ui.find("task batch output").is_ok());
-    }
-}
-
-#[test]
 fn updating_a_tool_name_preserves_open_details() {
     let mut dom = Dom::new();
     let mut state = State::default();

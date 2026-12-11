@@ -29,6 +29,7 @@ impl Application {
         let id = config.session_id.clone();
         self.launch_with(&id, async {
             self.stage_turn_hooks(harness, &mut config);
+            self.stage_btw_events(harness, &mut config);
             omgui_session::fork(adapter.as_ref(), self.library(), source, config).await.map(Arc::from)
         }).await
     }

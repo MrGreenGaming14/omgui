@@ -17,17 +17,21 @@ import {
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
+import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
+import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
+import {registerProjects, type ProjectsNative} from './projects';
+import {registerSessions, type SessionsNative} from './sessions';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -48,7 +52,7 @@ interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNati
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode):
+  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode, files?: {name: string; bytes: Buffer}[]):
     Promise<Exclude<SendOutcome, {state: 'queued'}> | {state: 'queued'; rowId: string; delivery: Promise<DeliveryOutcome>}>;
   withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
@@ -153,6 +157,8 @@ async function start(): Promise<void> {
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
+    "sessionExportExtension", "exportSession", "importSession",
+    "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
@@ -243,6 +249,7 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerSessionControls(handle, native, dataDir);
+  registerSessionActivity(handle, native, dataDir, chooseExecutable);
   registerVoice(handle, native, dataDir);
   registerUpdates(handle, native, dataDir, executable => {
     restartExecutable = executable;
@@ -250,8 +257,11 @@ async function start(): Promise<void> {
   });
   registerUsage(handle, native, dataDir);
   registerPreferences(handle, native, dataDir);
+  registerProcessManager(handle, native, dataDir);
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
+  registerSessions(handle, native, dataDir, () => quitState !== "running");
+  registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
@@ -292,9 +302,10 @@ async function start(): Promise<void> {
   const deliveries = new WeakMap<BrowserWindow, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
   }>>();
-  handle(requests.send, async (window, id, text, images = undefined, mode = undefined): Promise<SendOutcome> => {
+  handle(requests.send, async (window, id, text, images = undefined, mode = undefined, files = undefined): Promise<SendOutcome> => {
     const result = await native.send(dataDir, id, text,
-      images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode);
+      images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode,
+      files?.map(file => ({name: file.name, bytes: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)})));
     if (result.state !== 'queued') return result;
     const receipt = randomUUID();
     let pending = deliveries.get(window);
@@ -383,6 +394,17 @@ async function start(): Promise<void> {
   });
 
   let choosingFolder = false;
+  async function chooseExecutable(window: BrowserWindow, harness: string): Promise<string | null> {
+    const frame = window.webContents.mainFrame;
+    const { canceled, filePaths: [executable] } = await dialog.showOpenDialog(window, {
+      title: `Choose the ${harness} program`,
+      properties: ["openFile"],
+    });
+    if (canceled || !executable || quitState !== "running" || window.isDestroyed()) return null;
+    requireMainWindow({ sender: window.webContents, senderFrame: frame });
+    return executable;
+  }
+
   async function chooseFolder(window: BrowserWindow): Promise<string | null> {
     if (choosingFolder) throw new Error("A project folder is already being selected");
     choosingFolder = true;

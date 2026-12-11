@@ -17,10 +17,14 @@ import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
 import {JamPanel} from './JamPanel';
+import {BackgroundJobsPanel, LiveAgentsPanel} from './AgentsJobsPanels';
+import {SideQuestionsPanel} from './BtwPanel';
+import {HarnessesPanel} from './HarnessesPanel';
+import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
-import {sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
@@ -32,6 +36,9 @@ import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
+import {ProcessManagerTile} from './ProcessManagerTile';
+import {SessionsScreen} from './SessionsScreen';
+import {ProjectsScreen} from './ProjectsScreen';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -164,6 +171,7 @@ function Workspace() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [projectsRevision, setProjectsRevision] = useState(0);
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
@@ -473,7 +481,7 @@ function Workspace() {
   }
 
   async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
-    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
     patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
     drafts.take(session, submitted);
@@ -505,7 +513,7 @@ function Workspace() {
   async function start(sendDraft: boolean) {
     if (!harness || launching.current) return;
     const {draft} = drafts.getSnapshot(null);
-    if (sendDraft && !draft.text.trim()) return;
+    if (sendDraft && !hasDraftContent(draft)) return;
     launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;
@@ -569,6 +577,7 @@ function Workspace() {
       refreshHistory();
       void loadPins();
       void loadProjects();
+      setProjectsRevision(value => value + 1);
     },
     onSessionChanged: (kind: 'rename' | 'move' | 'delete', session: string) => {
       if (kind === 'delete') {
@@ -585,7 +594,10 @@ function Workspace() {
         drafts.clear(session);
         if (id === session) select(null);
       }
-      if (kind !== 'rename') void loadProjects();
+      if (kind !== 'rename') {
+        void loadProjects();
+      }
+      setProjectsRevision(value => value + 1);
       refreshHistory();
     },
     onSelect: selectFromRail,
@@ -652,23 +664,91 @@ function Workspace() {
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
+          : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
+          : tile === 'screen.sessions' ? (
+            <SessionsScreen
+              history={history}
+              rows={rows}
+              pins={pins}
+              activeSessionId={id}
+              onSelectSession={selectFromRail}
+              onNewSession={() => select(null)}
+              onPinSession={(session, pinned) => changePin('session', session, pinned)}
+              onSessionChanged={sidebarProps.onSessionChanged}
+              onRefresh={refreshHistory}
+            />
+          )
+          : tile === 'screen.projects' ? (
+            <ProjectsScreen
+              projectPins={projectPins}
+              revision={projectsRevision}
+              onPinProject={(project, pinned) => changePin('project', project, pinned)}
+              onSelectSession={selectFromRail}
+              onNewInProject={project => select(null, project)}
+              onProjectChanged={sidebarProps.onProjectChanged}
+            />
+          )
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
+          : tile === 'agents'
+            ? <LiveAgentsPanel sessionId={id} shown={visible.has(tile)} onSelectSession={selectFromRail} />
+          : tile === 'jobs'
+            ? <BackgroundJobsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'session'
+            ? (
+              <SessionTreePanel
+                sessionId={id}
+                shown={visible.has(tile)}
+                onSelectSession={selectFromRail}
+                onForked={newSessionId => {
+                  select(newSessionId);
+                  refreshHistory();
+                }}
+                onRewound={(rewoundSessionId, result) => {
+                  if (result.draft) {
+                    if (result.status === 'recovery') {
+                      updateDraft(null, {...emptyDraft, text: result.draft});
+                      select(null, active?.project ?? undefined);
+                    } else {
+                      updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
+                      invalidate(rewoundSessionId);
+                      focusEditor();
+                    }
+                  } else {
+                    invalidate(rewoundSessionId);
+                  }
+                  refreshHistory();
+                }}
+              />
+            )
+          : tile === 'btw'
+            ? <SideQuestionsPanel sessionId={id} shown={visible.has(tile)} />
+          : tile === 'harnesses'
+            ? <HarnessesPanel shown={visible.has(tile)} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
-      {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
-        onOpenChange={open => { if (!open) setPage(null); }}>
-        <div className="page-dialog-body">
-          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel />
-            : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} initialSettings={page.accounts ? 'Accounts' : undefined} />}
-        </div>
-        <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
-      </Dialog>}
+      {page && (page.name === 'Settings' || page.name === 'Configs' ? (
+        <Dialog aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
+            onOpenChange={open => { if (!open) setPage(null); }} />
+          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+            initialSettings={page.accounts ? 'Accounts' : undefined} />
+        </Dialog>
+      ) : (
+        <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <div className="page-dialog-body">
+            {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}
+          </div>
+          <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+        </Dialog>
+      ))}
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />

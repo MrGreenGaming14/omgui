@@ -492,6 +492,28 @@ pub(crate) fn clear_legacy_color_scheme(data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn set_harness_default(data_dir: &Path, id: &str) -> Result<()> {
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    edit_setting(&store(data_dir)?, Setting::DefaultHarness { value: id.to_owned() })?;
+    Ok(())
+}
+
+pub(crate) fn set_harness_executable(data_dir: &Path, id: &str, executable: Option<&Path>) -> Result<()> {
+    if !HARNESSES.iter().any(|h| h.id == id) {
+        return Err(Error::from_reason("Unknown harness"));
+    }
+    let _edit = EDITS.lock().expect("preferences edit lock poisoned");
+    let store = store(data_dir)?;
+    let snapshot = Snapshot::load(store.path()).map_err(|e| operation_error("Read app config", e))?;
+    let item = executable
+        .map(|path| {
+            let text = path.to_str().ok_or_else(|| Error::from_reason("Executable path must be valid UTF-8"))?;
+            Ok::<_, Error>(value(text))
+        })
+        .transpose()?;
+    write_setting(snapshot, &["harness", "executables", id], item)
+}
+
 #[napi]
 pub(crate) async fn preferences_edit_setting(data_dir: String, input: String) -> Result<String> {
     let lease = Lease::acquire(data_dir).await?;
