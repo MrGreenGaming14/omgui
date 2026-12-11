@@ -104,6 +104,8 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
 
   // Non-Latin layout still matches via event.code
   assert.equal(matchShortcut(keyEvent({key: 'и', code: 'KeyB', ctrlKey: true}), {platform: 'Linux x86_64'})?.id, 'sidebar.toggle');
+  // A case-insensitive key match still works without a physical code.
+  assert.equal(matchShortcut(keyEvent({key: 'B', ctrlKey: true}))?.id, 'sidebar.toggle');
 
   // primary+PageDown / PageUp, primary+Shift+F, primary+/
   assert.equal(matchShortcut(keyEvent({key: 'PageDown', code: 'PageDown', ctrlKey: true}), {platform: 'Win32'})?.id, 'project.next');
@@ -113,6 +115,51 @@ test('matchShortcut resolves primary, ctrl, and ctrl+alt bindings across platfor
     'sidebar.search',
   );
   assert.equal(matchShortcut(keyEvent({key: '/', code: 'Slash', metaKey: true}), {platform: 'MacIntel'})?.id, 'keymap.show');
+});
+
+test('matchShortcut does not query the DOM or layout for non-shortcut keys', () => {
+  const calls: string[] = [];
+  const target: ShortcutTarget = {
+    closest() {
+      calls.push('closest');
+      return null;
+    },
+    ownerDocument: {
+      querySelector() {
+        calls.push('querySelector');
+        return null;
+      },
+      querySelectorAll() {
+        calls.push('querySelectorAll');
+        return [{
+          getClientRects() {
+            calls.push('getClientRects');
+            return [];
+          },
+        }];
+      },
+    },
+  };
+
+  for (const event of [
+    {key: 'x', code: 'KeyX'},
+    {key: 'n', code: 'KeyN'},
+    {key: 'N', code: 'KeyN', shiftKey: true},
+    {key: 'z', code: 'KeyZ', ctrlKey: true},
+    {key: 'n', code: 'KeyN', ctrlKey: true, altKey: true},
+  ]) {
+    assert.equal(matchShortcut(keyEvent({...event, target})), null);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('matchShortcut does not inspect editability for a global chord', () => {
+  const target: ShortcutTarget = {
+    get tagName(): string {
+      return assert.fail('global shortcuts should not inspect editability');
+    },
+  };
+  assert.equal(matchShortcut(keyEvent({key: 'n', code: 'KeyN', ctrlKey: true, target}))?.id, 'session.new');
 });
 
 test('matchShortcut enforces defaultPrevented, isComposing, repeat, dialog/picker, and input/terminal guards', () => {
