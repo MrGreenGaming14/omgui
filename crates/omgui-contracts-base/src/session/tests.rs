@@ -34,3 +34,52 @@ fn derived_title_cuts_on_a_char_boundary_and_skips_the_role_note() {
     assert_eq!(prompt_line(&format!("{}\n\nFix the deploy", role_note("CODE"))).as_deref(), Some("Fix the deploy"));
     assert_eq!(prompt_line(&role_note("CODE")), None);
 }
+
+#[test]
+fn progress_sets_do_not_change_the_session_summary() {
+    let mut dom = Dom::new();
+    let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, base_attrs(), "");
+    let job = insert(&mut dom, root, ElementKind::Job, vec![(attr::KIND, "subagent".into())], "");
+    let usage = insert(&mut dom, job, ElementKind::Usage, vec![], "");
+    let summary = SessionSummary::from_dom(&dom).unwrap();
+    for edit in [
+        Draft::set(job, attr::MODEL, "provider/model"),
+        Draft::set(job, attr::CONTEXT_TOKENS, 20_i64),
+        Draft::set(job, attr::CONTEXT_WINDOW, 200_i64),
+        Draft::set(job, attr::CURRENT_TOOL, "read"),
+        Draft::set(job, attr::RUN_DETAILS, "{}"),
+        Draft::set(usage, attr::TOTAL_TOKENS, 23_i64),
+        Draft::set(usage, attr::DURATION_MS, 10_i64),
+        Draft::clear(job, attr::CURRENT_TOOL),
+    ] {
+        let patch = dom.commit(edit, 500).unwrap();
+        assert!(is_summary_neutral_progress(&patch), "{patch:?}");
+        assert_eq!(SessionSummary::from_dom(&dom).unwrap(), summary);
+    }
+}
+
+#[test]
+fn summary_inputs_are_not_neutral_progress() {
+    let mut dom = Dom::new();
+    let root = insert(&mut dom, NodeId::DOCUMENT, ElementKind::Session, base_attrs(), "");
+    let turn = insert(&mut dom, root, ElementKind::Turn, vec![], "");
+    let prompt = insert(&mut dom, turn, ElementKind::Message, vec![(attr::ROLE, "user".into())], "");
+    let decision = insert(&mut dom, turn, ElementKind::Decision,
+        vec![(attr::KIND, "approval".into()), (attr::STATUS, "waiting".into())], "");
+    for edit in [
+        Draft::append(prompt, "First prompt"),
+        Draft::set_text(prompt, "Edited prompt"),
+        Draft::set(decision, attr::STATUS, "answered"),
+        Draft::set(turn, attr::ENDED, 200_i64),
+        Draft::set(root, attr::PROJECT, "project"),
+        Draft::set(root, attr::TITLE, "  Renamed  "),
+        Draft::clear(root, attr::TITLE),
+    ] {
+        let before = SessionSummary::from_dom(&dom).unwrap();
+        let patch = dom.commit(edit, 500).unwrap();
+        assert!(!is_summary_neutral_progress(&patch), "{patch:?}");
+        assert_ne!(SessionSummary::from_dom(&dom).unwrap(), before, "{patch:?}");
+    }
+    let summary = SessionSummary::from_dom(&dom).unwrap();
+    assert_eq!((summary.title.as_str(), summary.updated, summary.waiting), ("Edited prompt", 200, false));
+}

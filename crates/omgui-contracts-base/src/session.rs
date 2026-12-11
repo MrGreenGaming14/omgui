@@ -1,5 +1,5 @@
 use omgui_core::schema::{ElementKind, attr};
-use omgui_core::{Dom, Node, NodeId};
+use omgui_core::{Dom, Node, NodeId, Op, Patch};
 
 pub const FILE_PART_PLACEHOLDER: &str = r#"{"type":"file"}"#;
 
@@ -61,6 +61,15 @@ impl SessionSummary {
         let (id, node) = (root.str_attr(attr::ID)?.to_owned(), root.str_attr(attr::NODE)?.to_owned());
         Some(Self { id, title: title_of(dom), project: root.str_attr(attr::PROJECT).map(str::to_owned), node, waiting, updated })
     }
+}
+
+/// Known model, run and usage updates do not affect the session-list or tree
+/// projection. Keep structural edits and all other attributes conservative.
+pub fn is_summary_neutral_progress(patch: &Patch) -> bool {
+    matches!(&patch.op, Op::Set { name, .. } if matches!(name.as_str(),
+        attr::MODEL | attr::CONTEXT_TOKENS | attr::CONTEXT_WINDOW | attr::CURRENT_TOOL |
+        attr::RUN_DETAILS | attr::INPUT_TOKENS | attr::OUTPUT_TOKENS | attr::CACHE_READ_TOKENS |
+        attr::CACHE_WRITE_TOKENS | attr::TOTAL_TOKENS | attr::COST | attr::DURATION_MS))
 }
 
 pub fn title(dom: &Dom) -> Option<String> {

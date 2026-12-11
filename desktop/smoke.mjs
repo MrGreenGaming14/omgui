@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseSessionSummary} from './session-summary-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -29,6 +30,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const sessionSummaryOnly = process.argv.includes('--session-summary-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -125,8 +127,9 @@ async function launch() {
         symlink('/usr/bin/seq', join(env.PATH, 'seq')),
       ]);
     }
-    const harness = (askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
-    const fixtureName = harness === 'codex' ? './smoke-codex.mjs'
+    const harness = (sessionSummaryOnly || askFormOnly || liveToolsFlag) && !paneSplitMenuOnly ? 'omp' : 'codex';
+    const fixtureName = sessionSummaryOnly ? './session-summary-smoke.mjs'
+      : harness === 'codex' ? './smoke-codex.mjs'
       : askFormOnly ? './ask-form-smoke.mjs'
       : fullOutputOnly ? './full-output-smoke.mjs' : './live-tools-smoke.mjs';
     const fixture = fileURLToPath(new URL(fixtureName, import.meta.url));
@@ -144,6 +147,8 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       symlink(process.execPath, join(env.PATH, 'node')),
       writeFile(join(env.PATH, harness), harnessScript, {mode: 0o700}),
     ]);
+    if (sessionSummaryOnly) return await childRun('Desktop session summary smoke', electron,
+      ['--disable-background-networking', script, '--session-summary-only'], electronEnv, 22_000, {processGroup: true});
     if (!askFormOnly && !liveToolsFlag && !paneSplitMenuOnly) await childRun('Native journal seed', process.execPath,
       [script, '--seed', ...(localImagesOnly ? ['--local-images-only'] : [])], env, 8_000);
     if (projectToolKeysOnly || jamOnly) {
@@ -1463,11 +1468,21 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly || profileContrastOnly || sessionSummaryOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
+      if (sessionSummaryOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        return exerciseSessionSummary(window, require('./native/omgui_app.node'), appData(),
+          {clickButton, expectPage, waitFor});
+      }
       if (projectToolKeysOnly || jamOnly) {
         const {webContents: contents} = window;
         await once(contents, 'did-finish-load');

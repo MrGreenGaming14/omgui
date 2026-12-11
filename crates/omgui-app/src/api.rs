@@ -154,8 +154,8 @@ impl Application {
 
         for (id, live) in live {
             disk.remove(&id);
-            live.writer.with_dom(|dom| {
-                let revision = Revision::Live(Arc::downgrade(&live.writer), dom.seq());
+            live.writer.with_dom_and_projection_revision(|dom, projection_revision| {
+                let revision = Revision::Live(Arc::downgrade(&live.writer), projection_revision);
                 let entry = catalog.entries.entry(id).or_default().at(revision);
                 entry.lineage.get_or_insert_with(|| live.journal.parent().cloned()
                     .map_or_else(|| SessionLineage::from_dom(dom), SessionLineage::from));
@@ -163,6 +163,9 @@ impl Application {
                     entry.row = Some(SessionRow::of(dom));
                     entry.busy = crate::delegation::sessions::dom_busy(dom);
                 }
+                // The cached fields may be unchanged; callers still observe
+                // the canonical journal sequence, including progress edits.
+                if let Some(Some(row)) = &mut entry.row { row.seq = dom.seq(); }
             });
         }
         for (id, fingerprint) in disk {
@@ -182,4 +185,83 @@ impl Application {
 pub fn keeps_history(dom: &Dom) -> bool {
     dom.root().is_some_and(|root| dom.children_of_kind(root.id, ElementKind::Turn).next().is_some() || root.attr(attr::PARENT_SESSION).is_some())
         || omgui_session::rewind::has_recovery_state(dom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omgui_bus::NodeKey;
+    use omgui_core::{Draft, PatchSink, Value};
+
+    fn live_catalog() -> (tempfile::TempDir, Application, Arc<SessionWriter>, NodeId, NodeId) {
+        let temp = tempfile::tempdir().unwrap();
+        let app = Application::open_local(temp.path().into(), NodeKey([1; 32]), "local".into()).unwrap();
+        let writer = app.library().create("s").unwrap().writer;
+        let root = writer.commit(Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Value::from("s")), (attr::HARNESS, "omp".into()),
+            (attr::NODE, "local".into()), (attr::CREATED, 100_i64.into()),
+        ], "")).unwrap().node;
+        let job = writer.commit(Draft::insert(root, ElementKind::Job, [(attr::KIND, "subagent")], "")).unwrap().node;
+        (temp, app, writer, root, job)
+    }
+
+    #[test]
+    fn live_catalog_preserves_rows_and_revisions_across_progress_batches() {
+        let (_temp, app, writer, root, job) = live_catalog();
+        let before = app.list().unwrap().remove(0);
+        writer.commit_batch_if_revision(before.seq, [
+            Draft::set(job, attr::CONTEXT_TOKENS, 42_i64),
+            Draft::set(job, attr::CONTEXT_WINDOW, 100_i64),
+        ]).unwrap();
+        let after_progress = app.list().unwrap().remove(0);
+        assert_eq!(after_progress, SessionRow { seq: before.seq + 2, ..before });
+        let catalog = app.session_catalog(false).unwrap();
+        assert!(matches!(catalog.entries["s"].revision.as_ref(), Some(Revision::Live(_, rev)) if *rev == before.seq));
+        drop(catalog);
+
+        writer.commit_batch_if_revision(after_progress.seq, [
+            Draft::set(root, attr::TITLE, "Renamed"),
+            Draft::insert(root, ElementKind::Decision, [(attr::KIND, "approval"), (attr::STATUS, "waiting")], ""),
+            Draft::set(job, attr::ENDED, 500_i64),
+            // A progress edit at the tail must not mask the earlier invalidation.
+            Draft::set(job, attr::CONTEXT_TOKENS, 60_i64),
+        ]).unwrap();
+        let changed = app.list().unwrap().remove(0);
+        assert_eq!((changed.title.as_str(), changed.waiting, changed.updated, changed.seq),
+            ("Renamed", true, 500, after_progress.seq + 4));
+        writer.commit(Draft::clear(root, attr::TITLE)).unwrap();
+        let message = writer.commit(Draft::insert(root, ElementKind::Message, [(attr::ROLE, "user")], "")).unwrap().node;
+        assert_eq!(app.list().unwrap()[0].title, "New session");
+        writer.commit(Draft::append(message, "A streamed title")).unwrap();
+        assert_eq!(app.list().unwrap()[0].title, "A streamed title");
+    }
+
+    #[test]
+    #[ignore = "manual session catalog measurement, no timing assertion"]
+    fn measure_live_catalog_progress() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        for nodes in [64, 4096] {
+            let (_temp, app, writer, root, job) = live_catalog();
+            writer.commit_batch_if_revision(writer.seq(), (0..nodes).map(|_|
+                Draft::insert(root, ElementKind::Message, [(attr::ROLE, "assistant")], "Sample history"))).unwrap();
+            black_box(app.list().unwrap());
+            for attribute in [attr::CONTEXT_TOKENS, attr::TITLE] {
+                let mut elapsed = Duration::ZERO;
+                for tick in 0..256_i64 {
+                    let edit = if attribute == attr::CONTEXT_TOKENS {
+                        Draft::set(job, attribute, tick)
+                    } else {
+                        Draft::set(root, attribute, format!("Title {tick}"))
+                    };
+                    writer.commit(edit).unwrap();
+                    let start = Instant::now();
+                    black_box(app.list().unwrap());
+                    elapsed += start.elapsed();
+                }
+                eprintln!("{nodes} messages, {attribute}: {:?}/list", elapsed / 256);
+            }
+        }
+    }
 }

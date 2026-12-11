@@ -48,6 +48,18 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn snapshot_path(root: &Path, seq: u64) -> PathBuf {
+    root.join("s").join(format!("snap-{seq:020}.loas"))
+}
+
+fn journal_writer(journal: Arc<omgui_bus::Journal>) -> SessionWriter {
+    let owner = NodeKey([1; 32]);
+    SessionWriter::new(WriterConfig {
+        session: "s".into(), owner, local: owner, dom: Dom::new(),
+        persist: Box::new(journal), authorize: Arc::new(TextOnly),
+    })
+}
+
 #[test]
 fn checked_in_journals_open_and_rewrite_byte_for_byte() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/journal");
@@ -186,6 +198,97 @@ fn writers_order_persist_and_publish_patches() {
     assert_eq!((files(&tmp.path().join("s")).len() - 1, journal.patches(1).unwrap().count()), (1, 6));
     journal.close().unwrap();
     assert_eq!(store.open("s").unwrap().load().unwrap(), writer.with_dom(Dom::clone));
+}
+
+#[test]
+fn failed_checkpoints_back_off_without_losing_patches() {
+    let (tmp, store, _) = store(4, &[]);
+    let snapshot = |seq| snapshot_path(tmp.path(), seq);
+    // The snapshot rename fails, but the journal and batch lock remain writable.
+    fs::create_dir(snapshot(4)).unwrap();
+    fs::create_dir(snapshot(68)).unwrap();
+    let journal = Arc::new(store.open("s").unwrap());
+    let writer = journal_writer(Arc::clone(&journal));
+    let (_, mut feed) = writer.subscribe(Policy::every_patch(160));
+    for i in 0..130 {
+        assert_eq!(writer.commit_at(draft(i), i as i64).unwrap().seq, i + 1);
+    }
+    // If a retry just kept checking "due", one of these unblocked targets would exist.
+    assert!((5..=130).all(|seq| seq == 68 || !snapshot(seq).exists()));
+    assert_eq!(store.read("s").unwrap(), writer.with_dom(Dom::clone));
+    writer.commit_batch_if_revision(130, (130..132).map(draft)).unwrap();
+    assert!(!snapshot(131).exists());
+    assert!(snapshot(132).is_file(), "the first eligible batch must retry at its final revision");
+    for seq in 1..=132 {
+        assert!(matches!(feed.try_recv(), Some(Event::Patch(patch)) if patch.seq == seq));
+    }
+    assert_eq!(feed.try_recv(), None);
+    let expected = writer.with_dom(Dom::clone);
+    drop((writer, journal));
+    assert_eq!(store.open("s").unwrap().load().unwrap(), expected);
+}
+
+#[test]
+fn writing_a_checkpoint_explicitly_bypasses_the_automatic_backoff() {
+    let (tmp, store, _) = store(4, &[]);
+    let snapshot = |seq| snapshot_path(tmp.path(), seq);
+    fs::create_dir(snapshot(4)).unwrap();
+    let journal = store.open("s").unwrap();
+    let patches = history(9);
+    let mut dom = Dom::new();
+    for patch in &patches[..3] {
+        dom.apply(patch).unwrap();
+        journal.append_applied(patch, &dom).unwrap();
+    }
+    dom.apply(&patches[3]).unwrap();
+    assert!(journal.append_applied(&patches[3], &dom).unwrap_err().msg.contains("snap-"));
+    assert_eq!(journal.load().unwrap(), dom, "the returned error did not roll back the append");
+    dom.apply(&patches[4]).unwrap();
+    journal.append_applied(&patches[4], &dom).unwrap();
+    assert!(!snapshot(5).exists());
+    journal.write_snapshot(&dom).unwrap();
+    assert!(snapshot(5).is_file());
+    for patch in &patches[5..] {
+        dom.apply(patch).unwrap();
+        journal.append_applied(patch, &dom).unwrap();
+    }
+    assert!(snapshot(9).is_file(), "success restores the ordinary checkpoint schedule");
+}
+
+#[test]
+fn failed_checkpoint_pruning_does_not_delay_later_checkpoints() {
+    let (tmp, store, _) = store(4, &[]);
+    let snapshot = |seq| snapshot_path(tmp.path(), seq);
+    let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+    for i in 0..8 { writer.commit_at(draft(i), 0).unwrap(); }
+    fs::remove_file(snapshot(4)).unwrap();
+    fs::create_dir(snapshot(4)).unwrap();
+    for i in 8..16 { writer.commit_at(draft(i), 0).unwrap(); }
+    assert!(snapshot(12).is_file(), "the checkpoint was written before pruning failed");
+    assert!(snapshot(16).is_file(), "the next checkpoint is still due on schedule");
+}
+
+#[test]
+#[ignore = "manual checkpoint fault measurement, no timing assertion"]
+fn measure_checkpoint_fault_cost() {
+    use std::time::Instant;
+
+    for blocked in [false, true] {
+        let (tmp, store, _) = store(4, &[]);
+        let writer = journal_writer(Arc::new(store.open("s").unwrap()));
+        writer.commit_at(draft(0), 0).unwrap();
+        writer.commit_at(draft(1), 0).unwrap();
+        writer.commit_at(Draft::insert(NodeId(2), ElementKind::Message,
+            [(attr::ROLE, Role::Assistant)], "x".repeat(2 * 1024 * 1024)), 0).unwrap();
+        if blocked {
+            for seq in 4..36 { fs::create_dir(snapshot_path(tmp.path(), seq)).unwrap(); }
+        }
+        let start = Instant::now();
+        for seq in 4..36 {
+            writer.commit_at(Draft::set(NodeId(1), attr::TITLE, format!("Title {seq}")), 0).unwrap();
+        }
+        eprintln!("2 MiB, blocked={blocked}: {:?}/patch", start.elapsed() / 32);
+    }
 }
 
 #[test]
