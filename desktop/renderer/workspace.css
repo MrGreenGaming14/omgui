@@ -503,7 +503,7 @@ body,
 
 .user-bubble.queued-bubble {
   margin-inline-end: var(--spacing-3);
-  outline: var(--border-width) dotted currentColor;
+  outline: var(--border-width) dashed currentColor;
   outline-offset: calc(-1 * var(--border-width));
 }
 
