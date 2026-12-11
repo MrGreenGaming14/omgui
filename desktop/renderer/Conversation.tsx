@@ -29,6 +29,7 @@ import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
+import {useConversationFind} from './ConversationFind';
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -202,7 +203,7 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
     return (
       <ChatMessage sender="user">
         <ChatMessageBubble className="user-bubble">
-          {parts ? <Text as="p" display="block" className="sent-image-text">{parts}{text.slice(end)}</Text>
+          {parts ? <Text as="p" display="block" className="sent-image-text" data-transcript-message="">{parts}{text.slice(end)}</Text>
             : text && <MessageContent role={role} text={text} />}
           {files && files.length > 0 && <HStack gap={1} wrap="wrap" className="sent-files" aria-label="Attached files">
             {files.map((file, index) => (
@@ -732,6 +733,7 @@ type ChatProps = {
   options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'retry'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
+  detached: boolean;
   positions: Map<string, number>;
   needsInput: boolean;
   status?: string;
@@ -741,7 +743,7 @@ type ChatProps = {
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, shown, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
+function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -758,6 +760,8 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
   );
   const messages = data?.messages;
   const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
+  const transcript = useRef<HTMLDivElement>(null);
+  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll);
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
@@ -783,8 +787,10 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
             <Text type="supporting" color="secondary" role="status" className="chat-status"
               data-tone={['Error', 'Disconnected', 'Unavailable'].includes(status) ? 'error' : needsInput ? 'waiting' : undefined}>{status}</Text>
           )}
+          {find.trigger}
           {compactNew}
         </HStack>
+        {find.panel}
       </LayoutHeader>
     } content={
       <LayoutContent padding={0} isScrollable={false} className="chat-content">
@@ -796,7 +802,7 @@ function Conversation({options, read, shown, positions, needsInput, status, canS
           composer={composer}
         >
           {messages?.length || decisions || readFailed ? (
-            <ChatMessageList align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
+            <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
               {messageRows}
               {decisions}
@@ -915,7 +921,7 @@ export function useConversationTiles(options: ConversationOptions) {
     const shown = visible.has(tile);
     switch (tile) {
       case 'chat':
-        return <Conversation key={id} options={options} read={read} shown={shown} positions={positions}
+        return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;

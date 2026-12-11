@@ -127,7 +127,7 @@ function Output({role, text}: {role: 'tool' | 'reasoning'; text: string}) {
 
   return (
     <VStack gap={2} style={{minWidth: 0}}>
-      <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'}
+      <Text id={id} as="p" display="block" type={role === 'tool' ? 'code' : 'supporting'} data-transcript-message=""
         tabIndex={expanded && hasMore ? 0 : undefined} style={outputStyle}>
         {hasMore && !expanded ? `${text.slice(0, end)}\n…` : text}
       </Text>
@@ -226,7 +226,8 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
       </HStack>}>
       <Text type="supporting" color="secondary">{label}</Text>
     </Button>
-    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}>
+    <section id={id} hidden={!expanded} className="transcript-activity-detail" aria-label={`${label} details`}
+      data-transcript-message={expanded && preview ? '' : undefined}>
       {filePreview && <header className="transcript-file-header">
         <Icon icon={FileIcon} size="xsm" />
         <strong>{filePreview.kind === 'edit' ? 'Edit:' : 'Write:'}</strong>
@@ -251,9 +252,9 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
 }) {
   if (role === 'assistant') {
     return <SessionContext.Provider value={sessionId}>
-      <Markdown headingLevelStart={4} components={markdownComponents}>{text}</Markdown>
+      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="">{text}</Markdown>
     </SessionContext.Provider>;
   }
   if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
-  return <Text as="p" display="block" style={plainStyle}>{text}</Text>;
+  return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;
 });
