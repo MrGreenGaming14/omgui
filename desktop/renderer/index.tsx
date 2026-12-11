@@ -32,6 +32,8 @@ import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
+import {SessionsScreen} from './SessionsScreen';
+import {ProjectsScreen} from './ProjectsScreen';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -164,6 +166,7 @@ function Workspace() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [revealSidebarRequest, setRevealSidebarRequest] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [projectsRevision, setProjectsRevision] = useState(0);
 
   const reloadTiles = useCallback(async () => {
     const request = ++tileRequest.current;
@@ -569,6 +572,7 @@ function Workspace() {
       refreshHistory();
       void loadPins();
       void loadProjects();
+      setProjectsRevision(value => value + 1);
     },
     onSessionChanged: (kind: 'rename' | 'move' | 'delete', session: string) => {
       if (kind === 'delete') {
@@ -585,7 +589,10 @@ function Workspace() {
         drafts.clear(session);
         if (id === session) select(null);
       }
-      if (kind !== 'rename') void loadProjects();
+      if (kind !== 'rename') {
+        void loadProjects();
+      }
+      setProjectsRevision(value => value + 1);
       refreshHistory();
     },
     onSelect: selectFromRail,
@@ -654,6 +661,29 @@ function Workspace() {
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
+          : tile === 'screen.sessions' ? (
+            <SessionsScreen
+              history={history}
+              rows={rows}
+              pins={pins}
+              activeSessionId={id}
+              onSelectSession={selectFromRail}
+              onNewSession={() => select(null)}
+              onPinSession={(session, pinned) => changePin('session', session, pinned)}
+              onSessionChanged={sidebarProps.onSessionChanged}
+              onRefresh={refreshHistory}
+            />
+          )
+          : tile === 'screen.projects' ? (
+            <ProjectsScreen
+              projectPins={projectPins}
+              revision={projectsRevision}
+              onPinProject={(project, pinned) => changePin('project', project, pinned)}
+              onSelectSession={selectFromRail}
+              onNewInProject={project => select(null, project)}
+              onProjectChanged={sidebarProps.onProjectChanged}
+            />
+          )
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
             ? visible.has(tile) && <JamPanel tile={tile} sessionId={id} />
           : tile === 'files' || tile === 'terminal' || tile === 'diff'

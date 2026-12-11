@@ -25,9 +25,11 @@ import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localPngPath, type LocalPngStatus} from '../shared/localPng';
 import {registerJam, type JamNative} from './jam';
+import {registerProjects, type ProjectsNative} from './projects';
+import {registerSessions, type SessionsNative} from './sessions';
 import {registerTheme, type ThemeNative} from './theme';
 
-interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -153,6 +155,8 @@ async function start(): Promise<void> {
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
+    "sessionExportExtension", "exportSession", "importSession",
+    "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "interrupt", "answer",
     "probeSessionPng", "readSessionPng", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
   ] as const) {
@@ -252,6 +256,8 @@ async function start(): Promise<void> {
   registerPreferences(handle, native, dataDir);
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
+  registerSessions(handle, native, dataDir, () => quitState !== "running");
+  registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
 
   // The IPC parser already checked the destination in both preload and main.
