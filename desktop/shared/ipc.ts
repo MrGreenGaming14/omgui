@@ -600,8 +600,8 @@ function parseTranscriptActivity(value: unknown): TranscriptActivity {
   const {kind, label, status, durationMs, preview, fullOutput} = value as Record<string, unknown>;
   if ((kind !== 'file' && kind !== 'search' && kind !== 'command' && kind !== 'agent' && kind !== 'tool' && kind !== 'thought') ||
       typeof label !== 'string' ||
-      (status !== null && status !== 'pending' && status !== 'running' && status !== 'streaming' &&
-        status !== 'done' && status !== 'error' && status !== 'cancelled') ||
+      (status !== null && status !== 'pending' && status !== 'awaiting-approval' && status !== 'running' &&
+        status !== 'streaming' && status !== 'done' && status !== 'error' && status !== 'denied' && status !== 'cancelled') ||
       (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0))) {
     throw new TypeError('Invalid transcript activity');
   }

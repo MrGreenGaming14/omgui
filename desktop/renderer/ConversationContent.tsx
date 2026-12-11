@@ -339,6 +339,7 @@ function useActivityDuration({status, durationMs, preview}: TranscriptActivity, 
     return () => window.clearTimeout(timer);
   }, [startedAt, commandFooter]);
 
+  if (status === 'awaiting-approval' || status === 'denied') return null;
   const elapsed = durationMs ?? (clock && clock.startedAt === startedAt ? clock.ms : null);
   if (elapsed === null) return null;
   return commandFooter && elapsed < 60_000 ? `${(Math.floor(elapsed / 100) / 10).toFixed(1)}s` : formatDuration(elapsed);
@@ -352,7 +353,9 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
   const [manualExpansion, setManualExpansion] = useState<boolean>();
   const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
   const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
-  const statusText = status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
+  const statusText = status === 'awaiting-approval' ? 'Awaiting approval'
+    : status === 'denied' ? 'Denied — not run'
+    : status === 'running' ? 'running…' : status === 'streaming' && preview ? 'streaming…'
     : status === 'error' ? 'failed'
     : status === 'pending' || status === 'cancelled' || status === 'done' && (kind === 'command' || kind === 'agent')
     ? status : null;

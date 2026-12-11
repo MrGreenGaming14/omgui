@@ -58,12 +58,18 @@ test('a pending edit or write takes over the default preview without a start tim
   assert.equal(latestToolPreviewId([command, edit, write], true), 'write');
 });
 
-test('a later queued command does not obscure a command already producing output', () => {
+test('a later queued or approval-blocked command does not obscure a command already producing output', () => {
   const active = call('active', {kind: 'command', input: 'printf first', output: 'first\n'}, 'running');
-  const queued = call('queued', {kind: 'command', input: 'printf second', output: ''}, 'pending');
   const edit = call('edit', {kind: 'edit', input: '-old\n+new', output: ''}, 'pending');
-  assert.equal(latestToolPreviewId([active, queued], true), 'active');
-  assert.equal(latestToolPreviewId([active, edit, queued], true), 'edit');
-  assert.equal(latestToolPreviewId([active, queued], false), 'queued');
-  assert.equal(latestToolPreviewId([queued], true), 'queued');
+  const preview = {kind: 'command', input: 'printf second', output: ''} as const;
+  for (const status of ['pending', 'awaiting-approval'] as const) {
+    const queued: Transcript['messages'][number] = {
+      id: 'queued', role: 'tool', text: '',
+      activity: {kind: 'command', label: 'queued', status, durationMs: null, preview},
+    };
+    assert.equal(latestToolPreviewId([active, queued], true), 'active');
+    assert.equal(latestToolPreviewId([active, edit, queued], true), 'edit');
+    assert.equal(latestToolPreviewId([active, queued], false), 'queued');
+    assert.equal(latestToolPreviewId([queued], true), 'queued');
+  }
 });

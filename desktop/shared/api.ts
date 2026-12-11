@@ -67,7 +67,7 @@ export type FullOutputRef = {callId: string} | {status: 'unavailable'};
 export interface TranscriptActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
-  status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
+  status: 'pending' | 'awaiting-approval' | 'running' | 'streaming' | 'done' | 'error' | 'denied' | 'cancelled' | null;
   durationMs: number | null;
   preview?: TranscriptActivityPreview;
   fullOutput?: FullOutputRef;
