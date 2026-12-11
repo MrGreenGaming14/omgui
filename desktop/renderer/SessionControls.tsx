@@ -16,6 +16,7 @@ import './sessionControls.css';
 
 const emptyChoice = '\0';
 const resetChoice = '\0reset-model';
+const fallbackIntervalMs = 4_000;
 const draftChoices = new Map<string, SessionLaunchChoices>();
 const draftListeners = new Set<() => void>();
 const subscribe = (callback: () => void) => {
@@ -170,11 +171,10 @@ function Controls({session, harness, onModelReady, chooseProjectModel, voiceTrig
   const [readError, setReadError] = useState('');
   const [actionMessage, setActionMessage] = useState<{text: string; error: boolean}>();
   const [changing, setChanging] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const mutating = useRef(false);
   const epoch = useRef(0);
-  const current = useRef<SessionControlState>(undefined);
+  const refreshCatalog = useRef<() => void>(undefined);
   const missingDefault = !session && missingOmpDefault(harness, state?.modelUnavailable);
   const needsModel = missingDefault && !hasOmpModelChoice(draft);
   const ready = !loading && !needsModel;
@@ -187,37 +187,70 @@ function Controls({session, harness, onModelReady, chooseProjectModel, voiceTrig
   useEffect(() => {
     let disposed = false;
     let activeRequest = false;
+    let current: SessionControlState | undefined;
+    let catalogBound: boolean | undefined;
+    let pending: boolean | undefined;
+    let fallback: ReturnType<typeof setInterval> | undefined;
+
     async function read(catalog: boolean) {
-      if (activeRequest || mutating.current) return;
+      if (disposed || mutating.current) return;
+      if (activeRequest) {
+        pending ||= catalog;
+        return;
+      }
+      catalog ||= !current;
       activeRequest = true;
       const started = epoch.current;
       if (catalog) setLoading(true);
       try {
         const next = await window.omgui.sessionControls(session, harness, catalog);
         if (disposed || started !== epoch.current) return;
-        const previous = current.current;
+        const previous = current;
+        if (catalog) catalogBound = next.bound;
+        else if (catalogBound !== next.bound) pending = true;
         if (!catalog && previous && previous.bound === next.bound && previous.model === next.model && previous.role === next.role &&
             previous.permission === next.permission && previous.delegatedAccess === next.delegatedAccess &&
             previous.modelPending === next.modelPending && previous.permissionOnResume === next.permissionOnResume) return;
         const value = !catalog && previous ? {...next, models: previous.models, roles: previous.roles,
           modelUnavailable: previous.modelUnavailable, rolesUnavailable: previous.rolesUnavailable} : next;
-        current.current = value;
+        current = value;
         setState(value);
         setReadError('');
-        if (!catalog && previous?.bound !== next.bound) setRefresh(n => n + 1);
       } catch (error) {
         if (!disposed && started === epoch.current && catalog) setReadError(errorText(error));
       } finally {
         activeRequest = false;
         if (!disposed && catalog) setLoading(false);
+        const queued = pending;
+        pending = undefined;
+        if (queued !== undefined) void read(queued);
       }
     }
-    void read(true);
-    const timer = session ? setInterval(() => {
-      if (!document.hidden && current.current) void read(false);
-    }, 1_500) : undefined;
-    return () => { disposed = true; clearInterval(timer); };
-  }, [session, harness, refresh]);
+    const refresh = () => void read(!session);
+    refreshCatalog.current = () => void read(true);
+    refreshCatalog.current();
+    const unwatch = session ? window.omgui.watchSessionChanges(changes => {
+      if (disposed) return;
+      if (!changes) {
+        fallback ??= setInterval(() => {
+          if (!document.hidden) refresh();
+        }, fallbackIntervalMs);
+        return;
+      }
+      const recovered = fallback !== undefined;
+      clearInterval(fallback);
+      fallback = undefined;
+      if (recovered || changes.resync || changes.changed.includes(session) || changes.removed.includes(session)) refresh();
+    }) : undefined;
+    window.addEventListener('focus', refresh);
+    return () => {
+      disposed = true;
+      unwatch?.();
+      clearInterval(fallback);
+      window.removeEventListener('focus', refresh);
+      refreshCatalog.current = undefined;
+    };
+  }, [session, harness]);
 
   async function change(kind: Exclude<SessionControlSelection['kind'], 'resetModel'>, value = emptyChoice) {
     if (!session) {
@@ -249,7 +282,7 @@ function Controls({session, harness, onModelReady, chooseProjectModel, voiceTrig
     } finally {
       mutating.current = false;
       setChanging(false);
-      setRefresh(n => n + 1);
+      refreshCatalog.current?.();
     }
   }
 
@@ -342,7 +375,7 @@ function Controls({session, harness, onModelReady, chooseProjectModel, voiceTrig
         <VStack key="read-error" gap={2} hAlign="start" className="session-controls-error">
           <Text role="status" type="supporting" wordBreak="break-word">{readError}</Text>
           <Button label="Retry session controls" size="sm" variant="ghost" isLoading={loading}
-            onClick={() => setRefresh(n => n + 1)} />
+            onClick={() => refreshCatalog.current?.()} />
         </VStack>
       )}
       <VStack key="message" role="status" gap={1} className="session-controls-message">

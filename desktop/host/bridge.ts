@@ -1,8 +1,8 @@
-import type { IpcRenderer } from 'electron';
+import type { IpcRenderer, IpcRendererEvent } from 'electron';
 import type { OmguiApi } from '../shared/api';
 import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
 import { features, type FeatureApi } from '../shared/features';
-import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
+import { RENDERER_URL_ARG, requests, SESSION_CHANGES_CHANNEL, type Request, type SessionChangesMessage } from '../shared/ipc';
 
 /** Peer and remote shell actions that share data, run remote commands, or leave the app. */
 const gesturePeerActions: Record<string, string> = {
@@ -36,7 +36,7 @@ export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,
   detachedGesture: (action: string) => boolean = () => false,
-): OmguiApi {
+): Omit<OmguiApi, 'watchSessionChanges'> {
   async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
     return ipc.invoke(request.channel, ...request.parse(args));
   }
@@ -162,5 +162,53 @@ export function createOmguiBridge(
       const request = requests.authorizeTileWindow;
       return ipc.sendSync(request.channel, ...request.parse(args));
     },
+  };
+}
+
+type SessionChangesEvent = (event: IpcRendererEvent, message: SessionChangesMessage) => void;
+
+interface SessionChangesIpc {
+  invoke: IpcRenderer['invoke'];
+  on(channel: string, listener: SessionChangesEvent): void;
+  removeListener(channel: string, listener: SessionChangesEvent): void;
+}
+
+export function createSessionChangesBridge(
+  ipc: SessionChangesIpc,
+): OmguiApi['watchSessionChanges'] {
+  type Subscription = {listener: Parameters<OmguiApi['watchSessionChanges']>[0]; revision?: number};
+  const subscriptions = new Map<symbol, Subscription>();
+  function deliver(subscription: Subscription, {revision, changes}: SessionChangesMessage) {
+    const previous = subscription.revision;
+    if (previous !== undefined && revision <= previous) return;
+    subscription.revision = revision;
+    // The first notification or a dropped push requires rereading the current state.
+    if (changes && !changes.resync && (previous === undefined || revision > previous + 1)) {
+      subscription.listener({cursor: changes.cursor, resync: true, changed: [], removed: []});
+    } else {
+      subscription.listener(changes);
+    }
+  }
+  function dispatch(_event: IpcRendererEvent, message: SessionChangesMessage) {
+    for (const subscription of subscriptions.values()) deliver(subscription, message);
+  }
+
+  return listener => {
+    if (typeof listener !== 'function') throw new TypeError('Expected a session changes listener');
+    const key = Symbol();
+    if (subscriptions.size === 0) ipc.on(SESSION_CHANGES_CHANNEL, dispatch);
+    subscriptions.set(key, {listener});
+    void ipc.invoke(requests.sessionChangesSnapshot.channel).then((message: SessionChangesMessage) => {
+      const subscription = subscriptions.get(key);
+      if (subscription) deliver(subscription, message);
+    }, () => {
+      const subscription = subscriptions.get(key);
+      if (subscription && subscription.revision === undefined) subscription.listener(null);
+    });
+    return () => {
+      if (subscriptions.delete(key) && subscriptions.size === 0) {
+        ipc.removeListener(SESSION_CHANGES_CHANNEL, dispatch);
+      }
+    };
   };
 }

@@ -684,6 +684,11 @@ body,
   scrollbar-width: none;
 }
 
+.transcript-activity-preview-content {
+  flex: none;
+  min-inline-size: 0;
+}
+
 .transcript-activity-preview-input,
 .transcript-activity-preview-output {
   box-sizing: border-box;
@@ -712,7 +717,7 @@ body,
   -webkit-text-fill-color: oklch(from currentColor calc(l + var(--preview-ink-shift)) calc(c * 1.45) h);
 }
 
-.transcript-activity-preview > pre > code {
+.transcript-activity-preview-content > pre > code {
   display: block;
   padding-inline: var(--spacing-2);
   min-block-size: 1lh;

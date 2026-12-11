@@ -29,9 +29,13 @@ async function addonArtifact(stdout) {
   return artifact;
 }
 
-// Use Cargo's reported output path, including configured target dirs and profiles.
+// Local desktop builds should use the same optimized profile as shipped builds.
+// CI can still request its fast compile explicitly with --profile ci.
+const args = process.argv.slice(2);
+const profile = args.includes('--release') || args.some(arg => arg === '--profile' || arg.startsWith('--profile='))
+  ? [] : ['--release'];
 const cargo = spawn(process.env.CARGO || 'cargo', [
-  'build', '--locked', '--package', packageName, '--message-format=json-render-diagnostics', ...process.argv.slice(2),
+  'build', '--locked', '--package', packageName, '--message-format=json-render-diagnostics', ...profile, ...args,
 ], {cwd: workspace, stdio: ['ignore', 'pipe', 'inherit']});
 const [[status, signal], artifact] = await Promise.all([once(cargo, 'close'), addonArtifact(cargo.stdout)]);
 if (status !== 0) throw new Error(`cargo build failed (${signal ?? `exit ${status}`})`);

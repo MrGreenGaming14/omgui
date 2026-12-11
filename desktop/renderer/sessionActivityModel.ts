@@ -1,3 +1,4 @@
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {
   ActivityTone,
   AgentItem,
@@ -11,11 +12,151 @@ import type {
 } from '../shared/sessionActivity';
 
 export const AGENT_TAIL_LINES = 200;
-export const ACTIVITY_ACTIVE_POLL_MS = 800;
-export const ACTIVITY_IDLE_POLL_MS = 2500;
-export const TREE_POLL_MS = 2000;
-export const BTW_ACTIVE_POLL_MS = 350;
-export const BTW_IDLE_POLL_MS = 1800;
+const FEED_FALLBACK_MS = 5_000;
+// Activity snapshots clone and project a live session; bound their refresh rate
+// even when the journal publishes several changes in one animation frame.
+const FEED_REFRESH_MS = 200;
+
+interface SnapshotState<T> {
+  snapshot?: T;
+  error?: string;
+}
+
+type ChangeScope<T> = 'all' | 'selected'
+  | ((snapshot: T | undefined, changed: readonly string[], removed: readonly string[]) => boolean);
+
+// Consumers are keyed by session ID: snapshot state and actions belong to one selection.
+export function useSessionSnapshot<T>(
+  sessionId: string | null,
+  shown: boolean,
+  load: (sessionId: string) => Promise<T>,
+  scope: ChangeScope<T>,
+  pollInterval?: (snapshot: T | undefined) => number | undefined,
+) {
+  const [current, setCurrent] = useState<SnapshotState<T>>({});
+  const requestRef = useRef<(() => void) | undefined>(undefined);
+  const updateVersion = useRef(0);
+  const refresh = useCallback(() => requestRef.current?.(), []);
+  const updateSnapshot = useCallback((update: (snapshot: T) => T) => {
+    updateVersion.current++;
+    setCurrent(prev => prev.snapshot === undefined ? prev : {...prev, snapshot: update(prev.snapshot)});
+    refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!shown || !sessionId) return;
+    const id: string = sessionId;
+    let active = true;
+    let running = false;
+    let queued = false;
+    let disconnected = false;
+    let snapshot: T | undefined;
+    let timer: number | undefined;
+    let feedTimer: number | undefined;
+    let lastReadAt = -Infinity;
+    function clearTimer() {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+
+    function schedulePoll() {
+      if (!active || running || queued || timer !== undefined) return;
+      const interval = pollInterval?.(snapshot) ?? (disconnected ? FEED_FALLBACK_MS : undefined);
+      if (interval === undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        request();
+      }, interval);
+    }
+
+    async function run() {
+      if (!active) return;
+      queued = false;
+      running = true;
+      lastReadAt = performance.now();
+      clearTimer();
+      const version = updateVersion.current;
+      try {
+        const next = await load(id);
+        if (active && version === updateVersion.current) {
+          snapshot = next;
+          setCurrent({snapshot: next});
+        }
+      } catch (error) {
+        if (active && version === updateVersion.current) {
+          setCurrent(prev => ({...prev, error: errorMessage(error)}));
+        }
+      } finally {
+        running = false;
+        if (active && queued) queueMicrotask(run);
+        else schedulePoll();
+      }
+    }
+
+    function request() {
+      if (!active || queued) return;
+      queued = true;
+      if (!running) queueMicrotask(run);
+    }
+
+    function requestFromFeed() {
+      if (feedTimer !== undefined) return;
+      const delay = Math.max(0, lastReadAt + FEED_REFRESH_MS - performance.now());
+      if (!delay) {
+        request();
+      } else {
+        feedTimer = window.setTimeout(() => {
+          feedTimer = undefined;
+          request();
+        }, delay);
+      }
+    }
+
+    requestRef.current = request;
+    const unsubscribe = window.omgui.watchSessionChanges(changes => {
+      if (!active) return;
+      if (changes === null) {
+        disconnected = true;
+        schedulePoll();
+        return;
+      }
+      const recovering = disconnected;
+      disconnected = false;
+      const {changed, removed, resync} = changes;
+      if (recovering || resync || changed.includes(id) || removed.includes(id)
+          || (scope === 'all' && (changed.length > 0 || removed.length > 0))
+          || (typeof scope === 'function' && scope(running ? undefined : snapshot, changed, removed))) {
+        requestFromFeed();
+      }
+    });
+    window.addEventListener('focus', request);
+    request();
+    return () => {
+      active = false;
+      requestRef.current = undefined;
+      unsubscribe();
+      window.removeEventListener('focus', request);
+      clearTimer();
+      window.clearTimeout(feedTimer);
+    };
+  }, [sessionId, shown, load, scope, pollInterval]);
+
+  return {current, refresh, updateSnapshot};
+}
+
+// Async actions must not change the workbench selection after their panel has gone away.
+export function usePanelNavigationGuard() {
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+  return active;
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : String(error);
+}
 
 export type AgentPresenceCounts = Record<AgentPresence, number>;
 

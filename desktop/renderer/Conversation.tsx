@@ -1,4 +1,4 @@
-import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
+import {createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
@@ -32,7 +32,8 @@ import {useComposerSuggestions, type ComposerSuggestion} from './ComposerSuggest
 import './composerSuggestions.css';
 import {AttachFiles} from './AttachImages';
 import {FolderIcon} from './SidebarIcons';
-import {latestToolPreviewId, sameTranscript} from './transcriptModel';
+import type {SessionChangeFeed} from './sessionChanges';
+import {createTranscriptStore, latestToolPreviewId, type TranscriptRead} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 import {useConversationFind} from './ConversationFind';
 import {copyTranscriptMath} from './transcriptMathCopy';
@@ -72,80 +73,20 @@ const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['tod
   );
 });
 
-interface TranscriptRead {
-  id: string | null;
-  data?: Transcript;
-  error?: string;
-  revision?: number;
-  startedAt?: number;
-}
-
-function useTranscript(id: string | null, revision: number, sending: boolean) {
-  const [read, setRead] = useState<TranscriptRead>(() => ({id}));
-  // The projection does not expose turn timestamps. Remember when we first
-  // observed this prompt running so reselecting its session does not reset it.
-  const [starts] = useState(() => new Map<string, {prompt: string | undefined; at: number}>());
-  const current: TranscriptRead = read.id === id ? read : {id};
-  if (current !== read) setRead(current);
-  useEffect(() => {
-    if (!id) return;
-    const session = id;
-    let cancelled = false;
-    let inFlight = false;
-    let timer: number | undefined;
-    async function refresh() {
-      if (cancelled || inFlight) return;
-      clearTimeout(timer);
-      inFlight = true;
-      let working = sending;
-      try {
-        const data = await window.omgui.transcript(session);
-        working ||= data.working;
-        if (!cancelled) {
-          let lastPrompt: string | undefined;
-          for (let index = data.messages.length - 1; index >= 0; index--) {
-            const message = data.messages[index];
-            if (message.role !== 'user') continue;
-            lastPrompt = message.id;
-            break;
-          }
-          let startedAt: number | undefined;
-          if (data.working) {
-            const start = starts.get(session);
-            if (start && start.prompt === lastPrompt) {
-              startedAt = start.at;
-            } else {
-              startedAt = performance.now();
-              starts.set(session, {prompt: lastPrompt, at: startedAt});
-            }
-          } else {
-            starts.delete(session);
-          }
-          setRead(previous => {
-            if (previous.id !== session) return previous;
-            const changed = !previous.data || !sameTranscript(previous.data, data);
-            return !changed && !previous.error && previous.revision === revision
-              ? previous : {id: session, data: changed ? data : previous.data, revision, startedAt};
-          });
-        }
-      } catch (error) {
-        const message = error instanceof Error && error.message ? error.message : 'The desktop service did not respond.';
-        if (!cancelled) setRead(previous => previous.id !== session || previous.error === message && previous.revision === revision
-          ? previous : {...previous, error: message, revision});
-      } finally {
-        inFlight = false;
-        if (!cancelled) timer = window.setTimeout(refresh, document.hidden ? 5000 : working ? 400 : 2500);
-      }
-    }
-    void refresh();
-    window.addEventListener('focus', refresh);
+function useTranscript(id: string | null, revision: number, sending: boolean, changes: SessionChangeFeed) {
+  const [store] = useState(() => createTranscriptStore(session => window.omgui.transcript(session)));
+  const selected = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useLayoutEffect(() => {
+    const unsubscribe = changes.subscribe(store.invalidate);
     return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      window.removeEventListener('focus', refresh);
+      unsubscribe();
+      store.select(null, 0, false);
     };
-  }, [id, revision, sending, starts]);
-  return current;
+  }, [changes, store]);
+  useLayoutEffect(() => { store.select(id, revision, sending); }, [id, revision, sending, store]);
+  const cached = selected.id === id ? undefined : store.getCached(id, revision);
+  const read: TranscriptRead = selected.id === id ? selected : cached ? {...cached, revalidating: true} : {id};
+  return {read, retry: store.refresh};
 }
 
 export type QueuedAction = 'edit' | 'cancel';
@@ -363,8 +304,6 @@ interface ConversationOptions extends QueuedControls {
   interrupt: () => void;
   reconnect: () => void;
   answer: (decisionId: string, values: string[], reason: string) => Promise<void>;
-  retry: () => void;
-  onSettled: () => void;
 }
 
 type SessionContextProps = {
@@ -845,7 +784,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
 }
 
 type ChatProps = {
-  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls' | 'retry'> & QueuedControls;
+  options: Pick<ConversationOptions, 'title' | 'project' | 'harness' | 'newSession' | 'compactNav' | 'compactNew' | 'topbarControls'> & QueuedControls;
   read: TranscriptRead;
   shown: boolean;
   detached: boolean;
@@ -856,10 +795,11 @@ type ChatProps = {
   isSummary: boolean;
   composer?: ReactNode;
   decisions?: ReactNode;
+  retry: () => void;
 };
 
-function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
-  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, retry, queued, withdrawQueued} = options;
+function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, retry}: ChatProps) {
+  const {title, project, harness, newSession, compactNav, compactNew, topbarControls, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
   const emptyState = id ? (
@@ -952,19 +892,19 @@ function usePaneSlot(onAttach?: () => void) {
   return {host, attach};
 }
 
-export function useConversationTiles(options: ConversationOptions) {
-  const {id, revision, sending, waiting, newSession, focusRequest, editor, answer, onSettled} = options;
-  const read = useTranscript(id, revision, sending);
-  // Per-workspace and in memory only; no transcript data is retained here.
+type RenderConversationTile = (tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
+const ConversationTileContext = createContext<RenderConversationTile | null>(null);
+
+export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile, 'sidebar'>; visible: ReadonlySet<Tile>; detached: boolean}) {
+  return useContext(ConversationTileContext)!(tile, visible, detached);
+}
+
+export function ConversationTilesProvider({options, changes, children}: {options: ConversationOptions; changes: SessionChangeFeed; children: ReactNode}) {
+  const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
+  const {read, retry} = useTranscript(id, revision, sending, changes);
   const [positions] = useState(() => new Map<string, number>());
-  const {data, error: readFailed, revision: readRevision, startedAt} = read;
+  const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const working = data?.working ?? false;
-  const lastTurn = useRef<{id: string | null; working: boolean}>(null);
-  useEffect(() => {
-    if (!data) return;
-    if (lastTurn.current?.id === id && lastTurn.current.working && !working) onSettled();
-    lastTurn.current = {id, working};
-  }, [id, data, working, onSettled]);
 
   const [modelReady, setModelReady] = useState(false);
   const decisions = data?.decisions;
@@ -976,13 +916,13 @@ export function useConversationTiles(options: ConversationOptions) {
     ? options.reconnecting ? 'Wait for the session to reconnect before sending.'
       : data?.disconnect ? 'Reconnect this session before sending.'
       : readFailed ? 'The conversation is unavailable. Wait for it to reload and try again.'
-      : !data || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
+      : !data || revalidating || readRevision !== revision ? 'The conversation is still loading. Try again when it is ready.'
       : needsInput ? decisions?.length ? 'Answer the pending decision before sending.' : 'The session is waiting for your input.'
       : options.interrupting ? 'The session is interrupting. Try again once it stops.' : undefined
     : newSession.loadFailed ? 'Could not load harnesses. Retry loading them before sending.'
       : !newSession.harness ? newSession.harnesses ? 'No harness is available to start a session.' : 'Harnesses are still loading. Try again when they are ready.'
       : undefined;
-  const canInterrupt = working && readRevision === revision && !readFailed && !options.interrupting;
+  const canInterrupt = working && readRevision === revision && !revalidating && !readFailed && !options.interrupting;
   const canEscapeInterrupt = canInterrupt && !needsInput && !sending;
   const phase = options.interrupting ? 'interrupting' : starting ? 'starting'
     : readFailed || data?.disconnect ? undefined : needsInput ? 'waiting' : working ? 'working' : undefined;
@@ -1042,7 +982,7 @@ export function useConversationTiles(options: ConversationOptions) {
     switch (tile) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
-          needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
+          needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')} retry={retry}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':
@@ -1051,7 +991,7 @@ export function useConversationTiles(options: ConversationOptions) {
             <Text type="supporting" color="secondary" maxLines={1} className="pane-session-title">{options.title}</Text>
             {shown && (
               <>
-                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={options.retry} />}
+                {readFailed && !visible.has('chat') && !visible.has('decisions') && <ReadError message={readFailed} retry={retry} />}
                 <VStack gap={0} className="standalone-composer-context">
                   <SessionContext id={id} project={options.project} harness={id ? options.harness : newSession.harness || null}
                     context={data} newSession={newSession} canStart={canStart} />
@@ -1069,7 +1009,7 @@ export function useConversationTiles(options: ConversationOptions) {
               <Text type="supporting" color="secondary" maxLines={1}>{options.title}</Text>
               {shown && (
                 <>
-                  {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={options.retry} />}
+                  {readFailed && !visible.has('chat') && <ReadError message={readFailed} retry={retry} />}
                   {decisionSlot ?? (!readFailed && (id && !data
                     ? <Spinner label="Loading decisions…" />
                     : <Text color="secondary" role="status">No pending decisions.</Text>))}
@@ -1081,5 +1021,5 @@ export function useConversationTiles(options: ConversationOptions) {
     }
   }
 
-  return {renderTile, portals};
+  return <ConversationTileContext.Provider value={renderTile}>{children}{portals}</ConversationTileContext.Provider>;
 }

@@ -1,7 +1,7 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
@@ -29,6 +29,13 @@ const MAX_TILE_NODE_DEPTH = 128;
 
 export const MAX_LAYOUT_BYTES = 65_536;
 export const RENDERER_URL_ARG = '--omgui-renderer-url=';
+export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
+
+/** Orders both pushes and initial snapshots, including unavailable states. */
+export interface SessionChangesMessage {
+  revision: number;
+  changes: SessionChanges | null;
+}
 
 export interface Request<Args extends unknown[]> {
   channel: string;
@@ -320,6 +327,7 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
 
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
+  sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
   setSessionPinned: request<[string, boolean]>('setSessionPinned', 2, ([id, pinned]) => {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
@@ -491,6 +499,18 @@ export function parseTileNode(json: string): TileNode {
   }
   if (!check(root, 0)) throw new TypeError('Invalid user tile view');
   return root;
+}
+
+export function parseSessionChanges(value: unknown): SessionChanges {
+  if (!hasExactKeys(value, ['cursor', 'resync', 'changed', 'removed'])) {
+    throw new TypeError('Invalid session changes');
+  }
+  const {cursor, resync, changed, removed} = value;
+  if (typeof cursor !== 'string' || !cursor || cursor.length > 128 || typeof resync !== 'boolean' ||
+      !Array.isArray(changed) || !Array.isArray(removed)) {
+    throw new TypeError('Invalid session changes');
+  }
+  return {cursor, resync, changed: changed.map(parseSessionId), removed: removed.map(parseSessionId)};
 }
 
 export function parseSessionRows(json: string): SessionRow[] {

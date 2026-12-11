@@ -53,6 +53,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
+  overflow-anchor: none;
   pointer-events: none;
   user-select: none;
 }
