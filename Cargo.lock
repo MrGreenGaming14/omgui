@@ -4832,6 +4832,7 @@ dependencies = [
 name = "omgui-app-node"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "bytes",
  "fontdb",
@@ -5140,6 +5141,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -66,3 +66,6 @@ windows-sys = { version = "0.61", features = [
 
 [build-dependencies]
 napi-build = "2"
+
+[dev-dependencies]
+async-trait.workspace = true

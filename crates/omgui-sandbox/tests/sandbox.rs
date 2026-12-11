@@ -104,6 +104,12 @@ struct Scripted {
     log: Arc<Mutex<Vec<String>>>,
     /// Report no sandbox-only launch support, for the adapters that must be refused.
     without_sandbox: bool,
+    /// Keeps the worker busy until its run is cancelled.
+    hang: bool,
+    /// Signals that a worker session started.
+    started: Arc<Notify>,
+    /// Signals that a worker session's shutdown returned.
+    closed: Arc<Notify>,
 }
 
 struct Session {
@@ -112,7 +118,9 @@ struct Session {
     sink: Arc<dyn PatchSink>,
     calls: Calls,
     asks: bool,
+    hang: bool,
     answered: Notify,
+    closed: Arc<Notify>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -138,7 +146,9 @@ impl Adapter for Scripted {
         assert!(!config.host_tools.is_empty() && config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
         self.check.inspect(|check| check(&config));
         let (calls, asks, log) = (self.calls, self.asks, Arc::clone(&self.log));
-        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, answered: Notify::new(), log }))
+        let (hang, closed) = (self.hang, Arc::clone(&self.closed));
+        self.started.notify_one();
+        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), closed, log }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(Error::new(Errc::Unsupported, "unexpected resume"))
@@ -167,13 +177,17 @@ impl HarnessSession for Session {
     fn harness(&self) -> &'static str { "scripted" }
     fn state(&self) -> SessionState { SessionState::Idle }
     async fn wait_idle(&self) -> Result<()> {
+        if self.hang { std::future::pending::<()>().await; }
         if self.asks {
             self.answered.notified().await;
             self.call().await?;
         }
         Ok(())
     }
-    async fn shutdown(&self) -> Result<()> { Ok(()) }
+    async fn shutdown(&self) -> Result<()> {
+        self.closed.notify_one();
+        Ok(())
+    }
 }
 
 async fn connect(root: &Path) -> (StubClient, Sandbox) {
@@ -291,6 +305,7 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
         check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
             if ctx.session_id == "parent" { Ok(()) } else { Err(Error::new(Errc::PermissionDenied, "the caller is not admitted")) }
         })),
+        cancel: None,
     };
     let spec = service.host_tool_admitted(Arc::new(Scripted::default()), &template, admission).expect("the local provider is offered");
     assert!(spec.input_schema["properties"].get("options").is_none(), "a locked tool advertises no options");
@@ -307,6 +322,38 @@ async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
     assert_eq!(refused.code, Errc::PermissionDenied);
     assert!(events.try_recv().is_err(), "a refused option emits no run");
     assert_eq!(seen.load(Ordering::Relaxed), 0, "a refused option never reaches the run lifecycle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
+    let repo = repository();
+    let service = service();
+    let mut events = service.subscribe();
+    let adapter = Arc::new(Scripted { hang: true, ..Scripted::default() });
+    let (started, closed) = (Arc::clone(&adapter.started), Arc::clone(&adapter.closed));
+    let template = SessionConfig { session_id: "parent".into(), node: "host".into(), cwd: repo.path().into(), ..SessionConfig::default() };
+    let (cancel, trigger) = omgui_sandbox::Cancel::pair();
+    let admission = Admission {
+        kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: Some(cancel),
+    };
+    let spec = service.host_tool_admitted(adapter, &template, admission).expect("the local provider is offered");
+    let args = serde_json::json!({"task": "keep working", "kind": "local", "isolation": true});
+    let run = tokio::spawn(async move {
+        call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args).await
+    });
+    assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await.unwrap().unwrap(), SandboxEvent::Started(_)));
+    tokio::time::timeout(std::time::Duration::from_secs(30), started.notified()).await.expect("the worker session starts");
+
+    trigger.cancel();
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
+    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+    tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert!(matches!(event, SandboxEvent::Failed { .. }), "a cancelled run reports failure, not a finished patch: {event:?}");
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "original\n", "the cancelled run changed the workspace");
+    let worktrees = std::process::Command::new("git").args(["worktree", "list"]).current_dir(repo.path()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&worktrees.stdout).lines().count(), 1, "the isolated checkout is removed");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,7 +379,7 @@ async fn denied_worker_approvals_are_refused_and_observed_natively() {
         session_id: "parent".into(), node: "host".into(), cwd: workspace.path().into(),
         allowed_tools: vec!["Bash".into()], session_events: Some(events), ..SessionConfig::default()
     };
-    let admission = Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None };
+    let admission = Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: None };
     let spec = service.host_tool_admitted(adapter, &template, admission).unwrap();
     let args = serde_json::json!({"task": "Write the notes", "kind": "local"});
     let result = tokio::time::timeout(std::time::Duration::from_secs(30),

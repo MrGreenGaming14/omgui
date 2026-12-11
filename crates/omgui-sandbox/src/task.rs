@@ -1,5 +1,5 @@
 use crate::client::StubClient;
-use crate::isolation::{IsolatedCheckout, PatchFile, patch_files};
+use crate::isolation::{CheckoutIdentity, IsolatedCheckout, PatchFile, patch_files};
 use crate::proto::ExecRequest;
 use crate::provider::{self, Machine, PeerLink, ProviderStatus, SandboxKind, SandboxOptions, SandboxSpec, WorkspaceMode};
 use crate::sync;
@@ -33,6 +33,42 @@ pub type OpenJournal = Arc<dyn Fn(&str) -> Result<Arc<SessionWriter>> + Send + S
 /// A native sink for run lifecycle. It sees every event, whether or not a frontend subscribed.
 pub type Observer = Arc<dyn Fn(SandboxEvent) + Send + Sync>;
 
+/// A run's cancellation signal, shared with the frontend that admitted it.
+///
+/// A frontend trips it when the session that admitted the run closes or rebinds. Dropping the
+/// trigger also counts as cancellation, so a lost frontend never leaves a worker running.
+#[derive(Clone)]
+pub struct Cancel {
+    state: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Cancel {
+    /// The receiving side a run uses and the trigger the admitting frontend keeps.
+    pub fn pair() -> (Self, CancelTrigger) {
+        let (trigger, state) = tokio::sync::watch::channel(false);
+        (Self { state }, CancelTrigger(trigger))
+    }
+
+    pub fn is_cancelled(&self) -> bool { *self.state.borrow() }
+
+    /// Resolve once cancellation is signalled or the frontend is gone.
+    pub async fn cancelled(&mut self) {
+        loop {
+            if *self.state.borrow() { return }
+            if self.state.changed().await.is_err() { return }
+        }
+    }
+}
+
+/// Cancels every run admitted with the paired [`Cancel`], including future ones.
+#[derive(Clone)]
+pub struct CancelTrigger(tokio::sync::watch::Sender<bool>);
+
+impl CancelTrigger {
+    /// Signal cancellation; later triggers are no-ops.
+    pub fn cancel(&self) { let _ = self.0.send(true); }
+}
+
 /// How a worker's own approval requests are answered.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Approvals {
@@ -55,6 +91,8 @@ pub struct Admission {
     pub approvals: Approvals,
     /// Rechecked before a provider starts; it must fail closed.
     pub check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+    /// Tripped when the session that admitted the run closes or rebinds.
+    pub cancel: Option<Cancel>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,6 +111,8 @@ pub struct SandboxRun {
     pub task: String,
     pub isolated: bool,
     pub workspace: PathBuf,
+    /// The checkout an isolated run's patch may later be applied to.
+    pub identity: Option<CheckoutIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,12 +272,12 @@ impl SandboxService {
         );
         let kinds: Vec<SandboxKind> = offered.into_iter().map(|(kind, _)| kind).collect();
         let admitted = admission.is_some();
-        let (lock_options, approvals, check) = admission.as_ref().map_or((false, Approvals::AllowOnce, None), |admission| {
-            (admission.lock_options, admission.approvals, admission.check.as_ref().map(Arc::clone))
+        let (lock_options, approvals, check, cancel) = admission.as_ref().map_or((false, Approvals::AllowOnce, None, None), |admission| {
+            (admission.lock_options, admission.approvals, admission.check.as_ref().map(Arc::clone), admission.cancel.clone())
         });
         let template = SessionConfig { host_tools: Vec::new(), ..template.clone() };
         let (journal, machine, events) = (Arc::clone(&self.journal), self.machine.clone(), self.events.clone());
-        let task = Arc::new(Task { adapter, template, journal, machine, kinds: kinds.clone(), events, observer: self.observer.clone(), approvals, check, lock_options, admitted });
+        let task = Arc::new(Task { adapter, template, journal, machine, kinds: kinds.clone(), events, observer: self.observer.clone(), approvals, check, cancel, lock_options, admitted });
         let mut spec = ToolSpec::typed(TOOL, description, move |ctx: CallCtx, args: SandboxTaskArgs| {
             let task = Arc::clone(&task);
             async move {
@@ -276,6 +316,7 @@ struct Task {
     observer: Option<Observer>,
     approvals: Approvals,
     check: Option<Arc<dyn Fn(&CallCtx) -> Result<()> + Send + Sync>>,
+    cancel: Option<Cancel>,
     lock_options: bool,
     /// An admitted run keeps nothing from the caller it does not own.
     admitted: bool,
@@ -296,6 +337,7 @@ impl Task {
         if let Some(check) = &self.check {
             check(&ctx)?;
         }
+        self.check_cancel()?;
         // Rechecked here so no caller can reach a provider through a tool built for another launch.
         if !self.adapter.capabilities().sandbox_only {
             return fail(Errc::Unsupported, "this harness can't launch a sandbox-only worker");
@@ -311,7 +353,9 @@ impl Task {
         let worker = format!("{}-sandbox-{started:x}-{run}", self.template.session_id);
         let (parent, workspace) = (self.template.session_id.clone(), self.template.cwd.clone());
         let (kind, task, isolated) = (args.kind, args.task.clone(), args.isolation);
-        self.emit(SandboxEvent::Started(SandboxRun { run, parent, worker: worker.clone(), kind, task, isolated, workspace }));
+        // A patch is applied to the parent workspace later, so record its original identity now.
+        let identity = if isolated { Some(CheckoutIdentity::capture(&workspace)?) } else { None };
+        self.emit(SandboxEvent::Started(SandboxRun { run, parent, worker: worker.clone(), kind, task, isolated, workspace, identity }));
         let mut outcome = Outcome { task: self, run, done: false };
         let name = format!("omgui-sbx-{}-{started:x}-{run}", std::process::id());
         let result = self.work(name, worker, args).await;
@@ -323,11 +367,24 @@ impl Task {
         result
     }
 
+    /// The cancellation signal a caller closed before this run reached a provider.
+    fn check_cancel(&self) -> Result<()> {
+        if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            return fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound");
+        }
+        Ok(())
+    }
+
     async fn work(&self, name: String, worker: String, args: SandboxTaskArgs) -> Result<SandboxTaskResult> {
+        self.check_cancel()?;
         let checkout = if args.isolation { Some(IsolatedCheckout::create(&self.template.cwd)?) } else { None };
         let workspace = checkout.as_ref().map_or(self.template.cwd.as_path(), IsolatedCheckout::path);
         let spec = SandboxSpec { name, workspace: workspace.to_path_buf(), env: Vec::new(), options: args.options.clone() };
         let mut sandbox = provider::start(&self.machine, args.kind, spec).await?;
+        if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            let _ = sandbox.stop().await;
+            return fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound");
+        }
         let (copied, channel) = (sandbox.mode == WorkspaceMode::Copied, sandbox.channel.take());
         let result = async {
             let channel = channel.ok_or_else(|| Error::new(Errc::Closed, "the sandbox stub disconnected"))?;
@@ -350,6 +407,7 @@ impl Task {
 
     async fn run_worker(&self, tools: Vec<ToolSpec>, session_id: &str, harness_cwd: &Path, args: SandboxTaskArgs) -> Result<Option<String>> {
         let template = &self.template;
+        self.check_cancel()?;
         let mut config = SessionConfig { session_id: session_id.to_owned(), cwd: harness_cwd.to_owned(), host_tools: tools, ..template.clone() };
         config.model_role = args.model_role.or(config.model_role);
         config.context = Some(match args.agent.or(template.context.clone()) {
@@ -390,10 +448,18 @@ impl Task {
             }
             Ok::<_, Error>(())
         };
-        let result = tokio::select! {
-            result = run => result,
-            result = allow => result,
+        let result = match self.cancel.clone() {
+            Some(mut cancel) => tokio::select! {
+                result = run => result,
+                result = allow => result,
+                () = cancel.cancelled() => fail(Errc::Cancelled, "the session that admitted this sandbox closed or rebound"),
+            },
+            None => tokio::select! {
+                result = run => result,
+                result = allow => result,
+            },
         };
+        // A cancelled run still shuts its worker session down before the run reports its end.
         let shutdown = session.shutdown().await;
         result?;
         shutdown?;

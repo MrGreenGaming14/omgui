@@ -12,12 +12,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::Application;
+use omgui_app::{Application, CloseRegistration};
 use omgui_bus::SessionWriter;
-use omgui_contracts_harness::SessionConfig;
+use omgui_contracts_harness::{HarnessSession, SessionConfig};
 use omgui_core::{Dom, Node, SessionMode, attr};
-use omgui_sandbox::isolation::apply_patch;
-use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
+use omgui_sandbox::isolation::apply_patch_verified;
+use omgui_sandbox::{Admission, Approvals, Availability, CallCtx, Cancel, CancelTrigger, Observer, OpenJournal, ProviderStatus, RunEntry, RunLog, RunState, SandboxEvent, SandboxKind, SandboxService, TOOL};
 use omgui_settings::app::{ConfigStore, SandboxSettings};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error as AppError, Result as AppResult, fail};
@@ -119,6 +119,10 @@ struct Board {
     runs: Mutex<RunLog>,
     writers: Mutex<HashMap<String, Arc<SessionWriter>>>,
     applying: Mutex<Option<u64>>,
+    /// Wakes a close hook that is waiting for this session's runs to finish.
+    settled: tokio::sync::Notify,
+    /// Kept here, not with the tool spec, so the hook outlives a harness that discards its copy.
+    closers: Mutex<HashMap<String, CloseRegistration>>,
 }
 
 static BOARDS: LazyLock<Mutex<HashMap<PathBuf, Arc<Board>>>> = LazyLock::new(Mutex::default);
@@ -129,9 +133,44 @@ fn board(data_dir: &Path) -> Arc<Board> {
 
 impl Board {
     fn record(&self, event: SandboxEvent) {
-        let mut runs = self.runs.locked();
-        runs.record(event);
-        runs.prune(MAX_RUNS);
+        {
+            let mut runs = self.runs.locked();
+            runs.record(event);
+            runs.prune(MAX_RUNS);
+        }
+        self.settled.notify_waiters();
+    }
+
+    /// Cancel the session's runs and wait until each has stopped its worker and provider.
+    ///
+    /// The close hook runs before the session's binding is shut down, so a harness that
+    /// dispatched `sandbox_task` in a detached task is still alive to notice the cancellation.
+    fn follow(self: &Arc<Self>, app: &Application, session: &str, cancel: CancelTrigger) {
+        let board = Arc::downgrade(self);
+        let parent = session.to_owned();
+        let key = parent.clone();
+        let hook: omgui_app::CloseHook = Arc::new(move || {
+            let board = board.clone();
+            let parent = parent.clone();
+            let cancel = cancel.clone();
+            Box::pin(async move {
+                cancel.cancel();
+                if let Some(board) = board.upgrade() { board.idle(&parent).await; }
+            })
+        });
+        self.closers.locked().insert(key, app.on_close(session, hook));
+    }
+
+    /// Wait until no run recorded for this parent is still running.
+    async fn idle(&self, parent: &str) {
+        loop {
+            // Register before reading, so a run that ends in between still wakes this loop.
+            let settled = self.settled.notified();
+            let running = self.runs.locked().entries().iter()
+                .any(|entry| entry.run.parent == parent && entry.state == RunState::Running);
+            if !running { return }
+            settled.await;
+        }
     }
 
     fn rows(&self) -> Vec<RunRow> { self.runs.locked().entries().iter().rev().map(RunRow::of).collect() }
@@ -348,10 +387,15 @@ fn deny<T>(message: impl Into<String>) -> AppResult<T> { Err(AppError::new(Errc:
 /// Rechecks, on every tool call, that the caller is still the live local session that was admitted.
 struct Guard {
     app: Application,
+    board: Arc<Board>,
     session: String,
     harness: String,
     cwd: PathBuf,
     project: Option<String>,
+    /// The binding this admission belongs to; a rebind invalidates it.
+    binding: Mutex<Option<Arc<dyn HarnessSession>>>,
+    cancel: CancelTrigger,
+    registered: Mutex<bool>,
 }
 
 impl Guard {
@@ -362,6 +406,16 @@ impl Guard {
         let Some(running) = self.app.binding(&self.session) else {
             return deny("this session is no longer running, so it can't start a sandbox");
         };
+        {
+            let mut binding = self.binding.locked();
+            match &*binding {
+                Some(expected) if !Arc::ptr_eq(expected, &running) => {
+                    return deny("the session rebound, so the sandbox admission is stale");
+                }
+                Some(_) => {}
+                None => *binding = Some(Arc::clone(&running)),
+            }
+        }
         let dom = self.app.snapshot(&self.session)?;
         let root = dom.root().ok_or_else(|| AppError::new(Errc::NotFound, "the session has no journal"))?;
         if root.str_attr(attr::ID) != Some(self.session.as_str()) || root.str_attr(attr::NODE) != Some(self.app.node()) {
@@ -378,7 +432,9 @@ impl Guard {
         if omgui_util::fs::canonicalize(&recorded).ok().as_deref() != Some(self.cwd.as_path()) {
             return deny("the session's workspace changed, so the sandbox admission is stale");
         }
-        if self.project.is_some() && root.str_attr(attr::PROJECT) != self.project.as_deref() {
+        // Compare both ways: gaining or losing a project invalidates the admission, not only a
+        // change between two named projects.
+        if root.str_attr(attr::PROJECT) != self.project.as_deref() {
             return deny("the session's project changed, so the sandbox admission is stale");
         }
         let mode = running.effective_approval_mode();
@@ -387,6 +443,24 @@ impl Guard {
             return deny(format!(
                 "sandbox workers need full access (omp Full access or Claude Code Bypass permissions); this session is in {current}"
             ));
+        }
+        self.follow(&running)?;
+        Ok(())
+    }
+
+    /// Install the close hook that cancels this binding's runs, once.
+    ///
+    /// The hook must be registered before the final binding check, because a close that has
+    /// already begun leaves no live binding for the check to accept.
+    fn follow(&self, running: &Arc<dyn HarnessSession>) -> AppResult<()> {
+        let mut registered = self.registered.locked();
+        if !*registered {
+            self.board.follow(&self.app, &self.session, self.cancel.clone());
+            *registered = true;
+        }
+        drop(registered);
+        if self.app.binding(&self.session).is_none_or(|current| !Arc::ptr_eq(&current, running)) {
+            return deny("the session closed or rebound before its sandbox started");
         }
         Ok(())
     }
@@ -428,13 +502,19 @@ pub(crate) fn contribute(app: &Application, harness: &str, session: Option<&str>
     let mut resolved = resolved;
     resolved.cwd = cwd.clone();
     let Ok(saved) = app.config().load() else { return };
-    let service = service(app, board(app.data_dir()), saved.sandbox);
-    let guard = Guard { app: app.clone(), session: session_id, harness: harness.to_owned(), cwd, project: resolved.project.clone() };
+    let board = board(app.data_dir());
+    let service = service(app, Arc::clone(&board), saved.sandbox);
+    let (cancel, trigger) = Cancel::pair();
+    let guard = Guard {
+        app: app.clone(), board, session: session_id, harness: harness.to_owned(), cwd, project: resolved.project.clone(),
+        binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
+    };
     let admission = Admission {
         kinds: Some(DESKTOP_KINDS.to_vec()),
         lock_options: true,
         approvals: Approvals::Deny,
         check: Some(Arc::new(move |ctx: &CallCtx| guard.check(ctx))),
+        cancel: Some(cancel),
     };
     if let Some(spec) = service.host_tool_admitted(adapter, &resolved, admission) {
         config.host_tools.push(spec);
@@ -447,12 +527,12 @@ pub(crate) fn contribute(app: &Application, harness: &str, session: Option<&str>
 /// workspace is the authority; the renderer only supplies an id.
 fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()> {
     let _claim = board.claim(run)?;
-    let (patch, workspace) = {
+    let (patch, workspace, identity) = {
         let runs = board.runs.locked();
         let entry = runs.get(run).ok_or_else(|| AppError::new(Errc::NotFound, "that sandbox run is no longer here"))?;
         let patch = entry.pending_patch()
             .ok_or_else(|| AppError::new(Errc::Conflict, "this run has no patch left to apply"))?.to_owned();
-        (patch, entry.run.workspace.clone())
+        (patch, entry.run.workspace.clone(), entry.run.identity.clone())
     };
     let current = omgui_util::fs::canonicalize(&workspace)
         .map_err(|e| AppError::new(Errc::Io, format!("the sandbox workspace is gone: {e}")))?;
@@ -461,7 +541,10 @@ fn apply_run(board: &Board, run: u64, parent_cwd: Option<&Path>) -> AppResult<()
     if parent_cwd.is_some_and(|cwd| omgui_util::fs::canonicalize(cwd).ok().as_deref() != Some(current.as_path())) {
         return deny("the session that produced this patch now uses another workspace");
     }
-    apply_patch(&current, patch.as_bytes())?;
+    // The path alone can't tell the recorded checkout from a different one that replaced it, so
+    // the run keeps the original Git root and filesystem identity and the apply rechecks both.
+    let identity = identity.ok_or_else(|| AppError::new(Errc::Conflict, "this run recorded no checkout identity, so its patch can't be applied"))?;
+    apply_patch_verified(&identity, patch.as_bytes())?;
     board.runs.locked().mark_applied(run);
     Ok(())
 }
@@ -548,8 +631,12 @@ pub(crate) async fn sandbox_run_apply(data_dir: String, run: u32) -> Result<()> 
 mod tests {
     use super::*;
     use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};
+    use omgui_contracts_harness::{Answer, Prompt, SessionState};
     use omgui_core::{Dom, Draft, ElementKind, NodeId, PatchSink, Value};
+    use omgui_sandbox::isolation::CheckoutIdentity;
     use omgui_session::library::Library;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     fn edit(image: &str, hosts: &[&str]) -> Edit {
         Edit { docker_image: image.into(), docker_network: true, ssh_hosts: hosts.iter().map(|host| (*host).to_owned()).collect() }
@@ -602,10 +689,12 @@ mod tests {
         }
     }
 
-    fn started(run: u64, workspace: PathBuf) -> SandboxEvent {
+    fn started(run: u64, workspace: PathBuf) -> SandboxEvent { started_at(run, workspace, None) }
+
+    fn started_at(run: u64, workspace: PathBuf, identity: Option<CheckoutIdentity>) -> SandboxEvent {
         SandboxEvent::Started(omgui_sandbox::SandboxRun {
             run, parent: "parent".into(), worker: format!("parent-sandbox-{run}"), kind: SandboxKind::Local,
-            task: "fix the tests".into(), isolated: true, workspace,
+            task: "fix the tests".into(), isolated: true, workspace, identity,
         })
     }
 
@@ -667,24 +756,227 @@ mod tests {
         }
     }
 
+    struct AllowAll;
+
+    impl Authorize for AllowAll {
+        fn authorize(&self, _: &SessionId, _: &NodeKey, _: &Draft, _: &Dom) -> AppResult<()> { Ok(()) }
+    }
+
     fn application(dir: &Path) -> Application {
         let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
         let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(DenyAll)));
         Application::new(library, dir.to_owned(), "test-node".into())
     }
 
+    struct BoundSession {
+        mode: Option<String>,
+        shutdowns: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl HarnessSession for BoundSession {
+        async fn send(&self, _: Prompt) -> AppResult<()> { Ok(()) }
+        async fn interrupt(&self) -> AppResult<()> { Ok(()) }
+        async fn answer(&self, _: NodeId, _: Answer) -> AppResult<()> { Ok(()) }
+        fn effective_approval_mode(&self) -> Option<String> { self.mode.clone() }
+        fn harness(&self) -> &'static str { "omp" }
+        fn state(&self) -> SessionState { SessionState::Idle }
+        async fn wait_idle(&self) -> AppResult<()> { Ok(()) }
+        async fn shutdown(&self) -> AppResult<()> {
+            self.shutdowns.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// An application with a live, full-access `parent` binding and its journal root.
+    fn bound(dir: &Path, cwd: &Path, project: Option<&str>) -> (Application, Arc<AtomicUsize>) {
+        let store = Store::new(dir.join("sessions"), JournalOptions::default()).unwrap();
+        let library = Arc::new(Library::new(store, NodeKey([1; 32]), Arc::new(AllowAll)));
+        let app = Application::new(library, dir.to_owned(), "test-node".into());
+        let writer = app.library().create("parent").unwrap().writer;
+        let mut attrs = vec![
+            (attr::ID, Value::Str("parent".into())),
+            (attr::HARNESS, Value::Str("omp".into())),
+            (attr::NODE, Value::Str("test-node".into())),
+            (attr::CREATED, Value::Int(1)),
+            (attr::CWD, Value::Str(cwd.to_string_lossy().into_owned())),
+        ];
+        if let Some(project) = project { attrs.push((attr::PROJECT, Value::Str(project.into()))); }
+        writer.commit_if_revision(0, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, attrs, "")).unwrap();
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        app.bind("parent", Arc::new(BoundSession { mode: Some("yolo".into()), shutdowns: Arc::clone(&shutdowns) })).unwrap();
+        (app, shutdowns)
+    }
+
+    fn guard_for(app: &Application, cwd: &Path, project: Option<&str>) -> Guard {
+        let (_cancel, trigger) = Cancel::pair();
+        Guard {
+            app: app.clone(), board: Arc::new(Board::default()), session: "parent".into(), harness: "omp".into(),
+            cwd: omgui_util::fs::canonicalize(cwd).unwrap(), project: project.map(str::to_owned),
+            binding: Mutex::default(), cancel: trigger, registered: Mutex::default(),
+        }
+    }
+
+    fn set_attr(app: &Application, name: &str, value: Option<&str>) {
+        let writer = app.library().live("parent").unwrap().writer;
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        writer.commit(match value {
+            Some(value) => Draft::set(root, name, value),
+            None => Draft::clear(root, name),
+        }).unwrap();
+    }
+
     #[test]
     fn the_guard_refuses_a_session_that_is_not_live() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        let guard = Guard {
-            app: application(dir.path()), session: "parent".into(), harness: "omp".into(),
-            cwd: omgui_util::fs::canonicalize(cwd.path()).unwrap(), project: None,
-        };
+        let guard = guard_for(&application(dir.path()), cwd.path(), None);
         let error = guard.check(&CallCtx { session_id: "parent".into(), ..Default::default() }).unwrap_err();
         assert!(error.msg.contains("no longer running"), "{}", error.msg);
         let error = guard.check(&CallCtx { session_id: "another".into(), ..Default::default() }).unwrap_err();
         assert!(error.msg.contains("belongs to the session"), "{}", error.msg);
+    }
+
+    #[tokio::test]
+    async fn gaining_or_losing_a_project_invalidates_the_admission() {
+        let ctx = CallCtx { session_id: "parent".into(), ..Default::default() };
+        // Admitted without a project, then the session gains one.
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (app, _) = bound(dir.path(), cwd.path(), None);
+        let guard = guard_for(&app, cwd.path(), None);
+        guard.check(&ctx).unwrap();
+        set_attr(&app, attr::PROJECT, Some("alpha"));
+        let error = guard.check(&ctx).unwrap_err();
+        assert!(error.msg.contains("project changed"), "{}", error.msg);
+
+        // Admitted with a project, then the session loses it.
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (app, _) = bound(dir.path(), cwd.path(), Some("alpha"));
+        let guard = guard_for(&app, cwd.path(), Some("alpha"));
+        guard.check(&ctx).unwrap();
+        set_attr(&app, attr::PROJECT, None);
+        let error = guard.check(&ctx).unwrap_err();
+        assert!(error.msg.contains("project changed"), "{}", error.msg);
+    }
+
+    /// A run that only ends after its cancellation signal, and only when the test lets it.
+    ///
+    /// It reports that it saw the cancellation, then keeps the run alive for a moment so a
+    /// close that returns early is visible instead of racing the teardown.
+    struct SettlingRun {
+        cancelled: tokio::sync::oneshot::Receiver<()>,
+        worker: tokio::task::JoinHandle<()>,
+    }
+
+    fn settling_run(board: &Arc<Board>, cancel: &Cancel) -> SettlingRun {
+        board.record(started(1, PathBuf::from("/work")));
+        let board = Arc::clone(board);
+        let mut cancel = cancel.clone();
+        let (seen, cancelled) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move {
+            cancel.cancelled().await;
+            let _ = seen.send(());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            board.record(SandboxEvent::Failed { run: 1, error: "cancelled".into() });
+        });
+        SettlingRun { cancelled, worker }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_a_session_cancels_its_sandbox_runs_and_waits_for_them() {
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (app, shutdowns) = bound(dir.path(), cwd.path(), None);
+        let board = Arc::new(Board::default());
+        let (cancel, trigger) = Cancel::pair();
+        let _registration = board.follow(&app, "parent", trigger);
+        let run = settling_run(&board, &cancel);
+
+        let closing = tokio::spawn({
+            let app = app.clone();
+            async move { app.close("parent", false).await }
+        });
+        run.cancelled.await.unwrap();
+        assert!(!closing.is_finished(), "close returned before its sandbox run stopped");
+        closing.await.unwrap().unwrap();
+
+        assert_eq!(board.rows()[0].state, "failed");
+        assert_eq!(shutdowns.load(Ordering::Relaxed), 1, "the close ran the run hook before shutting the binding down");
+        run.worker.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebinding_a_session_cancels_its_sandbox_runs_and_waits_for_them() {
+        let (dir, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (app, _) = bound(dir.path(), cwd.path(), None);
+        let board = Arc::new(Board::default());
+        let (cancel, trigger) = Cancel::pair();
+        let _registration = board.follow(&app, "parent", trigger);
+        let run = settling_run(&board, &cancel);
+
+        let binding = app.binding("parent").unwrap();
+        let retirement = app.retire("parent", &binding).unwrap();
+        let retiring = tokio::spawn(async move { retirement.await });
+        run.cancelled.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!retiring.is_finished(), "the retirement finished before its sandbox run stopped");
+        assert_eq!(board.rows()[0].state, "running", "the retired binding's run is still being awaited");
+        retiring.await.unwrap().unwrap();
+
+        assert_eq!(board.rows()[0].state, "failed");
+        run.worker.await.unwrap();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git").args(args).current_dir(dir).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn repository(parent: &Path) -> PathBuf {
+        let repo = parent.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("tracked.txt"), "original\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "baseline"]);
+        omgui_util::fs::canonicalize(&repo).unwrap()
+    }
+
+    const PATCH: &str = "diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n@@ -1 +1 @@\n-original\n+changed\n";
+
+    #[test]
+    fn a_patch_applies_to_the_checkout_that_produced_it() {
+        let outer = tempfile::tempdir().unwrap();
+        let repo = repository(outer.path());
+        let identity = CheckoutIdentity::capture(&repo).unwrap();
+        let board = Board::default();
+        board.record(started_at(10, repo.clone(), Some(identity)));
+        board.record(finished(10, Some(PATCH)));
+        apply_run(&board, 10, None).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "changed\n");
+        assert!(!board.detail(10).unwrap().pending, "an applied patch is no longer pending");
+    }
+
+    #[test]
+    fn a_replacement_checkout_at_the_same_path_is_refused() {
+        let outer = tempfile::tempdir().unwrap();
+        let repo = repository(outer.path());
+        let identity = CheckoutIdentity::capture(&repo).unwrap();
+        let board = Board::default();
+        board.record(started_at(11, repo.clone(), Some(identity)));
+        board.record(finished(11, Some(PATCH)));
+        // A different checkout now occupies the recorded path; the original still exists beside it.
+        std::fs::rename(&repo, outer.path().join("original")).unwrap();
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("tracked.txt"), "replacement\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["-c", "user.name=Test", "-c", "user.email=t@example.org", "commit", "-qm", "replacement"]);
+
+        let error = apply_run(&board, 11, None).unwrap_err();
+        assert_eq!(error.code, Errc::Conflict, "{}", error.msg);
+        assert!(error.msg.contains("replaced"), "{}", error.msg);
+        assert_eq!(std::fs::read_to_string(repo.join("tracked.txt")).unwrap().replace("\r\n", "\n"), "replacement\n");
+        assert!(board.detail(11).unwrap().pending, "a refused apply leaves the patch pending");
     }
 
     #[test]
