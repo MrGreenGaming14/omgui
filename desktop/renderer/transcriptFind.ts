@@ -47,7 +47,7 @@ export function findTranscriptMatches(scope: HTMLElement, query: string): Range[
     parts.length = 0;
   }
 
-  function visit(element: Element, inMessage: boolean) {
+  function visit(element: Element, inMessage: boolean, inInlineText = false) {
     if (element.hasAttribute('hidden')) return;
     const {display, visibility, contentVisibility, opacity} = view!.getComputedStyle(element);
     if (display === 'none') return;
@@ -64,10 +64,13 @@ export function findTranscriptMatches(scope: HTMLElement, query: string): Range[
       return;
     }
 
-    const boundary = isMessage || (inMessage && display !== 'contents' && !display.startsWith('inline'));
+    // The Link button can give its label a blockified box. The whole control
+    // still reads as inline prose, so keep its text in the surrounding run.
+    const inline = inInlineText || element.matches(inlineText);
+    const boundary = isMessage || (inMessage && !inline && display !== 'contents' && !display.startsWith('inline'));
     if (boundary) flush();
     for (let child = element.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === child.ELEMENT_NODE) visit(child as Element, searchable);
+      if (child.nodeType === child.ELEMENT_NODE) visit(child as Element, searchable, inline);
       else if (searchable && child.nodeType === child.TEXT_NODE && (child as Text).length) parts.push(child as Text);
     }
     if (boundary) flush();
