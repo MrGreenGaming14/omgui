@@ -358,6 +358,134 @@ mod presentation {
         }
     }
 
+    fn type_and_enter(test: &mut TestApp, key: &chat::Key, text: &str) {
+        for c in text.chars() {
+            test.send(own(key, Message::Edit(Action::Edit(Edit::Insert(c)))));
+        }
+        let mut ui = render(&test.app, 640.0);
+        let center = ui.find(editor).unwrap().center();
+        ui.point_at(center);
+        ui.simulate([
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        ui.tap_key(Key::Named(Named::Enter));
+        for message in ui.into_messages().collect::<Vec<_>>() { test.send(message); }
+    }
+
+    fn assert_visible_notice(app: &App, notice: &str) {
+        let view = omgui_ui_shell::shell::chat_tile(app);
+        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), Size::new(1280.0, 800.0), view);
+        assert!(ui.find(notice).unwrap().visible_bounds().is_some(), "{notice}");
+    }
+
+    fn waiting_omp() -> (TestApp, SessionId) {
+        let mut test = TestApp::test("omp");
+        let id = SessionId::from(test.session("Start"));
+        test.prompt("ask");
+        test.until("the turn waits for approval", |app| app.sessions().get(id.as_str())
+            .and_then(|session| sessions::turn_status(&session.dom)) == Some("Waiting"));
+        (test, id)
+    }
+
+    #[test]
+    fn typed_resume_and_branch_are_unavailable_without_consuming_the_idle_draft() {
+        let mut test = TestApp::test("omp");
+        let key = Some(SessionId::from(test.session("Start")));
+        let file = PathBuf::from("notes.txt");
+        let attached = file_dropped(&mut test.app, &key, file.clone());
+        test.run(attached);
+        for (text, notice) in [
+            ("/resume", "/resume is not available in OMGUI"),
+            ("/resume backend-id", "/resume is not available in OMGUI"),
+            ("/branch", "/branch is not available in OMGUI"),
+            ("/branch new-name", "/branch is not available in OMGUI"),
+        ] {
+            test.send(AppMessage::Shell(Msg::DismissNotice));
+            test.send(own(&key, Message::Edit(Action::SelectAll)));
+            type_and_enter(&mut test, &key, text);
+
+            assert_visible_notice(&test.app, notice);
+            let state = composer(&mut test.app, &key).unwrap();
+            assert_eq!(state.draft(), text);
+            assert_eq!(state.files, [file.clone()]);
+            assert_eq!(test.harness.seen().prompts, ["Start"]);
+        }
+    }
+
+    #[test]
+    fn typing_unavailable_resume_while_busy_preserves_the_draft_without_queueing() {
+        let (mut test, id) = waiting_omp();
+        let key = Some(id);
+        let file = PathBuf::from("draft.txt");
+        let attached = file_dropped(&mut test.app, &key, file.clone());
+        test.run(attached);
+        type_and_enter(&mut test, &key, "/resume backend-id");
+
+        assert_visible_notice(&test.app, "/resume is not available in OMGUI");
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft(), "/resume backend-id");
+        assert_eq!(state.files, [file]);
+        assert!(state.queue.items.is_empty());
+        assert_eq!(test.harness.seen().prompts, ["Start", "ask"]);
+    }
+
+    #[test]
+    fn editing_a_queued_follow_up_to_unavailable_branch_restores_it_and_drains_the_queue() {
+        let (mut test, id) = waiting_omp();
+        let key = Some(id.clone());
+        let file = PathBuf::from("queued.txt");
+        let attached = file_dropped(&mut test.app, &key, file.clone());
+        test.run(attached);
+        test.prompt("Original follow-up");
+        test.prompt("Next follow-up");
+        let queued = composer(&mut test.app, &key).unwrap().queue.items.front().unwrap().id;
+        test.send(own(&key, Message::Queue(queued, Some("/branch new-name".into()))));
+        test.send(own(&key, Message::Edit(Action::Edit(Edit::Paste(Arc::new("Existing draft".into()))))));
+        assert_eq!(test.harness.seen().prompts, ["Start", "ask"]);
+
+        let session = test.app.sessions().get(id.as_str()).unwrap();
+        let decision = session.dom.iter().find(|node| node.is_waiting_decision()).unwrap().id;
+        let answer = Answer { values: vec![omgui_core::answer::ALLOW_ONCE.into()], by: "user".into(), ..Default::default() };
+        let complete = omgui_ui_decisions::decisions::answer(&mut test.app, id, decision, answer);
+        test.run(complete);
+        turns(&mut test, 3);
+
+        assert_visible_notice(&test.app, "/branch is not available in OMGUI");
+        let state = composer(&mut test.app, &key).unwrap();
+        assert_eq!(state.draft(), "/branch new-name\n\nExisting draft");
+        assert_eq!(state.files, [file]);
+        assert_eq!(test.harness.seen().prompts, ["Start", "ask", "Next follow-up"]);
+    }
+
+    #[test]
+    fn typed_nonmatching_slash_literals_and_prose_reach_the_model() {
+        let mut test = TestApp::test("omp");
+        let key = Some(SessionId::from(test.session("Start")));
+        let prompts = ["/resume-later", "/branch/path", "/Resume backend-id", "Explain /resume and /branch"];
+        for (index, text) in prompts.into_iter().enumerate() {
+            type_and_enter(&mut test, &key, text);
+            turns(&mut test, index + 2);
+        }
+        assert_eq!(test.harness.seen().prompts, ["Start", "/resume-later", "/branch/path", "/Resume backend-id", "Explain /resume and /branch"]);
+    }
+
+    #[test]
+    fn an_advertised_native_resume_still_reaches_the_harness() {
+        let mut test = TestApp::test("omp");
+        let id = SessionId::from(test.session("Start"));
+        let writer = test.app.sessions().get(id.as_str()).unwrap().writer.clone().unwrap();
+        let root = writer.with_dom(|dom| dom.root().unwrap().id);
+        omgui_core::DomWriter::new(&*writer).ext(root, "omp", sessions::COMMANDS_EXT,
+            r#"{"commands":[{"name":"resume","description":"Resume a session"}]}"#).unwrap();
+        test.until("OMP advertises its command", |app| app.sessions().get(id.as_str())
+            .is_some_and(|s| sessions::native_command(&s.dom, "/resume backend-id")));
+
+        type_and_enter(&mut test, &Some(id), "/resume backend-id");
+        turns(&mut test, 2);
+        assert_eq!(test.harness.seen().prompts, ["Start", "/resume backend-id"]);
+    }
+
     fn shortcut() -> AppMessage {
         AppMessage::Key(keyboard::Event::KeyPressed {
             key: Key::Character("m".into()), modified_key: Key::Character("M".into()), physical_key: Physical::Code(Code::KeyM),

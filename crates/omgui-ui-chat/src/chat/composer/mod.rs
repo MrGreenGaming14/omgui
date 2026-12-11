@@ -628,6 +628,16 @@ fn native_slash(app: &App, key: &Key, text: &str) -> bool {
     key.as_ref().and_then(|id| app.sessions().get(id.as_str())).is_some_and(|session| sessions::native_command(&session.dom, text))
 }
 
+fn unavailable_navigation_notice(app: &App, key: &Key, text: &str) -> Option<String> {
+    let name = text.trim_start().strip_prefix('/')?.split(char::is_whitespace).next()?;
+    if !matches!(name, "resume" | "branch") || !local(app, key)
+        || omgui_ui_core::commands::find_slash(app, text).is_some() || native_slash(app, key, text)
+    {
+        return None;
+    }
+    Some(format!("/{name} is not available in OMGUI"))
+}
+
 #[doc(hidden)]
 pub fn composer<'a>(app: &'a mut App, key: &Key) -> Option<&'a mut State> { app.chat_mut().convs.get_mut(key).map(|c| &mut c.composer) }
 
@@ -781,8 +791,16 @@ pub(super) fn stop(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, queued: bool, recovered: bool) -> Task<AppMessage> {
-    if steer_args(text).is_some() {
-        app.notify(STEER_UNAVAILABLE);
+    let unavailable = if steer_args(text).is_some() {
+        Some(STEER_UNAVAILABLE.to_owned())
+    } else if queued {
+        // Follow-ups can be edited after submission.
+        unavailable_navigation_notice(app, key, text)
+    } else {
+        None
+    };
+    if let Some(reason) = unavailable {
+        app.notify(reason);
         let Some(state) = composer(app, key).filter(|_| queued) else { return Task::none() };
         extend_files(&mut state.files, attached);
         (state.popup, state.dismissed) = (None, None);
@@ -828,6 +846,10 @@ fn dispatch_text(app: &mut App, key: &Key, text: &str, attached: Vec<PathBuf>, q
 fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
     let message = composer(app, key).map(|state| state.content.text().trim().to_owned()).filter(|m| !m.is_empty());
     let Some(message) = message else { return Task::none() };
+    if let Some(reason) = unavailable_navigation_notice(app, key, &message) {
+        app.notify(reason);
+        return Task::none();
+    }
     if key != &app.sessions().active && local(app, key)
         && let Some((command, _)) = omgui_ui_core::commands::find_slash(app, &message)
         && !(command.native && native_slash(app, key, &message))
@@ -868,6 +890,10 @@ fn submit(app: &mut App, key: &Key) -> Task<AppMessage> {
 }
 
 pub fn script_prompt(app: &mut App, key: &Key, text: &str) -> Task<AppMessage> {
+    if let Some(reason) = unavailable_navigation_notice(app, key, text) {
+        app.notify(reason);
+        return Task::none();
+    }
     submit_prompt(app, key, text, Vec::new())
 }
 
