@@ -687,12 +687,43 @@ function isNearBottom(scroller: HTMLElement) {
   return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= followThreshold;
 }
 
-function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean, positions: Map<string, number>) {
+const messagePageSize = 32;
+type ReadingPosition = {first: number; top: number};
+
+function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean,
+  positions: Map<string, ReadingPosition>, count: number) {
   const ref = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const restoringRef = useRef(false);
   const lastTopRef = useRef(0);
   const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
+  // Conversation is keyed by session. Start at the latest page on first
+  // delivery, then keep that boundary stable as the live turn grows.
+  const [start, setStart] = useState(() => id ? positions.get(id)?.first : undefined);
+  const first = Math.min(start ?? Infinity, Math.max(0, count - messagePageSize));
+  if (count && start !== first) setStart(first);
+  const firstRef = useRef(first);
+  const bottomOffset = useRef<number | undefined>(undefined);
+
+  const prepend = useCallback((all: boolean) => {
+    const scroller = ref.current;
+    if (!scroller || !firstRef.current) return;
+    bottomOffset.current = scroller.scrollHeight - scroller.scrollTop;
+    setStart(all ? 0 : Math.max(0, firstRef.current - messagePageSize));
+  }, []);
+  const revealHistory = useCallback(() => prepend(true), [prepend]);
+
+  useLayoutEffect(() => {
+    firstRef.current = first;
+    const scroller = ref.current;
+    const offset = bottomOffset.current;
+    if (!scroller || offset === undefined) return;
+    bottomOffset.current = undefined;
+    // Keep the same line in view even when browser scroll anchoring is off.
+    scroller.scrollTop = scroller.scrollHeight - offset;
+    lastTopRef.current = scroller.scrollTop;
+    if (id && !followingRef.current) positions.set(id, {first, top: scroller.scrollTop});
+  }, [first, id, positions]);
 
   useEffect(() => {
     const scroller = ref.current;
@@ -702,6 +733,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     followingRef.current = saved === undefined;
     restoringRef.current = saved !== undefined;
     let restore: ResizeObserver | undefined;
+    let restoreFrame: number | undefined;
+    const view = scroller.ownerDocument.defaultView!;
     const remember = () => {
       if (restoringRef.current || !scroller.clientHeight) return;
       const {scrollTop} = scroller;
@@ -710,8 +743,9 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
         followingRef.current = true;
       } else if (scrollTop < lastTopRef.current || positions.has(id)) {
         // Don't save intermediate positions while Astryx is following new content.
-        positions.set(id, scrollTop);
+        positions.set(id, {first: firstRef.current, top: scrollTop});
         followingRef.current = false;
+        if (scrollTop < lastTopRef.current && scrollTop < scroller.clientHeight / 2) prepend(false);
       }
       lastTopRef.current = scrollTop;
     };
@@ -720,23 +754,25 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
       // A switch during Astryx's jump animation should still return to latest.
       restore?.disconnect();
       restore = undefined;
+      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
       restoringRef.current = false;
       positions.delete(id);
       followingRef.current = true;
       lastTopRef.current = scroller.scrollTop;
     };
     if (saved !== undefined) {
-      // ChatLayout positions at latest on mount (rAF) and on the list's first
-      // resize. Observe after the list so the restore follows both writes,
-      // and Astryx sees the upward scroll and stops following on its own.
+      // A cached chat can mount during a frame. ChatLayout's initial jump
+      // then runs *after* the first resize; restore after both writes.
       restore = new ResizeObserver(() => {
         if (!scroller.clientHeight) return;
         restore?.disconnect();
         restore = undefined;
-        restoringRef.current = false;
-        lastTopRef.current = scroller.scrollTop;
-        scroller.scrollTo({top: saved, behavior: 'instant'});
-        remember();
+        restoreFrame = view.requestAnimationFrame(() => {
+          scroller.scrollTo({top: saved.top, behavior: 'instant'});
+          lastTopRef.current = scroller.scrollTop;
+          restoringRef.current = false;
+          remember();
+        });
       });
       restore.observe(scroller);
     }
@@ -744,11 +780,12 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     scroller.addEventListener('click', jumpToLatest, true);
     return () => {
       restore?.disconnect();
+      if (restoreFrame !== undefined) view.cancelAnimationFrame(restoreFrame);
       restoringRef.current = false;
       scroller.removeEventListener('scroll', remember);
       scroller.removeEventListener('click', jumpToLatest, true);
     };
-  }, [id, ready, positions]);
+  }, [id, ready, positions, prepend]);
 
   useEffect(() => {
     const previousAttachment = composerAttachedRef.current;
@@ -780,7 +817,7 @@ function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boo
     return () => observer.disconnect();
   }, [id, ready, hasComposer, positions]);
 
-  return ref;
+  return {scroll: ref, first, prepend, revealHistory};
 }
 
 type ChatProps = {
@@ -788,7 +825,7 @@ type ChatProps = {
   read: TranscriptRead;
   shown: boolean;
   detached: boolean;
-  positions: Map<string, number>;
+  positions: Map<string, ReadingPosition>;
   needsInput: boolean;
   status?: string;
   canStart: boolean;
@@ -814,9 +851,10 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
     </VStack>
   );
   const messages = data?.messages;
-  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
+  const {scroll, first, prepend, revealHistory} = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions),
+    Boolean(composer), positions, messages?.length ?? 0);
   const transcript = useRef<HTMLDivElement>(null);
-  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll);
+  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll, revealHistory);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
     if (!shown || !document) return;
@@ -827,13 +865,16 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
-    return messages.map(message => {
+    const rows = [];
+    for (let index = first; index < messages.length; index++) {
+      const message = messages[index];
       const item = message.role === 'queued' ? queued?.get(message.id) : undefined;
-      return <Message key={`${id}:${message.id}`} sessionId={id} {...message}
+      rows.push(<Message key={`${id}:${message.id}`} sessionId={id} {...message}
         autoExpandPreview={message.id === latestPreview} working={working && Boolean(message.activity?.preview)}
-        withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
-    });
-  }, [id, messages, working, queued, withdrawQueued]);
+        withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />);
+    }
+    return rows;
+  }, [id, first, messages, working, queued, withdrawQueued]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -867,6 +908,7 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
           {messages?.length || decisions || readFailed ? (
             <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
+              {first > 0 && <Button label="Show earlier messages" variant="ghost" size="sm" onClick={() => prepend(false)} />}
               {messageRows}
               {decisions}
             </ChatMessageList>
@@ -902,7 +944,7 @@ export function ConversationTile({tile, visible, detached}: {tile: Exclude<Tile,
 export function ConversationTilesProvider({options, changes, children}: {options: ConversationOptions; changes: SessionChangeFeed; children: ReactNode}) {
   const {id, revision, sending, waiting, newSession, focusRequest, editor, answer} = options;
   const {read, retry} = useTranscript(id, revision, sending, changes);
-  const [positions] = useState(() => new Map<string, number>());
+  const [positions] = useState(() => new Map<string, ReadingPosition>());
   const {data, error: readFailed, revision: readRevision, startedAt, revalidating} = read;
   const working = data?.working ?? false;
 

@@ -193,6 +193,8 @@ body,
   min-inline-size: 0;
   padding-inline: var(--spacing-2);
   border-radius: var(--radius-element);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--spacing-8);
 }
 
 .session-entry:hover {

@@ -135,6 +135,40 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
   );
 }
 
+// History retains unchanged rows. Keep the per-row actions and their callbacks
+// inside the memo boundary so selection only updates the old and new rows.
+const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, onPin, onAction}: {
+  row: SessionRow;
+  active: boolean;
+  pinned: boolean | undefined;
+  onSelect: SidebarProps['onSelect'];
+  onPin: SidebarProps['onPin'];
+  onAction: (action: SessionAction) => void;
+}) {
+  const title = sessionTitle(row);
+  const project = pinned ? row.project?.trim() : null;
+  const label = project ? `${title} · ${project}` : title;
+  const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : pinned ? 'Pinned' : undefined;
+  return (
+    <SidebarRow label={label} kind="Session" status={status} active={active}
+      onClick={() => onSelect(row.id)} actions={<>
+        <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
+          onClick={() => onAction({kind: 'move', row})} />
+        <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
+          onClick={() => onAction({kind: 'rename', row})} />
+        <RowAction label={pinned ? 'Unpin session' : 'Pin session'} target={title}
+          icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={pinned === undefined} onClick={() => onPin(row.id, !pinned)} />
+        <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
+          onClick={() => onAction({kind: 'delete', row})} />
+      </>}>
+      <VStack gap={0} className="row-label">
+        <Text maxLines={1} hasTruncateTooltip={false} weight={active ? 'semibold' : undefined}>{title}</Text>
+        {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
+      </VStack>
+    </SidebarRow>
+  );
+});
+
 export const Sidebar = memo(function Sidebar({
   history, sections: {pinned, projects, recent}, search, searching, onSearch, onSetProjectExpanded,
   pins, pinError, onPin, onRetryPins, projectPins, onPinProject, projectListError, onRetryProjects,
@@ -183,29 +217,8 @@ export const Sidebar = memo(function Sidebar({
   }
 
   function sessionRow(row: SessionRow) {
-    const title = sessionTitle(row);
-    const isPinned = pins?.has(row.id);
-    const project = isPinned ? row.project?.trim() : null;
-    const label = project ? `${title} · ${project}` : title;
-    const status = row.waiting ? 'Needs you' : row.working ? 'Running' : row.done ? 'Done' : isPinned ? 'Pinned' : undefined;
-    return (
-      <SidebarRow key={row.id} label={label} kind="Session" status={status} active={row.id === selection}
-        onClick={() => onSelect(row.id)} actions={<>
-          <RowAction label="Move to project" target={title} icon={<Icon icon={FolderIcon} size="xsm" />}
-            onClick={() => setAction({kind: 'move', row})} />
-          <RowAction label="Rename session" target={title} icon={<Icon icon={RenameIcon} size="xsm" />}
-            onClick={() => setAction({kind: 'rename', row})} />
-          <RowAction label={isPinned ? 'Unpin session' : 'Pin session'} target={title}
-            icon={<Icon icon={PinIcon} size="xsm" />} isDisabled={!pins} onClick={() => onPin(row.id, !isPinned)} />
-          <RowAction label="Delete session" target={title} icon={<Icon icon="close" size="xsm" />}
-            onClick={() => setAction({kind: 'delete', row})} />
-        </>}>
-        <VStack gap={0} className="row-label">
-          <Text maxLines={1} hasTruncateTooltip={false} weight={row.id === selection ? 'semibold' : undefined}>{title}</Text>
-          {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
-        </VStack>
-      </SidebarRow>
-    );
+    return <SessionEntry key={row.id} row={row} active={row.id === selection} pinned={pins?.has(row.id)}
+      onSelect={onSelect} onPin={onPin} onAction={setAction} />;
   }
 
   return (
