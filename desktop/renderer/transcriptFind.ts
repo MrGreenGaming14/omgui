@@ -1,6 +1,7 @@
 const messageMarker = 'data-transcript-message';
-const chrome = 'button, form, label, input, select, textarea, summary, details:not([open]),'
-  + ' [role="button"], [role="status"], svg, canvas, img, .sent-files, .transcript-file-header, .transcript-command-clock';
+const inlineText = '[data-transcript-text]';
+const chrome = `button:not(${inlineText}), form, label, input, select, textarea, summary, details:not([open]),`
+  + ` [role="button"]:not(${inlineText}), [role="status"], svg, canvas, img, .sent-files, .transcript-file-header, .transcript-command-clock`;
 
 export function createTranscriptTextMatcher(query: string) {
   if (!query) return null;

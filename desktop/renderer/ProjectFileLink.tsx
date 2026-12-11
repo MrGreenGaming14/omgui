@@ -9,7 +9,7 @@ export function ProjectFileLink({session, path, children}: {session: string; pat
   const [ownerDocument, setOwnerDocument] = useState<Document | null>(null);
   const onOpenChange = (open: boolean) => { if (!open) setOwnerDocument(null); };
   return <>
-    <Link type="inherit" hasUnderline aria-haspopup="dialog" onClick={({currentTarget}) => {
+    <Link type="inherit" hasUnderline aria-haspopup="dialog" data-transcript-text="" onClick={({currentTarget}) => {
       // Dialog restores focus to the control focused when it opens.
       currentTarget.focus({preventScroll: true});
       setOwnerDocument(currentTarget.ownerDocument);

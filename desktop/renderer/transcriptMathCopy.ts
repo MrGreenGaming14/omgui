@@ -12,13 +12,14 @@ const richTags: Readonly<Record<string, true>> = {
 type Equation = {element: HTMLElement; source: string};
 
 function mathAt(node: Node) {
-  const element = node instanceof Element ? node : node.parentElement;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return element?.closest<HTMLElement>(mathSelector);
 }
 
 function includesMath(range: Range) {
-  const root = range.commonAncestorContainer;
-  if (!(root instanceof Element || root instanceof Document)) return false;
+  const node = range.commonAncestorContainer;
+  if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_NODE) return false;
+  const root = node as Element | Document;
   for (const math of root.querySelectorAll(mathSelector)) {
     if (range.intersectsNode(math)) return true;
   }
@@ -26,19 +27,22 @@ function includesMath(range: Range) {
 }
 
 // Project selected text and safe formatting, never cloning live UI into the mirror.
-function appendSelected(target: HTMLElement, node: Node, range: Range, equations: Equation[]) {
-  if (!range.intersectsNode(node)) return;
-  if (node instanceof Text) {
+function appendSelected(target: HTMLElement, selected: Node, range: Range, equations: Equation[]) {
+  if (!range.intersectsNode(selected)) return;
+  if (selected.nodeType === Node.TEXT_NODE) {
+    const node = selected as Text;
     const start = node === range.startContainer ? range.startOffset : 0;
     const end = node === range.endContainer ? range.endOffset : node.length;
     target.append(node.data.slice(start, end));
     return;
   }
-  if (node instanceof HTMLElement) {
+  if (selected.nodeType === Node.ELEMENT_NODE) {
+    const node = selected as HTMLElement;
+    if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
     if (node.hidden || node.style.display === 'none' || node.matches('script, style, template, textarea, select')) return;
     const source = node.getAttribute(mathAttribute);
     if (source !== null) {
-      const element = document.createElement(source.startsWith('$$') ? 'p' : 'span');
+      const element = target.ownerDocument.createElement(source.startsWith('$$') ? 'p' : 'span');
       equations.push({element, source});
       target.append(element);
       return;
@@ -46,21 +50,21 @@ function appendSelected(target: HTMLElement, node: Node, range: Range, equations
     // Astryx uses div[role=paragraph]; a p gives innerText two line breaks.
     const tag = node.getAttribute('role') === 'paragraph' ? 'p' : node.localName;
     if (Object.hasOwn(richTags, tag)) {
-      const element = document.createElement(tag);
+      const element = target.ownerDocument.createElement(tag);
       if (node.style.whiteSpace) element.style.whiteSpace = node.style.whiteSpace;
       target.append(element);
       target = element;
     }
-  } else if (!(node instanceof Document)) {
+  } else if (selected.nodeType !== Node.DOCUMENT_NODE) {
     return;
   }
-  for (const child of node.childNodes) appendSelected(target, child, range, equations);
+  for (const child of selected.childNodes) appendSelected(target, child, range, equations);
 }
 
-export function copyTranscriptMath(event: ClipboardEvent) {
+export function copyTranscriptMath(event: ClipboardEvent, document: Document) {
   if (event.defaultPrevented || !event.clipboardData) return;
-  const {target} = event;
-  if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea'))) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.nodeType === Node.ELEMENT_NODE && (target.isContentEditable || target.matches('input, textarea'))) return;
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return;
   const selected = selection.getRangeAt(0);

@@ -31,6 +31,7 @@ import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 import {useConversationFind} from './ConversationFind';
+import {copyTranscriptMath} from './transcriptMathCopy';
 
 type Todo = NonNullable<Transcript['todos']>[number];
 
@@ -772,6 +773,13 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
   const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
   const transcript = useRef<HTMLDivElement>(null);
   const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll);
+  useEffect(() => {
+    const document = scroll.current?.ownerDocument;
+    if (!shown || !document) return;
+    const copy = (event: ClipboardEvent) => copyTranscriptMath(event, document);
+    document.addEventListener('copy', copy);
+    return () => document.removeEventListener('copy', copy);
+  }, [detached, scroll, shown]);
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
