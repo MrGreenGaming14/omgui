@@ -307,3 +307,44 @@ test('peer and remote shell actions require a gesture and validate keys, paths a
     ['omgui:remoteShellOpen', 'build-box'],
   ]);
 });
+
+test('a native gesture in a detached popup waives activation only for its own tile actions', async () => {
+  let active = false;
+  let borrowed: string | undefined;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge(
+    {invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')},
+    () => active,
+    action => {
+      borrowed = action;
+      return action === 'surfacesOpenFile';
+    },
+  );
+
+  assert.equal(await api.surfacesOpenFile(null), null);
+  assert.equal(borrowed, 'surfacesOpenFile');
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:surfacesOpenFile', null]]);
+
+  borrowed = undefined;
+  await assert.rejects(api.surfacesOpenUrl(null, 'example.com'), /requires a user gesture/);
+  assert.equal(borrowed, 'surfacesOpenUrl', 'main refused to lend this gesture');
+
+  borrowed = undefined;
+  await assert.rejects(api.terminalStart('harbor', '00000000-0000-4000-8000-000000000001'), /user gesture/);
+  assert.equal(borrowed, undefined, 'actions outside the detached tile allow list never ask for a borrowed gesture');
+
+  active = true;
+  borrowed = undefined;
+  await api.peersCopyKey('a'.repeat(64));
+  assert.equal(borrowed, undefined, 'the original user activation path still settles the request first');
+  assert.equal(invoke.mock.callCount(), 2);
+});
+
+test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {
+  const invoke = mock.fn(async () => assert.fail('Unexpected asynchronous IPC'));
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false, () => {
+    throw new Error('the popup closed');
+  });
+  await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+});

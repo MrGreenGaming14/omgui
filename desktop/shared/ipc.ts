@@ -11,6 +11,7 @@ import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+import {DETACHED_GESTURE_ACTIONS} from './detachedGesture';
 import {isNoteRevision, parseNoteProject} from './notes';
 import {localPngPath} from './localPng';
 
@@ -342,6 +343,12 @@ export const requests = {
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  detachedGesture: request<[string]>('detachedGesture', 1, ([action]) => {
+    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+      throw new TypeError('Invalid detached gesture action');
+    }
+    return [action];
+  }),
   userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
     if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
     return [revision];

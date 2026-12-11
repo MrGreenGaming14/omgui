@@ -585,3 +585,12 @@ test('rejects malformed or unbounded tile views before forwarding them', () => {
     assert.throws(() => parseTileNode(JSON.stringify(invalid)), /Invalid user tile view/);
   }
 });
+
+test('detached gesture requests carry only an allowlisted tile action', () => {
+  assert.deepEqual(requests.detachedGesture.parse(['surfacesOpenFile']), ['surfacesOpenFile']);
+  assert.deepEqual(requests.detachedGesture.parse(['peersAnswerRemoteDecision']), ['peersAnswerRemoteDecision']);
+  for (const action of ['terminalStart', 'deleteSession', 'authorizeTileWindow', 'surfaceOpenFile', '', null, 1]) {
+    assert.throws(() => requests.detachedGesture.parse([action]), /Invalid detached gesture action/);
+  }
+  assert.throws(() => requests.detachedGesture.parse(['surfacesOpenFile', 'extra']), /expects 1 arguments/);
+});

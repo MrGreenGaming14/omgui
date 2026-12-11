@@ -1,5 +1,6 @@
 import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
+import {createDetachedGestureGate} from './detachedGesture';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -517,6 +518,7 @@ async function start(): Promise<void> {
     restrictNavigation(contents);
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
+    const detachedGesture = createDetachedGestureGate();
     let detachedUserTiles = 0;
     const authorize = requests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
@@ -529,6 +531,18 @@ async function start(): Promise<void> {
         // Reject unauthenticated or malformed requests without issuing a name.
       }
       event.returnValue = frameName;
+    });
+    const detachedGestureRequest = requests.detachedGesture;
+    contents.ipc.on(detachedGestureRequest.channel, (event, ...args: unknown[]) => {
+      let granted = false;
+      try {
+        requireMainWindow(event);
+        const [action] = detachedGestureRequest.parse(args);
+        granted = detachedGesture.authorize(action);
+      } catch {
+        // Reject unauthenticated or malformed requests without lending a gesture.
+      }
+      event.returnValue = granted;
     });
     contents.setWindowOpenHandler((details) => {
       const tile = popupPolicy.take(details, performance.now());
@@ -553,6 +567,7 @@ async function start(): Promise<void> {
           restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
+          detachedGesture.attach(child, tile);
           const userTile = tile.startsWith("user:");
           // Detached tile content is a portal owned by the workspace renderer.
           // Keep live updates running when only a detached window is visible.

@@ -1,5 +1,6 @@
 import type { IpcRenderer } from 'electron';
 import type { OmguiApi } from '../shared/api';
+import { DETACHED_GESTURE_ACTIONS } from '../shared/detachedGesture';
 import { features, type FeatureApi } from '../shared/features';
 import { RENDERER_URL_ARG, requests, type Request } from '../shared/ipc';
 
@@ -32,9 +33,24 @@ export function shouldExposeOmguiBridge(isMainFrame: boolean, currentURL: string
 export function createOmguiBridge(
   ipc: Pick<IpcRenderer, 'invoke' | 'sendSync'>,
   hasUserActivation: () => boolean,
+  detachedGesture: (action: string) => boolean = () => false,
 ): OmguiApi {
   async function invoke<T>(request: Request<unknown[]>, args: readonly unknown[]): Promise<T> {
     return ipc.invoke(request.channel, ...request.parse(args));
+  }
+
+  // Detached tile portals run in this realm, so their genuine input never
+  // activates this document. Borrow main's action-scoped gesture only for the
+  // narrowed actions a detached tile may own; every other call keeps relying
+  // on this document's activation alone.
+  function hasGesture(action: string): boolean {
+    if (hasUserActivation()) return true;
+    if (!DETACHED_GESTURE_ACTIONS.has(action)) return false;
+    try {
+      return detachedGesture(action) === true;
+    } catch {
+      return false;
+    }
   }
 
   return {
@@ -64,10 +80,10 @@ export function createOmguiBridge(
       }
       if ((name === 'surfacesOpenUrl' || name === 'surfacesOpenFile' || name === 'surfacesConnect' ||
           name === 'surfacesOpenAvailable' || name === 'surfacesClose' || name === 'surfacesSetCapture' ||
-          name === 'surfacesOpenLink') && !hasUserActivation()) {
+          name === 'surfacesOpenLink') && !hasGesture(name)) {
         return Promise.reject(new Error('Opening or closing a surface requires a user gesture.'));
       }
-      if (Object.hasOwn(gesturePeerActions, name) && !hasUserActivation()) {
+      if (Object.hasOwn(gesturePeerActions, name) && !hasGesture(name)) {
         return Promise.reject(new Error(gesturePeerActions[name]));
       }
       if (name === 'importSession' && !hasUserActivation()) {
@@ -82,16 +98,16 @@ export function createOmguiBridge(
       if (name === 'setProjectFolder' && !hasUserActivation()) {
         return Promise.reject(new Error('Changing a project folder requires a user gesture.'));
       }
-      if (name === 'profilesExport' && !hasUserActivation()) {
+      if (name === 'profilesExport' && !hasGesture(name)) {
         return Promise.reject(new Error('Exporting a profile requires a user gesture.'));
       }
-      if (name === 'profilesImport' && !hasUserActivation()) {
+      if (name === 'profilesImport' && !hasGesture(name)) {
         return Promise.reject(new Error('Importing a profile requires a user gesture.'));
       }
-      if (name === 'profilesOpenFolder' && !hasUserActivation()) {
+      if (name === 'profilesOpenFolder' && !hasGesture(name)) {
         return Promise.reject(new Error('Opening the profile folder requires a user gesture.'));
       }
-      if (name === 'profilesDelete' && !hasUserActivation()) {
+      if (name === 'profilesDelete' && !hasGesture(name)) {
         return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
       }
       return invoke(request, args);
