@@ -25,7 +25,8 @@
     "@fontsource/noto-color-emoji": "5.3.4",
     "@stylexjs/stylex": "0.19.2",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "temml": "0.14.1"
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.19",

@@ -8,6 +8,7 @@ import {Link} from '@astryxdesign/core/Link';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
+import Temml from 'temml';
 import type {TranscriptActivity} from '../shared/api';
 import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
 import {parseTranscriptFileLink} from '../shared/transcriptFileLink';
@@ -98,8 +99,54 @@ function containsImage(node: ReactNode): boolean {
     && (node.type === markdownComponents.image || containsImage(node.props.children));
 }
 
+const maxMathLength = 4_096;
+
+function TranscriptMath({value, display}: {value: string; display: 'inline' | 'block'}) {
+  const ref = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const delimiter = display === 'block' ? '$$' : '$';
+    const source = `${delimiter}${value}${delimiter}`;
+    let rendered = false;
+    if (value.length <= maxMathLength) {
+      try {
+        Temml.render(value, node, {
+          displayMode: display === 'block',
+          trust: false,
+          throwOnError: true,
+          maxExpand: 500,
+          maxSize: [20, 200],
+        });
+        const math = node.firstElementChild;
+        // Equation references can produce links even without trust.
+        rendered = math?.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
+          && math.localName === 'math' && !math.querySelector('a');
+      } catch (error) {
+        if (!(error instanceof Temml.ParseError || error instanceof RangeError)) throw error;
+      }
+    }
+
+    if (rendered) {
+      node.dataset.transcriptMath = source;
+      node.style.userSelect = 'all';
+      node.style.whiteSpace = '';
+    } else {
+      delete node.dataset.transcriptMath;
+      node.style.userSelect = '';
+      node.style.whiteSpace = 'pre-wrap';
+      node.textContent = source;
+    }
+  }, [display, value]);
+
+  // Temml owns the wrapper's contents, so React leaves it empty.
+  return <Text as="span" type="inherit" color="inherit" display={display} ref={ref}>{null}</Text>;
+}
+
 // Raw HTML stays text, and these overrides never emit URLs or navigation targets.
 const markdownComponents: MarkdownComponents = {
+  math: TranscriptMath,
   link: function Link({href, children}) {
     const session = useContext(SessionContext);
     if (session && isRasterLink(href)) {

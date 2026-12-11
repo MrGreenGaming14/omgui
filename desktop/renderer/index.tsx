@@ -45,6 +45,7 @@ import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
 import './theme.css';
 import {attachTheme} from './liveTheme';
+import {copyTranscriptMath} from './transcriptMathCopy';
 
 type SessionKey = string | null;
 type SendFeedback = {message: string; failed?: boolean};
@@ -779,4 +780,5 @@ function Workspace() {
 }
 
 attachTheme(document.documentElement);
+document.addEventListener('copy', copyTranscriptMath);
 createRoot(document.getElementById('root')!).render(<Workspace />);
