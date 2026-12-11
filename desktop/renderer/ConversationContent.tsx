@@ -10,8 +10,10 @@ import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensi
 import {Text} from '@astryxdesign/core/Text';
 import type {TranscriptActivity} from '../shared/api';
 import {isRasterLink, localImagePath, type LocalImageStatus, referenceName} from '../shared/localImage';
+import {parseTranscriptFileLink} from '../shared/transcriptFileLink';
 import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
+import {ProjectFileLink} from './ProjectFileLink';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
 import {createTranscriptFootnotes} from './transcriptFootnoteModel';
@@ -90,13 +92,27 @@ function textLabel(node: ReactNode): string {
     ? node.props.alt ?? textLabel(node.props.children) : '';
 }
 
+function containsImage(node: ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(containsImage);
+  return isValidElement<{children?: ReactNode}>(node)
+    && (node.type === markdownComponents.image || containsImage(node.props.children));
+}
+
 // Raw HTML stays text, and these overrides never emit URLs or navigation targets.
 const markdownComponents: MarkdownComponents = {
   link: function Link({href, children}) {
     const session = useContext(SessionContext);
-    return session && isRasterLink(href)
-      ? <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />
-      : <>{children}</>;
+    if (session && isRasterLink(href)) {
+      return <ImageReference key={`${session}\0${href}`} session={session} target={href} description={textLabel(children).trim()} />;
+    }
+    if (session) {
+      const path = parseTranscriptFileLink(href);
+      // An image child can render its own button; don't nest it in another one.
+      if (path && !containsImage(children)) {
+        return <ProjectFileLink key={`${session}\0${href}`} session={session} path={path}>{children}</ProjectFileLink>;
+      }
+    }
+    return <>{children}</>;
   },
   image: function Image({src, alt}) {
     const session = useContext(SessionContext);
