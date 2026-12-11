@@ -372,17 +372,25 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
 
   return (
     <VStack gap={2} className="composer-area">
-      <HStack className="composer-context" gap={3} vAlign="center" wrap="wrap" aria-label="Session context">
-        {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
-        {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
-        {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
-        {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
-          isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
+      <HStack className="composer-context" gap={3} vAlign="center" hAlign="between" wrap="wrap" aria-label="Session context">
+        <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-leading">
+          {id ? <Text color="secondary">{harnessNames[harness ?? ''] ?? harness}</Text> : <HarnessPicker {...newSession} />}
+          {options.project && <Text color="secondary" maxLines={1}>{options.project}</Text>}
+        </HStack>
+        {(context?.mode || !id) && (
+          <HStack gap={3} vAlign="center" wrap="wrap" className="composer-context-trailing">
+            {context?.mode && <Text color="secondary">{context.mode === 'normal' ? 'Normal' : context.mode}</Text>}
+            {!id && <Button label="Start session" tooltip="Start without sending your draft" variant="ghost" size="sm"
+              isDisabled={!canStart && !newSession.starting} isLoading={newSession.starting} onClick={() => newSession.start(false)} />}
+          </HStack>
+        )}
       </HStack>
       {context?.cwd && <HStack gap={2} vAlign="center" className="composer-directory">
         <Icon icon={FolderIcon} size="sm" color="secondary" />
-        <Text color="secondary" maxLines={1}>{context.cwd}</Text>
-        {context.branch && <Text color="secondary" maxLines={1}>{context.branch}</Text>}
+        <StackItem size="fill" className="composer-directory-path">
+          <Text color="secondary" maxLines={1}>{context.cwd}</Text>
+        </StackItem>
+        {context.branch && <Text color="secondary" maxLines={1} className="composer-branch">{context.branch}</Text>}
       </HStack>}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
@@ -428,11 +436,11 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
             <AttachImages insert={insertImages} />
             <SessionControls session={id} harness={id ? harness ?? null : newSession.harness || null}
               onModelReady={setModelReady} chooseProjectModel={!id && cliReady ? () => newSession.start(false) : undefined} />
-            <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
             <VisuallyHidden id={shortcuts}>Shift+Enter for a new line. While working, {busyHelp}</VisuallyHidden>
           </>
         )}
-        sendButton={<HStack gap={1} vAlign="center">
+        sendButton={<HStack gap={1} vAlign="center" wrap="wrap" className="composer-send-actions">
+          <Button label="Rules" size="sm" variant="ghost" onClick={options.openRules} />
           {working &&
           <Button label="Interrupt" tooltip="Interrupt" variant="secondary" size="sm" isIconOnly
             isDisabled={!canInterrupt} icon={<Icon icon="stop" size="sm" />} onClick={() => {
@@ -460,29 +468,47 @@ function ReadError({message, retry}: {message: string; retry: () => void}) {
 // Match ChatLayout's default threshold for resuming follow at the bottom.
 const followThreshold = 10;
 
-function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<string, number>) {
+function isNearBottom(scroller: HTMLElement) {
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= followThreshold;
+}
+
+function useTranscriptScroll(id: string | null, ready: boolean, hasComposer: boolean, positions: Map<string, number>) {
   const ref = useRef<HTMLDivElement>(null);
+  const followingRef = useRef(true);
+  const restoringRef = useRef(false);
+  const lastTopRef = useRef(0);
+  const composerAttachedRef = useRef<{id: string | null; ready: boolean; hasComposer: boolean} | null>(null);
+
   useEffect(() => {
     const scroller = ref.current;
     if (!id || !ready || !scroller) return;
     const saved = positions.get(id);
-    let lastTop = scroller.scrollTop;
+    lastTopRef.current = scroller.scrollTop;
+    followingRef.current = saved === undefined;
+    restoringRef.current = saved !== undefined;
     let restore: ResizeObserver | undefined;
     const remember = () => {
-      if (restore || !scroller.clientHeight) return;
-      const {clientHeight, scrollHeight, scrollTop} = scroller;
-      if (scrollHeight - clientHeight - scrollTop <= followThreshold) positions.delete(id);
-      // Don't save intermediate positions while Astryx is following new content.
-      else if (scrollTop < lastTop || positions.has(id)) positions.set(id, scrollTop);
-      lastTop = scrollTop;
+      if (restoringRef.current || !scroller.clientHeight) return;
+      const {scrollTop} = scroller;
+      if (isNearBottom(scroller)) {
+        positions.delete(id);
+        followingRef.current = true;
+      } else if (scrollTop < lastTopRef.current || positions.has(id)) {
+        // Don't save intermediate positions while Astryx is following new content.
+        positions.set(id, scrollTop);
+        followingRef.current = false;
+      }
+      lastTopRef.current = scrollTop;
     };
     const jumpToLatest = (event: MouseEvent) => {
       if (!(event.target as Element).closest('.astryx-chat-layout-scroll-button button')) return;
       // A switch during Astryx's jump animation should still return to latest.
       restore?.disconnect();
       restore = undefined;
+      restoringRef.current = false;
       positions.delete(id);
-      lastTop = scroller.scrollTop;
+      followingRef.current = true;
+      lastTopRef.current = scroller.scrollTop;
     };
     if (saved !== undefined) {
       // ChatLayout positions at latest on mount (rAF) and on the list's first
@@ -492,7 +518,8 @@ function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<s
         if (!scroller.clientHeight) return;
         restore?.disconnect();
         restore = undefined;
-        lastTop = scroller.scrollTop;
+        restoringRef.current = false;
+        lastTopRef.current = scroller.scrollTop;
         scroller.scrollTo({top: saved, behavior: 'instant'});
         remember();
       });
@@ -502,10 +529,42 @@ function useTranscriptScroll(id: string | null, ready: boolean, positions: Map<s
     scroller.addEventListener('click', jumpToLatest, true);
     return () => {
       restore?.disconnect();
+      restoringRef.current = false;
       scroller.removeEventListener('scroll', remember);
       scroller.removeEventListener('click', jumpToLatest, true);
     };
   }, [id, ready, positions]);
+
+  useEffect(() => {
+    const previousAttachment = composerAttachedRef.current;
+    composerAttachedRef.current = {id, ready, hasComposer};
+    const scroller = ref.current;
+    if (!id || !ready || !hasComposer || !scroller) return;
+    const composer = scroller.querySelector('.composer-area');
+    if (!composer) return;
+    const reattached = previousAttachment?.id === id && previousAttachment.ready === true && !previousAttachment.hasComposer;
+    if (reattached && !restoringRef.current && followingRef.current && scroller.clientHeight) {
+      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
+      lastTopRef.current = scroller.scrollTop;
+      positions.delete(id);
+    }
+    let previousHeight: number | undefined;
+    const observer = new ResizeObserver(entries => {
+      if (!scroller.clientHeight || !composer.isConnected) return;
+      const entry = entries[entries.length - 1];
+      const height = entry?.borderBoxSize?.[0]?.blockSize ?? composer.getBoundingClientRect().height;
+      const priorHeight = previousHeight;
+      previousHeight = height;
+      if (priorHeight === undefined || height <= priorHeight) return;
+      if (restoringRef.current || !followingRef.current) return;
+      scroller.scrollTo({top: scroller.scrollHeight, behavior: 'instant'});
+      lastTopRef.current = scroller.scrollTop;
+      positions.delete(id);
+    });
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [id, ready, hasComposer, positions]);
+
   return ref;
 }
 
@@ -537,7 +596,7 @@ function Conversation({options, read, shown, positions, needsInput, status, comp
     </VStack>
   );
   const messages = data?.messages;
-  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length), positions);
+  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
   const messageRows = useMemo(() => {
     if (!id || !messages) return;
     const latestPreview = latestToolPreviewId(messages, working);
