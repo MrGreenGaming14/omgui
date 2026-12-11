@@ -239,8 +239,7 @@ function openDialogIn(doc: ShortcutDocument): boolean {
     .some(node => (node.getClientRects?.().length ?? 1) > 0);
 }
 
-function isDialogOrPickerOpen(target: ShortcutEvent['target'], dialogOpen?: boolean): boolean {
-  if (dialogOpen) return true;
+function isDialogOrPickerOpen(target: ShortcutEvent['target']): boolean {
   const element = asShortcutTarget(target);
   if (!element) return false;
   if (typeof element.closest === 'function' && element.closest(`[popover]:popover-open, ${targetDialogSelector}`)) return true;
@@ -258,8 +257,7 @@ function isEditableOrTerminalTarget(target: ShortcutEvent['target']): boolean {
   return typeof element.closest === 'function' && Boolean(element.closest(editableOrTerminalSelector));
 }
 
-function matchesChord(event: ShortcutEvent, chord: KeyChord, platform: string): boolean {
-  const mac = isMacPlatform(platform);
+function matchesChord(event: ShortcutEvent, chord: KeyChord, mac: boolean): boolean {
   const expectedCtrl = chord.modifiers.includes('ctrl') || (!mac && chord.modifiers.includes('primary'));
   const expectedMeta = chord.modifiers.includes('meta') || (mac && chord.modifiers.includes('primary'));
   const expectedAlt = chord.modifiers.includes('alt');
@@ -283,14 +281,13 @@ export function matchShortcut(event: ShortcutEvent, options: MatchShortcutOption
   if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) {
     return null;
   }
-  if (isDialogOrPickerOpen(event.target, options.dialogOpen)) {
-    return null;
-  }
-  const platform = options.platform ?? '';
-  const restrictedTarget = isEditableOrTerminalTarget(event.target);
+  const mac = isMacPlatform(options.platform ?? '');
+  let restrictedTarget: boolean | undefined;
   for (const entry of KEYMAP) {
-    if (restrictedTarget && !entry.global) continue;
-    if (matchesChord(event, entry.keys, platform)) return entry;
+    if (!matchesChord(event, entry.keys, mac)) continue;
+    if (options.dialogOpen) return null;
+    if (!entry.global && (restrictedTarget ??= isEditableOrTerminalTarget(event.target))) continue;
+    return isDialogOrPickerOpen(event.target) ? null : entry;
   }
   return null;
 }

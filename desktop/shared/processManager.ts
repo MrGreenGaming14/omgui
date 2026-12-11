@@ -1,0 +1,374 @@
+import type {Request} from './ipc';
+
+export const PROCESS_MANAGER_REFRESH_MS = 2_000;
+const MAX_GROUP_ID = '18446744073709551615';
+const MAX_GROUPS = 256;
+const MAX_TEXT_LENGTH = 4_096;
+
+export type WorkloadProtection =
+  | {
+      kind: 'active';
+      limits: {
+        tasks: number;
+        memoryHigh: number;
+        memoryMax: number;
+        cpuPercent: number;
+      };
+    }
+  | {
+      kind: 'unavailable';
+      reason: string;
+    };
+
+export type PressureState = 'normal' | 'watch' | 'hold';
+
+export type PressureReason =
+  | 'sustained_memory_stalls'
+  | 'low_memory_headroom'
+  | 'sustained_memory_pressure'
+  | 'oom_kill'
+  | 'recovered'
+  | 'scope_changed';
+
+export interface WorkloadPressure {
+  available: boolean;
+  state: PressureState;
+  enforce: boolean;
+  sampleSeq: number;
+  sampledAtUnixMs: number | null;
+  hostHeadroomPct: number | null;
+  cgroupHeadroomPct: number | null;
+  memorySomeAvg10Pct: number | null;
+  memoryFullAvg10Pct: number | null;
+  lastReason: PressureReason | null;
+}
+
+export interface WorkloadUsage {
+  tasks: number;
+  memory: number;
+  resident: number;
+  cpuUsec: number;
+  taskLimitHits: number;
+  memoryThrottles: number;
+  oomKills: number;
+}
+
+export type WorkloadOwner =
+  | {kind: 'session'; sessionId: string; title: string | null}
+  | {kind: 'terminal'; terminalId: string; label: string}
+  | {kind: 'job'; label: string};
+
+export type WorkloadState = 'running' | 'working' | 'waiting' | 'idle' | 'paused' | 'exited';
+
+export interface WorkloadGroup {
+  id: string;
+  owner: WorkloadOwner;
+  label: string;
+  state: WorkloadState;
+  stateDetail: string;
+  paused: boolean;
+  canInterrupt: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  canStop: boolean;
+  usage: WorkloadUsage;
+}
+
+export interface WorkloadSnapshot {
+  sampledMs: number;
+  sampledAtUnixMs: number;
+  protection: WorkloadProtection;
+  pressure: WorkloadPressure;
+  total: WorkloadUsage;
+  groups: WorkloadGroup[];
+}
+
+export interface WorkloadStopTicket {
+  ticket: string;
+  groupId: string;
+  label: string;
+}
+
+export interface ProcessManagerApi {
+  processManagerSnapshot(): Promise<WorkloadSnapshot>;
+  processManagerInterrupt(groupId: string): Promise<void>;
+  processManagerPause(groupId: string): Promise<void>;
+  processManagerResume(groupId: string): Promise<void>;
+  processManagerRequestStop(groupId: string): Promise<WorkloadStopTicket>;
+  processManagerConfirmStop(groupId: string, ticket: string): Promise<void>;
+}
+
+function request<Args extends unknown[]>(
+  method: keyof ProcessManagerApi,
+  arity: number,
+  parse: (args: readonly unknown[]) => Args,
+): Request<Args> {
+  return {
+    channel: `omgui:${method}`,
+    parse(args) {
+      if (args.length !== arity) throw new TypeError(`${method} expects ${arity} arguments`);
+      return parse(args);
+    },
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+}
+
+function isOptionalPercent(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
+}
+
+function parseBoundedText(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.length > MAX_TEXT_LENGTH || /[\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError(`Invalid ${label}`);
+  }
+  return value;
+}
+
+export function parseWorkloadGroupId(value: unknown): string {
+  if (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_GROUP_ID.length &&
+    !/[^0-9]/.test(value) &&
+    value[0] !== '0' &&
+    (value.length < MAX_GROUP_ID.length || value <= MAX_GROUP_ID)
+  ) {
+    return value;
+  }
+  throw new TypeError('Invalid workload group ID');
+}
+
+export function parseStopTicket(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
+    throw new TypeError('Invalid workload stop confirmation');
+  }
+  return value;
+}
+
+export const processManagerRequests = {
+  processManagerSnapshot: request('processManagerSnapshot', 0, (): [] => []),
+  processManagerInterrupt: request('processManagerInterrupt', 1, ([groupId]): [string] => [
+    parseWorkloadGroupId(groupId),
+  ]),
+  processManagerPause: request('processManagerPause', 1, ([groupId]): [string] => [
+    parseWorkloadGroupId(groupId),
+  ]),
+  processManagerResume: request('processManagerResume', 1, ([groupId]): [string] => [
+    parseWorkloadGroupId(groupId),
+  ]),
+  processManagerRequestStop: request('processManagerRequestStop', 1, ([groupId]): [string] => [
+    parseWorkloadGroupId(groupId),
+  ]),
+  processManagerConfirmStop: request('processManagerConfirmStop', 2, ([groupId, ticket]): [string, string] => [
+    parseWorkloadGroupId(groupId),
+    parseStopTicket(ticket),
+  ]),
+};
+
+function parseUsage(value: unknown, label: string): WorkloadUsage {
+  if (!isPlainRecord(value)) throw new TypeError(`Invalid ${label}`);
+  const {tasks, memory, resident, cpuUsec, taskLimitHits, memoryThrottles, oomKills} = value;
+  if (
+    !isNonNegativeInt(tasks) ||
+    !isNonNegativeInt(memory) ||
+    !isNonNegativeInt(resident) ||
+    !isNonNegativeInt(cpuUsec) ||
+    !isNonNegativeInt(taskLimitHits) ||
+    !isNonNegativeInt(memoryThrottles) ||
+    !isNonNegativeInt(oomKills)
+  ) {
+    throw new TypeError(`Invalid ${label}`);
+  }
+  return {tasks, memory, resident, cpuUsec, taskLimitHits, memoryThrottles, oomKills};
+}
+
+function parseProtection(value: unknown): WorkloadProtection {
+  if (!isPlainRecord(value)) throw new TypeError('Invalid workload protection');
+  if (value.kind === 'active') {
+    if (!isPlainRecord(value.limits)) throw new TypeError('Invalid workload limits');
+    const {tasks, memoryHigh, memoryMax, cpuPercent} = value.limits;
+    if (
+      !isNonNegativeInt(tasks) ||
+      !isNonNegativeInt(memoryHigh) ||
+      !isNonNegativeInt(memoryMax) ||
+      !isNonNegativeInt(cpuPercent)
+    ) {
+      throw new TypeError('Invalid workload limits');
+    }
+    return {kind: 'active', limits: {tasks, memoryHigh, memoryMax, cpuPercent}};
+  }
+  if (value.kind === 'unavailable') {
+    return {kind: 'unavailable', reason: parseBoundedText(value.reason, 'protection unavailable reason')};
+  }
+  throw new TypeError('Invalid workload protection kind');
+}
+
+function isPressureState(value: unknown): value is PressureState {
+  return value === 'normal' || value === 'watch' || value === 'hold';
+}
+
+function isPressureReason(value: unknown): value is PressureReason {
+  return (
+    value === 'sustained_memory_stalls' ||
+    value === 'low_memory_headroom' ||
+    value === 'sustained_memory_pressure' ||
+    value === 'oom_kill' ||
+    value === 'recovered' ||
+    value === 'scope_changed'
+  );
+}
+
+function parsePressure(value: unknown): WorkloadPressure {
+  if (!isPlainRecord(value)) throw new TypeError('Invalid workload pressure');
+  const {
+    available,
+    state,
+    enforce,
+    sampleSeq,
+    sampledAtUnixMs,
+    hostHeadroomPct,
+    cgroupHeadroomPct,
+    memorySomeAvg10Pct,
+    memoryFullAvg10Pct,
+    lastReason,
+  } = value;
+  if (
+    typeof available !== 'boolean' ||
+    !isPressureState(state) ||
+    typeof enforce !== 'boolean' ||
+    !isNonNegativeInt(sampleSeq) ||
+    (sampledAtUnixMs !== null && !isNonNegativeInt(sampledAtUnixMs)) ||
+    !isOptionalPercent(hostHeadroomPct) ||
+    !isOptionalPercent(cgroupHeadroomPct) ||
+    !isOptionalPercent(memorySomeAvg10Pct) ||
+    !isOptionalPercent(memoryFullAvg10Pct) ||
+    (lastReason !== null && !isPressureReason(lastReason))
+  ) {
+    throw new TypeError('Invalid workload pressure');
+  }
+  return {
+    available,
+    state,
+    enforce,
+    sampleSeq,
+    sampledAtUnixMs,
+    hostHeadroomPct,
+    cgroupHeadroomPct,
+    memorySomeAvg10Pct,
+    memoryFullAvg10Pct,
+    lastReason,
+  };
+}
+
+function parseOwner(value: unknown): WorkloadOwner {
+  if (!isPlainRecord(value)) throw new TypeError('Invalid workload owner');
+  switch (value.kind) {
+    case 'session': {
+      const sessionId = parseBoundedText(value.sessionId, 'workload session ID');
+      if (!sessionId) throw new TypeError('Invalid workload session ID');
+      const title = value.title === null ? null : parseBoundedText(value.title, 'workload session title');
+      return {kind: 'session', sessionId, title};
+    }
+    case 'terminal': {
+      const terminalId = parseWorkloadGroupId(value.terminalId);
+      const label = parseBoundedText(value.label, 'workload terminal label');
+      return {kind: 'terminal', terminalId, label};
+    }
+    case 'job':
+      return {kind: 'job', label: parseBoundedText(value.label, 'workload job label')};
+    default:
+      throw new TypeError('Invalid workload owner kind');
+  }
+}
+
+function isWorkloadState(value: unknown): value is WorkloadState {
+  return (
+    value === 'running' ||
+    value === 'working' ||
+    value === 'waiting' ||
+    value === 'idle' ||
+    value === 'paused' ||
+    value === 'exited'
+  );
+}
+
+function parseGroup(value: unknown, index: number): WorkloadGroup {
+  if (!isPlainRecord(value)) throw new TypeError(`Invalid workload group at index ${index}`);
+  const {
+    id,
+    owner,
+    label,
+    state,
+    stateDetail,
+    paused,
+    canInterrupt,
+    canPause,
+    canResume,
+    canStop,
+    usage,
+  } = value;
+  if (
+    !isWorkloadState(state) ||
+    typeof paused !== 'boolean' ||
+    typeof canInterrupt !== 'boolean' ||
+    typeof canPause !== 'boolean' ||
+    typeof canResume !== 'boolean' ||
+    typeof canStop !== 'boolean'
+  ) {
+    throw new TypeError(`Invalid workload group at index ${index}`);
+  }
+  return {
+    id: parseWorkloadGroupId(id),
+    owner: parseOwner(owner),
+    label: parseBoundedText(label, 'workload group label'),
+    state,
+    stateDetail: parseBoundedText(stateDetail, 'workload group state detail'),
+    paused,
+    canInterrupt,
+    canPause,
+    canResume,
+    canStop,
+    usage: parseUsage(usage, `workload group usage at index ${index}`),
+  };
+}
+
+export function parseWorkloadSnapshot(json: string): WorkloadSnapshot {
+  const parsed: unknown = JSON.parse(json);
+  if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload snapshot');
+  const {sampledMs, sampledAtUnixMs, protection, pressure, total, groups} = parsed;
+  if (
+    !isNonNegativeInt(sampledMs) ||
+    !isNonNegativeInt(sampledAtUnixMs) ||
+    !Array.isArray(groups) ||
+    groups.length > MAX_GROUPS
+  ) {
+    throw new TypeError('Invalid workload snapshot');
+  }
+  return {
+    sampledMs,
+    sampledAtUnixMs,
+    protection: parseProtection(protection),
+    pressure: parsePressure(pressure),
+    total: parseUsage(total, 'workload total usage'),
+    groups: groups.map(parseGroup),
+  };
+}
+
+export function parseWorkloadStopTicket(json: string): WorkloadStopTicket {
+  const parsed: unknown = JSON.parse(json);
+  if (!isPlainRecord(parsed)) throw new TypeError('Invalid workload stop ticket');
+  return {
+    ticket: parseStopTicket(parsed.ticket),
+    groupId: parseWorkloadGroupId(parsed.groupId),
+    label: parseBoundedText(parsed.label, 'workload stop label'),
+  };
+}

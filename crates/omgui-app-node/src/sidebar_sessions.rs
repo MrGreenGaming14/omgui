@@ -1,6 +1,10 @@
+use std::path::{Path, PathBuf};
+
 use napi::{Error, Result, Status};
 use napi_derive::napi;
 use omgui_core::{Draft, PatchSink, attr};
+use omgui_harness::native::{OPENCODE, harness_of};
+use omgui_harness::registry::find;
 use omgui_projects::FileSettingsStore;
 use omgui_util::error::{Errc, fail};
 
@@ -99,4 +103,131 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
         eprintln!("Could not remove deleted session from pins: {error}");
     }
     Ok(())
+}
+
+pub(crate) fn export_extension(harness: &str, xml: bool) -> &'static str {
+    if xml {
+        "xml"
+    } else if harness == OPENCODE {
+        "json"
+    } else {
+        "jsonl"
+    }
+}
+
+fn harness_label(harness: &str) -> &str {
+    find(harness).map_or(harness, |entry| entry.label)
+}
+
+fn parse_transfer_path(raw: &str, message: &str) -> Result<PathBuf> {
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err(Error::new(Status::InvalidArg, message));
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(Error::new(Status::InvalidArg, message));
+    }
+    Ok(path)
+}
+
+#[napi]
+async fn session_export_extension(data_dir: String, id: String, xml: bool) -> Result<String> {
+    validate_session_id(&id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    if xml {
+        return lease.history(move |app| {
+            let app = app.ok_or_else(|| Error::from_reason("Session not found"))?;
+            app.snapshot(&id).map_err(|error| operation_error("Read session", error))?;
+            Ok(export_extension("", true).to_owned())
+        }).await;
+    }
+    let app = lease.load().await?.clone();
+    blocking(move || {
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Read session", error))?;
+        let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or_default();
+        if harness.is_empty() {
+            return Err(Error::from_reason("Can't export a session without a harness"));
+        }
+        let label = harness_label(harness);
+        if app.adapter(harness).filter(|adapter| adapter.capabilities().export).is_none() {
+            return Err(Error::from_reason(format!("{label} sessions can't be exported")));
+        }
+        Ok(export_extension(harness, false).to_owned())
+    }).await
+}
+
+#[napi]
+async fn export_session(data_dir: String, id: String, out_path: String, xml: bool) -> Result<()> {
+    validate_session_id(&id)?;
+    let out = parse_transfer_path(&out_path, "Choose an absolute export file path")?;
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.load().await?.clone();
+    blocking(move || {
+        if let Some(parent) = out.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|error| operation_error("Prepare export folder", error))?;
+        }
+        if xml {
+            return app.library().export_xml(&id, &out).map_err(|error| operation_error("Export session XML", error));
+        }
+        let dom = app.snapshot(&id).map_err(|error| operation_error("Read session", error))?;
+        let harness = dom.root().and_then(|root| root.str_attr(attr::HARNESS)).unwrap_or_default();
+        if harness.is_empty() {
+            return Err(Error::from_reason("Can't export a session without a harness"));
+        }
+        let label = harness_label(harness);
+        let adapter = app.adapter(harness).filter(|adapter| adapter.capabilities().export)
+            .ok_or_else(|| Error::from_reason(format!("{label} sessions can't be exported")))?;
+        app.library().export(adapter.as_ref(), &id, &out).map_err(|error| operation_error("Export session", error))
+    }).await
+}
+
+#[napi]
+async fn import_session(data_dir: String, native_path: String) -> Result<String> {
+    let path = parse_transfer_path(&native_path, "Choose an absolute session file path")?;
+    let lease = Lease::acquire(data_dir).await?;
+    let app = lease.load().await?.clone();
+    blocking(move || {
+        if !path.is_file() {
+            return Err(Error::from_reason(format!("{} isn't a readable session file", path.display())));
+        }
+        let harness = harness_of(&path)
+            .ok_or_else(|| Error::from_reason(format!("{} isn't a session file of a known harness", path.display())))?;
+        let adapter = app.adapter(harness).filter(|adapter| adapter.capabilities().import)
+            .ok_or_else(|| Error::from_reason(format!("This app can't import {} sessions", harness_label(harness))))?;
+        let id = omgui_util::text::unique("omgui");
+        app.library().import(adapter.as_ref(), &path, &id, app.node())
+            .map_err(|error| operation_error("Import session", error))?;
+        if let Err(error) = app.library().close(&id) {
+            eprintln!("Could not close imported session {id}: {error}");
+        }
+        Ok(id)
+    }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_export_extensions_by_format_and_harness() {
+        assert_eq!(export_extension("omp", false), "jsonl");
+        assert_eq!(export_extension("claude-code", false), "jsonl");
+        assert_eq!(export_extension("codex", false), "jsonl");
+        assert_eq!(export_extension("opencode", false), "json");
+        assert_eq!(export_extension("opencode", true), "xml");
+        assert_eq!(export_extension("", true), "xml");
+    }
+
+    #[test]
+    fn rejects_relative_and_empty_transfer_paths() {
+        assert!(parse_transfer_path("", "bad").is_err());
+        assert!(parse_transfer_path("   ", "bad").is_err());
+        assert!(parse_transfer_path("relative/session.jsonl", "bad").is_err());
+        assert!(parse_transfer_path("/tmp/ok\0.jsonl", "bad").is_err());
+        let valid = if cfg!(windows) { r"C:\sessions\out.jsonl" } else { "/tmp/out.jsonl" };
+        assert_eq!(parse_transfer_path(valid, "bad").unwrap(), Path::new(valid));
+        // A dialog path keeps trailing whitespace; trimming could pick a different file.
+        let spaced = format!("{valid} ");
+        assert_eq!(parse_transfer_path(&spaced, "bad").unwrap(), Path::new(&spaced));
+    }
 }
