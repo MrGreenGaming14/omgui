@@ -124,6 +124,7 @@ function IconButton({label, icon, onClick, popover, disabled, draggable, onDragS
 
 const tabId = (tile: Tile) => `workbench-tab-${tile}`;
 const panelId = (tile: Tile) => `workbench-panel-${tile}`;
+const messageSelector = 'textarea[aria-label="Message"]';
 
 function refocusTab() {
   requestAnimationFrame(() => {
@@ -445,13 +446,16 @@ type WorkbenchProps = {
   unavailable: readonly UnavailableUserTile[];
   author: AuthorControls;
   compact: boolean;
+  initialSessionReady: boolean;
   revealSidebarRequest?: number;
   dialogOpen?: boolean;
 };
 
-export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, revealSidebarRequest, dialogOpen}: WorkbenchProps) {
+export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
+  revealSidebarRequest, dialogOpen}: WorkbenchProps) {
   const {layout, dispatch, restoreTile} = useLayout();
   const workbench = useRef<HTMLElement>(null);
+  const startupFocus = useRef<LayoutState | 'settled'>(undefined);
   const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
   // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
@@ -516,6 +520,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     // event path still identifies the pane they are physically docked in.
     const element = workbench.current!;
     function focusPane(event: Event) {
+      startupFocus.current = 'settled';
       const pane = (event.target as Element).closest<HTMLElement>('[data-pane]')?.dataset.pane;
       if (pane && pane !== focus) dispatch({type: 'focus', pane});
     }
@@ -526,6 +531,26 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       element.removeEventListener('focusin', focusPane, true);
     };
   }, [dispatch, focus]);
+
+  useLayoutEffect(() => {
+    if (!layout || startupFocus.current === 'settled') return;
+    startupFocus.current ??= layout;
+    if (startupFocus.current !== layout || dialogOpen || document.activeElement !== document.body) {
+      startupFocus.current = 'settled';
+      return;
+    }
+    const tile = compact ? 'chat' : (maximized ?? allPanes.find(pane => pane.id === layout.focus)!).active;
+    const editor = tile === 'chat' || tile === 'composer'
+      ? document.getElementById(panelId(tile))?.querySelector<HTMLTextAreaElement>(messageSelector)
+      : undefined;
+    // Selecting the initial session remounts Chat. Wait for that commit only
+    // if Message is the target; a selected tab doesn't depend on history.
+    if (editor && !initialSessionReady) return;
+
+    startupFocus.current = 'settled';
+    if (editor) editor.focus({preventScroll: true});
+    else if (!compact) document.getElementById(tabId(tile))?.focus();
+  }, [allPanes, compact, dialogOpen, initialSessionReady, layout, maximized]);
 
   useLayoutEffect(() => {
     if (locked || compact) return;
@@ -677,7 +702,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     if ((tile === 'files' || tile === 'terminal' || tile === 'diff') && placed.has('chat')
       && allPanes.some(pane => pane.active === tile)) {
       restoreTile('chat');
-      requestAnimationFrame(() => workbench.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus());
+      requestAnimationFrame(() => workbench.current?.querySelector<HTMLTextAreaElement>(messageSelector)?.focus());
       return;
     }
     refocusTab();
