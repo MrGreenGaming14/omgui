@@ -18,6 +18,25 @@ test('an unresolved navigation fails closed instead of reusing the previous sele
   assert.throws(() => session.resolve('old-session'), /could not resolve the destination session/);
 });
 
+test('two prompts after New Session send to the same newly launched session', async () => {
+  const session = createActionSession();
+  session.begin();
+  session.move(null);
+
+  const launched = await session.promptTarget('old-session', async () => 'new-session');
+  const subsequent = await session.promptTarget('old-session', async () => assert.fail('started a second session'));
+
+  assert.deepEqual([launched, subsequent], ['new-session', 'new-session']);
+});
+
+test('a cancelled launch does not route a prompt back to the previous session', async () => {
+  const session = createActionSession();
+  session.begin();
+  session.move(null);
+  await assert.rejects(session.promptTarget('old-session', async () => undefined), /could not start the destination session/);
+  assert.equal(session.resolve('old-session'), null);
+});
+
 test('each run starts and ends with the current selection', () => {
   const session = createActionSession();
   session.move('leftover');

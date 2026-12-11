@@ -609,6 +609,7 @@ function Workspace() {
       if (stillHere) select(session);
       refreshHistory();
       if (submitted) void send(session, submitted);
+      return session;
     } catch (error) {
       if (submitted) {
         drafts.restore(null, submitted);
@@ -640,12 +641,13 @@ function Workspace() {
       runWorkspaceCommand('session.new');
     },
     stepSession: direction => {
-      const destination = direction === 'next' ? nextVisibleSession(sections, id) : previousVisibleSession(sections, id);
+      const current = actionSession.resolve(id);
+      const destination = direction === 'next' ? nextVisibleSession(sections, current) : previousVisibleSession(sections, current);
       actionSession.move(destination);
       if (destination !== undefined) select(destination);
     },
     stepProject: direction => {
-      const destination = stepProjectSession(sections, id, direction === 'next');
+      const destination = stepProjectSession(sections, actionSession.resolve(id), direction === 'next');
       actionSession.move(destination);
       if (destination !== undefined) select(destination);
     },
@@ -665,11 +667,11 @@ function Workspace() {
       focusEditor();
     },
     sendPrompt: async text => {
-      const session = actionSession.resolve(id);
-      if (session) return send(session, {...emptyDraft, text});
-      if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
-      updateDraft(null, {...emptyDraft, text});
-      await start(true);
+      const session = await actionSession.promptTarget(id, () => {
+        if (hasDraftContent(drafts.getSnapshot(null).draft)) throw new Error('Send or clear the new session draft first.');
+        return start(false);
+      });
+      await send(session, {...emptyDraft, text});
     },
     selectTheme: theme => editTheme({kind: 'select', id: theme}),
     setThemeOverride: (key, value) => editTheme({kind: 'override', key, value}),

@@ -276,12 +276,8 @@ pub(crate) async fn endpoint_specs(data_dir: &Path, session: &str) -> Vec<McpSer
     }
 }
 
-/// Gives a harness session the hub's surface tools, as the Rust app's launch hooks do.
-///
-/// The tools arrive as MCP servers, so only harnesses that consume MCP get them: a harness
-/// that takes host tools in-process has no hook in the headless app, and a harness without
-/// either capability can't reach the hub at all. The desktop tile still lists and drives the
-/// same surfaces; only the agent-facing tools are absent there.
+/// Gives a local harness session the same hub tools as the Rust workbench:
+/// in-process host tools when available, otherwise a session-scoped MCP endpoint.
 pub(crate) async fn contribute_config(
     app: &Application,
     data_dir: &Path,
@@ -290,11 +286,17 @@ pub(crate) async fn contribute_config(
     config: &mut SessionConfig,
 ) {
     let Some(adapter) = app.adapter(harness) else { return };
-    let capabilities = adapter.capabilities();
-    if !capabilities.mcp_servers || capabilities.host_tools {
+    if config.delegated_access.is_some() {
         return;
     }
-    config.mcp_servers.extend(endpoint_specs(data_dir, session).await);
+    let capabilities = adapter.capabilities();
+    if capabilities.host_tools {
+        if let Ok(surfaces) = workspace(data_dir).await {
+            config.host_tools.extend(surfaces.hub.tools());
+        }
+    } else if capabilities.mcp_servers {
+        config.mcp_servers.extend(endpoint_specs(data_dir, session).await);
+    }
 }
 
 /// Closes the surfaces a deleted session owned, so no browser or VNC desktop outlives it.
