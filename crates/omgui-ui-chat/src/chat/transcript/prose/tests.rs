@@ -153,6 +153,32 @@ fn streamed_image_retains_settled_paragraphs_and_links() {
 }
 
 #[test]
+fn streamed_and_reopened_images_match_after_metadata_closes() {
+    fn targets(streamed: &Streamed) -> Vec<&str> {
+        streamed.items().filter_map(|item| match item {
+            Item::Image { url, .. } => Some(url.as_str()),
+            _ => None,
+        }).collect()
+    }
+
+    for (open, close) in [("---", "---"), ("---", "..."), ("+++", "+++")] {
+        let mut source = String::from("![Cover](cover.png)");
+        let mut streamed = Streamed::new(&source);
+        for chunk in [
+            format!("\n\n{open}\n![Diagram](chart.png)\n\nCaption"),
+            format!("\n{close}\n\nDone\n\n![Outside](outside.png)"),
+        ] {
+            source.push_str(&chunk);
+            streamed.append(&source, &chunk);
+        }
+
+        let reopened = Streamed::new(&source);
+        assert_eq!(targets(&reopened), ["cover.png", "outside.png"], "{open}…{close}");
+        assert_eq!(targets(&streamed), targets(&reopened), "{open}…{close}");
+    }
+}
+
+#[test]
 fn streamed_image_keeps_reference_definitions_in_scope() {
     let (mut source, mut streamed) = (String::new(), Streamed::default());
     for chunk in [

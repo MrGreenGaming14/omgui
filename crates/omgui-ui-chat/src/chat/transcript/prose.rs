@@ -84,35 +84,42 @@ fn settled_prefix(source: &str) -> usize {
         | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     // Reference definitions are document-wide. Keep definitions and the
     // sections that use them together, including unresolved references.
-    let reference_at = Cell::new(source.len());
+    let provisional_at = Cell::new(source.len());
     let parser = Parser::new_with_broken_link_callback(source, options, Some(|link: BrokenLink<'_>| {
-        reference_at.set(reference_at.get().min(link.span.start));
+        provisional_at.set(provisional_at.get().min(link.span.start));
         None
     }));
     if let Some(first) = parser.reference_definitions().iter().map(|(_, def)| def.span.start).min() {
-        reference_at.set(first);
+        provisional_at.set(first);
     }
     let (mut depth, mut split) = (0, 0);
     let end_of_content = source.trim_end().len();
     for (event, range) in parser.into_offset_iter() {
+        // A later closing delimiter can turn a rule or paragraph (including
+        // its setext/table forms) into metadata. Keep the opener in the tail.
+        if matches!(event, Event::Rule | Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Table(_)))
+            && possible_metadata_opener(&source[range.start..])
+        {
+            provisional_at.set(provisional_at.get().min(range.start));
+        }
         match event {
             Event::Start(tag) => {
                 depth += 1;
                 if let Tag::Link { link_type, .. } | Tag::Image { link_type, .. } = tag
                     && matches!(link_type, LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut)
                 {
-                    reference_at.set(reference_at.get().min(range.start));
+                    provisional_at.set(provisional_at.get().min(range.start));
                 }
             }
             Event::End(tag) => {
                 depth -= 1;
                 if depth == 0 && tag == TagEnd::Paragraph
-                    && range.end < reference_at.get()
+                    && range.end < provisional_at.get()
                     && let Some((blank, _)) = source[range.end..].split_once('\n')
                     && blank.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
                 {
                     let next = range.end + blank.len() + 1;
-                    if next <= reference_at.get() && next < end_of_content {
+                    if next <= provisional_at.get() && next < end_of_content {
                         split = next;
                     }
                 }
@@ -121,6 +128,22 @@ fn settled_prefix(source: &str) -> usize {
         }
     }
     split
+}
+
+fn possible_metadata_opener(source: &str) -> bool {
+    let Some(delimiter) = source.get(..3).filter(|prefix| matches!(*prefix, "---" | "+++")) else {
+        return false;
+    };
+    let Some((trailing, body)) = source[3..].split_once('\n') else {
+        return false;
+    };
+    if !trailing.trim_ascii().is_empty() {
+        return false;
+    }
+    // The parser requires a nonblank first line that isn't already a closer.
+    let first = body.split(['\r', '\n']).next().unwrap();
+    let closer = first.trim_end_matches(' ');
+    !first.trim_ascii().is_empty() && closer != delimiter && !(delimiter == "---" && closer == "...")
 }
 
 pub fn hard_breaks(text: &str) -> String {
