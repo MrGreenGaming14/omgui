@@ -9,7 +9,7 @@ mod table;
 
 use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
-use omgui_core::{Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harness_root_todo, schema::TEXT};
+use omgui_core::{CallStatus, Dom, ElementKind, Node, NodeId, Op, Patch, Role, attr, is_harness_root_todo, schema::TEXT};
 use omgui_ui_kit::style::{self as kit, ButtonKind};
 use omgui_ui_kit::widgets::{Heights, VirtualList, plain, scrollable};
 use omgui_ui_kit::theme::{LayoutRole, SpaceRole as Sp, TextRole as T, generation, sp, text_size as ts, tokens, width};
@@ -490,6 +490,9 @@ impl State {
             self.reestimate(dom, id);
             return;
         }
+        if node.kind == ElementKind::Call && node.str_attr(attr::STATUS) == Some(CallStatus::Pending.as_str()) {
+            invalidate_invocation(&self.approvals, &self.owner, &mut self.activities, id);
+        }
         let Some(top) = top_of(dom, id) else { return };
         if self.appends_at_end(dom, id, top) { self.append_rows(dom, id, top) } else { self.restructure(dom, top) }
     }
@@ -678,13 +681,15 @@ impl State {
             for id in &old.entries {
                 if !dom.contains(*id) {
                     self.approvals.set_job(*id, None);
+                    invalidate_invocation(&self.approvals, &self.owner, &mut self.activities, *id);
                     self.expanded_entries.remove(id);
                     self.collapsed_entries.remove(id);
                 }
             }
             if old.kind == ItemKind::Decision && !dom.contains(old.key) {
-                let calls = self.approvals.set_decision(old.key, None);
-                invalidate_approvals(&self.approvals, &self.owner, &mut self.activities, calls);
+                for call in self.approvals.set_decision(old.key, None).into_iter().flatten() {
+                    invalidate_invocation(&self.approvals, &self.owner, &mut self.activities, call);
+                }
             }
             if !kept.contains(&old.key) {
                 self.activities.remove(&old.key);
@@ -769,8 +774,9 @@ impl State {
     }
 
     fn record_approval(&mut self, dom: &Dom, node: &Node) {
-        let calls = self.approvals.set_decision(node.id, Approval::decision(dom, node));
-        invalidate_approvals(&self.approvals, &self.owner, &mut self.activities, calls);
+        for call in self.approvals.set_decision(node.id, Approval::decision(dom, node)).into_iter().flatten() {
+            invalidate_invocation(&self.approvals, &self.owner, &mut self.activities, call);
+        }
     }
 
     fn set(&mut self, dom: &Dom, id: NodeId, name: &str) {
@@ -793,9 +799,11 @@ impl State {
                 self.refresh_root_todos(dom);
             }
         }
-        if matches!((node.kind, name),
-            (ElementKind::Call | ElementKind::Job, attr::STATUS | attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
-            | (ElementKind::Result, attr::IS_ERROR) | (ElementKind::Message, attr::STATUS))
+        if node.kind == ElementKind::Call && name == attr::STATUS {
+            invalidate_invocation(&self.approvals, &self.owner, &mut self.activities, id);
+        } else if matches!((node.kind, name),
+            (ElementKind::Call | ElementKind::Job, attr::STARTED | attr::ENDED | attr::TOOL | attr::TITLE | attr::CALL_ID | attr::CALL | attr::KIND | attr::ID)
+            | (ElementKind::Job, attr::STATUS) | (ElementKind::Result, attr::IS_ERROR) | (ElementKind::Message, attr::STATUS))
             && let Some(key) = self.owner.get(&id)
             && let Some(activity) = self.activities.get_mut(key)
         {
@@ -844,12 +852,10 @@ impl State {
     fn estimate(&self, dom: &Dom, row: &Item) -> f32 { self.cx(dom, row, false, false, None).map_or(ROW, |cx| rows::estimate(row, &cx, self.quiet.get())) + PADDING }
 }
 
-fn invalidate_approvals(approvals: &Approvals, owner: &HashMap<NodeId, NodeId>, activities: &mut HashMap<NodeId, ActivityView>, calls: [Option<NodeId>; 2]) {
-    for call in calls.into_iter().flatten() {
-        for id in approvals.affected(call) {
-            if let Some(activity) = owner.get(&id).and_then(|key| activities.get_mut(key)) {
-                activity.summary.take();
-            }
+fn invalidate_invocation(approvals: &Approvals, owner: &HashMap<NodeId, NodeId>, activities: &mut HashMap<NodeId, ActivityView>, call: NodeId) {
+    for id in approvals.affected(call) {
+        if let Some(activity) = owner.get(&id).and_then(|key| activities.get_mut(key)) {
+            activity.summary.take();
         }
     }
 }

@@ -213,6 +213,60 @@ fn mixed_activity_keeps_real_failure_and_running_work_beside_both_approval_state
 }
 
 #[test]
+fn proposed_and_unanswered_commands_do_not_inflate_sibling_execution_on_replay() {
+    let mut dom = Dom::new();
+    let mut state = State::default();
+    let session = apply(&mut dom, &mut state, Draft::insert(NodeId::DOCUMENT, ElementKind::Session, [
+        (attr::ID, Value::from("stopped")), (attr::HARNESS, "omp".into()),
+        (attr::NODE, "local".into()), (attr::CREATED, 0i64.into()),
+    ], ""));
+    let turn = apply(&mut dom, &mut state, Draft::insert(session, ElementKind::Turn, Attrs::new(), ""));
+    let sibling = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::STATUS, CallStatus::Done.into()),
+    ], ""));
+    let other_tool = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("read")), (attr::STATUS, CallStatus::Done.into()),
+    ], ""));
+    let proposed = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Call, [
+        (attr::TOOL, Value::from("bash")), (attr::TITLE, "pwd".into()), (attr::STATUS, CallStatus::Pending.into()),
+    ], ""));
+    let pending = "Ran 1 command · Read 1 file · Proposed tool call";
+    let awaiting = "Ran 1 command · Read 1 file · Awaiting approval";
+    let cancelled = "Ran 1 command · Read 1 file · Cancelled — not run";
+    assert_activity(&state, &dom, sibling, &[pending], &["running…", "1 failed"]);
+    let _ = state.update(Message::Toggle(sibling));
+    assert_activity(&state, &dom, sibling, &[pending, "Proposed tool call", "pwd"], &["Ran pwd", "running…"]);
+    let _ = state.update(Message::Toggle(sibling));
+
+    let job = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Job, [
+        (attr::KIND, Value::from(JobKind::Shell)), (attr::CALL, proposed.into()), (attr::STATUS, JobStatus::Running.into()),
+    ], ""));
+    apply(&mut dom, &mut state, Draft::set(proposed, attr::STATUS, CallStatus::Running));
+    let decision = apply(&mut dom, &mut state, Draft::insert(turn, ElementKind::Decision, [
+        (attr::KIND, Value::from(DecisionKind::Approval)), (attr::STATUS, DecisionStatus::Waiting.into()),
+        (attr::CALL, proposed.into()),
+    ], ""));
+    assert_activity(&state, &dom, sibling, &[awaiting], &[pending, "running…"]);
+
+    // A failing turn can close the call and its job as errors, despite never getting an answer.
+    apply(&mut dom, &mut state, Draft::set(proposed, attr::STATUS, CallStatus::Error));
+    apply(&mut dom, &mut state, Draft::set(job, attr::STATUS, JobStatus::Error));
+    apply(&mut dom, &mut state, Draft::set(decision, attr::STATUS, DecisionStatus::Cancelled));
+    let hidden = [awaiting, "Ran 2 commands · Read 1 file", "Denied — not run", "running…", "1 failed"];
+    assert_activity(&state, &dom, sibling, &[cancelled], &hidden);
+    let mut replay = State::default();
+    replay.load(&dom);
+    assert_activity(&replay, &dom, sibling, &[cancelled], &hidden);
+
+    // Actual execution failures and cancellations still report their own outcomes.
+    apply(&mut dom, &mut state, Draft::set(sibling, attr::STATUS, CallStatus::Error));
+    assert_activity(&state, &dom, sibling, &[cancelled, "1 failed"], &["2 failed"]);
+    apply(&mut dom, &mut state, Draft::set(sibling, attr::STATUS, CallStatus::Cancelled));
+    apply(&mut dom, &mut state, Draft::set(other_tool, attr::STATUS, CallStatus::Cancelled));
+    assert_activity(&state, &dom, sibling, &[cancelled, "cancelled"], &["1 failed"]);
+}
+
+#[test]
 fn streaming_a_different_tool_keeps_visible_call_details_open() {
     let mut dom = Dom::new();
     let mut state = State::default();

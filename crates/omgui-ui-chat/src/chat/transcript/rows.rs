@@ -479,11 +479,26 @@ pub(super) struct ActivitySummary {
     progress: Progress,
     started: Option<i64>,
     subject: Option<String>,
-    blocked_jobs: HashMap<NodeId, Approval>,
+    blocked_jobs: HashMap<NodeId, NonExecution>,
 }
 
-fn job_approval(approvals: &Approvals, job: &Node) -> Option<Approval> {
-    approvals.get(explicit_call(job)?)
+#[derive(Clone, Copy)]
+enum NonExecution { Approval(Approval), Proposed }
+
+impl NonExecution {
+    fn for_node(dom: &Dom, approvals: &Approvals, node: &Node) -> Option<Self> {
+        let (id, call) = if node.kind == ElementKind::Call { (node.id, Some(node)) } else { (explicit_call(node)?, None) };
+        if let Some(approval) = approvals.get(id) { return Some(Self::Approval(approval)) }
+        let call = call.or_else(|| dom.get(id))?;
+        (call.kind == ElementKind::Call && call.str_attr(attr::STATUS) == Some(CallStatus::Pending.as_str())).then_some(Self::Proposed)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Approval(approval) => approval.label(),
+            Self::Proposed => "Proposed tool call",
+        }
+    }
 }
 
 fn append_label(label: &mut String, part: &str) {
@@ -495,14 +510,17 @@ impl ActivitySummary {
     fn new(dom: &Dom, approvals: &Approvals, entries: &[NodeId], mixed: bool) -> Self {
         let (thoughts, calls): (Vec<&Node>, Vec<&Node>) = entries.iter().filter_map(|id| dom.get(*id)).partition(|n| n.is_thinking());
         let mut invocations = activity_invocations(dom, &calls);
-        let mut blocked = [0usize; 2];
+        let mut blocked = [0usize; Approval::ALL.len()];
+        let mut proposed = 0;
         let mut blocked_jobs = HashMap::new();
         invocations.retain(|(node, members)| {
-            let approval = if node.kind == ElementKind::Call { approvals.get(node.id) } else { job_approval(approvals, node) };
-            let Some(approval) = approval else { return true };
-            blocked[approval as usize] += 1;
+            let Some(state) = NonExecution::for_node(dom, approvals, node) else { return true };
+            match state {
+                NonExecution::Approval(approval) => blocked[approval as usize] += 1,
+                NonExecution::Proposed => proposed += 1,
+            }
             for job in members.iter().filter(|n| n.kind == ElementKind::Job) {
-                blocked_jobs.insert(job.id, approval);
+                blocked_jobs.insert(job.id, state);
             }
             false
         });
@@ -524,11 +542,13 @@ impl ActivitySummary {
             };
             (icon, invocations.first().map_or_else(String::new, |(call, _)| call_label(call, invocations.len())))
         };
-        for (approval, count) in [Approval::Awaiting, Approval::Denied].into_iter().zip(blocked) {
+        let non_execution = Approval::ALL.into_iter().map(Approval::label).zip(blocked)
+            .chain([(NonExecution::Proposed.label(), proposed)]);
+        for (state_label, count) in non_execution {
             match count {
                 0 => {}
-                1 => append_label(&mut label, approval.label()),
-                n => append_label(&mut label, &format!("{} ({n})", approval.label())),
+                1 => append_label(&mut label, state_label),
+                n => append_label(&mut label, &format!("{state_label} ({n})")),
             }
         }
         let subject = (!mixed && entries.len() == 1 && invocations.is_empty()).then(|| {
@@ -544,7 +564,7 @@ fn activity<'a>(item: &'a Item, cx: &RowCtx<'a>, apps: &[NodeId], quiet: bool) -
     let toggle = Message::Toggle(item.key);
     let hide_timing = quiet && !cx.expanded;
     if !item.mixed && cx.node.kind == ElementKind::Job {
-        return job(cx.node, toggle, cx.expanded, hide_timing, job_approval(cx.approvals, cx.node));
+        return job(cx.node, toggle, cx.expanded, hide_timing, NonExecution::for_node(cx.dom, cx.approvals, cx.node));
     }
     if is_lone_thought(item, cx.node) {
         return thought(cx.node, toggle, cx.expanded, hide_timing);
@@ -621,20 +641,20 @@ fn call_title<'a>(line: String, cx: &RowCtx<'a>) -> Element<'a, Message> {
 fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element<'a, Message> {
     let dom = cx.dom;
     let tool = call.str_attr(attr::TOOL).unwrap_or_default();
-    let approval = cx.approvals.get(call.id);
+    let not_run = NonExecution::for_node(dom, cx.approvals, call);
     let title = call.str_attr(attr::TITLE);
-    let line = if approval.is_some() {
+    let line = if not_run.is_some() {
         title.unwrap_or(tool).to_owned()
     } else {
         title.map_or_else(|| tool.to_owned(), |title| format!("{} {title}", tool_words(tool).0))
     };
-    let timing = if let Some(approval) = approval { Some(muted(approval.label()).into()) } else { clock(started_at(call)) };
+    let timing = if let Some(state) = not_run { Some(muted(state.label()).into()) } else { clock(started_at(call)) };
     let mut col = column![row![timing, call_title(line, cx)].spacing(sp(Sp::S)).align_y(Vertical::Center)].spacing(sp(Sp::Xs));
     for part in dom.children(call.id).filter(|n| matches!(n.kind, ElementKind::Input | ElementKind::Result)) {
-        let error = approval.is_none() && part.bool_attr(attr::IS_ERROR) == Some(true);
+        let error = not_run.is_none() && part.bool_attr(attr::IS_ERROR) == Some(true);
         let label = match part.kind {
             ElementKind::Input => muted("Input"),
-            _ if approval.is_some() => muted("Diagnostic"),
+            _ if not_run.is_some() => muted("Diagnostic"),
             _ if error => label("Error", T::Body, Tone::Danger),
             _ => muted("Result"),
         };
@@ -644,7 +664,7 @@ fn call_details<'a>(cx: &RowCtx<'a>, call: &'a Node, apps: &[NodeId]) -> Element
             col = col.push(omgui_ui_kit::widgets::action("Open MCP app", ButtonKind::Ghost, Some(Message::OpenMcpApp(part.id))));
         }
     }
-    let silent = approval.is_none() && call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
+    let silent = not_run.is_none() && call.str_attr(attr::STATUS).and_then(CallStatus::parse) == Some(CallStatus::Error) && dom.children_of_kind(call.id, ElementKind::Result).next().is_none();
     col.push(silent.then(|| label("Failed", T::Label, Tone::Danger))).into()
 }
 
@@ -657,7 +677,7 @@ fn job_status(node: &Node) -> Status {
     }
 }
 
-fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool, approval: Option<Approval>) -> Element<'a, Message> {
+fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool, not_run: Option<NonExecution>) -> Element<'a, Message> {
     let (noun, icon) = match node.str_attr(attr::KIND).and_then(JobKind::parse) {
         Some(JobKind::Subagent) => ("Agent", Icon::Cpu),
         _ => ("Shell", Icon::Terminal),
@@ -668,8 +688,8 @@ fn job<'a>(node: &'a Node, toggle: Message, expanded: bool, hide_timing: bool, a
         let note = (left_out > 0).then(|| muted(format!("… {} more", format_bytes(left_out as u64))).size(ts(T::Label)));
         column![].push(note).push(block(shown, 0, failed)).spacing(sp(Sp::Xs)).into()
     });
-    if let Some(approval) = approval {
-        return foldable(vec![glyph(icon, false), muted(approval.label()).into(), muted(noun).into(), code(name, T::Label).into()], toggle, body(false));
+    if let Some(state) = not_run {
+        return foldable(vec![glyph(icon, false), muted(state.label()).into(), muted(noun).into(), code(name, T::Label).into()], toggle, body(false));
     }
     let status = job_status(node);
     let failed = status == Status::Error;

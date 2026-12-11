@@ -302,8 +302,10 @@ fn omp_bash_activity_distinguishes_approval_from_execution() {
         }};
     }
 
+    const PROPOSED: &str = "Proposed tool call";
     const AWAITING: &str = "Awaiting approval";
     const DENIED: &str = "Denied — not run";
+    const CANCELLED: &str = "Cancelled — not run";
     const RAN: &str = "Ran 1 command";
     let capture = env::var_os("OMGUI_WORKSPACE_CAPTURE_DIR").map(PathBuf::from);
     let mut renderer = capture.as_ref().map(|dir| {
@@ -318,12 +320,34 @@ fn omp_bash_activity_distinguishes_approval_from_execution() {
                 capture_approval_frame(app, renderer, &dir.join(format!("{}-bash-{phase}.png", variant.as_str())));
             }
         };
-        for (choice, wire_answer, settled, footer, result) in [
-            ("Deny", "Deny", DENIED, "Denied", "Rejected by user"),
-            ("Allow once", "Approve", RAN, "Allowed", "/fixture/project"),
+        for (choice, settled, phase, answer) in [
+            ("Deny", DENIED, "denied", Some(("Deny", "Denied", "Rejected by user"))),
+            ("Allow once", RAN, "allowed", Some(("Approve", "Allowed", "/fixture/project"))),
+            ("Stop", CANCELLED, "stopped", None),
         ] {
             let denied = choice == "Deny";
-            let (mut test, fake) = omp_bash_approval(variant, denied, result);
+            let (mut test, fake) = omp_bash_approval(variant, answer.map(|(_, _, result)| (result, denied)));
+            if answer.is_none() {
+                test.until("the streamed Bash arguments are published", |app| {
+                    app.sessions().active().is_some_and(|session| {
+                        session.dom.iter().any(|n| n.kind == K::Input && n.text == PWD_ARGS)
+                    })
+                });
+                assert!(!decisions::focused(&test.app));
+                if !visible(&mut render(&test.app), PWD_ARGS) {
+                    click!(test, containing(PROPOSED));
+                }
+                {
+                    let mut ui = render(&test.app);
+                    assert!(visible(&mut ui, PROPOSED));
+                    assert!(visible(&mut ui, PWD_ARGS), "the proposal displays the streamed arguments");
+                    for absent in [AWAITING, "Allow once", "Ran ", "running…", "failed"] {
+                        assert!(ui.find(containing(absent)).is_err(), "proposed activity shows {absent:?}");
+                    }
+                }
+                capture_frame(&test.app, "proposed");
+                fs::write(test.dir.path().join(SHOW_PWD_APPROVAL), []).unwrap();
+            }
             test.until("the linked Bash approval can be answered", decisions::focused);
 
             // Live activity may start expanded; use its real disclosure to test the collapsed row.
@@ -336,47 +360,85 @@ fn omp_bash_activity_distinguishes_approval_from_execution() {
                 assert!(!visible(&mut ui, "Shell"), "the activity is collapsed");
                 assert!(visible(&mut ui, "omp wants to run"));
                 assert!(visible(&mut ui, "Command: pwd"));
-                for absent in ["Ran ", "running", "failed", DENIED] {
-                    assert!(ui.find(containing(absent)).is_err(), "pending activity shows {absent:?}");
+                for absent in [PROPOSED, "Ran ", "running…", "failed", DENIED, CANCELLED] {
+                    assert!(ui.find(containing(absent)).is_err(), "pending activity shows {absent:?} before {choice}");
                 }
             }
             if denied { capture_frame(&test.app, "awaiting"); }
-            click!(test, choice);
+            let footer = if let Some((wire_answer, footer, result)) = answer {
+                click!(test, choice);
 
-            // The offline OMP process waits for the clicked answer, then delivers the native result.
-            test.until("the command result and answer reach the transcript", |app| {
-                app.sessions().active().is_some_and(|session| {
-                    !session.busy()
-                        && session.dom.iter().any(|n| n.kind == K::Result && n.text == result)
-                        && session.dom.iter().any(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("answered"))
-                })
-            });
-            assert!(fake.received().iter().any(|frame| frame["id"] == "pwd-approval" && frame["value"] == wire_answer));
+                // The offline OMP process waits for the clicked answer, then delivers the native result.
+                test.until("the command result and answer reach the transcript", |app| {
+                    app.sessions().active().is_some_and(|session| {
+                        !session.busy()
+                            && session.dom.iter().any(|n| n.kind == K::Result && n.text == result)
+                            && session.dom.iter().any(|n| n.kind == K::Decision && n.str_attr(attr::STATUS) == Some("answered"))
+                    })
+                });
+                assert!(fake.received().iter().any(|frame| frame["id"] == "pwd-approval" && frame["value"] == wire_answer));
+                format!("{footer} by {}", test.app.services.node.label)
+            } else {
+                // The composer shows Stop while approval is waiting; don't answer the card.
+                click!(test, iced::widget::Id::new("composer.action"));
+                test.until("the stopped turn settles", |app| {
+                    app.sessions().active().is_some_and(|session| {
+                        !session.busy() && sessions::turns(&session.dom).any(|turn| turn.str_attr(attr::STATUS) == Some("cancelled"))
+                    })
+                });
+                let received = fake.received();
+                assert!(received.iter().any(|frame| frame["type"] == "abort_and_restore_queue"));
+                assert!(received.iter().all(|frame| frame["type"] != "extension_ui_response" && frame["type"] != "bash"),
+                    "Stop must not answer the approval or run Bash: {received:?}");
+
+                let dom = &test.app.sessions().active().unwrap().dom;
+                let call = dom.iter().find(|n| n.kind == K::Call && n.str_attr(attr::CALL_ID) == Some("pwd-call")).unwrap();
+                let decision = dom.iter().find(|n| n.kind == K::Decision && n.str_attr(attr::REQUEST_ID) == Some("pwd-approval")).unwrap();
+                assert_eq!(decision.int_attr(attr::CALL), Some(call.id.0 as i64));
+                assert_eq!(decision.str_attr(attr::STATUS), Some("cancelled"));
+                assert!(decision.attr(attr::ANSWER).is_none(), "the linked decision was not answered");
+                assert!(dom.children_of_kind(call.id, K::Result).next().is_none(), "the stopped call has no execution result");
+
+                "Cancelled".to_owned()
+            };
             assert!(!decisions::focused(&test.app));
             {
                 let mut ui = render(&test.app);
-                let footer = format!("{footer} by {}", test.app.services.node.label);
                 for expected in [settled, "Approval request from omp", "Command: pwd", &footer] {
                     assert!(visible(&mut ui, expected), "missing {expected:?} after {choice}");
                 }
-                for absent in [AWAITING, "omp needs approval", "omp wants to run", "Allow once", "running", "failed", if denied { "Ran " } else { DENIED }] {
+                for absent in [PROPOSED, AWAITING, "omp needs approval", "omp wants to run", "Allow once", "running…", "failed",
+                    if denied { "Ran " } else { DENIED }, if answer.is_some() { CANCELLED } else { "Ran " }] {
                     assert!(ui.find(containing(absent)).is_err(), "resolved activity shows {absent:?}");
                 }
-                assert!(ui.find(result).is_err(), "the settled activity is collapsed");
+                if let Some((_, _, result)) = answer {
+                    assert!(ui.find(result).is_err(), "the settled activity is collapsed");
+                } else {
+                    assert!(ui.find("Cancelled").unwrap().visible_bounds().is_some(), "the decision card has a cancelled footer");
+                }
             }
-            capture_frame(&test.app, if denied { "denied" } else { "allowed" });
-            if !denied {
+            capture_frame(&test.app, phase);
+            if let Some((_, _, result)) = answer.filter(|_| !denied) {
                 click!(test, containing(RAN));
                 click!(test, "Ran pwd");
                 assert!(visible(&mut render(&test.app), result), "the allowed command's output is visible");
+            } else if answer.is_none() {
+                click!(test, containing(CANCELLED));
+                let mut ui = render(&test.app);
+                assert!(visible(&mut ui, "Shell"), "the stopped Bash activity is expanded");
+                for absent in ["Ran ", "running…", "failed", "Failed", "Error"] {
+                    assert!(ui.find(containing(absent)).is_err(), "expanded stopped activity shows {absent:?}");
+                }
             }
         }
     }
 }
 
 const APPROVAL_VIEWPORT: Size = Size::new(1280., 800.);
+const PWD_ARGS: &str = r#"{"command":"pwd"}"#;
+const SHOW_PWD_APPROVAL: &str = "show-pwd-approval";
 
-fn omp_bash_approval(variant: Variant, denied: bool, result: &str) -> (TestApp, omgui_harness::testing::FakeProcess) {
+fn omp_bash_approval(variant: Variant, answer: Option<(&str, bool)>) -> (TestApp, omgui_harness::testing::FakeProcess) {
     use std::sync::Arc;
     use omgui_contracts_harness::{Adapter, Prompt};
     use omgui_harness::omp::{OmpAdapter, OmpAdapterConfig};
@@ -392,16 +454,34 @@ fn omp_bash_approval(variant: Variant, denied: bool, result: &str) -> (TestApp, 
     reply(&mut script, "get_state", r#"{"sessionId":"native-pwd","isStreaming":false}"#);
     reply(&mut script, "live_stop", "null");
     reply(&mut script, "prompt", r#"{"agentInvoked":true}"#);
-    script.push_str(r#"> {"type":"agent_start"}
-> {"type":"tool_execution_start","toolCallId":"pwd-call","toolName":"bash","intent":"pwd","args":{"command":"pwd"}}
+    script.push_str("> {\"type\":\"agent_start\"}\n");
+    if answer.is_none() {
+        script.push_str(r#"> {"type":"message_update","messageId":"bash-proposal","message":{"role":"assistant"},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"block":{"type":"toolCall","id":"pwd-call","name":"bash","arguments":{}}}}
+"#);
+        writeln!(script, "> {}", serde_json::json!({
+            "type": "message_update", "messageId": "bash-proposal", "message": {"role":"assistant"},
+            "assistantMessageEvent": {"type":"toolcall_delta","contentIndex":0,"delta":PWD_ARGS}
+        })).unwrap();
+        // Activation requests the picker before the visual test can release the proposal gate.
+        reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
+        writeln!(script, "await-file {SHOW_PWD_APPROVAL}").unwrap();
+    }
+    // OMP announces the call before its linked approval; only the answer path emits a result.
+    script.push_str(r#"> {"type":"tool_execution_start","toolCallId":"pwd-call","toolName":"bash","intent":"pwd","args":{"command":"pwd"}}
 > {"type":"extension_ui_request","id":"pwd-approval","method":"select","title":"Allow tool: bash\nCommand: pwd","options":["Approve","Deny"]}
 "#);
-    reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
-    script.push_str("< extension_ui_response\n");
-    writeln!(script, "> {}", serde_json::json!({
-        "type": "tool_execution_end", "toolCallId": "pwd-call", "result": result, "isError": denied
-    })).unwrap();
-    script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+    if let Some((result, denied)) = answer {
+        reply(&mut script, "get_model_picker", r#"{"rows":[]}"#);
+        script.push_str("< extension_ui_response\n");
+        writeln!(script, "> {}", serde_json::json!({
+            "type": "tool_execution_end", "toolCallId": "pwd-call", "result": result, "isError": denied
+        })).unwrap();
+        script.push_str("> {\"type\":\"prompt_result\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+    } else {
+        reply(&mut script, "abort_and_restore_queue", r#"{"steering":[],"followUp":[]}"#);
+        reply(&mut script, "get_state", r#"{"sessionId":"native-pwd","isStreaming":false}"#);
+        script.push_str("> {\"type\":\"prompt_result\",\"status\":\"aborted\",\"agentInvoked\":true}\n");
+    }
 
     let fake = FakeProcess::install(test.dir.path(), &script).unwrap();
     let adapter = Arc::new(OmpAdapter::new(OmpAdapterConfig {
