@@ -202,11 +202,10 @@ fn apply_project_settings_edit(current: ProjectSettings, edit: ProjectSettingsEd
 }
 
 fn validate_project_folder(raw: &str) -> Result<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if raw.trim().is_empty() || raw.contains('\0') {
         return Err(Error::new(Status::InvalidArg, "Choose a project folder"));
     }
-    let folder = PathBuf::from(trimmed);
+    let folder = PathBuf::from(raw);
     if !folder.is_absolute() || !folder.is_dir() {
         return Err(Error::from_reason(format!("{} isn't a folder", folder.display())));
     }
@@ -462,5 +461,17 @@ mod tests {
         assert_eq!(updated.folder, Some(PathBuf::from("/work/orchard")));
         assert!(updated.notes_in_context);
         assert_eq!(updated.jam, jam);
+    }
+
+    #[test]
+    fn validate_project_folder_preserves_original_dialog_path_without_trimming() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join(" spaced ");
+        std::fs::create_dir(&spaced).unwrap();
+        let raw = spaced.to_str().unwrap();
+        assert_eq!(validate_project_folder(raw).unwrap(), spaced);
+        assert!(validate_project_folder(&format!(" {raw} ")).is_err());
+        assert!(validate_project_folder("   ").is_err());
+        assert!(validate_project_folder("relative").is_err());
     }
 }

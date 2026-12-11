@@ -1,3 +1,5 @@
+import type {BrowserWindow} from 'electron';
+import {stat} from 'node:fs/promises';
 import {parseSessionId} from '../shared/ipc';
 import {
   parseAgentTranscriptPayload,
@@ -31,6 +33,7 @@ export function registerSessionActivity(
   handle: DesktopHandle,
   native: SessionActivityNative,
   dataDir: string,
+  chooseExecutable: (window: BrowserWindow, harness: string) => Promise<string | null>,
 ): void {
   handle(sessionActivityRequests.sessionActivity, async (_window, sessionId) =>
     parseSessionActivitySnapshot(await native.sessionActivity(dataDir, sessionId)));
@@ -68,6 +71,15 @@ export function registerSessionActivity(
   handle(sessionActivityRequests.harnessesSetDefault, async (_window, id) =>
     parseHarnessesOverview(await native.harnessesSetDefault(dataDir, id)));
 
-  handle(sessionActivityRequests.harnessesSetExecutable, async (_window, id, executable) =>
-    parseHarnessesOverview(await native.harnessesSetExecutable(dataDir, id, executable ?? undefined)));
+  // The program runs as soon as it is saved (version probe), so only a file the user picked in a
+  // native dialog is accepted.
+  handle(sessionActivityRequests.harnessesChooseExecutable, async (window, id) => {
+    const executable = await chooseExecutable(window, id);
+    if (executable === null) return parseHarnessesOverview(await native.harnessesOverview(dataDir));
+    if (!(await stat(executable)).isFile()) throw new Error(`${executable} isn't a file`);
+    return parseHarnessesOverview(await native.harnessesSetExecutable(dataDir, id, executable));
+  });
+
+  handle(sessionActivityRequests.harnessesResetExecutable, async (_window, id) =>
+    parseHarnessesOverview(await native.harnessesSetExecutable(dataDir, id, undefined)));
 }

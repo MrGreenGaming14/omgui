@@ -34,7 +34,11 @@ struct StopTicket {
     group_id: u64,
     owner: Owner,
     order: u64,
+    issued: Instant,
 }
+
+/// A force-stop confirmation is only good for the dialog that asked for it.
+const STOP_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -494,7 +498,9 @@ pub(crate) async fn process_manager_interrupt(data_dir: String, group_id: String
         .app()
         .cloned()
         .ok_or_else(|| Error::from_reason("No active workspace sessions are running"))?;
-    let session_id = blocking(move || {
+    // Read the binding together with the snapshot that validated the group; interrupt_bound
+    // then refuses if a reconnect replaced it, so the interrupt can't reach a newer process.
+    let (session_id, binding) = blocking(move || {
         let snapshot = workload::snapshot();
         let group = active_group_from_snapshot(&snapshot, id)?;
         if group.paused {
@@ -523,15 +529,15 @@ pub(crate) async fn process_manager_interrupt(data_dir: String, group_id: String
                 "Resolve the pending recovery on this session before interrupting",
             ));
         }
-        Ok(session_id.clone())
+        let binding = app
+            .binding(session_id)
+            .ok_or_else(|| Error::from_reason(format!("Session {session_id} isn't running")))?;
+        Ok((session_id.clone(), binding))
     })
     .await?;
     let running_app = lease
         .app()
         .ok_or_else(|| Error::from_reason("No active workspace sessions are running"))?;
-    let binding = running_app
-        .binding(&session_id)
-        .ok_or_else(|| Error::from_reason(format!("Session {session_id} isn't running")))?;
     running_app
         .interrupt_bound(&session_id, &binding)
         .await
@@ -625,6 +631,7 @@ pub(crate) async fn process_manager_request_stop(
                     group_id: id,
                     owner: group.owner.clone(),
                     order,
+                    issued: Instant::now(),
                 },
             );
         }
@@ -659,7 +666,7 @@ pub(crate) async fn process_manager_confirm_stop(
             };
             let found = tickets
                 .get(&ticket)
-                .is_some_and(|item| item.group_id == id)
+                .is_some_and(|item| item.group_id == id && item.issued.elapsed() < STOP_TICKET_TTL)
                 .then(|| tickets.remove(&ticket))
                 .flatten();
             tickets.retain(|_, item| item.group_id != id);
@@ -961,7 +968,7 @@ mod tests {
                 turn,
                 ElementKind::Call,
                 [
-                    (attr::TOOL, "bash".into()),
+                    (attr::TOOL, omgui_core::Value::from("bash")),
                     (attr::TITLE, "cargo check".into()),
                     (attr::STATUS, CallStatus::Running.into()),
                 ],

@@ -138,6 +138,8 @@ impl CloseSession {
         self.app.forget_host_prompts(&self.id);
         let (bound, retiring) = {
             let mut state = self.slot.state.locked();
+            state.starting_hooks = None;
+            state.starting_btw = None;
             (state.bound.take(), state.retiring.take())
         };
         let shutdown = if let Some(mut bound) = bound {
@@ -377,20 +379,32 @@ impl Application {
             state.starting_hooks = None;
             state.starting_btw = None;
         }
+        struct ClearStagedLaunch<'a>(&'a Slot);
+        impl Drop for ClearStagedLaunch<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.state.locked();
+                state.starting_hooks = None;
+                state.starting_btw = None;
+            }
+        }
+        let clear_staged = ClearStagedLaunch(&slot);
         let (running, creation) = match start.await {
             Ok(launch) => launch,
             Err(error) => {
+                drop(clear_staged);
                 drop(lane);
                 if self.library().live(id).is_none() { self.prune_slot(id, &slot); }
                 return Err(error);
             }
         };
         if let Err(error) = self.bind_slot(id, &slot, Arc::clone(&running), creation) {
+            drop(clear_staged);
             let _ = running.shutdown().await;
             drop(lane);
             if self.library().live(id).is_none() { self.prune_slot(id, &slot); }
             return Err(error);
         }
+        drop(clear_staged);
         Ok(running)
     }
 
@@ -414,14 +428,31 @@ impl Application {
         self.start_orchestration();
         self.start_host_prompts();
         let mut state = slot.state.locked();
-        if state.closing { return fail(Errc::Closed, "the session is closing"); }
+        if state.closing {
+            state.starting_hooks = None;
+            state.starting_btw = None;
+            return fail(Errc::Closed, "the session is closing");
+        }
         if let Some(bound) = &state.bound {
-            return if Arc::ptr_eq(&bound.running, &running) { Ok(()) } else { fail(Errc::AlreadyExists, "the session already has a binding") };
+            if Arc::ptr_eq(&bound.running, &running) {
+                return Ok(());
+            }
+            state.starting_hooks = None;
+            state.starting_btw = None;
+            return fail(Errc::AlreadyExists, "the session already has a binding");
         }
         // No fallible binding steps may follow publication of a new session.
         let writer = match creation {
-            Some(creation) => self.library().publish(creation)?,
-            None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open"))?.writer,
+            Some(creation) => self.library().publish(creation),
+            None => self.library().live(id).ok_or_else(|| Error::new(Errc::Closed, "the local session journal isn't open")).map(|live| live.writer),
+        };
+        let writer = match writer {
+            Ok(writer) => writer,
+            Err(error) => {
+                state.starting_hooks = None;
+                state.starting_btw = None;
+                return Err(error);
+            }
         };
         let (dom, subscription) = writer.subscribe(Policy::every_patch(4096));
         let (begin, ready) = tokio::sync::oneshot::channel();

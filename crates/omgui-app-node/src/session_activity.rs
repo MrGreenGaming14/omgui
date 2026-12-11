@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::session_activity::{agent_title, attr_of, job_kind, job_label, transcript_ref};
+use omgui_app::session_activity::{attr_of, job_kind, job_label, transcript_ref};
 use omgui_contracts_harness::{Availability, AvailabilityStatus, Feature};
 use omgui_core::{Dom, JobKind, MemorySink, NodeId, attr};
 use omgui_harness::registry::{HARNESSES, Harness, HarnessEnv, find};
@@ -598,16 +598,14 @@ pub(crate) async fn harnesses_set_executable(
     if entry.traits.server_url {
         return Err(invalid("Server-based harnesses do not use a local executable path"));
     }
-    let trimmed = executable
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    if let Some(value) = trimmed
-        && (value.len() > MAX_EXECUTABLE_BYTES || value.chars().any(char::is_control))
+    // The host passes only a path the user picked in a native file dialog, or none to reset.
+    if let Some(value) = executable.as_deref()
+        && (value.is_empty() || value.len() > MAX_EXECUTABLE_BYTES || value.chars().any(char::is_control)
+            || !Path::new(value).is_absolute() || !Path::new(value).is_file())
     {
-        return Err(invalid("Invalid executable path"));
+        return Err(invalid("Choose an existing program file"));
     }
-    let path_value = trimmed.map(PathBuf::from);
+    let path_value = executable.map(PathBuf::from);
     let id_for_edit = id.clone();
     exclusive(data_dir.clone(), move |path, app, _| async move {
         blocking(move || {
@@ -651,7 +649,7 @@ mod tests {
                     NodeId::DOCUMENT,
                     ElementKind::Session,
                     [
-                        (attr::ID, "child".into()),
+                        (attr::ID, omgui_core::Value::from("child")),
                         (attr::HARNESS, "omp".into()),
                         (attr::NODE, "n".into()),
                         (attr::CREATED, 1_i64.into()),

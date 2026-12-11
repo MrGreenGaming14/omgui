@@ -32,6 +32,9 @@ export function createOmguiBridge(
       if (name === 'accountsLoginCopyUrl' && !hasUserActivation()) {
         return Promise.reject(new Error('Copying a sign-in link requires a user gesture.'));
       }
+      if ((name === 'harnessesChooseExecutable' || name === 'harnessesResetExecutable') && !hasUserActivation()) {
+        return Promise.reject(new Error('Changing a harness program requires a user gesture.'));
+      }
       if (name === 'accountsSignOut' && !hasUserActivation()) {
         return Promise.reject(new Error('Signing out requires a user gesture.'));
       }

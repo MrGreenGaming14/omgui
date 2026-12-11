@@ -1,17 +1,11 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
-import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import {TextInput} from '@astryxdesign/core/TextInput';
 import type {HarnessesOverview} from '../shared/sessionActivity';
-import {
-  harnessStatusPresentation,
-  isExecutableDirty,
-  syncExecutableDrafts,
-  toneClassName,
-} from './sessionActivityModel';
+import {harnessStatusPresentation, toneClassName} from './sessionActivityModel';
 import './sessionActivity.css';
 
 function errorMessage(error: unknown): string {
@@ -22,8 +16,6 @@ export const DEFAULT_HARNESS_CHANGED_EVENT = 'omgui-default-harness-changed';
 
 export function HarnessesPanel({shown}: {shown: boolean}) {
   const [overview, setOverview] = useState<HarnessesOverview>();
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
-  const dirtyIdsRef = useRef<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string>();
   const [error, setError] = useState<string>();
@@ -34,7 +26,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     try {
       const next = await window.omgui.harnessesOverview();
       setOverview(next);
-      setDrafts(prev => syncExecutableDrafts(prev, next.harnesses, dirtyIdsRef.current));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -61,17 +52,14 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
     }
   };
 
-  const saveExecutable = async (id: string, executable: string | null) => {
+  const changeExecutable = async (id: string, change: 'choose' | 'reset') => {
     setBusyId(id);
     setError(undefined);
     try {
-      const next = await window.omgui.harnessesSetExecutable(id, executable);
+      const next = change === 'choose'
+        ? await window.omgui.harnessesChooseExecutable(id)
+        : await window.omgui.harnessesResetExecutable(id);
       setOverview(next);
-      dirtyIdsRef.current.delete(id);
-      setDrafts(prev => ({
-        ...prev,
-        [id]: next.harnesses.find(item => item.id === id)?.configured ?? '',
-      }));
       window.dispatchEvent(new CustomEvent(DEFAULT_HARNESS_CHANGED_EVENT, {detail: next.defaultId}));
     } catch (cause) {
       setError(errorMessage(cause));
@@ -108,8 +96,6 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
           {overview.harnesses.map(harness => {
             const status = harnessStatusPresentation(harness.status);
             const busy = busyId === harness.id || loading;
-            const draft = drafts[harness.id] ?? harness.configured ?? '';
-            const dirty = isExecutableDirty(harness, draft);
 
             return (
               <Card
@@ -168,39 +154,21 @@ export function HarnessesPanel({shown}: {shown: boolean}) {
 
                 {!harness.serverUrl && (
                   <HStack gap={2} wrap="wrap" vAlign="center">
-                    <StackItem size="fill">
-                      <TextInput
-                        label={`Executable path for ${harness.label}`}
-                        isLabelHidden
-                        placeholder={harness.program}
-                        width="100%"
-                        value={draft}
-                        isDisabled={busy}
-                        onChange={value => {
-                          dirtyIdsRef.current.add(harness.id);
-                          setDrafts(prev => ({...prev, [harness.id]: value}));
-                        }}
-                        onEnter={() => {
-                          if (!busy && dirty) {
-                            void saveExecutable(harness.id, draft.trim() || null);
-                          }
-                        }}
-                      />
-                    </StackItem>
                     <Button
                       size="sm"
                       variant="secondary"
-                      label="Save"
-                      isDisabled={busy || !dirty}
-                      onClick={() => void saveExecutable(harness.id, draft.trim() || null)}
+                      label="Choose program…"
+                      tooltip={`Pick the ${harness.label} program instead of ${harness.program} on PATH`}
+                      isDisabled={busy}
+                      onClick={() => void changeExecutable(harness.id, 'choose')}
                     />
                     {harness.configured && (
                       <Button
                         size="sm"
                         variant="ghost"
-                        label="Clear"
+                        label="Use default"
                         isDisabled={busy}
-                        onClick={() => void saveExecutable(harness.id, null)}
+                        onClick={() => void changeExecutable(harness.id, 'reset')}
                       />
                     )}
                   </HStack>

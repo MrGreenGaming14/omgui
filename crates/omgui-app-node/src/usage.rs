@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
@@ -67,6 +69,25 @@ fn program(config: &Config) -> PathBuf {
 fn antigravity_program(config: &Config) -> PathBuf {
     config.harness.executables.get(antigravity::HARNESS).cloned()
         .unwrap_or_else(|| PathBuf::from(antigravity::EXECUTABLE))
+}
+
+/// One `agy usage` read serves both report modes for a short while: the sidebar (history) and
+/// Details (live) refresh together, and agy keeps no history of its own. Holding the lock across
+/// the read makes concurrent requests share it.
+type AgyRead = (Instant, PathBuf, std::result::Result<Vec<antigravity::usage::QuotaLimit>, String>);
+static AGY_QUOTA: LazyLock<tokio::sync::Mutex<Option<AgyRead>>> = LazyLock::new(Default::default);
+const AGY_QUOTA_TTL: Duration = Duration::from_secs(30);
+
+async fn antigravity_quota(path: PathBuf) -> std::result::Result<Vec<antigravity::usage::QuotaLimit>, String> {
+    let mut cached = AGY_QUOTA.lock().await;
+    if let Some((at, cached_path, result)) = cached.as_ref()
+        && *cached_path == path && at.elapsed() < AGY_QUOTA_TTL
+    {
+        return result.clone();
+    }
+    let result = antigravity::usage::fetch_live(&path).await;
+    *cached = Some((Instant::now(), path, result.clone()));
+    result
 }
 
 const ANTIGRAVITY_PROVIDERS: &[&str] = &["google-antigravity", antigravity::HARNESS, "native:antigravity"];
@@ -171,20 +192,16 @@ pub(crate) async fn usage_report(data_dir: String, mode: String) -> Result<Strin
     });
     // agy keeps no usage history, so both modes read its current quota. The sidebar summary
     // uses history mode and would otherwise never show Antigravity.
-    let agy_path = antigravity_program(&config);
+    let agy = antigravity_quota(antigravity_program(&config));
     let (mut usage, agy) = if live {
         let rpc = OmpService::new(OmpLaunch { executable: path.clone().into(), ..OmpLaunch::default() });
         let accounts: Vec<_> = HARNESSES.iter().filter_map(|row| (row.account)(config.harness.executables.get(row.id).cloned())).collect();
-        let (report, inventory, agy) = tokio::join!(
-            quota::fetch_live(&path),
-            subscription_accounts(&rpc, &accounts),
-            antigravity::usage::fetch_live(&agy_path),
-        );
+        let (report, inventory, agy) = tokio::join!(quota::fetch_live(&path), subscription_accounts(&rpc, &accounts), agy);
         let mut usage = read(report);
         quota::merge(&mut usage, inventory);
         (usage, agy)
     } else {
-        let (report, agy) = tokio::join!(quota::fetch_history(&path), antigravity::usage::fetch_live(&agy_path));
+        let (report, agy) = tokio::join!(quota::fetch_history(&path), agy);
         (read(report), agy)
     };
     if let Ok(agy) = agy {

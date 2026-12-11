@@ -186,26 +186,3 @@ export function harnessStatusPresentation(status: HarnessAvailabilityStatus): {
     case 'unknown': return {label: 'Unchecked', tone: 'muted'};
   }
 }
-
-export function syncExecutableDrafts(
-  previous: Readonly<Record<string, string>>,
-  harnesses: readonly Pick<HarnessDiagnostic, 'id' | 'configured'>[],
-  dirtyIds: ReadonlySet<string> = new Set(),
-): Record<string, string> {
-  const next: Record<string, string> = {};
-  for (const harness of harnesses) {
-    if (dirtyIds.has(harness.id) && harness.id in previous) {
-      next[harness.id] = previous[harness.id];
-    } else {
-      next[harness.id] = harness.configured ?? '';
-    }
-  }
-  return next;
-}
-
-export function isExecutableDirty(
-  harness: Pick<HarnessDiagnostic, 'configured'>,
-  draftValue: string | undefined,
-): boolean {
-  return (draftValue ?? '').trim() !== (harness.configured ?? '').trim();
-}

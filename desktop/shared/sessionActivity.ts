@@ -2,7 +2,6 @@ import type {Transcript} from './api';
 import {parseSessionId, parseTranscript, type Request} from './ipc';
 
 export const SESSION_ACTIVITY_MAX_QUESTION_LENGTH = 65_536;
-export const SESSION_ACTIVITY_MAX_EXECUTABLE_LENGTH = 4_096;
 
 export type AgentPresence = 'live' | 'idle' | 'asleep';
 export type ActivityTone = 'accent' | 'ok' | 'warn' | 'danger' | 'muted';
@@ -185,7 +184,9 @@ export interface SessionActivityApi {
   sessionBtwCancel(sessionId: string, recordId: string | null): Promise<boolean>;
   harnessesOverview(): Promise<HarnessesOverview>;
   harnessesSetDefault(id: string): Promise<HarnessesOverview>;
-  harnessesSetExecutable(id: string, executable: string | null): Promise<HarnessesOverview>;
+  /** The host asks for the program with a native file dialog; the renderer never supplies a path. */
+  harnessesChooseExecutable(id: string): Promise<HarnessesOverview>;
+  harnessesResetExecutable(id: string): Promise<HarnessesOverview>;
 }
 
 function request<Args extends unknown[]>(
@@ -239,14 +240,6 @@ function parseBtwRecordId(value: unknown): string | null {
   return value;
 }
 
-function parseExecutablePath(value: unknown): string | null {
-  if (value === null) return null;
-  if (typeof value !== 'string' || value.length > SESSION_ACTIVITY_MAX_EXECUTABLE_LENGTH ||
-      /[\p{Cc}\uD800-\uDFFF]/u.test(value)) {
-    throw new TypeError('Invalid executable path');
-  }
-  return value;
-}
 
 export const sessionActivityRequests = {
   sessionActivity: request('sessionActivity', 1, ([id]): [string] => [parseSessionId(id)]),
@@ -283,10 +276,8 @@ export const sessionActivityRequests = {
   ]),
   harnessesOverview: request('harnessesOverview', 0, (): [] => []),
   harnessesSetDefault: request('harnessesSetDefault', 1, ([id]): [string] => [parseHarnessId(id)]),
-  harnessesSetExecutable: request('harnessesSetExecutable', 2, ([id, executable]): [string, string | null] => [
-    parseHarnessId(id),
-    parseExecutablePath(executable),
-  ]),
+  harnessesChooseExecutable: request('harnessesChooseExecutable', 1, ([id]): [string] => [parseHarnessId(id)]),
+  harnessesResetExecutable: request('harnessesResetExecutable', 1, ([id]): [string] => [parseHarnessId(id)]),
 };
 
 function optionalString(value: unknown): value is string | undefined {

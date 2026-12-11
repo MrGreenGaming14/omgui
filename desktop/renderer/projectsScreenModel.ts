@@ -110,6 +110,11 @@ export function removePinnedFile(pinned: readonly PinnedProjectFile[], index: nu
   return pinned.filter((_, i) => i !== index);
 }
 
-export function canCreateProject(name: string, folder: string, pending: boolean): boolean {
-  return !pending && name.trim().length > 0 && folder.trim().length > 0;
+export function canCreateProject(
+  name: string,
+  folder: string,
+  token: string | null,
+  pending: boolean,
+): boolean {
+  return !pending && name.trim().length > 0 && folder.trim().length > 0 && token !== null;
 }

@@ -120,8 +120,10 @@ test('project settings draft tracks dirtiness and pinned file additions/removals
   assert.equal(isProjectSettingsDirty(overview, {...draft, pinned: added.pinned}), true);
   assert.deepEqual(removePinnedFile(added.pinned, 1), [{path: 'README.md', note: 'Start'}]);
 
-  assert.equal(canCreateProject('', '/tmp', false), false);
-  assert.equal(canCreateProject('Orchard', ' ', false), false);
-  assert.equal(canCreateProject('Orchard', '/tmp', true), false);
-  assert.equal(canCreateProject('Orchard', '/tmp', false), true);
+  const token = '0123456789abcdef0123456789abcdef';
+  assert.equal(canCreateProject('', '/tmp', token, false), false);
+  assert.equal(canCreateProject('Orchard', ' ', token, false), false);
+  assert.equal(canCreateProject('Orchard', '/tmp', null, false), false);
+  assert.equal(canCreateProject('Orchard', '/tmp', token, true), false);
+  assert.equal(canCreateProject('Orchard', '/tmp', token, false), true);
 });

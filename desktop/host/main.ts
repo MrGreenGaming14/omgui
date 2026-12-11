@@ -249,7 +249,7 @@ async function start(): Promise<void> {
     writeClipboard: text => clipboard.writeText(text),
   });
   registerSessionControls(handle, native, dataDir);
-  registerSessionActivity(handle, native, dataDir);
+  registerSessionActivity(handle, native, dataDir, chooseExecutable);
   registerVoice(handle, native, dataDir);
   registerUpdates(handle, native, dataDir, executable => {
     restartExecutable = executable;
@@ -393,6 +393,17 @@ async function start(): Promise<void> {
   });
 
   let choosingFolder = false;
+  async function chooseExecutable(window: BrowserWindow, harness: string): Promise<string | null> {
+    const frame = window.webContents.mainFrame;
+    const { canceled, filePaths: [executable] } = await dialog.showOpenDialog(window, {
+      title: `Choose the ${harness} program`,
+      properties: ["openFile"],
+    });
+    if (canceled || !executable || quitState !== "running" || window.isDestroyed()) return null;
+    requireMainWindow({ sender: window.webContents, senderFrame: frame });
+    return executable;
+  }
+
   async function chooseFolder(window: BrowserWindow): Promise<string | null> {
     if (choosingFolder) throw new Error("A project folder is already being selected");
     choosingFolder = true;

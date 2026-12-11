@@ -28,7 +28,7 @@ Use **Add tile → Background Jobs** in Electron (or **Open Background Jobs tab*
 
 Use **Add tile → Side questions** in Electron to ask out-of-band questions and follow-ups against a live `omp` session without interrupting its main turn. You can ask new questions, follow up on existing question cards, or **Cancel** an in-flight question. Unstarted sessions show a prompt to send a first message, and non-`omp` sessions report that side questions require `omp`.
 
-Use **Add tile → Harnesses** in Electron to inspect registered harnesses, availability diagnostics, detected versions, and recovery hints. Use **Recheck** to probe again, **Use** to choose the default harness for new sessions, and for CLI-backed harnesses edit or clear the executable override path with **Save** or **Clear**.
+Use **Add tile → Harnesses** in Electron to inspect registered harnesses, availability diagnostics, detected versions, and recovery hints. Use **Recheck** to probe again, **Use** to choose the default harness for new sessions, and for CLI-backed harnesses pick a specific program with **Choose program…** (a system file dialog) or return to the one on PATH with **Use default**.
 
 ## Usage
 

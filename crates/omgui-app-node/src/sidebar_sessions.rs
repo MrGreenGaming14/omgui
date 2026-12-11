@@ -120,11 +120,10 @@ fn harness_label(harness: &str) -> &str {
 }
 
 fn parse_transfer_path(raw: &str, message: &str) -> Result<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if raw.trim().is_empty() || raw.contains('\0') {
         return Err(Error::new(Status::InvalidArg, message));
     }
-    let path = PathBuf::from(trimmed);
+    let path = PathBuf::from(raw);
     if !path.is_absolute() {
         return Err(Error::new(Status::InvalidArg, message));
     }
@@ -227,5 +226,8 @@ mod tests {
         assert!(parse_transfer_path("/tmp/ok\0.jsonl", "bad").is_err());
         let valid = if cfg!(windows) { r"C:\sessions\out.jsonl" } else { "/tmp/out.jsonl" };
         assert_eq!(parse_transfer_path(valid, "bad").unwrap(), Path::new(valid));
+        // A dialog path keeps trailing whitespace; trimming could pick a different file.
+        let spaced = format!("{valid} ");
+        assert_eq!(parse_transfer_path(&spaced, "bad").unwrap(), Path::new(&spaced));
     }
 }

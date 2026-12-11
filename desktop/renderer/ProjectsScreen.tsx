@@ -69,6 +69,7 @@ export function ProjectsScreen({
   // Create form state
   const [newName, setNewName] = useState('');
   const [newFolder, setNewFolder] = useState('');
+  const [newFolderToken, setNewFolderToken] = useState<string | null>(null);
   const [newInstructions, setNewInstructions] = useState('');
   const [choosingFolder, setChoosingFolder] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -173,6 +174,7 @@ export function ProjectsScreen({
   function startNewProject() {
     setNewName('');
     setNewFolder('');
+    setNewFolderToken(null);
     setNewInstructions('');
     setCreateError(undefined);
     setMode({kind: 'create'});
@@ -183,8 +185,11 @@ export function ProjectsScreen({
     setChoosingFolder(true);
     setCreateError(undefined);
     try {
-      const folder = await window.omgui.chooseProjectFolder();
-      if (folder !== null) setNewFolder(folder);
+      const chosen = await window.omgui.chooseProjectFolder();
+      if (chosen !== null) {
+        setNewFolder(chosen.folder);
+        setNewFolderToken(chosen.token);
+      }
     } catch (error) {
       setCreateError(errorMessage(error));
     } finally {
@@ -193,19 +198,23 @@ export function ProjectsScreen({
   }
 
   async function submitCreateProject() {
-    if (!canCreateProject(newName, newFolder, creating)) return;
+    if (!canCreateProject(newName, newFolder, newFolderToken, creating) || newFolderToken === null) return;
     setCreating(true);
     setCreateError(undefined);
     try {
       const createdName = await window.omgui.createProject({
         name: newName,
-        folder: newFolder,
+        token: newFolderToken,
         instructions: newInstructions,
       });
+      setNewFolder('');
+      setNewFolderToken(null);
       onProjectChanged(createdName, createdName);
       await loadProjects();
       openProjectDetail(createdName);
     } catch (error) {
+      setNewFolder('');
+      setNewFolderToken(null);
       setCreateError(errorMessage(error));
     } finally {
       setCreating(false);
@@ -293,7 +302,7 @@ export function ProjectsScreen({
   }
 
   if (mode.kind === 'create') {
-    const canSubmit = canCreateProject(newName, newFolder, creating);
+    const canSubmit = canCreateProject(newName, newFolder, newFolderToken, creating);
     return (
       <VStack as="section" aria-label="New project" className="standalone-projects" gap={3}>
         <HStack gap={2} align="center" justify="between" wrap="wrap">
@@ -318,11 +327,10 @@ export function ProjectsScreen({
                 <StackItem size="fill">
                   <TextInput
                     label="Folder"
-                    placeholder="/path/to/folder"
+                    placeholder="Choose a folder…"
                     value={newFolder}
-                    isReadOnly={creating}
+                    isReadOnly
                     width="100%"
-                    onChange={setNewFolder}
                   />
                 </StackItem>
                 <Button

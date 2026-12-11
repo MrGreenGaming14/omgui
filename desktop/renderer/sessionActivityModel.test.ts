@@ -10,9 +10,7 @@ import {
   formatDurationMs,
   harnessStatusPresentation,
   isBtwBusy,
-  isExecutableDirty,
   runningJobCount,
-  syncExecutableDrafts,
   tailLines,
   toggleSessionCollapsed,
   upsertBtwRecord,
@@ -147,20 +145,3 @@ test('btw state helpers detect busy records, unavailability copy, and record ups
   assert.deepEqual(prepended.map(r => r.id), ['r2', 'r1']);
 });
 
-test('harness presentation and executable draft synchronization preserve dirty edits', () => {
-  assert.deepEqual(harnessStatusPresentation('ready'), {label: 'Ready', tone: 'ok'});
-  assert.deepEqual(harnessStatusPresentation('notInstalled'), {label: 'Not installed', tone: 'danger'});
-
-  const harnesses = [
-    {id: 'omp', configured: '/usr/bin/omp'},
-    {id: 'claude-code', configured: null},
-  ];
-  const synced = syncExecutableDrafts(
-    {omp: '/custom/omp', 'claude-code': 'old'},
-    harnesses,
-    new Set(['omp']),
-  );
-  assert.deepEqual(synced, {omp: '/custom/omp', 'claude-code': ''});
-  assert.equal(isExecutableDirty({configured: '/usr/bin/omp'}, ' /usr/bin/omp '), false);
-  assert.equal(isExecutableDirty({configured: '/usr/bin/omp'}, '/other/omp'), true);
-});

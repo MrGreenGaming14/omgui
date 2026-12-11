@@ -3,7 +3,6 @@ import {parseNoteProject} from './notes';
 
 export const MAX_PROJECT_INSTRUCTIONS_BYTES = 256 * 1024;
 export const MAX_PINNED_PROJECT_FILES = 256;
-const MAX_FOLDER_BYTES = 4096;
 const MAX_PIN_PATH_BYTES = 1024;
 const MAX_PIN_NOTE_BYTES = 2048;
 const MAX_MODEL_BYTES = 256;
@@ -51,16 +50,21 @@ export interface ProjectSettingsEdit {
   digestModel: string | null;
 }
 
+export interface ChosenProjectFolder {
+  folder: string;
+  token: string;
+}
+
 export interface CreateProjectInput {
   name: string;
-  folder: string;
+  token: string;
   instructions: string;
 }
 
 export interface ProjectsApi {
   listProjects(): Promise<ProjectSummary[]>;
   projectOverview(project: string): Promise<ProjectOverview>;
-  chooseProjectFolder(): Promise<string | null>;
+  chooseProjectFolder(): Promise<ChosenProjectFolder | null>;
   createProject(input: CreateProjectInput): Promise<string>;
   setProjectFolder(project: string): Promise<string | null>;
   saveProjectSettings(project: string, edit: ProjectSettingsEdit): Promise<ProjectOverview>;
@@ -117,17 +121,21 @@ function parseProjectNameInput(value: unknown): string {
   return parseNoteProject(trimmed);
 }
 
-function parseCreateProjectInput(value: unknown): CreateProjectInput {
-  const {name, folder, instructions} = hasExactKeys(value, ['name', 'folder', 'instructions'], 'Invalid new project input');
-  if (typeof folder !== 'string' || !folder.trim() || /[\0\uD800-\uDFFF]/u.test(folder) || !fitsUtf8(folder.trim(), MAX_FOLDER_BYTES)) {
-    throw new TypeError('Invalid project folder');
+function parseProjectFolderToken(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/.test(value)) {
+    throw new TypeError('Invalid project folder selection');
   }
+  return value;
+}
+
+function parseCreateProjectInput(value: unknown): CreateProjectInput {
+  const {name, token, instructions} = hasExactKeys(value, ['name', 'token', 'instructions'], 'Invalid new project input');
   if (typeof instructions !== 'string' || /[\0\uD800-\uDFFF]/u.test(instructions) || !fitsUtf8(instructions, MAX_PROJECT_INSTRUCTIONS_BYTES)) {
     throw new TypeError('Invalid project instructions');
   }
   return {
     name: parseProjectNameInput(name),
-    folder: folder.trim(),
+    token: parseProjectFolderToken(token),
     instructions,
   };
 }

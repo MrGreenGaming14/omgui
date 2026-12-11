@@ -13,31 +13,37 @@ test('project request parsers validate names, settings edits, new projects and c
   assert.deepEqual(projectsRequests.setProjectFolder.parse(['Orchard']), ['Orchard']);
   assert.throws(() => projectsRequests.setProjectFolder.parse(['Orchard', '/tmp/other']), /expects 1 arguments/);
 
+  const token = '0123456789abcdef0123456789abcdef';
   assert.deepEqual(projectsRequests.createProject.parse([{
     name: '  Orchard  ',
-    folder: '  /work/orchard  ',
+    token,
     instructions: 'Keep tests deterministic.',
   }]), [{
     name: 'Orchard',
-    folder: '/work/orchard',
+    token,
     instructions: 'Keep tests deterministic.',
   }]);
   assert.throws(() => projectsRequests.createProject.parse([{
     name: 'Orchard',
     folder: '/work/orchard',
     instructions: 'ok',
+  }]), /Invalid new project input/);
+  assert.throws(() => projectsRequests.createProject.parse([{
+    name: 'Orchard',
+    token,
+    instructions: 'ok',
     extra: true,
   }]), /Invalid new project input/);
   assert.throws(() => projectsRequests.createProject.parse([{
     name: 'Orchard\n',
-    folder: '/work/orchard',
+    token,
     instructions: '',
   }]), /Invalid project name/);
   assert.throws(() => projectsRequests.createProject.parse([{
     name: 'Orchard',
-    folder: '   ',
+    token: 'bad-token',
     instructions: '',
-  }]), /Invalid project folder/);
+  }]), /Invalid project folder selection/);
 
   assert.deepEqual(projectsRequests.saveProjectSettings.parse(['Orchard', {
     instructions: 'Rule 1',

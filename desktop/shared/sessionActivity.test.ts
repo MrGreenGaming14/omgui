@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
-  SESSION_ACTIVITY_MAX_EXECUTABLE_LENGTH,
   SESSION_ACTIVITY_MAX_QUESTION_LENGTH,
   parseAgentTranscriptPayload,
   parseBtwRecord,
@@ -36,11 +35,10 @@ test('sessionActivityRequests validates channels, arity, IDs, questions, and exe
   assert.deepEqual(sessionActivityRequests.sessionBtwCancel.parse([sessionId, null]), [sessionId, null]);
   assert.deepEqual(sessionActivityRequests.harnessesOverview.parse([]), []);
   assert.deepEqual(sessionActivityRequests.harnessesSetDefault.parse(['claude-code']), ['claude-code']);
-  assert.deepEqual(
-    sessionActivityRequests.harnessesSetExecutable.parse(['omp', '/usr/local/bin/omp']),
-    ['omp', '/usr/local/bin/omp'],
-  );
-  assert.deepEqual(sessionActivityRequests.harnessesSetExecutable.parse(['omp', null]), ['omp', null]);
+  assert.deepEqual(sessionActivityRequests.harnessesChooseExecutable.parse(['omp']), ['omp']);
+  assert.deepEqual(sessionActivityRequests.harnessesResetExecutable.parse(['omp']), ['omp']);
+  // The renderer can't hand the host a program path.
+  assert.throws(() => sessionActivityRequests.harnessesChooseExecutable.parse(['omp', '/tmp/evil']));
 
   assert.throws(() => sessionActivityRequests.sessionActivity.parse([sessionId, 1]));
   assert.throws(() => sessionActivityRequests.sessionActivity.parse(['bad/session']));
@@ -58,12 +56,6 @@ test('sessionActivityRequests validates channels, arity, IDs, questions, and exe
   );
   assert.throws(() => sessionActivityRequests.sessionBtwAsk.parse([sessionId, 'hi', 'bad\nrec']));
   assert.throws(() => sessionActivityRequests.harnessesSetDefault.parse(['omp/evil']));
-  assert.throws(() =>
-    sessionActivityRequests.harnessesSetExecutable.parse([
-      'omp',
-      'a'.repeat(SESSION_ACTIVITY_MAX_EXECUTABLE_LENGTH + 1),
-    ]),
-  );
   assert.throws(() => parseNodeId(-1));
 });
 
