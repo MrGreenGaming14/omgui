@@ -21,6 +21,7 @@ mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
 mod theme;
+mod workloads;
 
 use std::fmt::Display;
 use std::path::PathBuf;

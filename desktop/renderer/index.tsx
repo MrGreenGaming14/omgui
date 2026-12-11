@@ -32,6 +32,7 @@ import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
 import {UpdatesPanel} from './Updates';
+import {ProcessManagerTile} from './ProcessManagerTile';
 import {TileWorkbench, type TileAuthorStart} from './tiling/TileWorkbench';
 import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
@@ -652,6 +653,7 @@ function Workspace() {
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
+          : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'screen.updates' ? <section className="standalone-updates" aria-label="Updates"><UpdatesPanel /></section>
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
           : tile === 'jam' || tile === 'jam.board' || tile === 'jam.graph'
