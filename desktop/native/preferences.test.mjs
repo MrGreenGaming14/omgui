@@ -140,6 +140,33 @@ test('busy messages default to Queue and Settings persist the chosen mode', asyn
   assert.match(saved, /reduce_motion = true/);
 });
 
+test('chat text size defaults to 100%, persists independently, and resets by saving 100%', async t => {
+  const dir = await fixture(t);
+  const file = join(dir, 'config.toml');
+  const read = async () => JSON.parse(await native.preferencesSettings(dir));
+  const save = async value => JSON.parse(await native.preferencesEditSetting(dir,
+    JSON.stringify({kind: 'chatTextSize', value})));
+  assert.equal((await read()).chatTextSize, 100);
+  const others = ['version = 1', 'profile = "second"', '# Keep this note.', 'color_scheme = "dark"', 'reduce_motion = true',
+    'chat_line_length = 90', 'future_top = "keep"', ''].join('\n');
+  await writeFile(file, others);
+  for (const value of [80, 150, 200]) {
+    assert.equal((await save(value)).chatTextSize, value);
+    const after = await read();
+    assert.deepEqual([after.chatTextSize, after.colorScheme, after.reduceMotion, after.chatLineLength], [value, 'dark', true, 90]);
+  }
+  const saved = await readFile(file, 'utf8');
+  assert.match(saved, /^chat_text_size = 200$/m);
+  for (const line of ['profile = "second"', '# Keep this note.', 'future_top = "keep"']) assert.ok(saved.includes(line), line);
+  for (const value of [70, 85, 210, 100.5, -10, '120', null]) {
+    await assert.rejects(save(value), Error, String(value));
+    assert.equal(await readFile(file, 'utf8'), saved);
+  }
+  assert.equal((await save(100)).chatTextSize, 100);
+  assert.equal((await read()).chatTextSize, 100);
+  assert.equal(await readFile(file, 'utf8'), others);
+});
+
 test('the first setting writes a valid app config and accepts existing inline settings tables', async t => {
   const dir = await fixture(t);
   const data = join(dir, 'new');

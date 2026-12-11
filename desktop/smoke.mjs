@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseAppearance} from './appearance-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -29,6 +30,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const appearanceOnly = process.argv.includes('--appearance-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -158,6 +160,14 @@ exec ${shellQuote(resolve(realOmp))} "$@"\n`
       await native.shutdown(data);
     }
     await writeFile(protocolLog(root), '');
+    if (appearanceOnly) {
+      const args = ['--disable-background-networking', script, '--appearance-only'];
+      await childRun('Desktop Appearance edits', electron, args, electronEnv, 25_000);
+      await childRun('Desktop Appearance cold relaunch', electron, [...args, '--appearance-relaunch'], electronEnv, 15_000);
+      assert.deepEqual(await protocolFrames(root), [], 'Opening Appearance and saved chats must not launch a harness');
+      console.log('Desktop Appearance smoke passed: live text scale and width, guarded exits, draft retention, relaunch and independent reset');
+      return;
+    }
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
     const feedbackOnly = process.argv.includes('--session-feedback-only');
@@ -330,6 +340,7 @@ function inPage(action, args) {
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
+  const settings = document.querySelector('dialog[open][aria-label="Settings"]');
   const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
   const menu = document.querySelector('[popover]:popover-open');
   const commandPalette = document.querySelector('dialog[open][aria-label="Command palette"]');
@@ -338,6 +349,8 @@ function inPage(action, args) {
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
     .find(element => visible(element) && name(element) === title);
   const author = document.querySelector('dialog[open][aria-label="User tiles"]');
+  const settingsField = title => [...(settings?.querySelectorAll('label') ?? [])].find(label =>
+    [...label.childNodes].filter(node => node !== label.control).map(node => node.textContent).join('').trim() === title)?.control;
   const field = label => [...(author?.querySelectorAll('input, textarea') ?? [])].find(element =>
     (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
       .filter(node => node !== element).map(node => node.textContent).join(' ')).trim() === label);
@@ -370,7 +383,8 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, tileCatalog, transcript, userTileFor, visible}, ...args);
+    paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, settings, settingsField, tabFor, tileCatalog,
+    transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -1515,6 +1529,16 @@ function runInElectron() {
           {clickButton, chooseByKeyboard, expectPage, pressKey, screenshot});
       }
       if (workspaceFocusOnly) return exerciseWorkspaceFocus(window, join(root, 'workspace-focus-smoke.json'));
+      if (appearanceOnly) {
+        const {webContents: contents} = window;
+        await once(contents, 'did-finish-load');
+        assert.equal(contents.getURL(), renderer.href);
+        window.setContentSize(1280, 800);
+        window.focus();
+        contents.focus();
+        await selectSession(contents, orchard, station);
+        return exerciseAppearance(contents, orchard, process.argv.includes('--appearance-relaunch'), tileUI);
+      }
       if (steerOnly) return exerciseSteer(window);
       if (approvalKeysOnly) return exerciseApprovalKeys(window, {...tileUI, protocolFrames});
       if (process.argv.includes('--session-feedback-only')) return exerciseFeedback(window);

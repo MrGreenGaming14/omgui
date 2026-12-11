@@ -10,7 +10,8 @@ use napi_derive::napi;
 use omgui_contracts_harness::Feature;
 use omgui_harness::{omp::{self, account::{OmpLaunch, OmpSettingsValidator}}, registry::HARNESSES};
 use omgui_settings::{
-    app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook},
+    app::{BrowserCapture, BusySendMode, CHAT_LINE_LENGTH_MAX, CHAT_LINE_LENGTH_MIN, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, CHAT_TEXT_SIZE_STEP,
+        CURRENT_VERSION, ColorScheme, Config, ConfigStore, SessionHook, valid_chat_text_size},
     models::{config::OmpConfig, files::OmpFilesResolver, selector::{BUILTIN_ROLES, Selector, validate_role_name}},
 };
 use omgui_util::fs::{Snapshot, canonicalize, home, sync_dir};
@@ -332,6 +333,7 @@ struct Settings<'a> {
     color_scheme: Option<ColorScheme>,
     reduce_motion: Option<bool>,
     chat_line_length: Option<u16>,
+    chat_text_size: u16,
     busy_message_mode: BusySendMode,
     interop_enabled: bool,
     harnesses: Vec<HarnessSetting>,
@@ -362,6 +364,7 @@ fn settings(lease: &Lease, config: &Config) -> Result<String> {
         color_scheme: config.color_scheme,
         reduce_motion: config.reduce_motion,
         chat_line_length: config.chat_line_length,
+        chat_text_size: config.chat_text_size,
         busy_message_mode: config.busy_message_mode,
         interop_enabled: config.interop.enabled,
         harnesses,
@@ -381,6 +384,7 @@ enum Setting {
     ColorScheme { value: Option<ColorScheme> },
     ReduceMotion { value: Option<bool> },
     ChatLineLength { value: Option<u16> },
+    ChatTextSize { value: u16 },
     BusyMessageMode { value: BusySendMode },
     InteropEnabled { value: bool },
     AppRules { harness: String, value: bool },
@@ -436,6 +440,16 @@ fn edit_setting(store: &ConfigStore, setting: Setting) -> Result<Config> {
             }
             if config.chat_line_length != length { edit(&["chat_line_length"], length.map(|length| value(i64::from(length))))?; }
             config.chat_line_length = length;
+        }
+        Setting::ChatTextSize { value: size } => {
+            if !valid_chat_text_size(size) {
+                return Err(Error::from_reason(format!(
+                    "Chat text size must be a multiple of {CHAT_TEXT_SIZE_STEP} between {CHAT_TEXT_SIZE_MIN} and {CHAT_TEXT_SIZE_MAX}")));
+            }
+            if config.chat_text_size != size {
+                edit(&["chat_text_size"], (size != CHAT_TEXT_SIZE_DEFAULT).then(|| value(i64::from(size))))?;
+            }
+            config.chat_text_size = size;
         }
         Setting::BusyMessageMode { value: mode } => {
             if config.busy_message_mode != mode {

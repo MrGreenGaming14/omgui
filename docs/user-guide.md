@@ -157,7 +157,11 @@ Open **Add tile → Buttons** to run and edit the profile's button bars. A **Top
 
 In Electron, **Settings → Appearance** shows the **Active profile** by name. Use **Theme** to select a built-in or a TOML theme. The selection and overrides belong to the active profile. A change in Settings, or an edit to the active theme or one of its parents on disk, repaints the open workspace and detached tiles without discarding drafts or restarting.
 
-Under **Appearance → Chat transcript**, set **Chat line length** to choose approximately how many characters fit on a line. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
+In Electron, change **Text size** to make the open transcript and message draft easier to read. Choose a percentage with the keyboard or pointer; it takes effect immediately and is remembered across launches and profiles. **Reset text size** returns to 100% without changing the theme, motion, or chat line length.
+
+In Electron, **Chat line length** changes the reading width independently of text size. Select **Apply line length** to save your edit. If you leave **Appearance** in Settings with an unapplied edit, choose **Apply**, **Discard**, or **Continue editing**. Your draft message and any settings you already saved stay as they are.
+
+In the Rust app, **Appearance → Chat transcript** also offers **Chat line length**. Turn on **Expand all thoughts and tool calls** to open activity details by default; individual rows can still be collapsed. Both settings apply across profiles.
 
 Try a theme by saving `harbor.toml` in the [themes folder](themes.md#where-theme-files-live):
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
+import {CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX, CHAT_TEXT_SIZE_MIN, MAX_RULE_BYTES, preferencesRequests as requests} from './preferences';
 
 const project = '4af7b6ba-ae04-42a9-8a0d-066a3d190e93';
 const rule = {kind: 'rules', scope: 'project', name: 'review.md'};
@@ -34,6 +34,16 @@ test('settings IPC accepts discrete field edits only and validates numeric range
   assert.throws(() => requests.preferencesEditSetting.parse([{profile: 'default', harness: {default: 'codex'}}]), /preference change/);
   assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatLineLength', value: null, profile: 'ignored'}]),
     [{kind: 'chatLineLength', value: null}]);
+});
+
+test('chat text size IPC accepts only 10% steps from 80% to 200%', () => {
+  for (const value of [CHAT_TEXT_SIZE_MIN, 110, CHAT_TEXT_SIZE_DEFAULT, CHAT_TEXT_SIZE_MAX]) {
+    assert.deepEqual(requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value, profile: 'ignored'}]),
+      [{kind: 'chatTextSize', value}]);
+  }
+  for (const value of [70, 85, 210, 100.5, NaN, Infinity, '100', null]) {
+    assert.throws(() => requests.preferencesEditSetting.parse([{kind: 'chatTextSize', value}]), /preference change/);
+  }
 });
 
 test('busy message settings accept only Queue and Steer', () => {

@@ -35,7 +35,7 @@ import {createSessionChangeFeed} from './sessionChanges';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
-import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {AppearanceSettings, PreferencesPanel, useDesktopPreferences, type SettingsLeaveGuard} from './PreferencesPanel';
 import {SandboxPanel, ToolsPanel} from './ToolsPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
@@ -111,17 +111,31 @@ function explain(message: string, error: unknown) {
   return error instanceof Error && error.message ? `${message} ${error.message}` : message;
 }
 
+type WorkspacePage = {name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean};
+
 function Workspace() {
   const compact = useCompact();
   const busyMessageMode = useDesktopPreferences();
   const [picker, setPicker] = useState(false);
-  const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
+  const [page, setPage] = useState<WorkspacePage | null>(null);
   const workspacePage = useRef<HTMLDialogElement>(null);
-  const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
-    // Keep the compact Sessions dialog beneath Usage so its opener survives.
-    if (name !== 'Usage') setPicker(false);
-    setPage(name === 'Accounts' ? {name: 'Settings', accounts: true} : {name, selection});
+  // Settings registers while open, so anything that would replace it asks first about unapplied input.
+  const settingsLeave = useRef<SettingsLeaveGuard | null>(null);
+  const changePage = useCallback((next: WorkspacePage | null, then?: () => void) => {
+    const go = () => {
+      setPage(next);
+      then?.();
+    };
+    const leave = settingsLeave.current;
+    if (leave) leave(go);
+    else go();
   }, []);
+  const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
+    changePage(name === 'Accounts' ? {name: 'Settings', accounts: true} : {name, selection}, () => {
+      // Keep the compact Sessions dialog beneath Usage so its opener survives.
+      if (name !== 'Usage') setPicker(false);
+    });
+  }, [changePage]);
   const [history, setHistory] = useState<HistoryState>({status: 'loading'});
   const [{refresh, invalidate: invalidateHistory, cancel, markSeen, remove}] = useState(() =>
     createSessionHistoryLoader(() => window.omgui.listSessions(), setHistory));
@@ -405,8 +419,9 @@ function Workspace() {
   const runWorkspaceCommand = useCallback((command: WorkspaceShortcutId) => {
     switch (command) {
       case 'composer.focus':
-        setPage(null);
-        if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
+        changePage(null, () => {
+          if (composerEditor.current?.checkVisibility({visibilityProperty: true})) focusEditor();
+        });
         break;
       case 'session.new':
         select(null);
@@ -440,7 +455,7 @@ function Workspace() {
         setShortcutsOpen(true);
         break;
     }
-  }, [compact, focusEditor, id, sections, select, showPicker]);
+  }, [changePage, compact, focusEditor, id, sections, select, showPicker]);
 
   const actionHost = useRef<Omit<RendererActionHost, 'notify' | 'runShell'>>(null!);
   const [actionSession] = useState(createActionSession);
@@ -738,7 +753,7 @@ function Workspace() {
     }
   }, [history, created, id, select, sessionChanges]);
 
-  const openRules = useCallback(() => setPage({name: 'Configs', rules: true}), []);
+  const openRules = useCallback(() => changePage({name: 'Configs', rules: true}), [changePage]);
   const chooseHarness = useCallback((choice: string) => { didSelectInitial.current = true; setHarness(choice); }, []);
   const retryHarnesses = useCallback(() => requestHarnesses(request => request + 1), []);
   const sendCurrent = useCallback((mode?: BusySendMode, turn?: string) => {
@@ -887,7 +902,7 @@ function Workspace() {
           : tile === 'appearance' ? <section className="standalone-appearance" aria-label="Appearance"><AppearanceSettings /></section>
           : tile === 'screen.models' ? <ModelsScreen session={id} isDetached={detached} visible={visible.has(tile)}
               harness={id ? active?.harness ?? null : harness}
-              onOpenAccounts={() => setPage({name: 'Settings', accounts: true})} />
+              onOpenAccounts={() => changePage({name: 'Settings', accounts: true})} />
           : tile === 'screen.agents' ? <AgentDefinitionsScreen session={id} visible={visible.has(tile)} />
           : tile === 'screen.workflows' ? <WorkflowsScreen session={id} visible={visible.has(tile)}
               harness={id ? active?.harness ?? null : harness} />
@@ -984,11 +999,12 @@ function Workspace() {
       </ConversationTilesProvider>
       {page && (page.name === 'Settings' || page.name === 'Configs' ? (
         <Dialog ref={workspacePage} aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
-          onOpenChange={open => { if (!open) setPage(null); }}>
+          onOpenChange={open => { if (!open) changePage(null); }}>
           <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
-            onOpenChange={open => { if (!open) setPage(null); }} />
-          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
-            initialSettings={page.accounts ? 'Accounts' : undefined} />
+            onOpenChange={open => { if (!open) changePage(null); }} />
+          <PreferencesPanel key={page.accounts ? 'Accounts' : page.rules ? 'Rules' : page.name}
+            page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+            initialSettings={page.accounts ? 'Accounts' : undefined} leaveRef={settingsLeave} />
         </Dialog>
       ) : (
         <Dialog ref={workspacePage} aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"

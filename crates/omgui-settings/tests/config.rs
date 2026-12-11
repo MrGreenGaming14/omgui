@@ -1,6 +1,6 @@
 use omgui_contracts_account::McpTransport;
 use omgui_core::DecisionKind;
-use omgui_settings::app::{BusySendMode, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
+use omgui_settings::app::{BusySendMode, CHAT_TEXT_SIZE_DEFAULT, Config, ConfigStore, Relay, TailscaleMode, TailscaleSettings, ThemeRef, UpdateChannel};
 use omgui_util::error::Errc;
 use std::fs;
 use std::path::Path;
@@ -118,6 +118,7 @@ fn refused_files_name_the_key_and_are_left_alone() {
         ("[unattended.form]\ntimeout_secs = 5\nanswer = \"[1]\"", "unattended.form.answer"),
         ("[unattended.question]\ntimeout_secs = 0\nanswer = \"yes\"", "unattended.question.timeout_secs"),
         ("chat_line_length = \"long\"", "chat_line_length"),
+        ("chat_text_size = \"big\"", "chat_text_size"),
         ("version = -1", "version"),
     ];
     for (snippet, key) in invalid {
@@ -242,6 +243,45 @@ fn chat_line_length_refuses_out_of_range_values() {
         let err = store_with(&format!("version = 1\nchat_line_length = {bad}\n")).1.load().unwrap_err();
         assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_line_length` "), "chat_line_length = {bad}: {err:?}");
     }
+}
+
+#[test]
+fn chat_text_size_defaults_to_100_and_the_default_is_not_saved() {
+    assert_eq!(Config::default().chat_text_size, CHAT_TEXT_SIZE_DEFAULT);
+    for text in ["version = 1\n", "version = 1\nchat_text_size = 100\n"] {
+        let (_dir, store) = store_with(text);
+        let c = store.load().unwrap();
+        assert_eq!(c.chat_text_size, 100, "{text}");
+        store.save(&c).unwrap();
+        assert!(!raw(&store).contains_key("chat_text_size"), "{text}");
+    }
+}
+
+#[test]
+fn chat_text_size_accepts_steps_and_resets_independently_of_other_appearance() {
+    let (_dir, store) = store_with("version = 1\nprofile = \"second\"\nreduce_motion = true\nchat_line_length = 90\n");
+    for size in [80, 150, 200] {
+        store.edit(|c| c.chat_text_size = size).unwrap();
+        assert_eq!(raw(&store)["chat_text_size"].as_integer(), Some(i64::from(size)));
+        assert_eq!(load_from_disk(&store).chat_text_size, size);
+    }
+    store.edit(|c| c.chat_text_size = CHAT_TEXT_SIZE_DEFAULT).unwrap();
+    let saved = raw(&store);
+    assert!(!saved.contains_key("chat_text_size"));
+    let c = load_from_disk(&store);
+    assert_eq!((c.chat_text_size, c.profile.as_str(), c.reduce_motion, c.chat_line_length), (100, "second", Some(true), Some(90)));
+}
+
+#[test]
+fn chat_text_size_refuses_values_off_the_step_or_out_of_range() {
+    for bad in [70, 85, 199, 210, 0, -10] {
+        let text = format!("version = 1\nchat_text_size = {bad}\n");
+        let err = store_with(&text).1.load().unwrap_err();
+        assert!(err.code == Errc::InvalidArgument && err.msg.starts_with("`chat_text_size` "), "{text}: {err:?}");
+    }
+    let (_dir, store) = store_with("version = 1\nchat_text_size = 120\n");
+    assert!(store.edit(|c| c.chat_text_size = 125).unwrap_err().msg.starts_with("`chat_text_size` "));
+    assert_eq!(fs::read_to_string(store.path()).unwrap(), "version = 1\nchat_text_size = 120\n");
 }
 
 #[test]

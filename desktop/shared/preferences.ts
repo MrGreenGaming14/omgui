@@ -3,6 +3,11 @@ import type {Request} from './ipc';
 export const MAX_RULE_BYTES = 256 * 1024;
 export const CHAT_LINE_LENGTH_MIN = 20;
 export const CHAT_LINE_LENGTH_MAX = 240;
+/** Chat transcript text size, as an integer percentage of the theme's size. */
+export const CHAT_TEXT_SIZE_MIN = 80;
+export const CHAT_TEXT_SIZE_MAX = 200;
+export const CHAT_TEXT_SIZE_STEP = 10;
+export const CHAT_TEXT_SIZE_DEFAULT = 100;
 
 export type DocumentTab = 'rules' | 'agents' | 'skills';
 export type DocumentKind = DocumentTab | 'instructions';
@@ -22,6 +27,7 @@ export interface PreferencesSettings {
   colorScheme: 'light' | 'dark' | null;
   reduceMotion: boolean | null;
   chatLineLength: number | null;
+  chatTextSize: number;
   busyMessageMode: BusySendMode;
   interopEnabled: boolean;
   harnesses: {id: string; label: string; appRules: boolean | null}[];
@@ -35,6 +41,7 @@ export type SettingEdit =
   | {kind: 'colorScheme'; value: PreferencesSettings['colorScheme']}
   | {kind: 'reduceMotion'; value: boolean | null}
   | {kind: 'chatLineLength'; value: number | null}
+  | {kind: 'chatTextSize'; value: number}
   | {kind: 'busyMessageMode'; value: BusySendMode}
   | {kind: 'interopEnabled'; value: boolean}
   | {kind: 'appRules'; harness: string; value: boolean};
@@ -146,6 +153,10 @@ function settingEdit(raw: unknown): SettingEdit {
     case 'chatLineLength':
       if (value === null || typeof value === 'number' && Number.isInteger(value) &&
           value >= CHAT_LINE_LENGTH_MIN && value <= CHAT_LINE_LENGTH_MAX) return {kind, value};
+      break;
+    case 'chatTextSize':
+      if (typeof value === 'number' && Number.isInteger(value) && value >= CHAT_TEXT_SIZE_MIN &&
+          value <= CHAT_TEXT_SIZE_MAX && value % CHAT_TEXT_SIZE_STEP === 0) return {kind, value};
       break;
     case 'busyMessageMode':
       if (value === 'queue' || value === 'steer') return {kind, value};
