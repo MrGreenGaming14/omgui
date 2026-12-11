@@ -5,6 +5,7 @@ import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import type {VoicePhase, VoiceStatus} from '../shared/voice';
+import type {VoiceBlock} from './liveVoiceTranscript';
 import './liveVoice.css';
 
 const labels: Record<Exclude<VoicePhase, 'ended'>, string> = {
@@ -19,6 +20,9 @@ const labels: Record<Exclude<VoicePhase, 'ended'>, string> = {
 
 interface Capture {
   token: string;
+  after: string | undefined;
+  reported: boolean;
+  reading?: Promise<void>;
   stopping: boolean;
   muting: boolean;
   timer?: number;
@@ -29,12 +33,19 @@ function message(error: unknown, fallback: string): string {
   return error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') || fallback;
 }
 
-/** The keyed child ends its capture before controls for another session can start one. */
-export function LiveVoice({session, idleHost}: {session: string | null; idleHost: HTMLElement}) {
-  return session === null ? null : <SessionVoice key={session} session={session} idleHost={idleHost} />;
+interface LiveVoiceProps {
+  session: string | null;
+  idleHost: HTMLElement;
+  after: string | undefined;
+  onTranscript: (session: string, update: VoiceBlock) => void;
 }
 
-function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLElement}) {
+/** The keyed child ends its capture before controls for another session can start one. */
+export function LiveVoice({session, ...props}: LiveVoiceProps) {
+  return session === null ? null : <SessionVoice key={session} session={session} {...props} />;
+}
+
+function SessionVoice({session, idleHost, after, onTranscript}: LiveVoiceProps & {session: string}) {
   const [available, setAvailable] = useState(false);
   const [interaction, setInteraction] = useState<'idle' | 'connecting' | 'active' | 'stopping'>('idle');
   const [status, setStatus] = useState<VoiceStatus | null>(null);
@@ -60,13 +71,32 @@ function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLEleme
     };
   }, [refreshAvailable]);
 
+  const publish = useCallback((capture: Capture, update: VoiceStatus | null | undefined, ended: boolean) => {
+    const turns = update?.turns;
+    if (!capture.reported && !update?.started && !turns?.length) return;
+    if (capture.reported && !ended && !turns?.length) return;
+    capture.reported = true;
+    onTranscript(session, {token: capture.token, after: capture.after, turns: turns ?? [], ended});
+  }, [session, onTranscript]);
+
+  const close = useCallback(async (capture: Capture) => {
+    capture.stopping = true;
+    clearTimeout(capture.timer);
+    let update: VoiceStatus | null | undefined;
+    try {
+      update = await window.omgui.voiceStop(session, capture.token);
+    } finally {
+      await capture.reading;
+      publish(capture, update, true);
+    }
+    return update?.error ?? null;
+  }, [session, publish]);
+
   useLayoutEffect(() => () => {
     const capture = active.current;
     active.current = null;
-    if (!capture) return;
-    clearTimeout(capture.timer);
-    if (!capture.stopping) void window.omgui.voiceStop(session, capture.token).catch(() => {});
-  }, [session]);
+    if (capture && !capture.stopping) void close(capture).catch(() => {});
+  }, [close]);
 
   function finish(capture: Capture, problem: string | null) {
     if (active.current !== capture) return;
@@ -81,47 +111,48 @@ function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLEleme
 
   async function end(capture: Capture, problem: string | null = null) {
     if (active.current !== capture || capture.stopping) return;
-    capture.stopping = true;
-    clearTimeout(capture.timer);
+    const closing = close(capture);
     setInteraction('stopping');
     setStatus(null);
     setError(null);
     try {
-      await window.omgui.voiceStop(session, capture.token);
-      finish(capture, problem);
+      finish(capture, await closing ?? problem);
     } catch (error) {
       finish(capture, message(error, problem ?? 'Could not stop live voice.'));
     }
   }
 
-  async function read(capture: Capture) {
-    try {
-      const update = await window.omgui.voiceStatus(session, capture.token);
+  function read(capture: Capture) {
+    capture.reading = window.omgui.voiceStatus(session, capture.token).then(update => {
+      const ended = !update || update.phase === 'ended';
+      publish(capture, update, ended && !capture.stopping);
       if (active.current !== capture || capture.stopping) return;
-      if (!update || update.phase === 'ended') {
+      if (ended) {
         finish(capture, update?.error ?? null);
         return;
       }
       setStatus(update);
       setInteraction('active');
-      capture.timer = window.setTimeout(() => void read(capture), 250);
-    } catch (error) {
+      capture.timer = window.setTimeout(() => read(capture), 250);
+    }).catch(error => {
       if (active.current === capture && !capture.stopping) {
         void end(capture, message(error, 'Could not read live voice updates.'));
       }
-    }
+    });
   }
 
   async function start() {
     if (!available || active.current) return;
-    const capture: Capture = {token: crypto.randomUUID().replaceAll('-', ''), stopping: false, muting: false};
+    const capture: Capture = {
+      token: crypto.randomUUID().replaceAll('-', ''), after, reported: false, stopping: false, muting: false,
+    };
     active.current = capture;
     setInteraction('connecting');
     setError(null);
     try {
       // Invoke synchronously from the button click, before yielding user activation.
       await window.omgui.voiceStart(session, capture.token);
-      if (active.current === capture && !capture.stopping) void read(capture);
+      if (active.current === capture && !capture.stopping) read(capture);
     } catch (error) {
       finish(capture, message(error, 'Could not start live voice.'));
     }
@@ -148,7 +179,7 @@ function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLEleme
   const idleTrigger = phase === 'ended' && available
     ? <Button label="Live voice" variant="ghost" size="sm" icon={<Icon icon="microphone" size="sm" />} onClick={() => void start()} />
     : null;
-  const showPanel = phase !== 'ended' || Boolean(problem) || Boolean(status?.turns.length);
+  const showPanel = phase !== 'ended' || Boolean(problem);
   if (!idleTrigger && !showPanel) return null;
   return (
     <>
@@ -171,17 +202,6 @@ function SessionVoice({session, idleHost}: {session: string; idleHost: HTMLEleme
             </HStack>
           )}
           {problem && <Text role="alert" type="supporting">{problem}</Text>}
-          {Boolean(status?.turns.length) && (
-            <VStack as="ol" gap={1} className="live-voice-turns" aria-label="Live voice transcript">
-              {status?.turns.map(line => (
-                <VStack as="li" key={`${line.turn}:${line.role}`}>
-                  <Text type="supporting" color={line.isFinal ? 'primary' : 'secondary'}>
-                    <Text type="inherit" weight="semibold">{line.role === 'user' ? 'You: ' : 'Assistant: '}</Text>{line.text}
-                  </Text>
-                </VStack>
-              ))}
-            </VStack>
-          )}
         </VStack>
       )}
     </>

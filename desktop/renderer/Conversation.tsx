@@ -1,7 +1,7 @@
 import {memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type SVGProps} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
-import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList} from '@astryxdesign/core/Chat';
+import {ChatComposer, ChatLayout, ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage} from '@astryxdesign/core/Chat';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {useClipboard} from '@astryxdesign/core/hooks';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -15,11 +15,13 @@ import type {HarnessChoice, Transcript} from '../shared/api';
 import type {BusySendMode} from '../shared/preferences';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {pngSize} from '../shared/png';
+import type {VoiceTurn} from '../shared/voice';
 import {MessageContent} from './ConversationContent';
 import {DecisionCards} from './DecisionCard';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
+import {updateVoiceTranscript, voiceAnchors, type VoiceBlock} from './liveVoiceTranscript';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
 import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
@@ -250,6 +252,30 @@ const Message = memo(function Message({id, sessionId, role, text, images, files,
   }
   return <MessageContent sessionId={sessionId} role={role} text={text} activity={activity}
     autoExpandPreview={autoExpandPreview} working={working} />;
+});
+
+const VoiceMessage = memo(function VoiceMessage({turn}: {turn: VoiceTurn}) {
+  const label = <HStack gap={1} vAlign="center">
+    <Icon icon="microphone" size="xsm" />
+    <Text type="supporting" color="secondary">{turn.role === 'user' ? 'You · Voice' : 'Assistant · Voice'}</Text>
+  </HStack>;
+  const text = <Text as="p" display="block" className="voice-message-text" color={turn.isFinal ? 'primary' : 'secondary'}
+    data-transcript-message="">{turn.text}</Text>;
+
+  return turn.role === 'user'
+    ? <ChatMessage sender="user"><ChatMessageBubble className="user-bubble">
+        <VStack gap={0}>{label}{text}</VStack>
+      </ChatMessageBubble></ChatMessage>
+    : <ChatMessage sender="assistant" name={label}
+        metadata={turn.isFinal ? <CopyMessageButton text={turn.text} /> : undefined}>{text}</ChatMessage>;
+});
+
+const VoiceHistoryBlock = memo(function VoiceHistoryBlock({block}: {block: VoiceBlock}) {
+  return <>
+    <ChatSystemMessage variant="divider">Live voice started</ChatSystemMessage>
+    {block.turns.map(turn => <VoiceMessage key={`${turn.turn}:${turn.role}`} turn={turn} />)}
+    {block.ended && <ChatSystemMessage variant="divider">Live voice ended</ChatSystemMessage>}
+  </>;
 });
 
 interface NewSession {
@@ -850,10 +876,11 @@ type ChatProps = {
   canStart: boolean;
   isSummary: boolean;
   composer?: ReactNode;
+  voiceHistory?: readonly VoiceBlock[];
   decisions?: ReactNode;
 };
 
-function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions}: ChatProps) {
+function Conversation({options, read, shown, detached, positions, needsInput, status, canStart, isSummary, composer, decisions, voiceHistory}: ChatProps) {
   const {title, project, harness, newSession, compactNav, compactNew, retry, queued, withdrawQueued} = options;
   const {id, data, error: readFailed} = read;
   const working = data?.working ?? false;
@@ -869,9 +896,10 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
     </VStack>
   );
   const messages = data?.messages;
-  const scroll = useTranscriptScroll(id, shown && Boolean(messages?.length || decisions), Boolean(composer), positions);
+  const hasMessages = Boolean(messages?.length || voiceHistory?.length);
+  const scroll = useTranscriptScroll(id, shown && (hasMessages || Boolean(decisions)), Boolean(composer), positions);
   const transcript = useRef<HTMLDivElement>(null);
-  const find = useConversationFind(shown && Boolean(id && messages?.length), detached, transcript, scroll);
+  const find = useConversationFind(shown && Boolean(id && hasMessages), detached, transcript, scroll);
   useEffect(() => {
     const document = scroll.current?.ownerDocument;
     if (!shown || !document) return;
@@ -889,6 +917,21 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
         withdrawQueued={item ? withdrawQueued : undefined} withdrawing={item?.withdrawal !== undefined} />;
     });
   }, [id, messages, working, queued, withdrawQueued]);
+  const transcriptRows = useMemo(() => {
+    if (!voiceHistory?.length) return messageRows;
+    const anchors = voiceAnchors(messages, voiceHistory);
+    const rows: ReactNode[] = [];
+    const appendBlocks = (index: number) => {
+      const blocks = anchors.get(index);
+      if (blocks) for (const block of blocks) rows.push(<VoiceHistoryBlock key={block.token} block={block} />);
+    };
+    appendBlocks(-1);
+    messageRows?.forEach((row, index) => {
+      rows.push(row);
+      appendBlocks(index);
+    });
+    return rows;
+  }, [messages, messageRows, voiceHistory]);
 
   return (
     <Layout height="fill" role="main" padding={0} className="conversation" header={
@@ -918,10 +961,10 @@ function Conversation({options, read, shown, detached, positions, needsInput, st
           emptyState={emptyState}
           composer={composer}
         >
-          {messages?.length || decisions || readFailed ? (
+          {hasMessages || decisions || readFailed ? (
             <ChatMessageList ref={transcript} align="top" gap={4} aria-label="Transcript" isStreaming={working && !needsInput}>
               {readFailed && <ReadError message={readFailed} retry={retry} />}
-              {messageRows}
+              {transcriptRows}
               {decisions}
             </ChatMessageList>
           ) : null}
@@ -952,6 +995,21 @@ export function useConversationTiles(options: ConversationOptions) {
   // Per-workspace and in memory only; no transcript data is retained here.
   const [positions] = useState(() => new Map<string, number>());
   const {data, error: readFailed, revision: readRevision, startedAt} = read;
+  const [voiceHistories, setVoiceHistories] = useState<ReadonlyMap<string, readonly VoiceBlock[]>>(() => new Map());
+  const onVoiceTranscript = useCallback((session: string, update: VoiceBlock) => {
+    setVoiceHistories(histories => {
+      const previous = histories.get(session) ?? [];
+      const next = updateVoiceTranscript(previous, update);
+      return next === previous ? histories : new Map(histories).set(session, next);
+    });
+  }, []);
+  const voiceAfter = useMemo(() => {
+    const messages = data?.messages;
+    if (!messages) return;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index].role !== 'queued') return messages[index].id;
+    }
+  }, [data?.messages]);
   const working = data?.working ?? false;
   const lastTurn = useRef<{id: string | null; working: boolean}>(null);
   useEffect(() => {
@@ -1028,7 +1086,8 @@ export function useConversationTiles(options: ConversationOptions) {
   function renderTile(tile: Exclude<Tile, 'sidebar'>, visible: ReadonlySet<Tile>, detached: boolean) {
     const composerSlot = <>
       <section ref={composer.attach} />
-      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} />, voice.host)}
+      {!detached && createPortal(<LiveVoice session={id} idleHost={voiceTrigger.host} after={voiceAfter}
+        onTranscript={onVoiceTranscript} />, voice.host)}
     </>;
     // A visited tile can be parked in an offscreen grid mount. It should
     // never take the shared controls away from their visible destination.
@@ -1037,6 +1096,7 @@ export function useConversationTiles(options: ConversationOptions) {
       case 'chat':
         return <Conversation key={id} options={options} read={read} shown={shown} detached={detached} positions={positions}
           needsInput={needsInput} status={status} canStart={canStart} isSummary={visible.has('composer')}
+          voiceHistory={id ? voiceHistories.get(id) : undefined}
           composer={shown && !visible.has('composer') ? composerSlot : undefined}
           decisions={shown && !visible.has('decisions') ? decisionSlot : undefined} />;
       case 'composer':

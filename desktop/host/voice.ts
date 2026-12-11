@@ -1,5 +1,5 @@
 import type {BrowserWindow} from 'electron';
-import {parseVoiceStatus, voiceRequests} from '../shared/voice';
+import {parseVoiceStatus, voiceRequests, type VoiceStatus} from '../shared/voice';
 import type {DesktopHandle} from './feature-host';
 
 export interface VoiceNative {
@@ -7,7 +7,7 @@ export interface VoiceNative {
   voiceStart(dataDir: string, session: string, token: string): Promise<void>;
   voiceStatus(dataDir: string, session: string, token: string): Promise<string | null | undefined>;
   voiceMute(dataDir: string, session: string, token: string, muted: boolean): Promise<void>;
-  voiceStop(dataDir: string, session: string, token: string): Promise<void>;
+  voiceStop(dataDir: string, session: string, token: string): Promise<string | null | undefined>;
 }
 
 interface Owner {
@@ -15,7 +15,7 @@ interface Owner {
   session: string;
   token: string;
   admitted: Promise<void>;
-  stopping?: Promise<void>;
+  stopping?: Promise<VoiceStatus | null>;
   detach(): void;
 }
 
@@ -31,10 +31,10 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     if (owner === capture) owner = undefined;
   }
 
-  function stop(capture: Owner): Promise<void> {
+  function stop(capture: Owner): Promise<VoiceStatus | null> {
     return capture.stopping ??= capture.admitted.then(
-      () => native.voiceStop(dataDir, capture.session, capture.token),
-      () => {}, // Admission failed; the harness never acquired this capture.
+      async () => parseVoiceStatus(await native.voiceStop(dataDir, capture.session, capture.token)),
+      () => null, // Admission failed; the harness never acquired this capture.
     ).finally(() => release(capture));
   }
 
@@ -81,7 +81,6 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
     await capture.admitted;
     try {
       const status = parseVoiceStatus(await native.voiceStatus(dataDir, session, token));
-      if (owner !== capture || capture.stopping) return null;
       if (!status || status.phase === 'ended') release(capture);
       return status;
     } catch (error) {
@@ -100,6 +99,6 @@ export function registerVoice(handle: DesktopHandle, native: VoiceNative, dataDi
 
   handle(voiceRequests.voiceStop, async (window, session, token) => {
     const capture = find(window, session, token);
-    if (capture) await stop(capture);
+    return capture ? stop(capture) : null;
   });
 }
