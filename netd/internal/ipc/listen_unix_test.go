@@ -18,7 +18,13 @@ func randomEndpointPath(t *testing.T) string {
 	if _, err := rand.Read(b[:]); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(t.TempDir(), seedPrefix+hex.EncodeToString(b[:]), socketName)
+	// Preserve room for the daemon's random suffix within Darwin's sun_path limit.
+	root, err := os.MkdirTemp("/tmp", "omgui-ipc-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	return filepath.Join(root, seedPrefix+hex.EncodeToString(b[:]), socketName)
 }
 
 func TestListenUnixPermissions(t *testing.T) {

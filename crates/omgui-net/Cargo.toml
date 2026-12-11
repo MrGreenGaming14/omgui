@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 omgui-util.workspace = true
 omgui-trust = { path = "../omgui-trust" }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags", "process-group"] }

@@ -152,6 +152,7 @@ async fn stdio_server_lists_calls_reads_and_filters() {
     let pid: u32 = call_text(&manager, "fake", "pid", json!({})).await.parse().unwrap();
     manager.shutdown().await;
     assert_eq!(manager.status("fake"), Some(Status::Stopped));
+    // Linux exposes live child processes through /proc.
     #[cfg(target_os = "linux")]
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "the child {pid} outlived shutdown");
     let _ = pid;

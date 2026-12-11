@@ -618,6 +618,7 @@ to = 'next'
     app.shutdown().await.unwrap();
 }
 
+// The stock OMP native worker launcher is only enabled on Linux x64 and arm64.
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[tokio::test]
 async fn native_jam_cancellation_revokes_board_mutations_before_the_worker_acknowledges_start() {

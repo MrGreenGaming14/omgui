@@ -9,6 +9,7 @@ import {test} from 'node:test';
 const {projectFiles, searchProjectFiles} = createRequire(import.meta.url)('./omgui_app.node');
 const inspect = async (root, path = [], read = false) => JSON.parse(await projectFiles(root, path, read));
 const search = async (root, query) => JSON.parse(await searchProjectFiles(root, query));
+// Only Linux and Windows implement pinned project filesystem access.
 const supported = process.platform === 'linux' || process.platform === 'win32';
 
 async function fixture(t) {

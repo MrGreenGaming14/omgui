@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,12 +38,13 @@ jobs:
 
   rust:
     if: inputs.rust
-    name: Rust backend (${{ matrix.os }})
+    name: Rust backend (${{ matrix.os }}, shard ${{ matrix.shard }}/2)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+        shard: [1, 2]
     defaults:
       run:
         shell: bash
@@ -54,7 +55,8 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache-key: backend-ci
-          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Both shards restore the same OS-specific cache; only one may save it.
+          save-cache: ${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           trusted: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           sccache: ${{ vars.SCCACHE_DISABLE != 'true' }}
       - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
@@ -82,23 +84,31 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/omgui-ci-omp"
           mkdir -p "$dir"
-          if [ "$RUNNER_OS" = Windows ]; then
-            asset=omp-windows-x64.exe sum=36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941 bin=omp.exe
-          else
-            asset=omp-linux-x64 sum=c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf bin=omp
-          fi
+          case "$RUNNER_OS:$RUNNER_ARCH" in
+            Windows:X64) asset=omp-windows-x64.exe sum=36ac685c7b932f4bb81ccc5a7116abee90575d32110e74dd2a066e082690d941 bin=omp.exe ;;
+            Linux:X64) asset=omp-linux-x64 sum=c7cc5c8d505053c8ffaf180417e5d5c781235b9d936f286810560151120109bf bin=omp ;;
+            macOS:ARM64) asset=omp-darwin-arm64 sum=a5ee90b2ffcc0c1f031dbd4bedd4ff8e0c884ec8e69b700f4c5d76a1eae89daf bin=omp ;;
+            *) echo "::error::No pinned OMP fixture for $RUNNER_OS:$RUNNER_ARCH"; exit 1 ;;
+          esac
           curl --fail --silent --show-error --location --retry 3 \
             "https://github.com/can1357/oh-my-pi/releases/download/v19.0.0/$asset" -o "$dir/$bin"
-          echo "$sum  $dir/$bin" | sha256sum --check
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$sum  $dir/$bin" | shasum -a 256 --check
+          else
+            echo "$sum  $dir/$bin" | sha256sum --check
+          fi
           chmod +x "$dir/$bin"
+          "$dir/$bin" --version
           echo "$dir" >> "$GITHUB_PATH"
       - name: Run backend unit, binary and integration tests
-        run: python scripts/ci-rust.py backend
+        run: time python scripts/ci-rust.py backend --shard ${{ matrix.shard }} --shards 2
       - name: Run backend doctests
-        if: runner.os == 'Linux'
+        # Run the shared companion-independent doctests once, on Linux.
+        if: runner.os == 'Linux' && matrix.shard == 1
         run: python scripts/ci-rust.py doctests
       - name: Test backend with the default-off remote-video feature
-        if: runner.os == 'Linux'
+        # Keep this opt-in graph separate from the default headless shards.
+        if: runner.os == 'Linux' && matrix.shard == 1
         run: python scripts/ci-rust.py remote-video
       - name: Report Rust compiler cache stats
         if: always() && env.RUSTC_WRAPPER == 'sccache'

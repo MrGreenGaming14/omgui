@@ -17,6 +17,7 @@ import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
 
+const startupOnly = process.argv.includes('--startup-only');
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
 const fullOutputOnly = liveToolsFlag === '--full-output-only';
@@ -74,12 +75,16 @@ async function childRun(name, executable, args, env, timeout, {processGroup = fa
 const shellQuote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
 async function launch() {
-  assert.equal(process.platform, 'linux', 'The isolated desktop smoke uses Linux (run under Xvfb)');
+  assert.ok(process.platform === 'linux' || (startupOnly && process.platform === 'darwin'),
+    'Run the isolated smoke on Linux (under Xvfb), or use --startup-only on macOS');
   // The installed distribution is a prerequisite; requiring Electron's npm
   // entry instead could download it when the local binary is missing.
   const electronPackage = dirname(require.resolve('electron'));
   const executable = (await readFile(join(electronPackage, 'path.txt'), 'utf8')).trim();
-  const temporary = await mkdtemp(join(tmpdir(), 'omgui-desktop-smoke-'));
+  // Darwin's usual TMPDIR under /var/folders can overrun Unix socket path
+  // limits when Electron nests its instance-lock socket under the scratch dir.
+  const base = process.platform === 'darwin' ? '/tmp' : tmpdir();
+  const temporary = await mkdtemp(join(base, 'omgui-desktop-smoke-'));
   try {
     const root = await realpath(temporary);
     // Do not inherit a user's credentials, harness overrides, PATH, or profile.
@@ -108,6 +113,8 @@ async function launch() {
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (startupOnly) return await childRun('Isolated Electron startup', electron,
+      ['--disable-background-networking', script, '--startup-only'], electronEnv, 25_000, {processGroup: true});
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
     if (profileContrastOnly) {
       await seedProfileContrast(appData(env));
@@ -1453,6 +1460,17 @@ async function exercise(window, BrowserWindow, consent) {
   return exerciseUserTiles(window, BrowserWindow, consent, tileUI);
 }
 
+async function exerciseStartup(window) {
+  const contents = window.webContents;
+  await once(contents, 'did-finish-load');
+  assert.equal(contents.getURL(), renderer.href);
+  await expectPage(contents, 'the empty Sessions sidebar after startup', ({nav}) =>
+    nav?.innerText.includes('No sessions yet'));
+  assert.deepEqual(await contents.executeJavaScript('window.omgui.listSessions()'), [],
+    'The production preload must reach the real native addon using the empty scratch profile');
+  console.log('Desktop startup smoke passed: renderer and native session store loaded offline');
+}
+
 function runInElectron() {
   const {app, BrowserWindow, clipboard, dialog, Menu, nativeTheme} = require('electron');
   if (askFormOnly || liveToolsFlag) nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
@@ -1463,9 +1481,10 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = startupOnly || resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (startupOnly) return exerciseStartup(window);
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
       if (projectToolKeysOnly || jamOnly) {

@@ -6,6 +6,8 @@ Oh My GUI is a desktop workspace for OMP and other coding-agent harnesses. It br
 
 The app is in active development and ships as **nightly prereleases** — there is no stable release yet. Published archives are built by CI from the `main` branch for **Linux x64** and **Windows x64** only.
 
+CI also builds and tests the backend and Electron desktop on Apple Silicon macOS. macOS archives and desktop updates are not published.
+
 ## Download
 
 Get the latest build from the [releases page](https://github.com/MrGreenGaming14/omp-gui/releases).

@@ -9,6 +9,7 @@ publish.workspace = true
 remote-video = ["dep:crc32fast", "dep:prost", "dep:rusty_h264"]
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 omgui-util.workspace = true
 omgui-contracts-base.workspace = true
 omgui-contracts-account.workspace = true

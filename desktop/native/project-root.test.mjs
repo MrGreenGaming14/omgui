@@ -10,7 +10,7 @@ import {promisify} from 'node:util';
 // Exercise the real native registry + journal with the existing offline adapter fixture.
 // Isolate both identity and adapter lookup from the developer's profile.
 test('a session grants access only to its registered local project, never its recorded cwd', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && 'Requires Linux project-root descriptor pinning and a profile-local identity',
 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'omgui-project-root-')));
   t.after(() => rm(root, {recursive: true, force: true}));

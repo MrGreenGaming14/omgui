@@ -9,6 +9,7 @@ import {tsImport} from 'tsx/esm/api';
 
 const {readProjectDiff: loadDiff} = await tsImport('../host/projectDiff.ts', import.meta.url);
 
+// Git runs against a pinned Linux project descriptor, not a path another process can redirect.
 const isLinux = process.platform === 'linux';
 const native = isLinux ? createRequire(import.meta.url)('./omgui_app.node') : null;
 const readProjectDiff = root => loadDiff(root, native);

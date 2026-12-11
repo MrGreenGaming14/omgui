@@ -24,6 +24,7 @@ vm = ["host"]
 ovnfs = ["host"]
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 omgui-util.workspace = true
 postcard = { version = "1", features = ["use-std"] }
 serde.workspace = true

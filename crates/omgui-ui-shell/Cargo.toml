@@ -24,7 +24,6 @@ omgui-ui-terminal = { path = "../omgui-ui-terminal" }
 omgui-ui-tools = { path = "../omgui-ui-tools" }
 omgui-ui-usage = { path = "../omgui-ui-usage" }
 omgui-util.workspace = true
-omgui-workspace-hack.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

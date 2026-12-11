@@ -32,7 +32,6 @@ omgui-mcp = { path = "../omgui-mcp" }
 omgui-updater = { path = "../omgui-updater" }
 futures.workspace = true
 semver = "1"
-omgui-workspace-hack.workspace = true
 
 [build-dependencies]
 embed-resource = "3"

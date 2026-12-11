@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 iced = { package = "iced_core", version = "0.14" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 omgui-settings = { path = "../omgui-settings" }

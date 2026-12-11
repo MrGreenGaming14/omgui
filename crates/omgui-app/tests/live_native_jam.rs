@@ -1,4 +1,5 @@
 //! Real OMP acceptance test. Explicit opt-in: requires model credentials and makes four worker calls.
+//! Requires Linux delegated cgroups and the stock OMP native worker launcher.
 #![cfg(target_os = "linux")]
 use omgui_app::Application;
 use omgui_bus::{Authorize, JournalOptions, NodeKey, SessionId, Store};

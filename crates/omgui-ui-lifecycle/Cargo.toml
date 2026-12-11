@@ -28,7 +28,6 @@ tokio.workspace = true
 futures.workspace = true
 semver = "1"
 serde_json = { workspace = true, features = ["preserve_order"] }
-omgui-workspace-hack.workspace = true
 
 [features]
 # Test builds of dependent crates: no small-model title generation.

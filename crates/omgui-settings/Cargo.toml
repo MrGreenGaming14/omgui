@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 omgui-util.workspace = true
 omgui-core.workspace = true
 omgui-contracts-account.workspace = true

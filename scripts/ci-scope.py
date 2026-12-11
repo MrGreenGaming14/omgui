@@ -18,11 +18,11 @@ def classify(paths):
             jobs.add('go')
         if path.startswith('desktop/'):
             jobs.add('electron')
-        if path.startswith(('crates/', '.cargo/')) or path in {'Cargo.toml', 'Cargo.lock', '.config/hakari.toml', 'rust-toolchain', 'rust-toolchain.toml', 'scripts/lint-ui-literals.sh'}:
+        if path.startswith(('crates/', '.cargo/')) or path in {'Cargo.toml', 'Cargo.lock', '.config/hakari.toml', 'rust-toolchain', 'rust-toolchain.toml', 'scripts/lint-ui-literals.sh', 'scripts/test_ci_rust.py'}:
             jobs.add('rust')
         if path in {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', 'scripts/ci-rust.py', 'scripts/sccache-stats.sh'} or path.startswith(('.cargo/', '.github/actions/rust/', '.github/actions/sccache/')):
             jobs.update(('rust', 'electron'))
-        if path.startswith(('crates/omgui-app-node/', 'crates/omgui-bus/tests/fixtures/journal/', 'crates/omgui-ui-kit/fonts/')):
+        if path.startswith(('crates/omgui-app-node/', 'crates/omgui-button-script/', 'crates/omgui-bus/tests/fixtures/journal/', 'crates/omgui-ui-kit/fonts/')):
             jobs.add('electron')
         if path in {'package.json', 'package-lock.json', 'scripts/astryx-tokens.mjs', 'crates/omgui-theme/src/astryx.rs'}:
             jobs.add('theme')

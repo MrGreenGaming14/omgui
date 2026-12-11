@@ -1,9 +1,9 @@
 # Settings for `cargo hakari`, which generates crates/omgui-workspace-hack (#666).
 # See https://docs.rs/cargo-hakari/latest/cargo_hakari/config for a full list of options.
 #
-# Do not hand-edit the hack crate's dependency section. After changing any dependency, run
-#     cargo hakari generate && cargo hakari manage-deps
-# CI (the `hakari` job in ci.yml) fails if either would change anything.
+# Do not hand-edit the hack crate's dependency section. After changing dependencies, run
+#     cargo hakari generate && cargo update --workspace
+# Backend members opt in via an optional workspace dependency; see docs/contributing.md.
 
 hakari-package = "omgui-workspace-hack"
 
@@ -13,45 +13,36 @@ dep-format-version = "4"
 # Matches the workspace (v2 and v3 are identical from hakari's perspective).
 resolver = "3"
 
-# Participating crates depend on the hack as `omgui-workspace-hack.workspace = true`; the root
-# [workspace.dependencies] entry is path-only so nightly's prerelease version bump keeps
-# resolving under --locked.
+# Headless crates opt in with `omgui-workspace-hack = { workspace = true, optional = true }`.
+# The root dependency is path-only so nightly prerelease versions resolve under --locked.
 workspace-hack-line-style = "workspace-dotted"
 
 # The platforms CI builds on. Target-specific feature unification is only emitted for these.
 platforms = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
 ]
 
-[final-excludes]
-# Keep standalone backend builds independent of the desktop's renderer. Their
-# dependencies still inform the feature set generated for desktop builds.
+[traversal-excludes]
+# CI tests the Electron backend, not the old Iced desktop. Do not carry the
+# legacy renderer or its target-specific system dependencies into the union.
 workspace-members = [
-    "omgui-app",
-    "omgui-app-node",
-    "omgui-bus",
-    "omgui-button-script",
-    "omgui-contracts-account",
-    "omgui-contracts-base",
-    "omgui-contracts-harness",
-    "omgui-core",
-    "omgui-harness",
-    "omgui-jam",
-    "omgui-mcp",
-    "omgui-models",
-    "omgui-net",
-    "omgui-p2p",
-    "omgui-projects",
-    "omgui-remote",
-    "omgui-sandbox",
-    "omgui-sandbox-stub",
-    "omgui-session",
-    "omgui-settings",
-    "omgui-surfaces",
-    "omgui-theme",
-    "omgui-tile-api",
-    "omgui-trust",
-    "omgui-updater",
-    "omgui-util",
+    "omgui",
+    "omgui-ui-chat",
+    "omgui-ui-core",
+    "omgui-ui-decisions",
+    "omgui-ui-kit",
+    "omgui-ui-lifecycle",
+    "omgui-ui-panels",
+    "omgui-ui-profiles",
+    "omgui-ui-sandbox",
+    "omgui-ui-session",
+    "omgui-ui-settings",
+    "omgui-ui-shell",
+    "omgui-ui-surfaces",
+    "omgui-ui-terminal",
+    "omgui-ui-tools",
+    "omgui-ui-usage",
+    "omgui-ui-workloads",
 ]

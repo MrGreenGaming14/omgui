@@ -22,7 +22,6 @@ tokio.workspace = true
 futures.workspace = true
 toml = "1.2"
 arboard = "3"
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

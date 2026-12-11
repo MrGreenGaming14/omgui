@@ -7,7 +7,7 @@ import {test, type TestContext} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ProjectTerminalHost} from './projectTerminal';
 
-const linux = {skip: process.platform !== 'linux'};
+const linux = {skip: process.platform !== 'linux' && 'Project terminals require Linux pinned cwd support'};
 const owner = 5;
 const harbor = 'harbor-chat';
 const ferry = 'ferry-chat';

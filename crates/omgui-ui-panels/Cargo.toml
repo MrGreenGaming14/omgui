@@ -17,7 +17,6 @@ omgui-contracts-harness.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 tokio.workspace = true
 ignore = "0.4.34"
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

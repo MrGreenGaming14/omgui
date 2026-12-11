@@ -100,6 +100,7 @@ fn adapters(reply: Arc<Mutex<String>>) -> Adapters {
     Adapters { tools: no_probe(), session_version: no_probe(), config_keys: no_probe(), protocol_versions: no_probe(), contract: no_probe(), reviewer: Arc::new(reviewer) }
 }
 
+// Electron archives are published only for Linux and Windows x64.
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 fn electron_archive(version: &str) -> Vec<u8> {
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
@@ -131,6 +132,7 @@ fn electron_archive(version: &str) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
+// macOS does not support desktop updates and has no Electron release archive.
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 #[tokio::test]
 async fn electron_update_authenticates_stages_and_hands_off_without_replacing_the_launcher() {
@@ -351,6 +353,7 @@ async fn launches_wait_only_for_their_own_product_and_resolve_the_activated_exec
     assert_eq!(lease.executable().unwrap(), updater.executable("managed").unwrap());
 }
 
+// Use Linux /proc to distinguish a killed worker from a surviving process.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn claude_activation_waits_for_startup_recovery_and_process_cleanup() {

@@ -23,7 +23,6 @@ omgui-trust = { path = "../omgui-trust" }
 omgui-mcp = { path = "../omgui-mcp" }
 omgui-p2p = { path = "../omgui-p2p" }
 tokio.workspace = true
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 omgui-ui-kit = { path = "../omgui-ui-kit", features = ["testing"] }

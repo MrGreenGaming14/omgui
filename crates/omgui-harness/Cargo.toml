@@ -16,6 +16,7 @@ omp2 = ["dep:base64"]
 testing = []
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 omgui-util.workspace = true
 omgui-core.workspace = true
 omgui-contracts-base.workspace = true

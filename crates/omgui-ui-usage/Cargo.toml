@@ -16,4 +16,3 @@ omgui-harness = { workspace = true, features = ["omp"] }
 serde_json.workspace = true
 unicode-segmentation = "1"
 tokio = { workspace = true, features = ["macros"] }
-omgui-workspace-hack.workspace = true

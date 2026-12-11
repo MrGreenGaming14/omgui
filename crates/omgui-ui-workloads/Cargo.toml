@@ -16,7 +16,6 @@ iced.workspace = true
 omgui-contracts-harness.workspace = true
 omgui-bus = { path = "../omgui-bus" }
 tokio.workspace = true
-omgui-workspace-hack.workspace = true
 
 [dev-dependencies]
 iced_test = "0.14"

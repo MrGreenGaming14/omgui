@@ -9,6 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+omgui-workspace-hack = { workspace = true, optional = true }
 base64 = "0.22"
 bytes.workspace = true
 fontdb = "0.23"

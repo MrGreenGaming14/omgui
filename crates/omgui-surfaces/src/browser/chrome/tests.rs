@@ -28,6 +28,7 @@ fn discovery_ranks_path_over_playwright_and_newest_first() {
     let on_path = bin.join(if cfg!(windows) { "chromium.exe" } else { "chromium" });
     touch_exe(&on_path);
     assert_eq!(find_chrome(Some(bin.as_os_str()), Some(&home), false), Some(on_path));
+    // The virtual-display capture path depends on X11 and Xvfb.
     #[cfg(target_os = "linux")]
     {
         assert_eq!(find_xvfb(Some(bin.as_os_str())), None);

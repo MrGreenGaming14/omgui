@@ -6,7 +6,7 @@ description: >-
 inputs:
   cache-key:
     description: >-
-      rust-cache shared-key for the release build.
+      rust-cache shared-key for the caller's dependency graph and profile.
     required: true
   save-cache:
     description: "'true' saves the rust-cache entry after the job."

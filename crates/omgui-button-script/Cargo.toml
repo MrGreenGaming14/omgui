@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 omgui-settings = { path = "../omgui-settings" }
 omgui-util.workspace = true
+omgui-workspace-hack = { workspace = true, optional = true }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "kill-on-drop"] }
 rhai = { version = "1", features = ["no_module"] }
 serde.workspace = true

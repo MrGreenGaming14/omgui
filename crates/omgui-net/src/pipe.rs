@@ -20,13 +20,26 @@ pub type Stream = UnixStream;
 #[cfg(windows)]
 pub type Stream = NamedPipeClient;
 
-/// Returns a fresh endpoint path: on Unix a private `<temp>/omgui-netd-<32 hex>/ipc.sock` path; on Windows a named pipe.
+/// Returns a fresh private Unix socket or Windows named-pipe endpoint.
 pub fn new_endpoint() -> String {
     let suffix = omgui_util::text::random_hex(16);
     #[cfg(unix)]
-    { return std::env::temp_dir().join(format!("omgui-netd-{suffix}/ipc.sock")).to_string_lossy().into_owned(); }
+    { return unix_endpoint(&std::env::temp_dir(), &suffix).to_string_lossy().into_owned(); }
     #[cfg(windows)]
     format!(r"\\.\pipe\omgui-netd-{suffix}")
+}
+
+#[cfg(unix)]
+fn unix_endpoint(root: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let socket = format!("omgui-netd-{suffix}/ipc.sock");
+    let path = root.join(&socket);
+    // Darwin's default TMPDIR often does not leave enough room in sun_path.
+    // netd still creates a fresh private directory and restricts socket access.
+    if std::os::unix::net::SocketAddr::from_pathname(&path).is_ok() {
+        path
+    } else {
+        std::path::Path::new("/tmp").join(socket)
+    }
 }
 
 /// Splits a connected stream into read/write halves; on Windows the writer's `shutdown` emits the zero-length half-close message.
@@ -84,5 +97,24 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for HalfCloseWriter<W> {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.0).poll_write(cx, &[]).map(|r| r.map(|_| ()))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn endpoint_falls_back_to_a_bindable_path_when_tmpdir_is_too_long() {
+        use std::os::unix::net::SocketAddr;
+        use std::path::Path;
+
+        let suffix = "0123456789abcdef0123456789abcdef";
+        let relative = format!("omgui-netd-{suffix}/ipc.sock");
+        let long_root = Path::new("/tmp").join("a".repeat(120));
+        let endpoint = super::unix_endpoint(&long_root, suffix);
+        assert_eq!(endpoint, Path::new("/tmp").join(&relative));
+        assert!(SocketAddr::from_pathname(endpoint).is_ok());
+
+        let short_root = Path::new("/private/run");
+        assert_eq!(super::unix_endpoint(short_root, suffix), short_root.join(relative));
     }
 }

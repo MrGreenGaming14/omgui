@@ -8,14 +8,16 @@ Oh My GUI publishes nightly prereleases, not stable installers. Use the archive 
 
 | Platform | Published nightly archive | Automated CI | Status |
 | --- | --- | --- | --- |
-| Linux x64 | Yes | `ubuntu-24.04` | Ubuntu 24.04 is the build and CI baseline. Run the app in a graphical X11 or Wayland session with a working graphics driver; on Ubuntu with Mesa, use `libvulkan1` and `mesa-vulkan-drivers`. Xvfb in CI is not an interactive desktop. |
-| Windows x64 | Yes | `windows-latest` | Use a native Windows desktop session with a working graphics driver. The Windows CI GUI tests use a software test backend, not a hardware graphics acceptance test. |
-| macOS | No | No | Experimental source use only; [#630](https://github.com/MrGreenGaming14/omp-gui/issues/630) tracks macOS CI. |
+| Linux x64 | Yes | `ubuntu-24.04` | Ubuntu 24.04 is the build and CI baseline. Run the app in a graphical X11 or Wayland session with a working graphics driver; on Ubuntu with Mesa, use `libvulkan1` and `mesa-vulkan-drivers`. |
+| Windows x64 | Yes | `windows-latest` | Use a native Windows desktop session with a working graphics driver. CI does not certify any specific GPU or driver. |
+| macOS (Apple Silicon) | No | `macos-latest` | CI covers the backend and an isolated Electron launch. No install archive or desktop updates; Intel Macs are not covered. |
 | Other architectures and OSes | No | No | Unsupported for this release; a platform name in the local packaging script is not a support guarantee. |
 
 These are the known [CI environments](../.github/workflows/ci.yml), not minimum system requirements. No older distro or Windows version, minimum GPU/driver, or minimum RAM is established by those jobs. A packaged launch does not require Git, Rust, Go, or a source tree. Chat requires a separately installed [harness and model provider](first-run.md).
 
 On Linux, install `zenity` or `kdialog` if you want to use the app's file and folder pickers. You can enter the project folder path directly in [First run](first-run.md#2-open-a-disposable-project) without a picker.
+
+The macOS CI job is not a full desktop compatibility test. Project Files, Diff and Terminal require platform-specific filesystem access that is not available on macOS. The Linux Xvfb browser capture path is not available there either.
 
 ## Download and verify a nightly
 

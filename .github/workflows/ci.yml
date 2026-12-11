@@ -73,9 +73,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # Verify the generated feature graph used by the legacy release build.
+      # Verify the generated feature graph used by the headless backend tests.
       # These commands only read cargo metadata; nothing is compiled.
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test the Rust CI package planner
+        run: python3 -m unittest discover -s scripts -p 'test_ci_rust.py'
       - name: Install cargo-hakari
         run: |
           set -euo pipefail
@@ -122,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -143,7 +145,7 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Check standalone native addon dependencies
+      - name: Check the default-feature addon and release helper dependencies
         working-directory: .
         run: python scripts/ci-rust.py addon --check-only
       - run: npm ci
@@ -158,17 +160,24 @@ jobs:
           set -euo pipefail
           # Tree IDs cover manifests, sources, build scripts and embedded assets,
           # without hashing target/ or invalidating on renderer-only changes.
-          shopt -s inherit_errexit
-          inputs=$(
-            {
-              git ls-tree HEAD -- .cargo .gitattributes crates Cargo.toml Cargo.lock rust-toolchain rust-toolchain.toml \
-                .github/actions .github/workflows/ci.yml desktop/native/build.mjs desktop/package.json desktop/package-lock.json
-              rustc -vV
-              cargo -V
-              printf '%s\n' "$NODE_VERSION" "${ImageOS:?}" "${ImageVersion:?}"
-              env | LC_ALL=C sort | sed -nE '/^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[^=]*|CARGO_PROFILE_[^=]*|CARGO_TARGET_[^=]*|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS)=/p'
-            } | sha256sum
-          )
+          tree=$(git ls-tree HEAD -- .cargo .config/hakari.toml .gitattributes crates Cargo.toml Cargo.lock rust-toolchain rust-toolchain.toml \
+            .github/actions .github/workflows/ci.yml desktop/native/build.mjs desktop/package.json desktop/package-lock.json)
+          compiler=$(rustc -vV)
+          cargo=$(cargo -V)
+          flags=$(env | LC_ALL=C sort | sed -nE '/^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_[^=]*|CARGO_PROFILE_[^=]*|CARGO_TARGET_[^=]*|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS)=/p')
+          sha=(sha256sum)
+          image_os=${ImageOS:-}
+          image_version=${ImageVersion:-}
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            [[ "$RUNNER_ARCH" == ARM64 ]] || { echo "::error::Expected an Apple Silicon runner"; exit 1; }
+            sha=(shasum -a 256)
+            # Some macOS images omit the image variables. Include the host
+            # build and Xcode version so the cached dylib remains SDK-specific.
+            image_os="${image_os:-macOS}:$(sw_vers -buildVersion)"
+            xcode=$(xcodebuild -version)
+            image_version="$image_version:$xcode"
+          fi
+          inputs=$(printf '%s\n' "$tree" "$compiler" "$cargo" "$NODE_VERSION" "${image_os:?}" "${image_version:?}" "$flags" | "${sha[@]}")
           echo "key=electron-addon-ci-${RUNNER_OS}-${RUNNER_ARCH}-${inputs%% *}" >> "$GITHUB_OUTPUT"
       - name: Restore native addon
         id: addon
@@ -180,6 +189,9 @@ jobs:
         run: npm run build:native -- --profile ci
       - run: npm test
       - run: npm run build
+      - name: Launch isolated Electron startup smoke
+        if: runner.os == 'macOS'
+        run: npm run smoke -- --startup-only
       - name: Save tested native addon
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
