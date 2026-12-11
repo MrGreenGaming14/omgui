@@ -46,7 +46,22 @@ export interface ButtonPlanOptions {
   capacity?: number;
 }
 
-const PLAN_TTL_MS = 120_000;
+const PLAN_TTL_MS = 300_000;
+/** Longest shell step the confirmation can show whole; longer steps are refused, never truncated. */
+const MAX_SHOWN_COMMAND_CHARS = 2000;
+const MAX_SHOWN_COMMAND_LINES = 20;
+
+/**
+ * The confirmation is the authority for a shell step, so it must show exactly what runs.
+ * Control and invisible formatting characters (bidi overrides, zero-width spaces) are shown
+ * as escapes; a step too long to show whole is refused.
+ */
+export function shownShellCommand(command: string): string | null {
+  if (command.length > MAX_SHOWN_COMMAND_CHARS || command.split('\n').length > MAX_SHOWN_COMMAND_LINES) return null;
+  return command.replace(/[^\P{C}\n]|[\p{Zl}\p{Zp}]/gu,
+    char => `\\u{${char.codePointAt(0)!.toString(16).toUpperCase()}}`);
+}
+
 const MAX_PLANS_PER_WINDOW = 8;
 
 interface ButtonPlan {
@@ -259,6 +274,11 @@ export function registerProfiles(
     const command = lease.shells.get(index);
     if (command === undefined) throw new Error('That step is not a shell command in this button run.');
     if (lease.used.has(index)) throw new Error('That shell step already ran or is waiting for approval.');
+    const shown = shownShellCommand(command);
+    if (shown === null) {
+      release(planId);
+      throw new Error('That shell step is too long to confirm. Shorten the command or move it into a script file.');
+    }
     // Reserve before awaiting the dialog so a concurrent call cannot approve the same command.
     lease.used.add(index);
 
@@ -269,7 +289,7 @@ export function registerProfiles(
       cancelId: 1,
       noLink: true,
       message: 'Run this shell command?',
-      detail: `${command}\n\nWorking folder: ${lease.shellCwd ?? ''}\n\nThis runs outside Oh My GUI.`,
+      detail: `${shown}\n\nWorking folder: ${lease.shellCwd ?? ''}\n\nThis runs outside Oh My GUI.`,
     };
     let response: number;
     try {

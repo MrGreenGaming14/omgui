@@ -3,7 +3,7 @@ import {mock, test} from 'node:test';
 import type {BrowserWindow, MessageBoxOptions, MessageBoxReturnValue} from 'electron';
 import type {Request} from '../shared/ipc';
 import type {ProfileButton} from '../shared/profiles';
-import {registerProfiles, type ButtonPlanOptions, type ProfileDialogs, type ProfilesNative} from './profiles';
+import {registerProfiles, shownShellCommand, type ButtonPlanOptions, type ProfileDialogs, type ProfilesNative} from './profiles';
 
 type Handler = (window: BrowserWindow, ...args: unknown[]) => Promise<unknown>;
 
@@ -551,4 +551,12 @@ test('window close, renderer loss and main-frame navigation release every plan',
     assert.equal(profilesFinishButton.mock.callCount(), 1, kind);
     await assert.rejects(callFrom(fake.win, 'profilesRunButtonShell', 'plan-1', 0), /Unknown button run/, kind);
   }
+});
+
+test('shell confirmation shows hidden characters and refuses commands too long to show whole', () => {
+  assert.equal(shownShellCommand('echo hi\nls'), 'echo hi\nls');
+  assert.equal(shownShellCommand('rm -rf x\u202Etxt.\tok\r'), 'rm -rf x\\u{202E}txt.\\u{9}ok\\u{D}');
+  assert.equal(shownShellCommand('a\u200Bb\u2028c'), 'a\\u{200B}b\\u{2028}c');
+  assert.equal(shownShellCommand('x'.repeat(2001)), null);
+  assert.equal(shownShellCommand(Array(21).fill('ls').join('\n')), null);
 });
