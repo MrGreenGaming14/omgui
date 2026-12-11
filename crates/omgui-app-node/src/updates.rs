@@ -387,15 +387,20 @@ pub(crate) async fn start(lease: &Lease, harness: &str, mut config: SessionConfi
 
 pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
-    let harness = blocking({
+    let target = blocking({
         let id = id.to_owned();
         let app = app.clone();
-        move || Ok(app.snapshot(&id).ok().and_then(|dom| dom.root()?.str_attr(attr::HARNESS).map(str::to_owned)))
+        move || Ok(app.snapshot(&id).ok().and_then(|dom| {
+            let root = dom.root()?;
+            Some((root.str_attr(attr::HARNESS)?.to_owned(), root.attr(attr::DELEGATED_ACCESS).is_some()))
+        }))
     }).await?;
-    let managed = match harness.as_deref() {
-        Some(harness) => {
+    let managed = match target.as_ref() {
+        Some((harness, delegated)) => {
             let mut config = config;
-            crate::surfaces::contribute_config(&app, lease.data_dir(), harness, id, &mut config).await;
+            if !delegated && app.binding(id).is_none() {
+                crate::surfaces::contribute_config(&app, lease.data_dir(), harness, id, &mut config).await;
+            }
             launch(installation(lease, harness).await?, config, |config| app.resume(id, config)).await
         }
         // Resume reports the actual missing/invalid journal error.

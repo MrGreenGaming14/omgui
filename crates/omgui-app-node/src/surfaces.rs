@@ -294,7 +294,8 @@ pub(crate) async fn contribute_config(
         if let Ok(surfaces) = workspace(data_dir).await {
             config.host_tools.extend(surfaces.hub.tools());
         }
-    } else if capabilities.mcp_servers {
+    } else if capabilities.mcp_servers && harness != "opencode" {
+        // OpenCode shares MCP registrations by directory; it cannot isolate this bearer by session.
         config.mcp_servers.extend(endpoint_specs(data_dir, session).await);
     }
 }
