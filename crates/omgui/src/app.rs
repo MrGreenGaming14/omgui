@@ -100,25 +100,6 @@ fn core_hooks() -> Hooks {
 
 // The session feature's capabilities, each registered on its own in `build`.
 
-static JAM: session_hooks::Jam = session_hooks::Jam {
-    root: tools::jam::root_of,
-    control: tools::jam::runner::user_control,
-    graph_apply: |app, root, run, toml, paused, reviewed| tools::jam::runner::apply_graph(app, root, run, toml, paused, reviewed).map(|(_, task)| task),
-    graph_validate: tools::jam::runner::validate_graph,
-    program_status: tools::jam::exec::status,
-    start_config: tools::jam::runner::start_config,
-    start_source: tools::jam::runner::start_source,
-    configs: tools::jam::runner::configs,
-    list: tools::jam::runner::list_for,
-    open: tools::jam::open,
-    preview: tools::jam::runner::preview,
-    save_config: tools::jam::runner::save_config,
-    import: tools::jam::runner::import_config,
-    approve: tools::jam::exec::approve,
-    permissions: tools::jam::set_permissions,
-    chip: omgui_ui_jam::chip,
-};
-
 /// The order the features saw session changes in before the split; the lifecycle's `react` runs them by name.
 static OBSERVERS: session_hooks::Observers = session_hooks::Observers {
     chat: chat::changed,
@@ -132,7 +113,7 @@ static CONTRIBUTIONS: session_hooks::Contributions = session_hooks::Contribution
     selection: &[settings::models::contribute, settings::projects::contribute],
     config: &[tools::contribute, surfaces::contribute],
     host_tools: &[tools::host_tools, surfaces::host_tools, settings::projects::host_tools, sandbox::host_tools],
-    before_send: &[tools::jam::before_send, settings::updates::before_send],
+    before_send: &[settings::updates::before_send],
 };
 
 static DELEGATION: session_hooks::Delegation = session_hooks::Delegation {
@@ -146,7 +127,7 @@ static DELEGATION: session_hooks::Delegation = session_hooks::Delegation {
     starting: tools::starting_delegation,
     is_active_child: tools::is_active_child,
     models: settings::models::delegation_models,
-    model_roles: tools::jam::runner::configured_model_roles,
+    model_roles: |app, root| app.services.application.jam_model_roles(root),
 };
 
 static TOOLS: session_hooks::Tools = session_hooks::Tools {
@@ -167,7 +148,8 @@ static SCRIPT: session_hooks::Script = session_hooks::Script {
         let started = id.clone();
         script::session_started(app, id, move |app| {
             let (task, result) = commit(app);
-            (Task::batch([task, tools::jam::runner::launch_settled(app, &started, result.is_ok())]), result)
+            app.services.application.release_jam_launch(started.as_str(), result.is_ok());
+            (task, result)
         })
     },
     session_cancelled: script::session_cancelled,
@@ -255,7 +237,6 @@ fn insert_session_capabilities(app: &mut App) {
     app.insert_state(&CHAT);
     app.insert_state(&DECISIONS);
     app.insert_state(&DELEGATION);
-    app.insert_state(&JAM);
     app.insert_state(&TOOLS);
     app.insert_state(&SCRIPT);
     app.insert_state(&CONFIGURATION);
@@ -302,7 +283,7 @@ pub fn build(services: Services) -> (App, Task<Message>) {
     app.insert_state(panels::subagents::State::default());
     app.insert_state(panels::tree::State::default());
     app.insert_state(decisions::State::default());
-    app.insert_state(omgui_ui_jam::State::default());
+    app.insert_state(settings::jams::Draft::default());
     app.insert_state(harness);
     app.insert_state(settings::models::State::default());
     app.insert_state(settings::agents::State::default());
@@ -329,7 +310,10 @@ pub fn build(services: Services) -> (App, Task<Message>) {
         omgui_ui_lifecycle::sessions::boot(&mut app),
         panels::agents::boot(&mut app),
         tools::boot(&mut app),
-        tools::jam::runner::boot(&mut app),
+        {
+            app.services.application.start_orchestration();
+            Task::none()
+        },
         surfaces::boot(&mut app),
         settings::models::boot(&mut app),
         settings::projects::boot(&mut app),
@@ -386,7 +370,6 @@ pub fn subscription(app: &App) -> Subscription<Message> {
         panels::agents::subscription(app),
         panels::subagents::subscription(app),
         decisions::subscription(app),
-        omgui_ui_jam::subscription(app),
         settings::models::subscription(app),
         settings::peers::subscription(app),
         settings::updates::subscription(app),

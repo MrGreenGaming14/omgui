@@ -6,18 +6,76 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+mod incident;
 mod program;
 pub use program::{Exec, JAM_DIR, PendingExec, ResolvedInvocation, Status};
 mod reconfigure;
+mod store;
+pub use store::RunStore;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control { Pause, Resume, Cancel }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeState { Waiting, Running, Asked, Held, Done, Failed, Cancelled }
+pub enum NodeState { Waiting, Running, Asked, Held, Done, Failed, Faulted, Cancelled }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind { Exited, NoOutcome, LaunchRefused, LaunchFailed, Disconnected, ProgramDidNotStart }
+
+impl FaultKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Exited => "exited",
+            Self::NoOutcome => "did not report an outcome",
+            Self::LaunchRefused => "launch refused",
+            Self::LaunchFailed => "launch failed",
+            Self::Disconnected => "disconnected",
+            Self::ProgramDidNotStart => "program did not start",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Graph,
+    Retried { by: String, at: i64 },
+    Skipped { by: String, at: i64, outcome: String },
+    Failed { by: String, at: i64 },
+    Cancelled { by: String, at: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Incident {
+    pub id: u32,
+    pub path: String,
+    pub visit: u32,
+    pub kind: FaultKind,
+    pub detail: String,
+    pub session: Option<String>,
+    pub at: i64,
+    pub resolution: Option<Resolution>,
+    #[serde(default)]
+    pub card: Option<u64>,
+}
+
+pub enum Resolve { Retry, Skip { outcome: String }, Fail }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunStatus { Running, Paused, Finished { outcome: Option<String> }, Failed, Cancelled }
+
+impl RunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Finished { .. } => "finished",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
@@ -53,6 +111,8 @@ pub struct NodeRun {
     pub item: Option<String>,
     pub visit: u32,
     pub state: NodeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     pub outcome: Option<String>,
     pub summary: Option<String>,
     pub items: Vec<String>,
@@ -116,6 +176,7 @@ pub enum Action {
         main: String, channel: Option<String>,
     },
     Kill { path: String },
+    Incident { id: u32 },
     Finished(RunStatus),
 }
 
@@ -146,7 +207,10 @@ impl Default for Defaults {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
+    #[serde(skip)]
     pub loaded: Loaded,
+    #[serde(default)]
+    pub graph_revision: u32,
     pub status: RunStatus,
     pub max_live: u32,
     #[serde(default)]
@@ -172,6 +236,8 @@ pub struct Run {
     pub failure: Option<String>,
     #[serde(default)]
     pub activity: VecDeque<Activity>,
+    #[serde(default)]
+    pub incidents: Vec<Incident>,
     #[serde(default)]
     clock: i64,
     #[serde(default)]
@@ -247,6 +313,8 @@ struct Agent {
     group: usize,
     start: Start,
     restart: bool,
+    #[serde(default)]
+    faulted: bool,
     // The scope can move to a new graph without changing this visit's role lookup.
     // Older records have no origin and continue to look up roles in their current scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,11 +330,11 @@ enum RoleOrigin {
 impl Run {
     pub fn new(id: impl Into<String>, loaded: Loaded, max_live: u32) -> Self {
         Self {
-            id: id.into(), loaded, status: RunStatus::Running, max_live, nodes: Vec::new(),
+            id: id.into(), loaded, graph_revision: 0, status: RunStatus::Running, max_live, nodes: Vec::new(),
             defaults: Defaults::default(),
             agent_models: BTreeMap::new(), agent_efforts: BTreeMap::new(), folder_agent_settings: BTreeMap::new(),
             config: None, started: 0, ended: None, paused: None, cancelled_by: None, failure: None,
-            activity: VecDeque::new(), clock: 0, initial_author: None, terminal_failure: None,
+            activity: VecDeque::new(), incidents: Vec::new(), clock: 0, initial_author: None, terminal_failure: None,
             scopes: Vec::new(), groups: Vec::new(), queue: VecDeque::new(),
             settled: VecDeque::new(), agents: BTreeMap::new(), programs: BTreeMap::new(), terminal: None,
         }
@@ -314,6 +382,13 @@ impl Run {
     pub fn set_clock(&mut self, now_ms: i64) { self.clock = now_ms; }
     pub fn set_initial_author(&mut self, by: &str) { self.initial_author = Some(by.into()); }
 
+    pub fn set_waiting(&mut self, path: &str, reason: Option<&str>) -> bool {
+        let Some(node) = self.nodes.iter_mut().rfind(|node| node.path == path) else { return false };
+        if node.waiting.as_deref() == reason { return false; }
+        node.waiting = reason.map(str::to_owned);
+        true
+    }
+
     fn log(&mut self, row: Option<usize>, text: String) {
         if self.activity.len() >= 200 { self.activity.pop_front(); }
         self.activity.push_back(Activity { at: self.clock, path: row.map(|row| self.nodes[row].path.clone()), text });
@@ -337,6 +412,7 @@ impl Run {
         }
         node.execution.get_or_insert(ExecutionBinding::Session { fallback_reason: None });
         node.session = Some(session.into());
+        node.waiting = None;
         node.record_launch_settings(model, effort);
     }
 
@@ -363,6 +439,7 @@ impl Run {
         if expected.as_str() != attempt_id { return false }
         if let Some(existing) = worker { return existing.as_str() == worker_id }
         *worker = Some(worker_id.into());
+        node.waiting = None;
         node.record_launch_settings(model, effort);
         true
     }
@@ -380,16 +457,16 @@ impl Run {
         true
     }
 
-    /// Record a pre-launch refusal. Use `failed` for a worker that may already have started.
+    /// Record a pre-launch refusal without discarding its binding.
     pub fn launch_refused(&mut self, path: &str, reason: &str) -> Vec<Action> {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
         let node = &mut self.nodes[row];
         if !node.can_refuse_launch() { return Vec::new() }
         node.execution = Some(ExecutionBinding::Refused { reason: reason.into() });
-        self.fail_agent(row, Some(reason))
+        self.fault(path, FaultKind::LaunchRefused, reason)
     }
 
-    /// Derive the board identity of a node visit without using a CLI or native worker ID.
+    /// Derive the board identity of a node attempt without using a CLI or native worker ID.
     pub fn member_id(&self, path: &str) -> String {
         let row = self.nodes.iter().rposition(|node| node.path == path).expect("member identity requires a run node");
         self.member_id_for_row(row)
@@ -409,21 +486,18 @@ impl Run {
     }
 
     fn member_id_for_row(&self, row: usize) -> String {
-        format!("jam:{}:{row}", self.id)
+        let attempt = self.nodes[row].visits.len();
+        if attempt <= 1 { format!("jam:{}:{row}", self.id) }
+        else { format!("jam:{}:{row}:{attempt}", self.id) }
     }
 
     pub fn outcomes(&self, path: &str) -> Option<&[String]> {
-        self.agent_row(path).map(|row| self.agent_outcomes(row))
-    }
-
-    fn agent_outcomes(&self, row: usize) -> &[String] {
-        let group = &self.groups[self.agents[&row].group];
-        group.outcomes.as_deref().unwrap_or_else(|| &self.graph(group.scope).nodes[group.node.unwrap()].outcomes)
+        self.agent_row(path).map(|row| self.row_outcomes(row))
     }
 
     pub fn done(&mut self, path: &str, outcome: &str, summary: &str, items: Vec<String>) -> Result<(), String> {
         let row = self.agent_row(path).ok_or_else(|| format!("{path} is not a running agent node"))?;
-        let allowed = self.agent_outcomes(row);
+        let allowed = self.row_outcomes(row);
         if !allowed.iter().any(|value| value == outcome) {
             return Err(format!("Invalid outcome {outcome:?} for {path}; use one of: {}", allowed.join(", ")));
         }
@@ -444,7 +518,7 @@ impl Run {
             return self.finish_agent(row, NodeState::Done);
         }
         if matches!(node.execution, Some(ExecutionBinding::Native { .. })) {
-            return self.fail_agent(row, Some("Native worker exited without reporting an outcome"));
+            return self.fault(path, FaultKind::NoOutcome, "Native worker exited without reporting an outcome");
         }
         if node.state == NodeState::Running {
             let Some(session) = node.session.clone() else { return Vec::new() };
@@ -452,26 +526,25 @@ impl Run {
             self.log(Some(row), format!("{path} asked for an outcome"));
             return vec![Action::Ask { path: path.into(), session }];
         }
-        self.fail_agent(row, None)
-    }
-
-    pub fn failed(&mut self, path: &str) -> Vec<Action> {
-        let Some(row) = self.agent_row(path) else { return Vec::new() };
-        self.fail_agent(row, None)
+        self.fault(path, FaultKind::NoOutcome, "Worker ended its turn without calling jam_done after a reminder")
     }
 
     /// Fail an admitted native attempt without discarding its binding.
     pub fn native_failed(&mut self, path: &str, reason: &str) -> Vec<Action> {
         let Some(row) = self.agent_row(path) else { return Vec::new() };
         if !matches!(self.nodes[row].execution, Some(ExecutionBinding::Native { .. })) { return Vec::new() }
-        self.fail_agent(row, Some(reason))
+        if self.nodes[row].outcome.is_some() {
+            return self.finish_agent(row, NodeState::Done);
+        }
+        let kind = match reason {
+            "native_worker_owner_lost" | "native_worker_status_unavailable" | "native_worker_attempt_lost" => FaultKind::Disconnected,
+            _ => FaultKind::Exited,
+        };
+        self.fault(path, kind, reason)
     }
 
-    fn fail_agent(&mut self, row: usize, reason: Option<&str>) -> Vec<Action> {
-        let node = &mut self.nodes[row];
-        node.outcome = Some("failed".into());
-        node.summary = reason.map(str::to_owned);
-        node.items.clear();
+    fn fail_agent(&mut self, row: usize, detail: &str) -> Vec<Action> {
+        self.set_fault_failure(row, detail.into());
         self.finish_agent(row, NodeState::Failed)
     }
 
@@ -497,12 +570,12 @@ impl Run {
             }
             Control::Cancel if self.active() => {
                 let mut actions = Vec::new();
+                self.cancelled_by = Some(by.into());
                 self.retire(0, &mut actions);
                 self.queue.clear();
                 self.status = RunStatus::Cancelled;
                 self.paused = None;
                 self.ended = Some(self.clock);
-                self.cancelled_by = Some(by.into());
                 self.log(None, format!("Run cancelled by {by}"));
                 actions.push(Action::Finished(self.status.clone()));
                 return actions;
@@ -516,6 +589,7 @@ impl Run {
         let mut actions = Vec::new();
         if !self.active() { return actions }
         for (&row, agent) in &mut self.agents {
+            if agent.faulted { continue }
             let node = &mut self.nodes[row];
             if let Some(ExecutionBinding::Native { owner_session, attempt_id, worker_id }) = &node.execution {
                 actions.push(Action::RecoverNative {
@@ -529,6 +603,7 @@ impl Run {
             agent.restart = true;
         }
         for (&row, program) in &mut self.programs {
+            if program.faulted { continue }
             program.restart = self.nodes[row].state == NodeState::Running;
         }
         actions.extend(self.start());
@@ -569,12 +644,23 @@ impl Run {
         None
     }
 
-    pub fn to_record(&self) -> String {
+    pub fn to_state(&self) -> String {
         serde_json::to_string(self).expect("run consists of JSON-serializable values")
     }
 
-    pub fn from_record(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|err| err.to_string())
+    pub fn from_parts(state: &str, loaded: Loaded) -> Result<Self, String> {
+        let mut run: Self = serde_json::from_str(state).map_err(|err| err.to_string())?;
+        run.loaded = loaded;
+        Ok(run)
+    }
+
+    pub fn from_legacy_record(record: &str) -> Result<Self, String> {
+        let mut state: serde_json::Value = serde_json::from_str(record).map_err(|err| err.to_string())?;
+        let loaded = state.as_object_mut().and_then(|fields| fields.remove("loaded"))
+            .ok_or_else(|| "Jam run record is missing its graph.".to_owned())?;
+        let mut run: Self = serde_json::from_value(state).map_err(|err| err.to_string())?;
+        run.loaded = serde_json::from_value(loaded).map_err(|err| err.to_string())?;
+        Ok(run)
     }
 
     fn active(&self) -> bool { matches!(self.status, RunStatus::Running | RunStatus::Paused) }
@@ -600,7 +686,7 @@ impl Run {
     }
 
     fn agent_row(&self, path: &str) -> Option<usize> {
-        self.agents.iter().find_map(|(&row, agent)| (!agent.restart && self.nodes[row].path == path).then_some(row))
+        self.agents.iter().find_map(|(&row, agent)| (!agent.restart && !agent.faulted && self.nodes[row].path == path).then_some(row))
     }
 
     fn graph(&self, scope: usize) -> &Graph { self.loaded.graph(&self.scopes[scope].graph) }
@@ -731,6 +817,7 @@ impl Run {
         let node = NodeRun {
             path: path.clone(), node: model.id.clone(), instance: context.prefix.clone(), item: job.item.clone(),
             visit: group.visit, state: NodeState::Running, outcome: None, summary: None, items: Vec::new(), session: None,
+            waiting: None,
             execution: None, model: None, effort: None, launch_settings_recorded: false,
             visits: vec![Visit { n: group.visit, started: self.clock, ended: None, outcome: None, exit: None, output: None }],
             added_by: context.progress[group.node.unwrap()].added_by.clone(), added_at: context.progress[group.node.unwrap()].added_at,
@@ -753,7 +840,7 @@ impl Run {
                 });
                 self.begin_node(node);
                 self.groups[job.group].rows.push(row);
-                self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false, role_origin });
+                self.agents.insert(row, Agent { group: job.group, start: start.clone(), restart: false, faulted: false, role_origin });
                 self.count_live(scope, true);
                 Some(Action::Start(start))
             }
@@ -763,7 +850,7 @@ impl Run {
                     shell: program.shell.clone(), env: self.program_env(scope, &path, job.item.as_deref()), path,
                     timeout_ms: self.program_timeout_ms(program), main: context.main.clone(), channel,
                 };
-                let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false };
+                let live = program::LiveProgram { group: job.group, exec: exec.clone(), exit: program.exit.clone(), restart: false, faulted: false };
                 self.begin_node(node);
                 self.groups[job.group].rows.push(row);
                 self.programs.insert(row, live);
@@ -792,6 +879,7 @@ impl Run {
     fn finish_node(&mut self, row: usize, state: NodeState) {
         let node = &mut self.nodes[row];
         node.state = state;
+        node.waiting = None;
         node.pending = None;
         let outcome = node.outcome.clone();
         let visit = node.current_visit();
@@ -907,16 +995,20 @@ impl Run {
     }
 
     fn stop(&mut self, row: usize, actions: &mut Vec<Action>) {
-        let group = match self.agents.remove(&row) {
-            Some(agent) => agent.group,
+        let (group, faulted) = match self.agents.remove(&row) {
+            Some(agent) => (agent.group, agent.faulted),
             None => {
                 let program = self.programs.remove(&row).unwrap();
-                actions.push(Action::Kill { path: program.exec.path });
-                program.group
+                if !program.faulted { actions.push(Action::Kill { path: program.exec.path }); }
+                (program.group, program.faulted)
             }
         };
-        self.count_live(self.groups[group].scope, false);
+        if !faulted { self.count_live(self.groups[group].scope, false); }
         self.finish_node(row, NodeState::Cancelled);
+        if faulted {
+            self.cancel_incident(row);
+            return;
+        }
         let node = &self.nodes[row];
         if let Some(ExecutionBinding::Native { owner_session, attempt_id, worker_id }) = &node.execution {
             actions.push(Action::StopNative {
@@ -969,7 +1061,7 @@ impl Run {
             // A child with no remaining work cannot produce an interface result.
             let stalled = (1..self.scopes.len()).rev().find(|&id| {
                 let scope = &self.scopes[id];
-                !scope.closed && scope.live == 0 && ((running && self.scopes[0].live == 0) || !self.queue.iter().any(|job| {
+                !scope.closed && scope.live == 0 && !self.has_faulted(id) && ((running && self.scopes[0].live == 0) || !self.queue.iter().any(|job| {
                     self.lineage(self.groups[job.group].scope).any(|ancestor| ancestor == id)
                 }))
             });
@@ -980,7 +1072,7 @@ impl Run {
                 self.complete(row, group, NodeState::Failed);
                 continue;
             }
-            if running && self.scopes[0].live == 0 {
+            if running && self.scopes[0].live == 0 && !self.has_faulted(0) {
                 self.queue.clear();
                 self.failure = self.terminal_failure.take();
                 let outcome = self.terminal.take();
