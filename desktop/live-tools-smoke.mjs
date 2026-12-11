@@ -146,6 +146,8 @@ function trackMidLineReveals(streams) {
 export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, pressKey}) {
   const contents = window.webContents;
   await expectPage(contents, 'the available omp harness', ({harness, ready}) => ready(harness) && /omp/i.test(harness.innerText));
+  const scheme = process.argv.includes('--dark') ? 'dark' : 'light';
+  await expectPage(contents, `the ${scheme} workspace theme`, (_, expected) => document.documentElement.dataset.theme === expected, scheme);
   await typeMessage(contents, mode === 'command' ? commandPrompt : filePrompt);
   await expectPage(contents, 'a ready Send action after the model catalog loads', ({button, main, ready}) => ready(button('Send', main)));
   const streams = mode === 'command'
@@ -165,17 +167,20 @@ export async function exerciseLiveTools(window, mode, {expectPage, typeMessage, 
   const clippedLine = (kind, part, fullLine, following) => expectPage(contents,
     `${kind} ${part} with an ellipsized line and visible rows below it`, ({transcript}, kind, part, fullLine, following) => {
       const region = transcript?.querySelector(`[data-preview-kind="${kind}"] .transcript-activity-preview-${part}`);
-      if (!region || region.scrollWidth !== region.clientWidth || transcript.scrollWidth !== transcript.clientWidth ||
-        region.scrollHeight <= region.clientHeight) return false;
+      const body = region?.closest('.transcript-activity-preview');
+      if (!body || body.scrollHeight <= body.clientHeight || body.scrollWidth !== body.clientWidth ||
+        transcript.scrollWidth !== transcript.clientWidth ||
+        [...body.children].some(pane => pane.scrollHeight > pane.clientHeight + 1)) return false;
       const clipped = Array.from(region.children).find(line => line.textContent.trim() === fullLine);
       if (!clipped || clipped.scrollWidth <= clipped.clientWidth) return false;
+      if (!getComputedStyle(clipped).fontFamily.startsWith('"JetBrains Mono"') ||
+        !Array.from(document.fonts).some(face => face.family.includes('JetBrains Mono') && face.status === 'loaded')) return false;
       const {textOverflow, overflowX} = getComputedStyle(clipped);
       if (textOverflow !== 'ellipsis' || !['hidden', 'clip'].includes(overflowX)) return false;
-      const viewport = region.getBoundingClientRect();
+      const viewport = body.getBoundingClientRect();
       const first = clipped.getBoundingClientRect();
-      const body = region.closest('.transcript-activity-preview');
       const lineHeight = parseFloat(getComputedStyle(clipped).lineHeight);
-      if (!body || body.getBoundingClientRect().height > 10 * lineHeight + 1) return false;
+      if (viewport.height > 10 * lineHeight + 1) return false;
       const inView = (line, rect) => rect.height > 0 && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 &&
         line.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
       if (!inView(clipped, first)) return false;

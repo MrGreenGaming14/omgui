@@ -82,7 +82,7 @@ async function launch() {
     const electron = join(electronPackage, 'dist', executable);
     const tilesOnly = process.argv.includes('--user-tiles-only');
     const themeOnly = process.argv.includes('--themes-only');
-    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', liveToolsFlag].includes(flag))];
+    const electronArgs = ['--disable-background-networking', script, ...process.argv.slice(2).filter(flag => ['--themes-only', '--user-tiles-only', liveToolsFlag, '--dark'].includes(flag))];
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
     await childRun(tilesOnly ? 'Desktop user tile smoke' : 'Desktop workspace smoke', electron, electronArgs, electronEnv, 35_000);
     if (liveToolsFlag) {
@@ -683,6 +683,7 @@ async function exercise(window, BrowserWindow, consent) {
 
 function runInElectron() {
   const {app, BrowserWindow, dialog, Menu} = require('electron');
+  if (liveToolsFlag) require('electron').nativeTheme.themeSource = process.argv.includes('--dark') ? 'dark' : 'light';
   const fail = error => {
     console.error(error);
     app.exit(1);

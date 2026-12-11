@@ -51,18 +51,9 @@ function PreviewLine({line, diff, patchInput}: {line: string; diff: boolean; pat
   return <code data-diff={tone}>{line}</code>;
 }
 
-function PreviewText({text, label, part, diff, live, animate, animateInitially}: {
-  text: string; label: string; part: 'input' | 'output'; diff: boolean;
-  live: boolean; animate: boolean; animateInitially: boolean;
+const PreviewText = memo(function PreviewText({shown, label, part, diff}: {
+  shown: string; label: string; part: 'input' | 'output'; diff: boolean;
 }) {
-  const shown = usePreviewText(text, animate, animateInitially);
-  const ref = useRef<HTMLPreElement>(null);
-  const follows = useRef(live);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element && follows.current) element.scrollTop = element.scrollHeight;
-  }, [shown]);
-
   const lastBreak = shown.lastIndexOf('\n');
   const completed = lastBreak < 0 ? undefined : shown.slice(0, lastBreak);
   const lines = useMemo(() => completed?.split('\n').map((line, index) => (
@@ -70,13 +61,10 @@ function PreviewText({text, label, part, diff, live, animate, animateInitially}:
     <Fragment key={index}><PreviewLine line={line} diff={diff} patchInput={part === 'input'} />{'\n'}</Fragment>
   )), [completed, diff, part]);
 
-  if (!text) return null;
-  return <pre ref={ref} className={`transcript-activity-preview-${part}`} aria-label={label} role="region"
-    tabIndex={0} onScroll={event => {
-      const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
-      follows.current = scrollHeight - scrollTop - clientHeight <= 1;
-    }}>{lines}<PreviewLine line={shown.slice(lastBreak + 1)} diff={diff} patchInput={part === 'input'} /></pre>;
-}
+  if (!shown) return null;
+  return <pre className={`transcript-activity-preview-${part}`} aria-label={label}>
+    {lines}<PreviewLine line={shown.slice(lastBreak + 1)} diff={diff} patchInput={part === 'input'} /></pre>;
+});
 
 export const ToolPreview = memo(function ToolPreview({kind, input, output, live, animateInitially}: TranscriptActivityPreview & {
   live: boolean; animateInitially: boolean;
@@ -84,10 +72,21 @@ export const ToolPreview = memo(function ToolPreview({kind, input, output, live,
   const label = kind === 'command' ? 'Command' : kind === 'edit' ? 'Changes' : 'File content';
   const reduceMotion = useSyncExternalStore(subscribeReducedMotion, readReducedMotion);
   const animate = live && !reduceMotion;
-  return <VStack gap={0} className="transcript-activity-preview">
-    <PreviewText text={input} label={label} part="input" diff={kind === 'edit'} live={live}
-      animate={animate} animateInitially={animateInitially} />
-    <PreviewText text={output} label="Tool output" part="output" diff={kind === 'edit'} live={live}
-      animate={animate} animateInitially={animateInitially} />
+  const shownInput = usePreviewText(input, animate, animateInitially);
+  const shownOutput = usePreviewText(output, animate, animateInitially);
+  const viewport = useRef<HTMLDivElement>(null);
+  const follows = useRef(live);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (element && follows.current) element.scrollTop = element.scrollHeight;
+  }, [shownInput, shownOutput]);
+
+  return <VStack ref={viewport} gap={0} className="transcript-activity-preview" role="region"
+    aria-label={label} tabIndex={0} onScroll={event => {
+      const {scrollHeight, scrollTop, clientHeight} = event.currentTarget;
+      follows.current = scrollHeight - scrollTop - clientHeight <= 1;
+    }}>
+    <PreviewText shown={shownInput} label={label} part="input" diff={kind === 'edit'} />
+    <PreviewText shown={shownOutput} label="Tool output" part="output" diff={kind === 'edit'} />
   </VStack>;
 });

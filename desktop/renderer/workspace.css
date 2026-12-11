@@ -440,6 +440,14 @@ body,
   border-inline-start: thin solid var(--color-border);
 }
 
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 .transcript-activity-detail:has(.transcript-activity-preview) {
   --preview-fill: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 6%);
   --preview-stroke: color-mix(in srgb, var(--color-background-body), var(--color-text-primary) 40%);
@@ -447,7 +455,7 @@ body,
   padding: var(--spacing-2);
   border: thin solid var(--preview-stroke);
   background: var(--preview-fill);
-  font-family: var(--omgui-font-mono, ui-monospace), 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: var(--text-code-size);
   line-height: 1.4;
   font-variant-ligatures: none;
@@ -474,6 +482,10 @@ body,
 .transcript-activity-preview {
   min-inline-size: 0;
   max-block-size: 10lh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  scrollbar-width: thin;
 }
 
 .transcript-activity-preview-input,
@@ -484,11 +496,8 @@ body,
   margin: 0;
   padding: 0;
   min-block-size: 1lh;
-  flex: 0 1 auto;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overflow-anchor: none;
-  scrollbar-width: thin;
+  flex: none;
+  overflow: visible;
   white-space: normal;
   tab-size: 4;
 }
