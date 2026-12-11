@@ -110,12 +110,14 @@ export interface ToolsApi {
   toolsPlugins(harness: PluginHarness, project: string, available: boolean): Promise<PluginListing>;
   toolsPluginDetails(harness: PluginHarness, project: string, plugin: string, scope: string | null): Promise<PluginDetails>;
   toolsPluginPreview(project: string, action: PluginAction): Promise<PluginPreview>;
-  toolsPluginCancel(): Promise<void>;
+  /** Cancels the plan the page is showing; other pending plans in any window stay usable. */
+  toolsPluginCancel(id: number): Promise<void>;
   /** Resolves to null when the user declines the host's confirmation of the planned command. */
   toolsPluginRun(id: number): Promise<PluginOutcome | null>;
   toolsOpenAgyMarketplace(): Promise<void>;
   sandboxSnapshot(recheck: boolean): Promise<SandboxSnapshot>;
-  sandboxSave(settings: SandboxSettings): Promise<SandboxSnapshot>;
+  /** Resolves to null when the host asks about an expanded permission and the user declines. */
+  sandboxSave(settings: SandboxSettings): Promise<SandboxSnapshot | null>;
 }
 
 function request<Args extends unknown[]>(name: keyof ToolsApi, arity: number, parse: (args: readonly unknown[]) => Args): Request<Args> {
@@ -279,7 +281,7 @@ export const toolsRequests = {
   toolsPluginDetails: request('toolsPluginDetails', 4, ([id, project, plugin, scope]): [PluginHarness, string, string, string | null] =>
     [parsePluginHarness(id), parseToolsProject(project), string(plugin, 'plugin', 1024), scope === null ? null : string(scope, 'plugin scope', 64)]),
   toolsPluginPreview: request('toolsPluginPreview', 2, ([project, action]): [string, PluginAction] => [parseToolsProject(project), parsePluginAction(action)]),
-  toolsPluginCancel: request('toolsPluginCancel', 0, (): [] => []),
+  toolsPluginCancel: request('toolsPluginCancel', 1, ([id]): [number] => [index(id, 'plugin action')]),
   toolsPluginRun: request('toolsPluginRun', 1, ([id]): [number] => [index(id, 'plugin action')]),
   toolsOpenAgyMarketplace: request('toolsOpenAgyMarketplace', 0, (): [] => []),
   sandboxSnapshot: request('sandboxSnapshot', 1, ([recheck]): [boolean] => [bool(recheck, 'recheck')]),

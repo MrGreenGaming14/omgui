@@ -123,8 +123,11 @@ function fetchSandbox(recheck: boolean): Promise<void> {
   return pending;
 }
 
-async function saveSandbox(settings: SandboxSettings): Promise<void> {
-  publishSandbox({value: await window.omgui.sandboxSave(settings)});
+async function saveSandbox(settings: SandboxSettings): Promise<boolean> {
+  const value = await window.omgui.sandboxSave(settings);
+  if (!value) return false;
+  publishSandbox({value});
+  return true;
 }
 
 function useSandbox(shown: boolean, detached: boolean): Load<SandboxSnapshot> {
@@ -158,15 +161,14 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     setDraft(snapshot.value.settings);
   }, [snapshot.value, dirty]);
 
-  async function work(task: () => Promise<void>, message?: string) {
+  async function check() {
     if (busy) return;
     setBusy(true);
     setNotice(undefined);
     setError(undefined);
     try {
-      await task();
-      setDirty(false);
-      if (message) setNotice(message);
+      await fetchSandbox(true);
+      setNotice('Sandbox status checked.');
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -174,8 +176,26 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     }
   }
 
-  function addHost(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function save() {
+    if (busy || !draft) return;
+    setBusy(true);
+    setNotice(undefined);
+    setError(undefined);
+    try {
+      if (await saveSandbox({dockerImage: draft.dockerImage.trim(), dockerNetwork: draft.dockerNetwork, sshHosts: draft.sshHosts})) {
+        setDirty(false);
+        setNotice('Sandbox settings saved.');
+      } else {
+        setNotice('Sandbox settings were not saved.');
+      }
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function addHost() {
     if (!draft) return;
     const alias = host.trim();
     if (!alias || alias.length > 255 || /\s/u.test(alias) || alias.startsWith('-')) {
@@ -190,8 +210,7 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
 
   if (!draft) return <Card title="Sandbox">{snapshot.error ? <Alert>{snapshot.error}</Alert> : <Note>Checking which sandboxes this machine can run…</Note>}</Card>;
   return <Card title="Sandbox" actions={<>
-    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy}
-      onClick={() => void work(() => fetchSandbox(true), 'Sandbox status checked.')} />
+    <Button size="sm" variant="ghost" label="Check again" isDisabled={busy} onClick={() => void check()} />
   </>}>
     {snapshot.error && <Alert>{snapshot.error}</Alert>}
     <Text type="supporting" color="secondary">{sandboxEmptyText(snapshot.value?.statuses ?? null)}</Text>
@@ -201,7 +220,7 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
     </li>)}</ul>
     <form className="tools-form" onSubmit={event => {
       event.preventDefault();
-      void work(() => saveSandbox({dockerImage: draft.dockerImage.trim(), dockerNetwork: draft.dockerNetwork, sshHosts: draft.sshHosts}), 'Sandbox settings saved.');
+      void save();
     }}>
       <label>Docker image
         <input value={draft.dockerImage} maxLength={255} autoComplete="off" disabled={busy}
@@ -216,8 +235,13 @@ export function SandboxPanel({shown = true, detached = false}: {shown?: boolean;
           onClick={() => {setDirty(true); setDraft({...draft, sshHosts: draft.sshHosts.filter(item => item !== alias)});}} /></li>)}</ul>}
       <div className="tools-inline">
         <input aria-label="SSH host alias" value={host} maxLength={255} autoComplete="off" disabled={busy} placeholder="build"
-          onChange={event => setHost(event.currentTarget.value)} />
-        <Button type="submit" size="sm" variant="secondary" label="Add host" isDisabled={busy || !host.trim()} />
+          onChange={event => setHost(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            addHost();
+          }} />
+        <Button type="button" size="sm" variant="secondary" label="Add host" isDisabled={busy || !host.trim()} onClick={addHost} />
       </div>
       {pathError && <Alert>{pathError}</Alert>}
       <div className="tools-actions">
@@ -354,7 +378,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
   function outcome(entry: ImportRow): ReactNode {
     const result = results[entry.index];
     if (result) {
-      if (result.outcome === 'imported') return <Text type="supporting" className={toneClass('ok')}>imported</Text>;
+      if (result.outcome === 'imported') return <Text type="supporting" className={toneClass('ok')}>{result.detail || 'imported'}</Text>;
       if (result.outcome === 'duplicate') return <Text type="supporting" className={toneClass('warn')}>skipped: already registered as {result.detail}</Text>;
       return <Text type="supporting" className={toneClass('danger')}>failed: {result.detail}</Text>;
     }
@@ -377,6 +401,7 @@ function ImportPanel({project, onClose, onImported}: {project: string; onClose: 
         {outcome(entry)}
       </li>)}</ul>
       {scan.value.errors.map(note => <Text key={note} type="supporting" className={toneClass('warn')}>{note}</Text>)}
+      <Text type="supporting" color="secondary">Imported servers start disabled. Open MCP servers and press Start on one to confirm before its local program runs.</Text>
       <div className="tools-actions">
         <Button variant="primary" label="Import selected" isDisabled={busy || picked.size === 0} onClick={() => void submit()} />
         <Button variant="ghost" label="Cancel" isDisabled={busy} onClick={onClose} />
@@ -455,6 +480,10 @@ function HostCard({host, query, busy, onChanged}: {host: RemoteHostRow; query: s
       const next = await window.omgui.toolsSaveLimits(host.alias, {
         readOnly: limits.readOnly, commands: limits.commands, autoApprove: limits.autoApprove, allowedPaths: limits.allowedPaths,
       });
+      if (next === null) {
+        setNotice('Limits were not changed.');
+        return;
+      }
       setNotice(next ?? `Saved ${host.alias}.`);
       setLimits(undefined);
       onChanged();
@@ -879,7 +908,9 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   }
 
   async function preview(planned: PluginAction) {
+    const previous = action.preview?.id;
     setAction({});
+    if (previous !== undefined) await window.omgui.toolsPluginCancel(previous).catch(() => {});
     try {
       const next = await window.omgui.toolsPluginPreview(project, planned);
       setAction({preview: next});
@@ -902,6 +933,7 @@ function PluginsSection({project, query}: {project: string; query: string}) {
     try {
       const outcome = await window.omgui.toolsPluginRun(id);
       if (!outcome) {
+        await window.omgui.toolsPluginCancel(id).catch(() => {});
         setAction({notice: 'The plugin action was cancelled.'});
         return;
       }
@@ -917,11 +949,10 @@ function PluginsSection({project, query}: {project: string; query: string}) {
   }
 
   async function cancel() {
-    try {
-      await window.omgui.toolsPluginCancel();
-    } finally {
-      setAction({});
-    }
+    const id = action.preview?.id;
+    setAction({});
+    if (id === undefined) return;
+    await window.omgui.toolsPluginCancel(id).catch(() => {});
   }
 
   const catalogNames = useMemo(() => {

@@ -36,6 +36,10 @@ const PLUGIN_HARNESSES: [&str; 4] = ["codex", "claude", OMP, AGY];
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_PATHS: usize = 64;
 const RELIST_AFTER: Duration = Duration::from_secs(30);
+/// How long a previewed plugin action can be confirmed; stale plans are refused, not reused.
+const PREVIEW_TTL: Duration = Duration::from_secs(5 * 60);
+/// Pending plans kept before the oldest is dropped; the host caps each window well below this.
+const MAX_PLANS: usize = 16;
 
 #[derive(Default)]
 enum OmpTools {
@@ -57,7 +61,7 @@ pub(crate) struct Runtime {
     sandbox: Mutex<Option<Vec<ProviderStatus>>>,
     imports: Mutex<Option<(u64, Vec<Found>)>>,
     listings: Mutex<Listings>,
-    preview: Mutex<Option<(u64, Preview)>>,
+    preview: Mutex<BTreeMap<u64, (Instant, Preview)>>,
     running: AtomicBool,
     stamp: AtomicU64,
 }
@@ -556,12 +560,19 @@ pub(crate) async fn tools_import_submit(data_dir: String, scan: u32, indices: Ve
         if wanted.is_empty() || wanted.iter().any(|index| *index >= found.len()) { return Err(invalid("Invalid import selection")); }
         wanted.into_iter().map(|index| (index, found[index].clone())).collect()
     };
-    let report = registry.import_found(picked.iter().map(|(_, found)| found.clone()).collect()).await
+    // Imports register stopped: the user reviews a server and starts it from the list, so a
+    // discovered stdio command never runs without that explicit step.
+    let disabled: Vec<Found> = picked.iter().map(|(_, found)| {
+        let mut found = found.clone();
+        if let Ok(spec) = &mut found.spec { spec.enabled = false; }
+        found
+    }).collect();
+    let report = registry.import_found(disabled).await
         .map_err(|e| Error::from_reason(format!("Can't import the servers: {e}")))?;
     let rows: Vec<ImportResult> = report.entries.into_iter().filter_map(|entry| {
         let (index, _) = picked.iter().find(|(_, found)| found.app == entry.app && found.file == entry.file && found.name == entry.name)?;
         let (outcome, detail) = match entry.outcome {
-            ImportOutcome::Imported(_) => ("imported", String::new()),
+            ImportOutcome::Imported(_) => ("imported", "imported, disabled".to_owned()),
             ImportOutcome::Duplicate { existing } => ("duplicate", existing),
             ImportOutcome::Unsupported { reason } => ("unsupported", reason),
         };
@@ -886,14 +897,22 @@ pub(crate) async fn tools_plugin_preview(data_dir: String, project: String, acti
         id, harness: planned.harness.clone(), label: harness_label(&planned.harness).to_owned(), kind: action_id(planned.kind), title: planned.kind.label(),
         command: preview.command(), cwd: preview.cwd().display().to_string(), effects: preview.effects().to_vec(), warnings: preview.warnings().to_vec(),
     };
-    *runtime.preview.locked() = Some((id, preview));
+    let mut plans = runtime.preview.locked();
+    let now = Instant::now();
+    plans.retain(|_, (at, _)| now.duration_since(*at) < PREVIEW_TTL);
+    plans.insert(id, (now, preview));
+    while plans.len() > MAX_PLANS {
+        let Some(oldest) = plans.keys().next().copied() else { break };
+        plans.remove(&oldest);
+    }
+    drop(plans);
     encode(view)
 }
 
 #[napi]
-pub(crate) async fn tools_plugin_cancel(data_dir: String) -> Result<()> {
+pub(crate) async fn tools_plugin_cancel(data_dir: String, id: u32) -> Result<()> {
     let lease = Lease::acquire(data_dir).await?;
-    *lease.tools().preview.locked() = None;
+    lease.tools().preview.locked().remove(&u64::from(id));
     Ok(())
 }
 
@@ -912,11 +931,15 @@ pub(crate) async fn tools_plugin_run(data_dir: String, id: u32) -> Result<String
     let config = load_config(lease.data_dir())?;
     drop(lease);
     let preview = {
-        let mut planned = runtime.preview.locked();
-        if !planned.as_ref().is_some_and(|(current, _)| *current == u64::from(id)) { return Err(Error::from_reason("Plan the plugin action again")); }
-        if runtime.running.swap(true, Ordering::AcqRel) { return Err(Error::from_reason("Another plugin action is running")); }
-        planned.take().map(|(_, preview)| preview).expect("checked above")
+        if runtime.running.load(Ordering::Acquire) { return Err(Error::from_reason("Another plugin action is running")); }
+        let planned = runtime.preview.locked().remove(&u64::from(id));
+        match planned {
+            Some((at, preview)) if at.elapsed() < PREVIEW_TTL => preview,
+            Some(_) => return Err(Error::from_reason("Plan the plugin action again")),
+            None => return Err(Error::from_reason("Plan the plugin action again")),
+        }
     };
+    if runtime.running.swap(true, Ordering::AcqRel) { return Err(Error::from_reason("Another plugin action is running")); }
     let _running = Running(&runtime.running);
     if preview.action().harness == AGY && harness::agy_executable(&program(&config, AGY)).as_deref() != Ok(preview.program()) {
         return Err(Error::from_reason("The Antigravity executable changed. Plan the action again."));

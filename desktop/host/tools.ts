@@ -1,9 +1,11 @@
 import {dialog, type BrowserWindow} from 'electron';
 import {
-  toolsRequests as requests, type AuditRow, type FormResult, type ImportResult, type ImportScan, type PluginDetails,
-  type PluginListing, type PluginOutcome, type PluginPreview, type SandboxSnapshot, type ToolsSnapshot,
+  toolsRequests as requests, type AuditRow, type FormResult, type HostLimits, type ImportResult, type ImportScan,
+  type PluginDetails, type PluginListing, type PluginOutcome, type PluginPreview, type SandboxSettings, type SandboxSnapshot,
+  type ToolsSnapshot,
 } from '../shared/tools';
 import type {DesktopHandle} from './feature-host';
+import {addPlan, cancelPlan, claimPlan, prunePlans, type PendingPlan} from './toolsPlans';
 
 export const AGY_MARKETPLACE = 'https://antigravity.google/docs/marketplace/#browse-marketplace-plugins';
 
@@ -22,10 +24,10 @@ export interface ToolsNative {
   toolsPlugins(dataDir: string, harness: string, project: string, available: boolean): Promise<string>;
   toolsPluginDetails(dataDir: string, harness: string, project: string, plugin: string, scope?: string): Promise<string>;
   toolsPluginPreview(dataDir: string, project: string, action: string): Promise<string>;
-  toolsPluginCancel(dataDir: string): Promise<void>;
+  toolsPluginCancel(dataDir: string, id: number): Promise<void>;
   toolsPluginRun(dataDir: string, id: number): Promise<string>;
   sandboxSnapshot(dataDir: string, recheck: boolean): Promise<string>;
-  sandboxSave(dataDir: string, settings: string): Promise<string>;
+  sandboxSave(dataDir: string, settings: string): Promise<string | null>;
 }
 
 export const TOOLS_NATIVE_EXPORTS = [
@@ -51,6 +53,46 @@ export function serverConfirmation(name: string, command: string): Confirmation 
   };
 }
 
+/** Starting a registered server runs its configured command; the review names the server but never its arguments. */
+export function serverStartConfirmation(name: string): Confirmation {
+  return {
+    title: 'Start MCP server?',
+    message: `Start “${dialogText(name)}” now?`,
+    detail: 'If this server is a local command, Oh My GUI runs that program now and every time the server starts. Only start servers you trust.',
+    button: 'Start',
+  };
+}
+
+/** A path allowlist grants reach even on a read-only host, and every widening needs a review. */
+export function limitsNeedReview(limits: HostLimits): boolean {
+  return !limits.readOnly || limits.commands || limits.autoApprove || limits.allowedPaths.length > 0;
+}
+
+export function limitsConfirmation(alias: string, limits: HostLimits): Confirmation {
+  const grants = [
+    limits.readOnly ? 'read only' : 'read and write',
+    limits.commands ? 'commands allowed' : 'no commands',
+    limits.autoApprove ? 'runs without asking' : 'asks before writes and commands',
+  ];
+  const paths = limits.allowedPaths.length ? limits.allowedPaths.join(', ') : 'no paths allowed';
+  return {
+    title: 'Save host limits?',
+    message: `Save these limits for “${dialogText(alias)}”?`,
+    detail: `${grants.join(' · ')}\n\nAllowed paths: ${dialogText(paths)}`,
+    button: 'Save limits',
+  };
+}
+
+export function sandboxConfirmation(settings: SandboxSettings): Confirmation {
+  const hosts = settings.sshHosts.length ? settings.sshHosts.join(', ') : 'no SSH hosts';
+  return {
+    title: 'Give the sandbox more access?',
+    message: 'Save these sandbox permissions?',
+    detail: `Image: ${dialogText(settings.dockerImage || 'the default image')}\nNetwork access: ${settings.dockerNetwork ? 'yes' : 'no'}\nSSH hosts: ${dialogText(hosts)}`,
+    button: 'Save settings',
+  };
+}
+
 export function pluginConfirmation(preview: Pick<PluginPreview, 'title' | 'label' | 'command' | 'cwd'>): Confirmation {
   return {
     title: `${preview.title}?`,
@@ -64,9 +106,26 @@ function json<T>(source: string): T {
   return JSON.parse(source) as T;
 }
 
+const PLAN_TTL_MS = 5 * 60_000;
+
 export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDir: string, openExternal: (url: string) => Promise<void>): void {
   const prompting = new WeakSet<BrowserWindow>();
-  const previews = new WeakMap<BrowserWindow, PluginPreview>();
+  // One window can show several plans at once (Configs and a docked Tools tile); each is addressed
+  // by its opaque ID, so previewing or canceling one never removes another.
+  const plans = new WeakMap<BrowserWindow, Map<number, PendingPlan<PluginPreview>>>();
+
+  function surfacePlans(window: BrowserWindow): Map<number, PendingPlan<PluginPreview>> {
+    let plansForWindow = plans.get(window);
+    if (!plansForWindow) {
+      plansForWindow = new Map();
+      plans.set(window, plansForWindow);
+    }
+    return plansForWindow;
+  }
+
+  function dropNative(ids: readonly number[]): void {
+    for (const id of ids) void native.toolsPluginCancel(dataDir, id).catch(() => {});
+  }
 
   async function confirm(window: BrowserWindow, confirmation: Confirmation): Promise<boolean> {
     if (prompting.has(window)) throw new Error('A tools dialog is already open');
@@ -87,7 +146,10 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
     json<ToolsSnapshot>(await native.toolsSnapshot(dataDir, project, harness ?? undefined)));
   handle(requests.toolsSetEnabled, (_window, project, tools, enabled) =>
     native.toolsSetEnabled(dataDir, project, JSON.stringify(tools), enabled));
-  handle(requests.toolsServerAction, (_window, name, action) => native.toolsServerAction(dataDir, name, action));
+  handle(requests.toolsServerAction, async (window, name, action) => {
+    if ((action === 'start' || action === 'restart') && !await confirm(window, serverStartConfirmation(name))) return;
+    return native.toolsServerAction(dataDir, name, action);
+  });
   handle(requests.toolsAddServer, async (window, form) => {
     const body = JSON.stringify(form);
     // Validate first so a field error never asks to run anything.
@@ -97,36 +159,52 @@ export function registerTools(handle: DesktopHandle, native: ToolsNative, dataDi
     return json<FormResult>(await native.toolsAddServer(dataDir, body, true));
   });
   handle(requests.toolsImportScan, async (_window, project) => json<ImportScan>(await native.toolsImportScan(dataDir, project)));
+  // Import registers servers stopped; starting one goes through the Start confirmation above.
   handle(requests.toolsImportSubmit, async (_window, scan, indices) =>
     json<ImportResult[]>(await native.toolsImportSubmit(dataDir, scan, indices)));
   handle(requests.toolsAddHost, async (_window, form) => json<FormResult>(await native.toolsAddHost(dataDir, JSON.stringify(form))));
   handle(requests.toolsImportSshHosts, async () => json<string | null>(await native.toolsImportSshHosts(dataDir)));
   handle(requests.toolsRemoveHost, (_window, alias) => native.toolsRemoveHost(dataDir, alias));
-  handle(requests.toolsSaveLimits, async (_window, alias, limits) =>
-    (await native.toolsSaveLimits(dataDir, alias, JSON.stringify(limits))) ?? null);
+  handle(requests.toolsSaveLimits, async (window, alias, limits) => {
+    if (limitsNeedReview(limits) && !await confirm(window, limitsConfirmation(alias, limits))) return null;
+    return (await native.toolsSaveLimits(dataDir, alias, JSON.stringify(limits))) ?? null;
+  });
   handle(requests.toolsAudit, async (_window, alias) => json<AuditRow[]>(await native.toolsAudit(dataDir, alias)));
   handle(requests.toolsPlugins, async (_window, harness, project, available) =>
     json<PluginListing>(await native.toolsPlugins(dataDir, harness, project, available)));
   handle(requests.toolsPluginDetails, async (_window, harness, project, plugin, scope) =>
     json<PluginDetails>(await native.toolsPluginDetails(dataDir, harness, project, plugin, scope ?? undefined)));
   handle(requests.toolsPluginPreview, async (window, project, action) => {
-    previews.delete(window);
+    const plansForWindow = surfacePlans(window);
+    dropNative(prunePlans(plansForWindow, Date.now()));
     const preview = json<PluginPreview>(await native.toolsPluginPreview(dataDir, project, JSON.stringify(action)));
-    previews.set(window, preview);
+    dropNative(addPlan(plansForWindow, preview.id, preview, Date.now(), PLAN_TTL_MS));
     return preview;
   });
-  handle(requests.toolsPluginCancel, async window => {
-    previews.delete(window);
-    await native.toolsPluginCancel(dataDir);
+  handle(requests.toolsPluginCancel, async (window, id) => {
+    const plansForWindow = surfacePlans(window);
+    // Only this window's pending plan can be canceled; another surface's ID is ignored.
+    if (!plansForWindow.has(id)) return;
+    cancelPlan(plansForWindow, id, Date.now());
+    await native.toolsPluginCancel(dataDir, id);
   });
   handle(requests.toolsPluginRun, async (window, id) => {
-    const preview = previews.get(window);
-    if (!preview || preview.id !== id) throw new Error('Plan the plugin action again');
-    if (!await confirm(window, pluginConfirmation(preview))) return null;
-    previews.delete(window);
+    const plansForWindow = surfacePlans(window);
+    dropNative(prunePlans(plansForWindow, Date.now()));
+    if (!plansForWindow.has(id)) throw new Error('Plan the plugin action again');
+    const claim = await claimPlan(plansForWindow, id, Date.now(), plan => confirm(window, pluginConfirmation(plan)));
+    if (claim.status === 'declined') return null;
+    if (claim.status === 'stale') {
+      await native.toolsPluginCancel(dataDir, id).catch(() => {});
+      throw new Error('Plan the plugin action again');
+    }
     return json<PluginOutcome>(await native.toolsPluginRun(dataDir, id));
   });
   handle(requests.toolsOpenAgyMarketplace, () => openExternal(AGY_MARKETPLACE));
   handle(requests.sandboxSnapshot, async (_window, recheck) => json<SandboxSnapshot>(await native.sandboxSnapshot(dataDir, recheck)));
-  handle(requests.sandboxSave, async (_window, settings) => json<SandboxSnapshot>(await native.sandboxSave(dataDir, JSON.stringify(settings))));
+  handle(requests.sandboxSave, async (window, settings) => {
+    if ((settings.dockerNetwork || settings.sshHosts.length > 0) && !await confirm(window, sandboxConfirmation(settings))) return null;
+    const saved = await native.sandboxSave(dataDir, JSON.stringify(settings));
+    return saved === null || saved === undefined ? null : json<SandboxSnapshot>(saved);
+  });
 }
