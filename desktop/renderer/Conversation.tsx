@@ -16,7 +16,7 @@ import type {BusySendMode} from '../shared/preferences';
 import {describePromptFileType, formatFileSize} from '../shared/promptFiles';
 import {pngSize} from '../shared/png';
 import {MessageContent} from './ConversationContent';
-import {DecisionCard} from './DecisionCard';
+import {DecisionCards} from './DecisionCard';
 import type {Tile} from './tiling/model';
 import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
@@ -1021,9 +1021,7 @@ export function useConversationTiles(options: ConversationOptions) {
             <Button label={options.reconnecting ? 'Reconnecting…' : 'Reconnect'} variant="secondary" size="sm"
               isDisabled={options.reconnecting || sending} onClick={options.reconnect} />
           </HStack>} />, composer.host)}
-      {decisions?.length ? createPortal(decisions.map(item => (
-        <DecisionCard key={item.id} decision={item} onAnswer={(values, reason) => answer(item.id, values, reason)} />
-      )), decision.host, id) : null}
+      {decisions?.length ? createPortal(<DecisionCards decisions={decisions} onAnswer={answer} />, decision.host, id) : null}
     </>
   );
 

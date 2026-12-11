@@ -121,10 +121,11 @@ function EditorControls({decision, disabled, submit}: ControlsProps) {
   );
 }
 
-function focusNumberedChoice(event: KeyboardEvent<HTMLElement>) {
-  if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+function focusNumberedChoice(event: KeyboardEvent<HTMLElement>, scope: ParentNode | null = event.currentTarget) {
+  if (!scope || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || !/^[1-9]$/.test(event.key)) return;
-  const button = event.currentTarget.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${event.key}"]:enabled`);
+  const button = scope.querySelector<HTMLButtonElement>(
+    `[data-approval-choices] button[aria-keyshortcuts="${event.key}"]:enabled`);
   if (!button) return;
   event.preventDefault();
   // Moving focus is reversible. Only the button's normal activation answers.
@@ -149,36 +150,27 @@ function ReviewControls({decision, disabled, submit}: ControlsProps) {
     );
   }
   const numbered = decision.kind === 'approval';
-  const choices = (
-    <HStack gap={2} wrap="wrap">
-      {decision.options.map((option, index) => {
-        const shortcut = numbered && index < 9 ? String(index + 1) : undefined;
-        return (
-          <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
-            aria-label={shortcut ? option.label : undefined} aria-keyshortcuts={shortcut}
-            icon={shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
-            onClick={() => {
-              if (plan && option.value === 'edit') setDraft(decision.body);
-              else submit([option.value], declineValues.includes(option.value) ? reason : '');
-            }} />
-        );
-      })}
-    </HStack>
-  );
   return (
     <VStack gap={3}>
       {decision.options.some(option => declineValues.includes(option.value)) && (
         <TextArea label={plan ? 'Reason for rejecting' : 'Reason for denying'} isOptional rows={2}
           value={reason} onChange={setReason} isDisabled={disabled} />
       )}
-      {numbered ? (
-        <VStack gap={2} role="group" aria-label="Approval choices" onKeyDown={focusNumberedChoice}>
-          {choices}
-          {!disabled && <Text as="p" type="supporting" color="secondary" tabIndex={0} className="approval-shortcut-hint">
-            Numbers stay as text while typing. Tab to this hint or a choice, press its number, then Enter.
-          </Text>}
-        </VStack>
-      ) : choices}
+      <HStack gap={2} wrap="wrap" role={numbered ? 'group' : undefined} aria-label={numbered ? 'Approval choices' : undefined}
+        data-approval-choices={numbered || undefined} onKeyDown={numbered ? focusNumberedChoice : undefined}>
+        {decision.options.map((option, index) => {
+          const shortcut = numbered && index < 9 ? String(index + 1) : undefined;
+          return (
+            <Button key={option.value} label={option.label} variant="secondary" isDisabled={disabled}
+              aria-label={shortcut ? option.label : undefined} aria-keyshortcuts={shortcut}
+              icon={shortcut && <kbd aria-hidden="true">{shortcut}</kbd>}
+              onClick={() => {
+                if (plan && option.value === 'edit') setDraft(decision.body);
+                else submit([option.value], declineValues.includes(option.value) ? reason : '');
+              }} />
+          );
+        })}
+      </HStack>
     </VStack>
   );
 }
@@ -384,6 +376,26 @@ function DecisionRequest({decision, onAnswer}: DecisionProps) {
   );
 }
 
-export function DecisionCard(props: DecisionProps) {
-  return <DecisionRequest key={props.decision.id} {...props} />;
+export function DecisionCards({decisions, onAnswer}: {
+  decisions: readonly PendingDecision[];
+  onAnswer: (id: string, values: string[], reason: string) => Promise<void>;
+}) {
+  const approvals = decisions.reduce((count, decision) =>
+    count + Number(decision.kind === 'approval' && decision.options.length > 0), 0);
+  const unambiguous = approvals === 1;
+  return (
+    <>
+      {decisions.map(decision => <DecisionRequest key={decision.id} decision={decision}
+        onAnswer={(values, reason) => onAnswer(decision.id, values, reason)} />)}
+      {approvals > 0 && (
+        // Keep one neutral backward Tab stop after all cards, not before another card's Skip.
+        <Text as="p" type="supporting" color="secondary" tabIndex={0} className="approval-shortcut-hint"
+          onKeyDown={unambiguous ? event => focusNumberedChoice(event, event.currentTarget.parentElement) : undefined}>
+          {unambiguous
+            ? 'Numbers stay as text while typing. Tab or Shift+Tab to this hint or a choice, press its number, then Enter.'
+            : 'Numbers stay as text while typing. Tab to a choice on the approval you want, press its number, then Enter.'}
+        </Text>
+      )}
+    </>
+  );
 }

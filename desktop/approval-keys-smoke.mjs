@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {approvalQuestion, keyboardApprovals, orchard, station} from './smoke-codex.mjs';
+import {approvalForm, approvalQuestion, keyboardApprovals, orchard, station} from './smoke-codex.mjs';
 
 export async function exerciseApprovalKeys(window, {
-  clickButton, expectPage, mouseClick, pressKey, protocolFrames, screenshot, selectSession, typeMessage,
+  clickButton, evaluate, expectPage, mouseClick, pressKey, protocolFrames, screenshot, selectSession, typeMessage, waitFor,
 }) {
   const contents = window.webContents;
   await once(contents, 'did-finish-load');
@@ -16,6 +16,12 @@ export async function exerciseApprovalKeys(window, {
 
   const focusMessage = async () => mouseClick(contents, await expectPage(contents, 'the Message field',
     ({composer, point}) => point(composer)));
+  async function clearDraft() {
+    await focusMessage();
+    pressKey(contents, 'A', ['control']);
+    pressKey(contents, 'Backspace');
+    await expectPage(contents, 'the test draft has been deliberately cleared', ({composer}) => composer.value === '');
+  }
   async function openApproval(approval, draft) {
     await focusMessage();
     await typeMessage(contents, approval.prompt);
@@ -35,8 +41,8 @@ export async function exerciseApprovalKeys(window, {
     contents.sendInputEvent({type: 'keyUp', keyCode: key});
   }
 
-  const [allow, deny] = keyboardApprovals;
-  const answerIds = [allow.id, deny.id, approvalQuestion.id];
+  const [allow, deny, mixed] = keyboardApprovals;
+  const answerIds = [...keyboardApprovals.map(approval => approval.id), approvalQuestion.id, approvalForm.id];
   const answerFrames = async () => (await protocolFrames()).filter(frame => answerIds.includes(frame.id))
     .map(({id, result}) => ({id, result}));
   const draft = 'Keep this orchard draft';
@@ -64,10 +70,7 @@ export async function exerciseApprovalKeys(window, {
   await expectPage(contents, 'Allow once completes the intended turn and preserves the draft',
     ({composer, hasMessage}, value) => hasMessage('The sample folder was approved.') && composer.value === value, `${draft}3`);
 
-  await focusMessage();
-  pressKey(contents, 'A', ['control']);
-  pressKey(contents, 'Backspace');
-  await expectPage(contents, 'the test draft has been deliberately cleared', ({composer}) => composer.value === '');
+  await clearDraft();
   await openApproval(deny, draft);
   await expectPage(contents, 'a simultaneous pending question', ({button, ready, transcript}) =>
     ready(button('Skip question', transcript)));
@@ -120,11 +123,62 @@ export async function exerciseApprovalKeys(window, {
   await clickButton(contents, 'Send written answer', 'transcript');
   await expectPage(contents, 'the written answer completes its own decision without submitting the composer draft',
     ({composer, hasMessage}, value) => hasMessage('The sample question was answered.') && composer.value === value, draft);
-  assert.deepEqual(await answerFrames(), [
+  const firstAnswers = [
     {id: allow.id, result: {decision: 'accept'}},
     {id: deny.id, result: {decision: 'decline'}},
     {id: approvalQuestion.id, result: {answers: {bed: {answers: ['2']}}}},
-  ]);
+  ];
+  assert.deepEqual(await answerFrames(), firstAnswers);
+
+  await clearDraft();
+  await openApproval(mixed, draft);
+  await expectPage(contents, 'a required form after the pending approval', ({button, ready, transcript}) =>
+    ready(button('Skip form', transcript)) &&
+    (button('Deny', transcript).compareDocumentPosition(button('Skip form', transcript)) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+  // Following the transcript keeps the scroll-to-latest button out of the
+  // backward Tab path. Do this through the visible control if it appeared.
+  const latest = await evaluate(contents, ({button, main, point}) =>
+    point(button('New messages', main) ?? button('Scroll to bottom', main)));
+  if (latest) mouseClick(contents, latest);
+  await expectPage(contents, 'all decision controls are above the composer',
+    ({button, main, transcript, composer, visible}) => {
+      const skip = button('Skip form', transcript);
+      return skip.getBoundingClientRect().bottom < composer.getBoundingClientRect().top &&
+        !visible(button('New messages', main)) && !visible(button('Scroll to bottom', main));
+    });
+  await focusMessage();
+  pressKey(contents, 'Tab', ['shift']);
+  await evaluate(contents, () => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(null)))));
+  await screenshot(contents, 'mixed');
+  typeDigit('1');
+  pressKey(contents, 'Enter');
+  const firstMixedAnswer = await waitFor(async () => (await answerFrames())[firstAnswers.length],
+    () => 'The approval keyboard sequence did not answer either pending card');
+  assert.deepEqual(firstMixedAnswer, {id: mixed.id, result: {decision: 'accept'}},
+    'Shift+Tab, 1, Enter must allow once, not skip the simultaneous form');
+  await expectPage(contents, 'approval resolved, form still reachable, and draft preserved',
+    ({button, composer, ready, transcript}, value) =>
+      !button('Deny', transcript) && ready(button('Skip form', transcript)) && composer.value === value, draft);
+
+  // Reach and operate the separate form using only native keyboard navigation.
+  await focusMessage();
+  pressKey(contents, 'Tab', ['shift']);
+  pressKey(contents, 'Tab', ['shift']);
+  pressKey(contents, 'Tab', ['shift']);
+  await expectPage(contents, 'backward Tab into the remaining form choices', ({transcript}) =>
+    transcript.contains(document.activeElement) && document.activeElement.matches('input[type="radio"][value="1"]'));
+  pressKey(contents, 'Up');
+  await expectPage(contents, 'the first form choice is selected', () =>
+    document.activeElement.matches('input[type="radio"][value="0"]:checked'));
+  pressKey(contents, 'Tab');
+  await expectPage(contents, 'Tab reaches the explicit form submit button', ({button, transcript}) =>
+    document.activeElement === button('Submit form', transcript));
+  pressKey(contents, 'Enter');
+  await expectPage(contents, 'the form answer finishes the turn without clearing the draft', ({composer, hasMessage}, value) =>
+    hasMessage('The bed choice was answered.') && composer.value === value, draft);
+  assert.deepEqual(await answerFrames(), [...firstAnswers, firstMixedAnswer,
+    {id: approvalForm.id, result: {action: 'accept', content: {bed: 'East'}}}]);
   assert.deepEqual((await protocolFrames()).filter(frame => frame.method === 'turn/start')
-    .map(frame => frame.params.input[0].text), [allow.prompt, deny.prompt]);
+    .map(frame => frame.params.input[0].text), [allow.prompt, deny.prompt, mixed.prompt]);
 }

@@ -51,8 +51,10 @@ export const approvalId = 'smoke-approval';
 export const keyboardApprovals = [
   {id: 'keyboard-approval-allow', prompt: 'Check the sample project folder', command: 'pwd', decision: 'accept'},
   {id: 'keyboard-approval-deny', prompt: 'Print the approval test marker', command: 'printf QA_APPROVAL', decision: 'decline'},
+  {id: 'keyboard-approval-with-form', prompt: 'Check the folder and ask which bed to sample', command: 'pwd', decision: 'accept'},
 ];
 export const approvalQuestion = {id: 'approval-question', title: 'Orchard sample', text: 'Which bed should we sample?'};
+export const approvalForm = {id: 'approval-form', title: 'Bed preference'};
 export const alternateModel = {model: 'offline-alternate', displayName: 'Alternate smoke model'};
 export const protocolLog = root => join(root, 'codex.jsonl');
 
@@ -219,6 +221,13 @@ async function serve() {
                 }],
               }});
             }
+            if (approval.id === keyboardApprovals[2].id) {
+              emit({id: approvalForm.id, method: 'mcpServer/elicitation/request', params: {
+                threadId, turnId, itemId: approvalForm.id, mode: 'form', serverName: approvalForm.title,
+                message: 'Choose a bed to sample.',
+                requestedSchema: {properties: {bed: {title: 'Bed', enum: ['East', 'West']}}, required: ['bed']},
+              }});
+            }
           });
         } else if (text === steeringTurn.prompt) {
           // Stay on the RPC read loop so a steer can arrive during the tool.
@@ -265,11 +274,20 @@ async function serve() {
           finish('completed', 'The sample question was answered.');
           break;
         }
+        if (id === approvalForm.id) {
+          assert.equal(active?.prompt, keyboardApprovals[2].prompt);
+          if (frame.result.action === 'accept') {
+            assert.ok(active.approvalAnswered);
+            assert.deepEqual(frame.result, {action: 'accept', content: {bed: 'East'}});
+          }
+          finish('completed', 'The bed choice was answered.');
+          break;
+        }
         const keyed = keyboardApprovals.find(approval => approval.id === id);
         if (keyed) {
           assert.equal(active?.prompt, keyed.prompt);
           assert.deepEqual(frame.result, {decision: keyed.decision});
-          if (keyed.decision === 'accept') finish('completed', 'The sample folder was approved.');
+          if (keyed.id === keyboardApprovals[0].id) finish('completed', 'The sample folder was approved.');
           else active.approvalAnswered = true;
           break;
         }
