@@ -117,6 +117,10 @@ fn routine_notice(node: &Node) -> Option<&'static str> {
     }
 }
 
+pub(super) fn folds_system_body(node: &Node, quiet: bool) -> bool {
+    is_irc(node) || quiet && routine_notice(node).is_some()
+}
+
 fn todo_state(node: &Node) -> TodoState {
     node.str_attr(attr::STATE).and_then(TodoState::parse).unwrap_or(TodoState::Pending)
 }
@@ -163,7 +167,7 @@ fn todos<'a>(item: &'a Item, cx: &RowCtx<'a>, quiet: bool) -> Element<'a, Messag
 pub(super) fn estimate(item: &Item, cx: &RowCtx<'_>, quiet: bool) -> f32 {
     let lines = cx.node.text.len() / cx.chars_per_line + 1;
     match item.kind {
-        ItemKind::System if is_irc(cx.node) || quiet && routine_notice(cx.node).is_some() => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
+        ItemKind::System if folds_system_body(cx.node, quiet) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },
         ItemKind::User | ItemKind::System => LINE * lines as f32 + PADDING,
         ItemKind::Assistant => LINE * (cx.assistant_newlines + lines) as f32,
         ItemKind::Activity if is_lone_thought(item, cx.node) => if cx.expanded { ROW + LINE * lines as f32 } else { ROW },

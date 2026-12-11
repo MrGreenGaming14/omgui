@@ -1,3 +1,4 @@
+mod find;
 mod links;
 mod math;
 mod prose;
@@ -5,6 +6,8 @@ mod rows;
 mod scroll;
 mod selection;
 mod table;
+
+pub use find::FindMessage;
 
 use iced::widget::{self, button, container, markdown, sensor, space, stack};
 use iced::{Element, Fill, Task};
@@ -48,8 +51,15 @@ pub enum Message {
     Link(markdown::Uri),
     Copy(String),
     JumpToLatest,
+    Find(FindMessage),
     /// The scrollable was (re)built, so it sits at the top and needs its position back.
     Mounted,
+}
+
+#[derive(Clone, Copy)]
+enum Restore {
+    Offset(f32),
+    Find(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,8 +128,9 @@ pub struct State {
     known: bool,
     follow: bool,
     scroll_input: Cell<scroll::Input>,
-    /// Offset to put back once the rebuilt scrollable reports in; it starts at the top.
-    restoring: Option<f32>,
+    /// Position or row to restore until the scrollable reports the target viewport.
+    restoring: Option<Restore>,
+    find: find::Find,
     look: std::cell::Cell<prose::Look>,
     /// Configured transcript line length in characters (`None` = theme default).
     line_length: Option<u16>,
@@ -155,6 +166,7 @@ impl Default for State {
             follow: true,
             scroll_input: Cell::default(),
             restoring: None,
+            find: find::Find::default(),
             look: prose::Look::new(&tokens()).into(),
             line_length: None,
             expand_activity: false,
@@ -168,7 +180,7 @@ impl State {
     pub fn saved_scroll(&self) -> Option<f32> { (!self.follow).then_some(self.metrics.offset) }
 
     pub fn restore(&mut self, saved: Option<f32>) -> Task<Message> {
-        self.restoring = saved;
+        self.restoring = saved.map(Restore::Offset);
         match saved {
             Some(offset) => {
                 self.follow = false;
@@ -185,6 +197,18 @@ impl State {
 
     fn scroll_to(&self, offset: f32) -> Task<Message> {
         widget::operation::scroll_to(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: None, y: Some(offset) })
+    }
+
+    fn restore_target(&self, heights: &Heights) -> Option<f32> {
+        match self.restoring? {
+            Restore::Offset(offset) => Some(offset),
+            Restore::Find(key) => self.find_anchor(key).map(|index| heights.prefix(index) as f32),
+        }
+    }
+
+    fn find_anchor(&self, key: NodeId) -> Option<usize> {
+        if self.find.selected() != Some(key) { return None }
+        self.pos.get(&key).copied()
     }
 
     fn look(&self) -> prose::Look {
@@ -249,6 +273,7 @@ impl State {
     pub fn reshown(&mut self) { (self.follow, self.known) = (true, false) }
 
     pub fn load(&mut self, dom: &Dom) {
+        let selection = self.find.clear_matches();
         self.items.clear();
         self.heights = RefCell::default();
         self.hidden_todo.set(None);
@@ -273,6 +298,7 @@ impl State {
             let at = self.items.len();
             self.rebuild_top(dom, top, at..at);
         }
+        self.find.reselect(selection);
     }
 
     pub fn apply(&mut self, patch: &Patch, dom: &Dom) {
@@ -288,6 +314,7 @@ impl State {
                     }
                 }
                 self.reestimate(dom, patch.node);
+                self.refresh_find_row(dom, patch.node);
             }
             Op::Remove if Some(patch.node) == self.session => self.load(dom),
             Op::Remove if self.root_todos.is_some() && self.owner.get(&patch.node).copied() == self.root_todos => {
@@ -303,10 +330,61 @@ impl State {
         }
     }
 
+    pub fn update_find(&mut self, message: FindMessage, dom: &Dom) -> Task<Message> {
+        match message {
+            FindMessage::Open => {
+                self.find.open = true;
+                self.find.focus()
+            }
+            _ if !self.find.open => Task::none(),
+            FindMessage::Close => {
+                self.find.close();
+                Task::none()
+            }
+            FindMessage::QueryChanged(query) => {
+                self.find.query(query, &self.items, dom);
+                self.jump_to_match(dom)
+            }
+            FindMessage::Next | FindMessage::Previous => {
+                if self.find.selected().is_none() { return Task::none() }
+                self.find.step(message == FindMessage::Next);
+                Task::batch([self.jump_to_match(dom), self.find.focus()])
+            }
+        }
+    }
+
+    fn jump_to_match(&mut self, dom: &Dom) -> Task<Message> {
+        let Some(key) = self.find.selected() else { return Task::none() };
+        let index = self.pos[&key];
+        if self.items[index].kind == ItemKind::System
+            && dom.get(key).is_some_and(|node| rows::folds_system_body(node, self.quiet.get()))
+            && self.expanded.insert(key)
+        {
+            self.measured.remove(&key);
+            self.reestimate(dom, key);
+        }
+        let offset = self.heights.get_mut().prefix(index) as f32;
+        // Choose the virtual window before the widget scrolls; until the new
+        // viewport reports in, target the row rather than its estimated pixel.
+        (self.follow, self.metrics.offset, self.restoring) = (false, offset, Some(Restore::Find(key)));
+        self.scroll_to(offset)
+    }
+
+    fn refresh_find_row(&mut self, dom: &Dom, key: NodeId) {
+        if self.find.searching() && let Some(&index) = self.pos.get(&key) {
+            self.find.replace_rows(index..index + 1, &self.items[index..index + 1], &self.pos, dom);
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Scrolled { metrics, direct } => self.scrolled(metrics, direct),
-            Message::Mounted => self.restore(self.saved_scroll()),
+            Message::Mounted => {
+                if let Some(offset) = self.restore_target(&self.heights.borrow()) {
+                    return self.scroll_to(offset);
+                }
+                self.restore(self.saved_scroll())
+            }
             Message::Measured { key, height } => self.measure(key, height),
             Message::Toggle(key) => {
                 let folds = if self.expand_activity && self.activities.contains_key(&key) {
@@ -329,7 +407,7 @@ impl State {
                 if !folds.remove(&key) { folds.insert(key); }
                 Task::none()
             }
-            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) => Task::none(),
+            Message::Rewind(_) | Message::OpenMcpApp(_) | Message::Link(_) | Message::Find(_) => Task::none(),
             Message::Copy(text) => iced::clipboard::write(text),
             Message::JumpToLatest => {
                 (self.follow, self.restoring) = (true, None);
@@ -365,6 +443,7 @@ impl State {
         let below = (heights.total() - heights.prefix(window.end)) as f32;
         let default_width = width(LayoutRole::ComposerWidth);
         let message_width = self.line_width().unwrap_or(default_width);
+        let selected = self.find.selected();
         let (keys, children) = self.items[window].iter().filter(|item| Some(item.key) != hidden).map(|item| {
                 let key = item.key;
                 let content: Element<'a, M> = match self.cx(dom, item, item.kind != ItemKind::Decision, item.kind == ItemKind::User && rewind(key), root) {
@@ -374,7 +453,9 @@ impl State {
                 };
                 let (on_show, on_resize) = (map.clone(), map.clone());
                 let max = if matches!(item.kind, ItemKind::Decision | ItemKind::Activity) { default_width } else { message_width };
-                let row = container(container(content).width(Fill).max_width(max)).center_x(Fill).padding([PADDING / 2.0, sp(Sp::Gutter)]);
+                let content = container(content).width(Fill).max_width(max);
+                let content = if selected == Some(key) { content.style(find::selected_row) } else { content };
+                let row = container(content).center_x(Fill).padding([PADDING / 2.0, sp(Sp::Gutter)]);
                 let row = sensor(row).key(key.0).anticipate(OVERSCAN).on_show(move |size| on_show(Message::Measured { key, height: size.height }))
                     .on_resize(move |size| on_resize(Message::Measured { key, height: size.height }));
                 (key.0, Element::from(row))
@@ -392,13 +473,15 @@ impl State {
         // A rebuilt scrollable starts at the top whatever rebuilt it; the sensor reports each mount before it draws.
         let on_mount = map.clone();
         let transcript = sensor(transcript).key(0u64).on_show(move |_| on_mount(Message::Mounted));
-        let root = stack![transcript];
-        if self.follow {
-            return root.into();
+        let mut root = stack![transcript];
+        if !self.follow {
+            let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding(kit::button_padding(ButtonKind::Primary, [sp(Sp::S), sp(Sp::L)])).on_press(Message::JumpToLatest);
+            let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
+            root = root.push(container(Element::from(jump).map(map.clone())).padding(pad).center_x(Fill).align_bottom(Fill));
         }
-        let jump = button(plain("Jump to latest ↓", T::Label)).style(kit::button(ButtonKind::Primary)).padding(kit::button_padding(ButtonKind::Primary, [sp(Sp::S), sp(Sp::L)])).on_press(Message::JumpToLatest);
-        let pad = iced::Padding { bottom: sp(Sp::L) + inset, ..iced::Padding::new(sp(Sp::L)) };
-        root.push(container(Element::from(jump).map(map)).padding(pad).center_x(Fill).align_bottom(Fill)).into()
+        // Keep the scrollable in the same child slot when the bar opens or closes.
+        let bar = if self.find.open { self.find.view().map(map) } else { space().height(0).into() };
+        widget::column![bar, root].height(Fill).into()
     }
 
     // The same row index serves editable and read-only views. Zero the heights as well as
@@ -420,7 +503,7 @@ impl State {
         let n = self.items.len();
         let viewport = Some(self.metrics.viewport).filter(|v| self.known && *v > 0.0).unwrap_or(DEFAULT_VIEWPORT) as f64;
         let bottom = (heights.total() - viewport).max(0.0);
-        let top = if self.follow { bottom } else { f64::from(self.metrics.offset).clamp(0.0, bottom) };
+        let top = if self.follow { bottom } else { f64::from(self.restore_target(heights).unwrap_or(self.metrics.offset)).clamp(0.0, bottom) };
         let range = heights.window(top, viewport, f64::from(OVERSCAN));
         if range.len() <= MAX_WINDOW { return range }
         let visible = |i: &usize| Some(self.items[*i].key) != hidden;
@@ -436,20 +519,24 @@ impl State {
         if direct {
             self.restoring = None;
             self.follow = at_end;
-        } else if let Some(saved) = self.restoring {
+        } else if let Some(saved) = self.restore_target(&self.heights.borrow()) {
             let target = saved.min((metrics.content - metrics.viewport).max(0.0));
             if (metrics.offset - target).abs() > HEIGHT_EPSILON {
                 (self.metrics, self.known) = (ScrollMetrics { offset: target, ..metrics }, true);
                 return self.scroll_to(target);
             }
-            self.restoring = None;
         }
+        self.restoring = None;
         (self.metrics, self.known) = (metrics, true);
         if self.follow && !at_end { widget::operation::snap_to_end(self.scroll_id.clone()) } else { Task::none() }
     }
 
     fn measure(&mut self, key: NodeId, height: f32) -> Task<Message> {
         if self.hidden_todo.get() == Some(key) { return Task::none() }
+        let anchor = match self.restoring {
+            Some(Restore::Find(key)) => self.find_anchor(key),
+            _ => None,
+        };
         let heights = self.heights.get_mut();
         let Some((index, old)) = self.pos.get(&key).and_then(|&i| Some((i, heights.get(i)?))) else { return Task::none() };
         self.measured.insert(key, height);
@@ -457,14 +544,18 @@ impl State {
         if delta.abs() < HEIGHT_EPSILON {
             return Task::none();
         }
-        let above_viewport = heights.prefix(index + 1) <= f64::from(self.metrics.offset);
+        let above_viewport = anchor.map_or_else(|| heights.prefix(index + 1) as f32 <= self.metrics.offset, |anchor| index < anchor);
         heights.set(index, height);
         if self.follow || !above_viewport {
             return Task::none();
         }
-        self.metrics.offset += delta;
-        if let Some(saved) = self.restoring.as_mut() { *saved += delta }
         self.metrics.content += delta;
+        if let Some(anchor) = anchor {
+            self.metrics.offset = heights.prefix(anchor) as f32;
+            return self.scroll_to(self.metrics.offset);
+        }
+        self.metrics.offset += delta;
+        if let Some(Restore::Offset(saved)) = self.restoring.as_mut() { *saved += delta }
         widget::operation::scroll_by(self.scroll_id.clone(), widget::operation::AbsoluteOffset { x: 0.0, y: delta })
     }
 
@@ -633,6 +724,7 @@ impl State {
         if added > 0 {
             let first = self.items[start].key;
             self.spans.entry(top).and_modify(|span| span.len += added).or_insert(Span { first, len: added });
+            self.find.replace_rows(start..start, &self.items[start..], &self.pos, dom);
         }
     }
 
@@ -654,6 +746,7 @@ impl State {
     fn rebuild_top(&mut self, dom: &Dom, top: NodeId, range: Range<usize>) {
         let mut fresh = Vec::new();
         self.emit(dom, top, top, &mut fresh);
+        self.find.replace_rows(range.clone(), &fresh, &self.pos, dom);
         let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
         let mut visible = HashSet::new();
         for old in &self.items[range.clone()] {
@@ -797,6 +890,7 @@ impl State {
                 assistant.streamed.take();
             }
             self.reestimate(dom, id);
+            self.refresh_find_row(dom, id);
         } else if node.kind == ElementKind::Todo && name == attr::STATE {
             self.reestimate(dom, id);
         }

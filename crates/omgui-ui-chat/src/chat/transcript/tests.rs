@@ -304,3 +304,116 @@ fn running_turn_activity_streams_open_and_folds_when_the_turn_finishes() {
     state.load(&dom);
     assert!(state.expanded.is_empty(), "finished turns load folded");
 }
+
+fn find_preview<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, Message> {
+    let view = state.view(dom, 0.0, false, None, |_| false, &[], &[], |m| m, |_| space().into());
+    iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(800.0, 400.0), view)
+}
+
+#[test]
+fn transcript_find_matches_literal_bodies_and_wraps_by_message() {
+    use omgui_core::{Draft, MessageKind};
+    let mut dom = transcript_dom("Écho [x] and écho [x]", "[X]", Some("A third [x]"));
+    let mut state = State::default();
+    state.load(&dom);
+    let (first, second, third) = (state.items[0].key, state.items[1].key, state.items[2].key);
+    let turn = dom.get(first).unwrap().parent;
+    apply_draft(&mut dom, &mut state, Draft::insert(turn, ElementKind::Message, [
+        (attr::ROLE, Role::Assistant.as_str()),
+        (attr::KIND, MessageKind::Thinking.as_str()),
+    ], "Internal [x]"));
+
+    let _ = state.update_find(FindMessage::Open, &dom);
+    let _ = state.update_find(FindMessage::QueryChanged("ÉCHO".into()), &dom);
+    assert_eq!(state.find.selected(), Some(first));
+    let _ = state.update_find(FindMessage::QueryChanged("[x]".into()), &dom);
+    assert_eq!(state.find.selected(), Some(first));
+    assert!(find_preview(&state, &dom).find("1 of 3").is_ok());
+    for (action, key) in [
+        (FindMessage::Next, second),
+        (FindMessage::Next, third),
+        (FindMessage::Next, first),
+        (FindMessage::Previous, third),
+        (FindMessage::Previous, second),
+    ] {
+        let _ = state.update_find(action, &dom);
+        assert_eq!(state.find.selected(), Some(key));
+    }
+    let _ = state.update_find(FindMessage::Open, &dom);
+    assert!(find_preview(&state, &dom).find("2 of 3").is_ok(), "reopening does not reset selection or query");
+
+    let scroll = state.saved_scroll();
+    let _ = state.update_find(FindMessage::QueryChanged("x.*".into()), &dom);
+    assert!(find_preview(&state, &dom).find("No matches").is_ok());
+    assert!(iced_runtime::task::into_stream(state.update_find(FindMessage::Next, &dom)).is_none());
+    assert_eq!(state.saved_scroll(), scroll, "an unmatched query does not jump");
+    let _ = state.update_find(FindMessage::Close, &dom);
+    assert!(find_preview(&state, &dom).find("No matches").is_err());
+}
+
+#[test]
+fn transcript_find_tracks_streaming_removal_and_reload_without_jumping() {
+    use omgui_core::Draft;
+    let mut dom = transcript_dom("Unrelated", "NEE", Some("Another needle"));
+    let mut state = State::default();
+    state.load(&dom);
+    let (assistant, system) = (state.items[1].key, state.items[2].key);
+    let _ = state.update_find(FindMessage::Open, &dom);
+    let _ = state.update_find(FindMessage::QueryChanged("needle".into()), &dom);
+    assert_eq!(state.find.selected(), Some(system));
+
+    let manual = ScrollMetrics { offset: 70.0, viewport: 400.0, content: 3000.0 };
+    let _ = state.update(Message::Scrolled { metrics: manual, direct: true });
+    apply_draft(&mut dom, &mut state, Draft::append(assistant, "DLE"));
+    assert_eq!(state.find.selected(), Some(system), "a streamed-in match before the selection does not move it");
+    assert_eq!(state.saved_scroll(), Some(manual.offset));
+    let _ = state.update_find(FindMessage::Next, &dom);
+    assert_eq!(state.find.selected(), Some(assistant), "navigation includes the newly completed match");
+
+    apply_draft(&mut dom, &mut state, Draft::set_text(assistant, "Replaced"));
+    assert_eq!(state.find.selected(), Some(system));
+    assert!(iced_runtime::task::into_stream(state.update(Message::Scrolled { metrics: manual, direct: false })).is_none(),
+        "the invalidated in-flight jump does not fight a viewport report");
+    apply_draft(&mut dom, &mut state, Draft::append(assistant, ": needle"));
+    apply_draft(&mut dom, &mut state, Draft::remove(system));
+    assert_eq!(state.find.selected(), Some(assistant));
+    assert_eq!(state.saved_scroll(), Some(manual.offset), "removing the selected message does not cause a new jump");
+
+    dom.commit(Draft::remove(assistant), 0).unwrap();
+    state.load(&dom);
+    assert!(find_preview(&state, &dom).find("No matches").is_ok());
+    assert_eq!(state.saved_scroll(), Some(manual.offset), "reloading preserves a manually scrolled position");
+}
+
+#[test]
+fn transcript_find_materializes_a_far_match_and_accounts_for_row_measurement() {
+    use omgui_core::Draft;
+    let mut dom = transcript_dom("At the beginning", "First response", None);
+    let turn = dom.children(dom.root().unwrap().id).next().unwrap().id;
+    let far = "The distant match";
+    for i in 0..420 {
+        let body = if i == 360 { far.to_owned() } else { format!("Filler {i}") };
+        dom.commit(Draft::insert(turn, ElementKind::Message, [(attr::ROLE, Role::System.as_str())], body), 0).unwrap();
+    }
+    let mut state = State::default();
+    state.load(&dom);
+    let metrics = ScrollMetrics { offset: 0.0, viewport: 400.0, content: state.heights.get_mut().total() as f32 };
+    let _ = state.update(Message::Scrolled { metrics, direct: true });
+    assert!(find_preview(&state, &dom).find(far).is_err(), "a distant message starts outside the virtual window");
+    let _ = state.update_find(FindMessage::Open, &dom);
+    let _ = state.update_find(FindMessage::QueryChanged(far.into()), &dom);
+    assert!(find_preview(&state, &dom).find(far).is_ok(), "jumping to the hit materializes it");
+    assert!(find_preview(&state, &dom).find("Filler 0").is_err(), "the jump still virtualizes earlier rows");
+
+    let hit = state.find.selected().unwrap();
+    let prior_index = state.pos[&hit] - 1;
+    let prior = state.items[prior_index].key;
+    let estimated = state.heights.get_mut().get(prior_index).unwrap();
+    let old_offset = state.saved_scroll().unwrap();
+    let _ = state.update(Message::Measured { key: prior, height: estimated + 21.0 });
+    let mount = state.update(Message::Mounted);
+    assert!(iced_runtime::task::into_stream(mount).is_some());
+    let report = Message::Scrolled { metrics: ScrollMetrics { offset: old_offset, ..metrics }, direct: false };
+    assert!(iced_runtime::task::into_stream(state.update(report)).is_some(), "the stale offset is corrected");
+    assert_eq!(state.saved_scroll(), Some(old_offset + 21.0), "the hit stays at the measured row position");
+}

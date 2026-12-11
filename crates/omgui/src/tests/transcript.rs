@@ -68,3 +68,88 @@ fn a_rebuilt_transcript_reporting_the_top_is_scrolled_back_not_saved() {
     let _ = scrolled(&mut test, 60.0, true);
     assert_eq!(test.app.sessions().get(id.as_str()).and_then(|s| s.scroll), Some(60.0), "scrolling after the restore is the user's again");
 }
+
+#[test]
+fn transcript_find_shortcut_and_palette_search_the_focused_conversation() {
+    use crate::app::tests::TestApp;
+    use iced::advanced::{clipboard, renderer::Headless, widget::operation::Outcome};
+    use iced::futures::StreamExt;
+    use iced::{Renderer, Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    use omgui_settings::app::{Layout, Tile};
+    use omgui_ui_core::shell::{Msg as ShellMsg, palette, tiles::{SESSION_CHAT_PREFIX, Tiles}};
+    use omgui_ui_shell::shell;
+
+    const SIZE: Size = Size::new(1280.0, 800.0);
+    fn type_into_focused_find(test: &mut TestApp, open: AppMsg, query: &str) {
+        let task = test.app.update(open);
+        let messages = test.runtime.block_on(async {
+            let settings = iced::Settings::default();
+            let mut renderer = <Renderer as Headless>::new(settings.default_font, settings.default_text_size, Some("tiny-skia"))
+                .await.expect("a headless renderer");
+            let mut ui = UserInterface::build(shell::view(&test.app), SIZE, Cache::new(), &mut renderer);
+            let mut stream = iced_runtime::task::into_stream(task).expect("opening search focuses the input");
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Widget(mut operation) = action {
+                    loop {
+                        ui.operate(&renderer, operation.as_mut());
+                        match operation.finish() {
+                            Outcome::Chain(next) => operation = next,
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            let events = iced_test::simulator::typewrite(query).collect::<Vec<_>>();
+            let mut messages = Vec::new();
+            ui.update(&events, mouse::Cursor::Unavailable, &mut renderer, &mut clipboard::Null, &mut messages);
+            messages
+        });
+        for message in messages { test.send(message); }
+    }
+
+    let mut test = TestApp::test("fake");
+    let pinned = test.session("An orchid grows here.");
+    let active = test.session("A sunflower grows here.");
+    let pinned_tab = format!("{SESSION_CHAT_PREFIX}{pinned}");
+    test.app.shell.tiles = Tiles::from_layout(&Layout {
+        main: Tile::Stack { tabs: vec!["chat".into(), pinned_tab.clone(), "files".into()], active: 0 },
+        hidden: vec![],
+        windows: vec![],
+    });
+    fn render(app: &omgui_ui_core::app::App) -> iced_test::Simulator<'_, AppMsg> {
+        iced_test::Simulator::with_size(iced::Settings::default(), SIZE, shell::view(app))
+    }
+    let pane = test.app.shell.tiles.find("chat").unwrap().0;
+    let find_key = AppMsg::Key(keyboard::Event::KeyPressed {
+        key: Key::Character("f".into()),
+        modified_key: Key::Character("f".into()),
+        physical_key: Physical::Unidentified(NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: test.app.shell.keymap.platform().primary(),
+        repeat: false,
+        text: None,
+    });
+    test.app.shell.tiles.select(pane, 0);
+    type_into_focused_find(&mut test, find_key, "ORCHID");
+    assert!(render(&test.app).find("No matches").is_ok(), "search must not include other conversations");
+
+    let (pane, index) = test.app.shell.tiles.find(&pinned_tab).unwrap();
+    test.app.shell.tiles.select(pane, index);
+    let palette = |message| AppMsg::Shell(ShellMsg::Palette(message));
+    test.send(palette(palette::Message::Open));
+    test.send(palette(palette::Message::QueryChanged("Search transcript".into())));
+    assert!(test.app.shell.palette.commands().iter().any(|command| command.title == "Search transcript" && command.enabled));
+    type_into_focused_find(&mut test, palette(palette::Message::Submit), "ORCHID");
+    assert!(render(&test.app).find("1 of 1").is_ok(), "the pinned transcript finds its user message");
+    assert!(test.app.sessions().is_active(&active), "search does not change the active session");
+
+    let (pane, index) = test.app.shell.tiles.find("files").unwrap();
+    test.app.shell.tiles.select(pane, index);
+    test.send(palette(palette::Message::Open));
+    assert!(!test.app.shell.palette.commands().iter().any(|command| command.title == "Search transcript"),
+        "a focused non-chat surface must not route search to a hidden conversation");
+    test.send(palette(palette::Message::Close));
+    test.app.shell.tiles.select(pane, 0);
+    assert!(render(&test.app).find("No matches").is_ok(), "the active transcript keeps its own query");
+}

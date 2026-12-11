@@ -414,6 +414,7 @@ fn keymap_chords_run_app_commands() {
         (char("n", Modifiers::CTRL), "session.new"),
         (char("l", Modifiers::CTRL), "composer.focus"),
         (char("/", Modifiers::CTRL), "keymap.show"),
+        (char("f", Modifiers::CTRL), "transcript.find"),
         (char("f", Modifiers::CTRL | Modifiers::SHIFT), "sidebar.search"),
         (char("3", Modifiers::CTRL), "session.goto.3"),
         (char("2", Modifiers::CTRL | Modifiers::ALT), "panel.tab.2"),
