@@ -41,6 +41,8 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     if package.version != *version || package.main != "dist/main.cjs" {
         return Err(invalid("package version or entry point does not match the release"));
     }
+    // Keep these lists in step with the archive check in scripts/stage-release.sh. The release
+    // job runs real_archive_is_accepted_by_the_updater against every staged archive.
     for name in ["omgui-bridge", "omgui-netd", "omgui-sandbox-stub"] {
         file(&format!("{name}{suffix}"), true)?;
     }
@@ -56,8 +58,6 @@ pub(crate) fn executable(payload: &Path, version: &Version) -> Result<PathBuf> {
     for name in ["chrome-sandbox", "chrome_crashpad_handler"] {
         file(name, true)?;
     }
-    #[cfg(windows)]
-    file("chrome_elf.dll", false)?;
     file(&format!("omgui{suffix}"), true)
 }
 
