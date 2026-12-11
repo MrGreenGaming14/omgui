@@ -1,16 +1,21 @@
 import {useMemo, useSyncExternalStore} from 'react';
-import type {JamAction, JamApi, JamSnapshot} from '../shared/jam';
+import type {JamAction, JamApi, JamReviews, JamSnapshot} from '../shared/jam';
 
-type State = {detail: string | null; snapshot?: JamSnapshot; error?: string};
-const empty: State = {detail: null};
+type State<T> = {detail: string | null; snapshot?: T; error?: string};
+const empty = {detail: null};
+type Feed<T> = {
+  jamSnapshot(id: string, revision: string | null, detail: string | null, waitMs: number): Promise<T | null>;
+  jamAction: JamApi['jamAction'];
+};
 
 // Board and Graph may be visible together or in detached panes. Share one read
 // per session and stop polling as soon as its last pane leaves the screen.
-const sessions = new Map<string, JamSession>();
-export class JamSession {
-  constructor(readonly id: string, private api: JamApi, private onIdle?: () => void) {}
+const sessions = new Map<string, JamSession<JamSnapshot>>();
+const reviews = new Map<string, JamSession<JamReviews>>();
+export class JamSession<T extends {revision: string} = JamSnapshot> {
+  constructor(readonly id: string, private api: Feed<T>, private onIdle?: () => void) {}
   private listeners = new Set<() => void>();
-  private state = empty;
+  private state: State<T> = empty;
   private generation = 0;
   private revision: string | null = null;
   private polling = false;
@@ -37,7 +42,7 @@ export class JamSession {
     this.onIdle?.();
   }
   private async load(revision: string | null, waitMs: number, generation: number) {
-    let snapshot: JamSnapshot | null;
+    let snapshot: T | null;
     try {
       snapshot = await this.api.jamSnapshot(this.id, revision, this.state.detail, waitMs);
     } catch (cause) {
@@ -55,7 +60,7 @@ export class JamSession {
     }
     return false;
   }
-  private publish(state: State) {
+  private publish(state: State<T>) {
     this.state = state;
     this.notify();
   }
@@ -84,18 +89,37 @@ export class JamSession {
   };
 }
 
-export function useJamSession(id: string) {
+function useFeed<T extends {revision: string}>(id: string, feeds: Map<string, JamSession<T>>, api: Feed<T>) {
   const session = useMemo(() => ({
-    read: () => sessions.get(id)?.read() ?? empty,
+    read: (): State<T> => feeds.get(id)?.read() ?? empty,
     subscribe(notify: () => void) {
-      const entry = sessions.get(id) ?? new JamSession(id, window.omgui, () => sessions.delete(id));
-      sessions.set(id, entry);
+      const entry = feeds.get(id) ?? new JamSession(id, api, () => feeds.delete(id));
+      feeds.set(id, entry);
       return entry.subscribe(notify);
     },
-    async act(action: JamAction) { await sessions.get(id)?.act(action); },
-    async refresh() { await sessions.get(id)?.refresh(); },
-    async setDetail(detail: string | null) { await sessions.get(id)?.setDetail(detail); },
-  }), [id]);
+    async act(action: JamAction) { await feeds.get(id)?.act(action); },
+    async refresh() { await feeds.get(id)?.refresh(); },
+    async setDetail(detail: string | null) { await feeds.get(id)?.setDetail(detail); },
+  }), [id, feeds, api]);
   const state = useSyncExternalStore(session.subscribe, session.read);
   return {state, act: session.act, refresh: session.refresh, setDetail: session.setDetail};
+}
+
+export function useJamSession(id: string) {
+  return useFeed(id, sessions, window.omgui);
+}
+
+const reviewFeed: Feed<JamReviews> = {
+  jamSnapshot: (id, revision, _detail, waitMs) => window.omgui.jamReviews(id, revision, waitMs),
+  jamAction: (id, action) => window.omgui.jamAction(id, action),
+};
+
+export interface JamReviewFeed {
+  state: State<JamReviews>;
+  act(action: JamAction): Promise<void>;
+  refresh(): Promise<void>;
+}
+
+export function useJamReviews(id: string): JamReviewFeed {
+  return useFeed(id, reviews, reviewFeed);
 }

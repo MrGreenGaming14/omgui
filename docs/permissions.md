@@ -66,6 +66,8 @@ Remote hosts (Terminal tab, `remote_bash`, `remote_file`) are configured in Sett
 - `commands` — default false; `remote_bash` shell commands are refused unless enabled.
 - `auto_approve` — default false; without it, commands and writes wait for an explicit approval prompt.
 
+The desktop **Remote shell** tile uses the same SSH transport and host configuration: it opens a login shell only on a configured host, asks you to trust or reject a host key, and never starts a local shell. Its scrollback is bounded on both sides, and closing the app closes its shells.
+
 These limits apply to the file operations of `remote_bash` and `remote_file`. They are not isolation: commands and the interactive Terminal run on the remote machine with the remote user account's powers, and the Terminal is not confined to `allowed_paths`. Every remote action is written to the local audit log with its outcome (ok / refused / denied / cancelled / timed out). On first connection the app asks you to trust the host key; the fingerprint is shown, and acceptance records the key in your `~/.ssh/known_hosts` only. Authentication uses your ssh-agent; private keys are never read by the app.
 
 ## Imported scripts, profiles, and tiles

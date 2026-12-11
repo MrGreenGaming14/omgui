@@ -14,9 +14,12 @@ mod user_tile_store;
 mod user_tiles;
 mod session_controls;
 mod session_activity;
+mod session_changes;
 mod voice;
 mod accounts;
 mod preferences;
+mod profiles;
+mod domain_screens;
 mod usage;
 mod updates;
 mod notes;
@@ -24,8 +27,14 @@ mod project_files;
 mod project_diff;
 mod sidebar_sessions;
 mod sidebar_projects;
+mod surfaces;
 mod theme;
+mod tools;
+mod session_tools;
+mod sandbox;
 mod workloads;
+mod peers;
+mod remote_shell;
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -80,6 +89,7 @@ async fn jam_snapshot(
     known: Option<String>,
     detail: Option<String>,
     wait_ms: Option<u32>,
+    reviews_only: Option<bool>,
 ) -> Result<String> {
     validate_session_id(&session_id)?;
     if let Some(detail) = &detail {
@@ -87,6 +97,7 @@ async fn jam_snapshot(
     }
 
     let wait = Duration::from_millis(u64::from(wait_ms.unwrap_or(0).min(30_000)));
+    let reviews_only = reviews_only.unwrap_or_default();
     let lease = Lease::acquire(data_dir.clone()).await?;
     let changes = if !wait.is_zero() && known.is_some() {
         lease.app().map(Application::jam_changes).transpose()
@@ -96,6 +107,13 @@ async fn jam_snapshot(
     };
 
     let read = move |app: Option<&Application>| {
+        if reviews_only {
+            return match app {
+                Some(app) => app.session_jam_reviews_since(&session_id, known.as_deref())
+                    .map_err(|error| operation_error("Read Jam programs", error)),
+                None => Ok((known.as_deref() != Some("")).then(|| r#"{"revision":"","programs":[]}"#.to_owned())),
+            };
+        }
         let snapshot = match app {
             Some(app) => app.session_jam_snapshot_since(&session_id, known.as_deref(), detail.as_deref())
                 .map_err(|error| operation_error("Read Jam", error))?,
@@ -119,12 +137,23 @@ async fn jam_snapshot(
     };
     let _ = tokio::time::timeout(wait, async {
         tokio::select! {
-            _ = board.changed() => {},
+            _ = board.changed(), if !reviews_only => {},
             _ = runs.changed() => {},
         }
     }).await;
     let snapshot = Lease::acquire(data_dir).await?.history(read).await?;
     Ok(snapshot.unwrap_or_else(|| "null".into()))
+}
+
+#[napi]
+async fn jam_library(data_dir: String, session_id: String, request: String) -> Result<String> {
+    validate_session_id(&session_id)?;
+    let lease = Lease::acquire(data_dir).await?;
+    lease.load().await?;
+    blocking(move || {
+        lease.app().expect("the workspace application is loaded")
+            .session_jam_library(&session_id, &request).map_err(|error| operation_error("Saved jams", error))
+    }).await
 }
 
 #[napi]

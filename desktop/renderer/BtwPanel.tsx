@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useRef, useState} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
@@ -8,85 +8,45 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import type {BtwRecord, BtwSnapshot} from '../shared/sessionActivity';
 import {
-  BTW_ACTIVE_POLL_MS,
-  BTW_IDLE_POLL_MS,
   btwUnavailableMessage,
   canAskBtw,
+  errorMessage,
   isBtwBusy,
   isBtwRecordRunning,
   upsertBtwRecord,
+  useSessionSnapshot,
 } from './sessionActivityModel';
 import './sessionActivity.css';
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
+const loadBtw = (id: string) => window.omgui.sessionBtw(id);
+
+function pollBtw(snapshot: BtwSnapshot | undefined): number | undefined {
+  // Side-question deltas and history are in-memory rather than journal changes.
+  if (snapshot?.available && snapshot.bound) return isBtwBusy(snapshot) ? 350 : 1_800;
 }
 
-interface BtwState {
-  sessionId: string | null;
-  snapshot?: BtwSnapshot;
-  error?: string;
-}
-
-export function SideQuestionsPanel({
-  sessionId,
-  shown,
-}: {
+interface SideQuestionsProps {
   sessionId: string | null;
   shown: boolean;
-}) {
-  const [state, setState] = useState<BtwState>({sessionId});
-  const [revision, setRevision] = useState(0);
+}
+
+export function SideQuestionsPanel(props: SideQuestionsProps) {
+  return <SideQuestionsContent key={props.sessionId ?? ''} {...props} />;
+}
+
+function SideQuestionsContent({sessionId, shown}: SideQuestionsProps) {
+  const {current, refresh, updateSnapshot} =
+    useSessionSnapshot(sessionId, shown, loadBtw, 'all', pollBtw);
   const [question, setQuestion] = useState('');
   const [followUps, setFollowUps] = useState<Readonly<Record<string, string>>>({});
   const [askingTarget, setAskingTarget] = useState<string>();
   const [cancellingId, setCancellingId] = useState<string>();
   const [actionError, setActionError] = useState<string>();
-
-  const current = state.sessionId === sessionId ? state : {sessionId};
-
-  const refresh = useCallback(() => {
-    setRevision(n => n + 1);
-  }, []);
-
-  useEffect(() => {
-    setQuestion('');
-    setFollowUps({});
-    setAskingTarget(undefined);
-    setCancellingId(undefined);
-    setActionError(undefined);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (!sessionId || !shown) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = () => {
-      void window.omgui.sessionBtw(sessionId).then(snapshot => {
-        if (!active) return;
-        setState({sessionId, snapshot});
-        timer = setTimeout(poll, isBtwBusy(snapshot) ? BTW_ACTIVE_POLL_MS : BTW_IDLE_POLL_MS);
-      }, error => {
-        if (!active) return;
-        setState(prev => ({
-          sessionId,
-          snapshot: prev.sessionId === sessionId ? prev.snapshot : undefined,
-          error: errorMessage(error),
-        }));
-        timer = setTimeout(poll, BTW_IDLE_POLL_MS);
-      });
-    };
-
-    poll();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [sessionId, shown, revision]);
+  const asking = useRef(false);
 
   const askQuestion = async (prompt: string, recordId: string | null) => {
-    if (!sessionId || !canAskBtw(current.snapshot, prompt)) return;
+    if (!sessionId || asking.current || isBtwBusy(current.snapshot) || !canAskBtw(current.snapshot, prompt)) return;
+    asking.current = true;
     const targetKey = recordId ?? '__root__';
     setActionError(undefined);
     setAskingTarget(targetKey);
@@ -101,21 +61,14 @@ export function SideQuestionsPanel({
           return next;
         });
       }
-      setState(prev => {
-        if (prev.sessionId !== sessionId || !prev.snapshot) return prev;
-        return {
-          ...prev,
-          snapshot: {
-            ...prev.snapshot,
-            running: true,
-            records: upsertBtwRecord(prev.snapshot.records, record),
-          },
-        };
+      updateSnapshot(snapshot => {
+        const records = upsertBtwRecord(snapshot.records, record);
+        return {...snapshot, records, running: records.some(isBtwRecordRunning)};
       });
-      refresh();
     } catch (cause) {
       setActionError(errorMessage(cause));
     } finally {
+      asking.current = false;
       setAskingTarget(undefined);
     }
   };
@@ -145,6 +98,7 @@ export function SideQuestionsPanel({
 
   const snapshot = current.snapshot;
   const ready = Boolean(snapshot?.available && snapshot?.bound);
+  const busy = askingTarget !== undefined || isBtwBusy(snapshot);
   const unavailableNote = btwUnavailableMessage(snapshot);
   const records = snapshot?.records ?? [];
 
@@ -185,7 +139,7 @@ export function SideQuestionsPanel({
             size="sm"
             variant="primary"
             label={askingTarget === '__root__' ? 'Asking…' : 'Ask'}
-            isDisabled={!canAskBtw(snapshot, question) || askingTarget === '__root__'}
+            isDisabled={busy || !canAskBtw(snapshot, question)}
             onClick={() => void askQuestion(question, null)}
           />
         </HStack>
@@ -284,7 +238,7 @@ export function SideQuestionsPanel({
                       size="sm"
                       variant="secondary"
                       label={sendingFollowUp ? 'Asking…' : 'Ask'}
-                      isDisabled={!canAskBtw(snapshot, followUpDraft) || sendingFollowUp}
+                      isDisabled={busy || !canAskBtw(snapshot, followUpDraft)}
                       onClick={() => void askQuestion(followUpDraft, record.id)}
                     />
                   </HStack>

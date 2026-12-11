@@ -178,7 +178,10 @@
   max-inline-size: min(calc(100vw - 2 * var(--spacing-2)), var(--omgui-layout-popup-width, 100vw));
   max-block-size: min(calc(100dvh - 2 * var(--spacing-2)), var(--omgui-layout-tall-height, 100dvh));
 }
-[data-omgui-theme] .astryx-dialog[data-variant='standard'] { max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw)); }
+[data-omgui-theme] .astryx-dialog[data-variant='standard'] {
+  max-inline-size: min(100dvw, var(--omgui-layout-dialog-width, 100dvw));
+  --duration-medium-max: var(--duration-fast);
+}
 [data-omgui-theme] .astryx-dialog.preferences-dialog {
   inline-size: min(92dvw, var(--omgui-layout-window-width, 64rem));
   max-inline-size: calc(100dvw - 2 * var(--spacing-4));

@@ -1,4 +1,4 @@
-import {useCallback, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode, type RefObject} from 'react';
+import {useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode, type RefObject} from 'react';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {imageColor, imageNumber, imageTokenSource} from './promptDraft';
@@ -87,25 +87,26 @@ export function ComposerTextarea({ref, value, onScroll, onCompositionStart, onCo
   const parts = useMemo(() => composing ? null : highlight(value.replace(/\r\n?/g, '\n')), [composing, value]);
   const hasHighlights = parts !== null;
 
-  const syncViewport = useCallback(() => {
+  useLayoutEffect(() => {
     const input = ref.current;
     const mirror = mirrorRef.current;
     if (!input || !mirror) return;
-    // Exclude the textarea's native scrollbar gutters, without rounding its layout width.
     const parent = mirror.parentElement!;
-    const top = input.offsetTop + input.clientTop;
-    const left = input.offsetLeft + input.clientLeft;
-    mirror.style.inset = `${top}px ${parent.clientWidth - left - input.clientWidth}px ${parent.clientHeight - top - input.clientHeight}px ${left}px`;
-    syncScroll(input, mirror);
-  }, [ref]);
-  useLayoutEffect(syncViewport, [parts, syncViewport]);
-  useLayoutEffect(() => {
-    const input = ref.current;
-    if (!hasHighlights || !input) return;
-    const resize = new ResizeObserver(syncViewport);
+    // The content box also changes when a native scrollbar appears. Measure
+    // after layout, not after each edit to the text painted in the mirror.
+    const resize = new ResizeObserver(() => {
+      const top = input.offsetTop + input.clientTop;
+      const left = input.offsetLeft + input.clientLeft;
+      const right = parent.clientWidth - left - input.clientWidth;
+      const bottom = parent.clientHeight - top - input.clientHeight;
+      const {scrollTop, scrollLeft} = input;
+      mirror.style.inset = `${top}px ${right}px ${bottom}px ${left}px`;
+      mirror.scrollTop = scrollTop;
+      mirror.scrollLeft = scrollLeft;
+    });
     resize.observe(input);
     return () => resize.disconnect();
-  }, [hasHighlights, ref, syncViewport]);
+  }, [hasHighlights, ref]);
 
   return <VStack gap={0} className="composer-keyword-field" data-highlights={hasHighlights || undefined}>
     {parts && <Text as="p" type="inherit" display="block" ref={mirrorRef}

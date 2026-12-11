@@ -2,7 +2,7 @@ use super::ledger::{TurnLedger, insert_root};
 use super::rpc::{self, Framing, Inbound, RpcError, StdioRpc, Writer};
 use async_trait::async_trait;
 use omgui_contracts_base::delegation::AccessLevel;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, DeliveryError, HarnessModel, HarnessSession, LaunchReviewFile, ModelSelection, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_core::{Dom, DomWriter, ElementKind, MemorySink, NodeId, PatchSink, SessionMode, attr};
 use omgui_util::LockExt;
 use omgui_util::error::{Errc, Error, Result, fail};
@@ -425,6 +425,9 @@ impl<M: Send + 'static> EngineAdapter<M> {
 
     async fn session(&self, config: SessionConfig, start: Start<'_>, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         let harness = self.dialect.harness;
+        // No engine dialect implements the sandbox-only launch that keeps a worker's harness
+        // away from host tools and settings.
+        refuse_sandbox_launch(harness, &config)?;
         if matches!(start, Start::Resume(_) | Start::Fork(_)) && start.native().is_none() {
             return fail(Errc::Corrupt, format!("the {harness} session has no native session id"));
         }

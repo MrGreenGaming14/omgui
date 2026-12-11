@@ -6,12 +6,12 @@ use omgui_util::LockExt;
 use omgui_util::error::{Context, Errc, Error, Result, fail};
 use omgui_util::fs::sync_dir;
 use prost::Message as _;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const JOURNAL_FILE: &str = "journal.loaj";
 const PUBLICATION_LOCK: &str = ".fork-publication.lock";
@@ -72,6 +72,56 @@ pub struct SessionInfo {
 pub enum Listing {
     Session(SessionInfo),
     Unreadable { id: String, error: Error },
+}
+
+/// A cheap change detector for the canonical journal file, not its snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalFingerprint {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: u64,
+}
+
+impl JournalFingerprint {
+    fn new(metadata: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        Ok(Self {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            unix: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(windows)]
+            created: metadata.creation_time(),
+        })
+    }
+}
+
+/// Lineage projected without loading a conversation DOM.
+#[derive(Clone, Debug, Default)]
+pub struct SessionLineage {
+    pub parent: Option<String>,
+    pub forked_at: Option<u64>,
+}
+
+impl SessionLineage {
+    pub fn from_dom(dom: &Dom) -> Self {
+        Self {
+            parent: dom.root().and_then(|root| root.str_attr(attr::PARENT_SESSION)).map(str::to_owned),
+            forked_at: dom.root().and_then(|root| root.int_attr(attr::FORKED_AT)).and_then(|seq| u64::try_from(seq).ok()),
+        }
+    }
+}
+
+impl From<Parent> for SessionLineage {
+    fn from(parent: Parent) -> Self {
+        Self { parent: Some(parent.session_id), forked_at: Some(parent.forked_at) }
+    }
 }
 
 fn le32(b: &[u8], i: usize) -> u32 { u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes")) }
@@ -296,15 +346,62 @@ impl Snapshot {
         Ok(out)
     }
 
-    fn read_dom(&self) -> Result<Dom> {
+    fn body<'a>(&self, file: &'a [u8]) -> Result<&'a [u8]> {
         let bad = |reason| Error::new(Errc::Corrupt, format!("{}: {reason}", self.path.display()));
-        let file = fs::read(&self.path).with_context(|| self.path.display())?;
         let body = file.get(SNAP_HEADER..).filter(|b| b.len() as u64 == self.body_len);
         let body = body.ok_or_else(|| bad("body length doesn't match the file"))?;
         if crc32fast::hash(body) != self.body_crc { return Err(bad("body checksum mismatch")); }
-        let dom: Dom = proto::decode::<proto::Dom, _>(body)?;
-        if dom.seq() != self.seq { return Err(bad("body seq differs from header")); }
+        Ok(body)
+    }
+
+    fn read_dom(&self) -> Result<Dom> {
+        let file = fs::read(&self.path).with_context(|| self.path.display())?;
+        let dom: Dom = proto::decode::<proto::Dom, _>(self.body(&file)?)?;
+        if dom.seq() != self.seq {
+            return fail(Errc::Corrupt, format!("{}: body seq differs from header", self.path.display()));
+        }
         Ok(dom)
+    }
+
+    fn read_lineage(&self) -> Result<(Option<NodeId>, SessionLineage)> {
+        use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+        let file = fs::read(&self.path).with_context(|| self.path.display())?;
+        let mut body = self.body(&file)?;
+        let decode_error = |error: prost::DecodeError| corrupt(&self.path, SNAP_HEADER as u64, error);
+        let parsed = (|| -> Result<_> {
+            let mut seq = 0;
+            while !body.is_empty() {
+                let (tag, wire) = decode_key(&mut body).map_err(decode_error)?;
+                match (tag, wire) {
+                    (1, WireType::Varint) => seq = decode_varint(&mut body).map_err(decode_error)?,
+                    // Snapshots are written in DOM traversal order: the first node is the root.
+                    (3, WireType::LengthDelimited) => {
+                        let len = decode_varint(&mut body).map_err(decode_error)?;
+                        let frame = usize::try_from(len).ok().and_then(|len| body.get(..len))
+                            .ok_or_else(|| corrupt(&self.path, SNAP_HEADER as u64, "truncated snapshot root"))?;
+                        let node = proto::Node::decode(frame).map_err(decode_error)?;
+                        return Ok((seq, Some(node)));
+                    }
+                    _ => skip_field(wire, tag, &mut body, DecodeContext::default()).map_err(decode_error)?,
+                }
+            }
+            Ok((seq, None))
+        })()?;
+        let root = match parsed {
+            (seq, node) if seq == self.seq && node.as_ref().is_none_or(|node| node.parent == 0 && node.id != 0) => node,
+            _ => return Err(corrupt(&self.path, SNAP_HEADER as u64, "invalid snapshot root")),
+        };
+        let mut lineage = SessionLineage::default();
+        let Some(root) = root else { return Ok((None, lineage)); };
+        for attribute in root.attrs {
+            if matches!(attribute.name.as_str(), attr::PARENT_SESSION | attr::FORKED_AT)
+                && let Some(value) = attribute.value
+            {
+                let value = Value::try_from(value)?;
+                set_lineage(&mut lineage, &attribute.name, Some(&value));
+            }
+        }
+        Ok((Some(NodeId(root.id)), lineage))
     }
 
     fn write(dir: &Path, dom: &Dom, offset: u64, prev_offset: u64) -> Result<Snapshot> {
@@ -676,6 +773,33 @@ impl Inner {
         loaded.next().map_or_else(|| self.replay(Dom::new(), self.data_start, seq), Ok)
     }
 
+    fn read_lineage(&self) -> Result<SessionLineage> {
+        let (mut root, mut lineage, offset, seq) = self.snapshots.iter().rev().find_map(|snapshot| {
+            let (root, lineage) = snapshot.read_lineage().ok()?;
+            Some((root, lineage, snapshot.offset, snapshot.seq))
+        }).unwrap_or((None, SessionLineage::default(), self.data_start, 0));
+        for patch in Patches::new(&self.path, offset, self.end, seq + 1)? {
+            let patch = patch?;
+            match patch.op {
+                omgui_core::Op::Insert { parent: NodeId::DOCUMENT, attrs, .. } => {
+                    root = Some(patch.node);
+                    lineage = SessionLineage::default();
+                    set_lineage(&mut lineage, attr::PARENT_SESSION, attrs.get(attr::PARENT_SESSION));
+                    set_lineage(&mut lineage, attr::FORKED_AT, attrs.get(attr::FORKED_AT));
+                }
+                omgui_core::Op::Set { name, value } if root == Some(patch.node) => {
+                    set_lineage(&mut lineage, &name, value.as_ref());
+                }
+                omgui_core::Op::Remove if root == Some(patch.node) => {
+                    root = None;
+                    lineage = SessionLineage::default();
+                }
+                _ => {}
+            }
+        }
+        Ok(lineage)
+    }
+
     fn replay(&self, mut dom: Dom, offset: u64, target: u64) -> Result<Dom> {
         let mut reader = Patches::new(&self.path, offset, self.end, dom.seq() + 1)?;
         while dom.seq() < target {
@@ -697,6 +821,14 @@ impl Inner {
         let mut reader = Patches::new(&self.path, offset, self.end, next)?;
         while reader.next_seq < seq { reader.expect(seq)?; }
         Ok(reader)
+    }
+}
+
+fn set_lineage(lineage: &mut SessionLineage, name: &str, value: Option<&Value>) {
+    match name {
+        attr::PARENT_SESSION => lineage.parent = value.and_then(Value::as_str).map(str::to_owned),
+        attr::FORKED_AT => lineage.forked_at = value.and_then(Value::as_int).and_then(|seq| u64::try_from(seq).ok()),
+        _ => {}
     }
 }
 
@@ -838,6 +970,36 @@ impl Store {
     pub fn with_root(&self, root: &Path) -> Result<Self> { Self::new(root, self.options.clone()) }
     pub fn root(&self) -> &Path { &self.root }
 
+    pub fn fingerprint(&self, id: &str) -> Result<JournalFingerprint> {
+        validate_session_id(id)?;
+        let path = self.root.join(id).join(JOURNAL_FILE);
+        let metadata = fs::metadata(&path).with_context(|| path.display())?;
+        if !metadata.is_file() { return fail(Errc::NotFound, format!("session {id} doesn't exist")); }
+        JournalFingerprint::new(&metadata).with_context(|| path.display())
+    }
+
+    /// Enumerate journal files without opening them or creating the store.
+    pub fn fingerprints(root: &Path) -> Result<HashMap<String, JournalFingerprint>> {
+        let mut files = HashMap::new();
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(files),
+            Err(error) => return Err(error).with_context(|| root.display()),
+        };
+        for entry in entries {
+            let entry = entry.with_context(|| root.display())?;
+            let Ok(id) = entry.file_name().into_string() else { continue };
+            if validate_session_id(&id).is_err() { continue; }
+            let path = entry.path().join(JOURNAL_FILE);
+            if let Ok(metadata) = fs::metadata(&path)
+                && metadata.is_file()
+            {
+                files.insert(id, JournalFingerprint::new(&metadata).with_context(|| path.display())?);
+            }
+        }
+        Ok(files)
+    }
+
     fn dir(&self, id: &str) -> Result<PathBuf> {
         validate_session_id(id)?;
         let dir = self.root.join(id);
@@ -860,7 +1022,7 @@ impl Store {
         Ok(out)
     }
 
-    fn view<T>(&self, dir: &Path, read: impl FnOnce(Header, Inner) -> Result<T>) -> Result<T> {
+    fn sample<T>(&self, dir: &Path, read: impl FnOnce((Header, u32, u64, u64)) -> Result<T>) -> Result<T> {
         let path = dir.join(JOURNAL_FILE);
         let sample = read_header(&path)?;
         let gate_path = dir.join(BATCH_LOCK);
@@ -874,8 +1036,14 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (sample, None),
             Err(error) => return Err(error).with_context(|| gate_path.display()),
         };
-        let (header, _, inner) = recover_at(dir, self.options.clone(), sample)?;
-        read(header, inner)
+        read(sample)
+    }
+
+    fn view<T>(&self, dir: &Path, read: impl FnOnce(Header, Inner) -> Result<T>) -> Result<T> {
+        self.sample(dir, |sample| {
+            let (header, _, inner) = recover_at(dir, self.options.clone(), sample)?;
+            read(header, inner)
+        })
     }
 
     fn info(&self, dir: &Path) -> Result<SessionInfo> {
@@ -914,6 +1082,35 @@ impl Store {
     }
     pub fn read(&self, id: &str) -> Result<Dom> {
         self.view(&self.dir(id)?, |_, inner| inner.load_at(inner.last_seq))
+    }
+
+    pub fn read_with_lineage(&self, id: &str) -> Result<(Dom, SessionLineage)> {
+        self.view(&self.dir(id)?, |header, inner| {
+            let parent = parent_of(&header, &inner.path)?;
+            let dom = inner.load_at(inner.last_seq)?;
+            let lineage = parent.map_or_else(|| SessionLineage::from_dom(&dom), SessionLineage::from);
+            Ok((dom, lineage))
+        })
+    }
+
+    pub fn session_lineage(&self, id: &str) -> Result<SessionLineage> {
+        let dir = self.dir(id)?;
+        self.sample(&dir, |sample| {
+            if let Some(parent) = parent_of(&sample.0, &dir.join(JOURNAL_FILE))? {
+                return Ok(parent.into());
+            }
+            // Delegated and imported journals can record lineage only as root attributes.
+            let (_, _, inner) = recover_at(&dir, self.options.clone(), sample)?;
+            inner.read_lineage()
+        })
+    }
+
+    /// Read the valid prefix without opening an exclusive writer or repairing the journal.
+    pub fn visit_patches(&self, id: &str, mut visit: impl FnMut(&Patch)) -> Result<()> {
+        self.view(&self.dir(id)?, |_, inner| {
+            for patch in inner.reader_at(1)? { visit(&patch?); }
+            Ok(())
+        })
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {

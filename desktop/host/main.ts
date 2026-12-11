@@ -1,5 +1,6 @@
 import type {BusySendMode} from '../shared/preferences';
 import {workspaceBranch} from './workspaceBranch';
+import {createDetachedGestureGate} from './detachedGesture';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -8,21 +9,23 @@ import { createRequire } from "node:module";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { LayoutState, Tile } from "../renderer/tiling/model";
-import type {DeliveryOutcome, SendOutcome} from '../shared/api';
+import type {DeliveryOutcome, HarnessChoice, SendOutcome} from '../shared/api';
 import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  tileWindowPolicy, type Request,
+  SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
 import {registerSessionControls, type SessionControlsNative} from './sessionControls';
 import {registerSessionActivity, type SessionActivityNative} from './sessionActivity';
+import {startSessionChanges, type SessionChangesNative} from './sessionChanges';
 import {registerVoice, type VoiceNative} from './voice';
 import {registerUpdates, type UpdatesNative} from './updates';
 import {registerUsage, type UsageNative} from './usage';
 import {registerPreferences, type PreferencesNative} from './preferences';
+import {registerProfiles, type ProfilesNative} from './profiles';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
@@ -30,9 +33,15 @@ import {localImagePath, type InspectedImage, type LocalImageStatus} from '../sha
 import {registerJam, type JamNative} from './jam';
 import {registerProjects, type ProjectsNative} from './projects';
 import {registerSessions, type SessionsNative} from './sessions';
+import {registerSurfaces, type SurfacesNative} from './surfaces';
+import {SURFACE_DOCUMENT_EXTENSIONS, SURFACE_HTML_EXTENSIONS} from '../shared/surfaces';
 import {registerTheme, type ThemeNative} from './theme';
+import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from './peers';
+import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from './remoteShell';
+import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
+import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, ThemeNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -156,15 +165,23 @@ async function start(): Promise<void> {
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
-    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
+    "listSessions", "watchSessionChanges", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
     "renameProject", "deleteProject",
     "sessionExportExtension", "exportSession", "importSession",
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
+    "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
+    "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
+    "profilesPrepareButton", "profilesRunButtonShell", "profilesFinishButton",
     "interrupt", "answer",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
+    "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
+    "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
+    "surfacesLinkUrl",
+    ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
+    ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -190,12 +207,21 @@ async function start(): Promise<void> {
 
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
+  let mainWindow: BrowserWindow | undefined;
+  const sessionChanges = startSessionChanges(native, dataDir, message => {
+    if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
+    const contents = mainWindow.webContents;
+    if (!contents.isDestroyed() && contents.mainFrame?.url === expectedURL) {
+      contents.send(SESSION_CHANGES_CHANNEL, message);
+    }
+  });
   const shutdown = native.shutdown;
   app.on("before-quit", (event) => {
     if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
     quitState = "stopping";
+    sessionChanges.stop();
     void (async () => {
       try {
         await saved;
@@ -213,7 +239,6 @@ async function start(): Promise<void> {
     })();
   });
 
-  let mainWindow: BrowserWindow | undefined;
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
   rendererSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -260,13 +285,33 @@ async function start(): Promise<void> {
     app.quit();
   });
   registerUsage(handle, native, dataDir);
-  registerPreferences(handle, native, dataDir);
+  const preferencesProject = registerPreferences(handle, native, dataDir);
+  registerDomainScreens(handle, native, dataDir, preferencesProject, (window, options) => dialog.showMessageBox(window, options));
+  const profiles = registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
+    showSaveDialog: (window, options) => dialog.showSaveDialog(window, options),
+    showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+    showMessageBox: (window, options) => dialog.showMessageBox(window, options),
+  }, () => quitState !== "running");
   registerProcessManager(handle, native, dataDir);
+  registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
   registerProjects(handle, native, dataDir, (window) => chooseFolder(window));
   const bindProjectTools = registerProjectTools(handle, native, dataDir);
+  registerSurfaces(handle, native, dataDir, {
+    chooseFile: window => chooseSurfaceFile(window),
+    openExternal: url => shell.openExternal(url),
+  });
+  registerPeers(handle, native, dataDir, {
+    chooseFolder: window => chooseFolder(window, "Choose a folder to share"),
+    openExternal: url => shell.openExternal(url),
+    writeClipboard: text => clipboard.writeText(text),
+  });
+  registerRemoteShell(handle, native, dataDir);
+  // Start the peer node at launch, as the native app does, so peers can reach
+  // what this node shares before anyone opens a Peers tile.
+  void native.peersSnapshot(dataDir).catch(error => console.warn("The peer endpoint didn't start:", error));
 
   // The IPC parser already checked the destination in both preload and main.
   // Decode here so native receives only a pathname, never a URL or a renderer-supplied root.
@@ -286,6 +331,7 @@ async function start(): Promise<void> {
     parseProjectNote(JSON.parse(await native.saveProjectNote(dataDir, project, revision, text, shared))));
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
+  handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
   handle(requests.listSessionPins, () => native.listSessionPins(dataDir));
   handle(requests.setSessionPinned, (_window, id, pinned) => native.setSessionPinned(dataDir, id, pinned));
   handle(requests.listProjectPins, () => native.listProjectPins(dataDir));
@@ -308,7 +354,9 @@ async function start(): Promise<void> {
     return {status: 'copied'};
   });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
-  handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
+  // Share only an in-flight probe; later calls must see settings and executable changes.
+  let harnesses: Promise<HarnessChoice[]> | undefined;
+  handle(requests.harnesses, () => harnesses ??= native.harnesses(dataDir).then(parseHarnesses).finally(() => { harnesses = undefined; }));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));
   const deliveries = new WeakMap<BrowserWindow, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
@@ -416,13 +464,27 @@ async function start(): Promise<void> {
     return executable;
   }
 
-  async function chooseFolder(window: BrowserWindow): Promise<string | null> {
-    if (choosingFolder) throw new Error("A project folder is already being selected");
+  async function chooseSurfaceFile(window: BrowserWindow): Promise<string | null> {
+    const frame = window.webContents.mainFrame;
+    const { canceled, filePaths: [path] } = await dialog.showOpenDialog(window, {
+      title: "Open a file as a surface",
+      properties: ["openFile"],
+      filters: [
+        { name: "Documents and pages", extensions: [...SURFACE_DOCUMENT_EXTENSIONS, ...SURFACE_HTML_EXTENSIONS] },
+      ],
+    });
+    if (canceled || !path || quitState !== "running" || window.isDestroyed()) return null;
+    requireMainWindow({ sender: window.webContents, senderFrame: frame });
+    return path;
+  }
+
+  async function chooseFolder(window: BrowserWindow, title = "Choose a project folder"): Promise<string | null> {
+    if (choosingFolder) throw new Error("A folder is already being selected");
     choosingFolder = true;
     try {
       const frame = window.webContents.mainFrame;
       const { canceled, filePaths: [cwd] } = await dialog.showOpenDialog(window, {
-        title: "Choose a project folder",
+        title,
         properties: ["openDirectory"],
       });
       if (canceled || !cwd || quitState !== "running" || window.isDestroyed()) return null;
@@ -479,6 +541,7 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });
@@ -486,6 +549,7 @@ async function start(): Promise<void> {
     restrictNavigation(contents);
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
+    const detachedGesture = createDetachedGestureGate();
     let detachedUserTiles = 0;
     const authorize = requests.authorizeTileWindow;
     contents.ipc.on(authorize.channel, (event, ...args: unknown[]) => {
@@ -498,6 +562,18 @@ async function start(): Promise<void> {
         // Reject unauthenticated or malformed requests without issuing a name.
       }
       event.returnValue = frameName;
+    });
+    const detachedGestureRequest = requests.detachedGesture;
+    contents.ipc.on(detachedGestureRequest.channel, (event, ...args: unknown[]) => {
+      let granted = false;
+      try {
+        requireMainWindow(event);
+        const [action] = detachedGestureRequest.parse(args);
+        granted = detachedGesture.authorize(action);
+      } catch {
+        // Reject unauthenticated or malformed requests without lending a gesture.
+      }
+      event.returnValue = granted;
     });
     contents.setWindowOpenHandler((details) => {
       const tile = popupPolicy.take(details, performance.now());
@@ -522,6 +598,7 @@ async function start(): Promise<void> {
           restrictNavigation(childContents);
           childContents.setWindowOpenHandler(() => ({ action: "deny" }));
           detached.add(tile);
+          detachedGesture.attach(child, tile);
           const userTile = tile.startsWith("user:");
           // Detached tile content is a portal owned by the workspace renderer.
           // Keep live updates running when only a detached window is visible.

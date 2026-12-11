@@ -31,6 +31,7 @@ workspace-members = [
     "omgui-app",
     "omgui-app-node",
     "omgui-bus",
+    "omgui-button-script",
     "omgui-contracts-account",
     "omgui-contracts-base",
     "omgui-contracts-harness",

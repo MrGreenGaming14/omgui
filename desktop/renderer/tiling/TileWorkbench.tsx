@@ -1,5 +1,5 @@
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
-import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode} from 'react';
+import {Activity, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import type {CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent, PointerEvent, ReactNode, RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -8,10 +8,11 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {parseUserTileInstance, type UnavailableUserTile, type UserTileDef, type UserTileInstance} from '../../shared/api';
 import {DetachedTile, useDetachedTiles} from './detach';
-import {matchShortcut, type LayoutShortcutId} from '../keymap';
+import {formatShortcut, KEYMAP, matchShortcut, type LayoutShortcutId, type WorkspaceShortcutId} from '../keymap';
+import {CommandPicker, type PickerAction} from './CommandPicker';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, MAX_LAYOUT_TILES, MAX_RATIO,
-  MIN_RATIO, reducer, TILE_CATALOG,
+  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, isLayoutEdit, MAX_LAYOUT_TILES,
+  MAX_RATIO, MIN_RATIO, reducer, TILE_CATALOG,
 } from './model';
 import type {BuiltinTile, LayoutAction, LayoutState, Pane, PaneDirection, Split, Tile, TileIcon, Tree} from './model';
 import './tiling.css';
@@ -25,6 +26,8 @@ type Dispatch = (action: LayoutAction) => void;
 type Zone = Extract<LayoutAction, {type: 'move'}>['zone'];
 type Dragged = {pane: string; tile: Tile | null};
 type DropTarget = {pane: string; zone: Zone; before?: Tile};
+type PickerLocation = {source?: Tile; root?: HTMLElement};
+type PickerRequest = PickerLocation & {kind: 'commands' | 'catalog'};
 const noPanes: readonly Pane[] = [];
 
 export type TileAuthorStart = {mode: 'create'} | {mode: 'edit'; id: string};
@@ -52,6 +55,8 @@ function panesIn(tree: Tree, result: Pane[] = []): Pane[] {
 function useLayout() {
   const [layout, setLayout] = useState<LayoutState>();
   const sent = useRef<LayoutState>(undefined);
+  const replaced = useRef(false);
+  const dirty = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,8 +67,10 @@ function useLayout() {
       } catch {
         loaded = defaultLayout();
       }
-      if (!cancelled) {
+      // A profile layout applied before the saved layout arrived wins.
+      if (!cancelled && !replaced.current) {
         sent.current = loaded;
+        dirty.current = false;
         setLayout(loaded);
       }
     })();
@@ -81,17 +88,30 @@ function useLayout() {
   }, [layout]);
 
   const dispatch = useCallback<Dispatch>(action => {
-    setLayout(current => current && reducer(current, action));
+    setLayout(current => {
+      if (!current) return current;
+      const next = reducer(current, action);
+      if (next !== current && isLayoutEdit(action)) dirty.current = true;
+      return next;
+    });
   }, []);
   const restoreTile = useCallback((tile: Tile) => {
     setLayout(current => {
       if (!current) return current;
       const pane = panesIn(current.root).find(candidate => candidate.tabs.includes(tile));
-      return pane ? reducer(current, {type: 'select', pane: pane.id, tile})
-        : reducer(current, {type: 'open', pane: current.focus, tile});
+      if (pane) return reducer(current, {type: 'select', pane: pane.id, tile});
+      const next = reducer(current, {type: 'open', pane: current.focus, tile});
+      if (next !== current) dirty.current = true;
+      return next;
     });
   }, []);
-  return {layout, dispatch, restoreTile};
+  const replaceLayout = useCallback((next: LayoutState) => {
+    replaced.current = true;
+    dirty.current = false;
+    setLayout(next);
+  }, []);
+  const isLayoutDirty = useCallback(() => dirty.current, []);
+  return {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty};
 }
 
 function Glyph({name}: {name: GlyphName}) {
@@ -381,11 +401,15 @@ function DetachedPlaceholder({tile, title, locked, tabbed, onShow, onReturn}: {
 function SplitView({split, locked, dispatch, children}: {
   split: Split; locked: boolean; dispatch: Dispatch; children: [ReactNode, ReactNode];
 }) {
-  const [preview, setPreview] = useState<number>();
-  const drag = useRef<{pointer: number; origin: number; start: number; size: number} | null>(null);
+  const drag = useRef<{
+    pointer: number; handle: HTMLElement; tracks: CSSStyleDeclaration;
+    origin: number; start: number; size: number; next?: number; frame?: number;
+  }>(null);
   const row = split.axis === 'row';
-  const ratio = preview ?? split.ratio;
+  const ratio = split.ratio;
   const trackSizes = {'--tile-first': `${ratio}fr`, '--tile-second': `${1 - ratio}fr`} as CSSProperties;
+
+  useLayoutEffect(() => () => finish(), [locked, row, ratio]);
 
   function dimensions(handle: HTMLElement) {
     const {width, height} = handle.parentElement!.getBoundingClientRect();
@@ -403,35 +427,53 @@ function SplitView({split, locked, dispatch, children}: {
 
   function start(event: PointerEvent<HTMLElement>) {
     if (event.button !== 0 || drag.current) return;
-    drag.current = {pointer: event.pointerId, origin: row ? event.clientX : event.clientY, ...dimensions(event.currentTarget)};
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointer: event.pointerId, handle, tracks: handle.parentElement!.style,
+      origin: row ? event.clientX : event.clientY, ...dimensions(handle),
+    };
   }
-  function move(event: PointerEvent<HTMLElement>, commit: boolean) {
+  function move(event: PointerEvent<HTMLElement>) {
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
     const delta = (row ? event.clientX : event.clientY) - active.origin;
-    const next = clamp(active.start + delta / active.size, active.size);
-    if (commit) {
-      drag.current = null;
-      setPreview(undefined);
-      if (delta) dispatch({type: 'resize', split: split.id, ratio: next});
-    } else if (delta || preview !== undefined) {
-      setPreview(next);
+    if (!delta && active.next === undefined) return;
+    active.next = clamp(active.start + delta / active.size, active.size);
+    active.frame ??= requestAnimationFrame(() => {
+      active.frame = undefined;
+      const next = active.next!;
+      active.tracks.setProperty('--tile-first-preview', `${next}fr`);
+      active.tracks.setProperty('--tile-second-preview', `${1 - next}fr`);
+      active.handle.setAttribute('aria-valuenow', String(Math.round(100 * next)));
+      active.handle.dataset.resizing = 'true';
+    });
+  }
+  function finish(event?: PointerEvent<HTMLElement>) {
+    const active = drag.current;
+    if (!active || (event && active.pointer !== event.pointerId)) return;
+    drag.current = null;
+    if (active.frame !== undefined) cancelAnimationFrame(active.frame);
+    active.tracks.removeProperty('--tile-first-preview');
+    active.tracks.removeProperty('--tile-second-preview');
+    active.handle.setAttribute('aria-valuenow', String(Math.round(100 * ratio)));
+    delete active.handle.dataset.resizing;
+    // pointerup is authoritative even when its preceding move hasn't painted.
+    if (event?.type === 'pointerup') {
+      const delta = (row ? event.clientX : event.clientY) - active.origin;
+      if (delta) dispatch({type: 'resize', split: split.id, ratio: clamp(active.start + delta / active.size, active.size)});
+    } else if (active.handle.hasPointerCapture(active.pointer)) {
+      active.handle.releasePointerCapture(active.pointer);
     }
   }
-  function cancel() {
-    drag.current = null;
-    setPreview(undefined);
-  }
   function resizeKey(event: KeyboardEvent<HTMLElement>) {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const {size, start: current} = dimensions(event.currentTarget);
-    const step = event.shiftKey ? .1 : .05;
-    const next = event.key === (row ? 'ArrowLeft' : 'ArrowUp') ? current - step
-      : event.key === (row ? 'ArrowRight' : 'ArrowDown') ? current + step
-      : event.key === 'Home' ? MIN_RATIO : event.key === 'End' ? MAX_RATIO : undefined;
-    if (next === undefined) return;
+    if (drag.current || event.ctrlKey || event.metaKey || event.altKey) return;
+    const sign = event.key === (row ? 'ArrowLeft' : 'ArrowUp') ? -1
+      : event.key === (row ? 'ArrowRight' : 'ArrowDown') ? 1 : 0;
+    if (!sign && event.key !== 'Home' && event.key !== 'End') return;
     event.preventDefault();
+    const {size, start: current} = dimensions(event.currentTarget);
+    const next = sign ? current + sign * (event.shiftKey ? .1 : .05) : event.key === 'Home' ? MIN_RATIO : MAX_RATIO;
     dispatch({type: 'resize', split: split.id, ratio: clamp(next, size)});
   }
 
@@ -440,9 +482,9 @@ function SplitView({split, locked, dispatch, children}: {
     <section className="tile-separator" role="separator" aria-orientation={row ? 'vertical' : 'horizontal'}
       aria-label={row ? 'Resize side-by-side panes' : 'Resize stacked panes'} aria-disabled={locked || undefined}
       tabIndex={locked ? undefined : 0} aria-valuemin={MIN_RATIO * 100} aria-valuemax={MAX_RATIO * 100}
-      aria-valuenow={Math.round(100 * ratio)} data-resizing={preview !== undefined}
-      onPointerDown={locked ? undefined : start} onPointerMove={locked ? undefined : event => move(event, false)}
-      onPointerUp={locked ? undefined : event => move(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}
+      aria-valuenow={Math.round(100 * ratio)}
+      onPointerDown={locked ? undefined : start} onPointerMove={locked ? undefined : move}
+      onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
       onKeyDown={locked ? undefined : resizeKey} />
     {children[1]}
   </section>;
@@ -469,6 +511,20 @@ function getDropTarget(pane: Pane, bounds: DOMRect, event: DragEvent, drag: Drag
   return {pane: pane.id, zone};
 }
 
+export interface TileWorkbenchCommands {
+  openTile(tile: Tile): void;
+  closeTile(tile: Tile): void;
+  focusTile(tile: Tile): boolean;
+  closeActiveTile(): void;
+  maximizeActivePane(): void;
+  resetLayout(): void;
+  runLayoutCommand(command: LayoutShortcutId): void;
+  applyLayout(next: LayoutState): void;
+  getLayout(): LayoutState | undefined;
+  /** Whether the user changed the layout since it was loaded or a profile applied one. */
+  isLayoutDirty(): boolean;
+}
+
 type WorkbenchProps = {
   renderTile: (tile: BuiltinTile, visible: ReadonlySet<Tile>, detached: boolean) => ReactNode;
   renderUserTile: (instance: UserTileInstance, definition: UserTileDef) => ReactNode;
@@ -479,14 +535,48 @@ type WorkbenchProps = {
   initialSessionReady: boolean;
   revealSidebarRequest?: number;
   dialogOpen?: boolean;
+  workspaceDialogOpen: boolean;
+  workspacePage: RefObject<HTMLDialogElement | null>;
+  runWorkspaceCommand: (command: WorkspaceShortcutId) => void;
+  commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
 
+const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visible, detached, renderTile}: {
+  tile: BuiltinTile; shown: boolean; visible: ReadonlySet<Tile>; detached: boolean; renderTile: WorkbenchProps['renderTile'];
+}) {
+  const lastVisible = useRef<ReactNode>(null);
+  // These tiles already stop their work when shown is false, or have effects
+  // that reset local state on reconnect (e.g. the session tree's collapsed rows).
+  const ownVisibility = tile === 'session' || tile === 'agents' || tile === 'jobs' || tile === 'btw' ||
+    tile === 'harnesses' || tile === 'process-manager' || tile === 'terminal';
+  // Restarting Notes' effect reloads over an unsaved note; Sidebar's effect
+  // can steal focus again. Freeze their props instead of restarting effects.
+  const keepEffects = ownVisibility || tile === 'notes' || tile === 'sidebar';
+  // Tell Chat and the standalone control tiles to relinquish shared portal slots.
+  const sharedSlots = tile === 'chat' || tile === 'composer' || tile === 'decisions';
+  const content = shown || ownVisibility || sharedSlots ? renderTile(tile, visible, detached) : lastVisible.current;
+  useLayoutEffect(() => {
+    if (shown) lastVisible.current = content;
+  }, [shown, content]);
+  // Terminal intentionally unmounts on hide: its cleanup stops the shell.
+  // Other conditional tiles (Jam, Files, Diff, Usage) keep their last tree.
+  return keepEffects ? content : <Activity mode={shown ? 'visible' : 'hidden'}>{content}</Activity>;
+}, (previous, next) => !previous.shown && !next.shown ||
+  previous.shown === next.shown && previous.visible === next.visible &&
+  previous.detached === next.detached && previous.renderTile === next.renderTile);
+
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
-  revealSidebarRequest, dialogOpen}: WorkbenchProps) {
-  const {layout, dispatch, restoreTile} = useLayout();
+  revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, runWorkspaceCommand, commandsRef}: WorkbenchProps) {
+  const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
-  const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreTile);
+  const [picker, setPicker] = useState<PickerRequest>();
+  const pickerDialog = useRef<HTMLDialogElement>(null);
+  const restoreDetached = useCallback((tile: Tile) => {
+    setPicker(current => current?.source === tile ? undefined : current);
+    restoreTile(tile);
+  }, [restoreTile]);
+  const {windows, open, redock, focus: showWindow, closeAll} = useDetachedTiles(restoreDetached);
   // Stable portal containers follow tiles between panes and detached windows.
   const [mounts] = useState(() => new Map<Tile, HTMLElement>());
   function mountFor(tile: Tile) {
@@ -684,6 +774,13 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     else restoreTile('sidebar');
   }, [revealSidebarRequest, restoreTile, showWindow, windows]);
 
+  const runWorkspaceAction = useCallback((command: WorkspaceShortcutId, source?: Tile) => {
+    // Session navigation can update a detached view in place. Main-window
+    // controls need to be brought forward unless search belongs to the sidebar.
+    if (source && (command === 'keymap.show' || (command === 'sidebar.search' && !windows.has('sidebar')))) window.focus();
+    runWorkspaceCommand(command);
+  }, [runWorkspaceCommand, windows]);
+
   const handleLayoutCommand = useCallback((command: LayoutShortcutId) => {
     if (resetFrom) return;
     if (command === 'layout.lock.toggle') {
@@ -735,15 +832,101 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
   }, [allPanes, compact, dispatch, layout, locked, maximized, requestSplit, resetFrom, restoreTile, showWindow, toggleLock, windows]);
 
   useEffect(() => {
-    function onKeyDown(event: globalThis.KeyboardEvent) {
-      const match = matchShortcut(event, {platform: navigator.platform, dialogOpen});
-      if (!match || match.scope !== 'layout') return;
-      event.preventDefault();
-      handleLayoutCommand(match.id);
+    function register(owner: Window, location: PickerLocation) {
+      function onKeyDown(event: globalThis.KeyboardEvent) {
+        const match = matchShortcut(event, {
+          platform: owner.navigator.platform, dialogOpen: !location.source && workspaceDialogOpen, workspacePage: workspacePage.current,
+          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined,
+        });
+        if (!match || match.scope === 'conversation') return;
+        if (match.scope === 'workspace') {
+          if (location.source && dialogOpen) return;
+          event.preventDefault();
+          runWorkspaceAction(match.id, location.source);
+          return;
+        }
+        if ((!location.source && dialogOpen) || resetFrom) return;
+        if (workspaceDialogOpen && (match.id === 'palette.toggle' || match.id === 'panel.catalog')) return;
+        event.preventDefault();
+        if (match.id === 'palette.toggle') {
+          if (picker?.kind === 'commands' && picker.root === location.root) {
+            pickerDialog.current?.close();
+            setPicker(undefined);
+          } else {
+            setPicker({...location, kind: 'commands'});
+          }
+        } else if (match.id === 'panel.catalog') {
+          setPicker({...location, kind: 'catalog'});
+        } else {
+          handleLayoutCommand(match.id);
+        }
+      }
+      owner.addEventListener('keydown', onKeyDown);
+      return () => owner.removeEventListener('keydown', onKeyDown);
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dialogOpen, handleLayoutCommand]);
+
+    const cleanups = [register(window, {})];
+    for (const [source, {popup, root}] of windows) cleanups.push(register(popup, {source, root}));
+    return () => { for (const cleanup of cleanups) cleanup(); };
+  }, [dialogOpen, handleLayoutCommand, picker, resetFrom, runWorkspaceAction, windows, workspaceDialogOpen, workspacePage]);
+
+  useLayoutEffect(() => {
+    if (!commandsRef) return;
+    commandsRef.current = {
+      openTile(tile) {
+        if (windows.has(tile)) showWindow(tile);
+        else restoreTile(tile);
+      },
+      closeTile(tile) {
+        if (locked || !canClose) return;
+        if (windows.has(tile)) redock(tile);
+        dispatch({type: 'close', tile});
+        refocusTab();
+      },
+      focusTile(tile) {
+        if (windows.has(tile)) {
+          showWindow(tile);
+          return true;
+        }
+        const pane = allPanes.find(candidate => candidate.tabs.includes(tile));
+        if (!pane) return false;
+        dispatch({type: 'select', pane: pane.id, tile});
+        return true;
+      },
+      closeActiveTile() {
+        if (!layout || locked || !canClose) return;
+        const pane = allPanes.find(candidate => candidate.id === layout.focus);
+        if (!pane) return;
+        if (windows.has(pane.active)) redock(pane.active);
+        dispatch({type: 'close', tile: pane.active});
+        refocusTab();
+      },
+      maximizeActivePane() {
+        if (!layout || locked) return;
+        if (allPanes.length > 1 || layout.maximized) {
+          dispatch({type: 'maximize', pane: layout.focus});
+          refocusTab();
+        }
+      },
+      resetLayout() {
+        if (locked) return;
+        closeAll();
+        setDetachError(undefined);
+        dispatch({type: 'reset'});
+      },
+      runLayoutCommand: handleLayoutCommand,
+      applyLayout(next) {
+        closeAll();
+        setDetachError(undefined);
+        replaceLayout(next);
+      },
+      getLayout() {
+        return layout;
+      },
+      isLayoutDirty,
+    };
+    return () => { commandsRef.current = null; };
+  }, [allPanes, canClose, closeAll, commandsRef, dispatch, handleLayoutCommand, isLayoutDirty, layout, locked, redock, replaceLayout, restoreTile, showWindow, windows]);
 
   if (!layout) return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" aria-busy="true" />;
 
@@ -908,6 +1091,96 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     </section>;
   }
 
+  function pickerActions(request: PickerRequest, state: LayoutState): PickerAction[] {
+    const {root, source} = request;
+    const focusedPane = allPanes.find(pane => pane.id === state.focus)!;
+    const sourcePane = source && (allPanes.find(pane => pane.tabs.includes(source)) ?? hidden.find(pane => pane.tabs.includes(source)));
+    const pane = sourcePane || focusedPane;
+    const actions: PickerAction[] = [];
+
+    if (request.kind === 'commands') {
+      const platform = root?.ownerDocument.defaultView?.navigator.platform ?? navigator.platform;
+      for (const entry of KEYMAP) {
+        const {id, label, scope} = entry;
+        if (scope === 'conversation' || id === 'palette.toggle') continue;
+        if (scope === 'workspace') {
+          actions.push({id, label, description: formatShortcut(entry.keys, platform), run: () => runWorkspaceAction(id, source)});
+          continue;
+        }
+        const direction = focusCommandDirections[id];
+        const isAvailable = id === 'panel.catalog' || id === 'layout.lock.toggle'
+          || id === 'panel.agents' && (windows.has('agents') || !compact && (docked.includes('agents') || !locked && (placed.has('agents') || canAdd)))
+          || !compact && (id === 'sidebar.toggle' || !!splitCommandSides[id] && !locked && canSplitPane(focusedPane)
+            || direction && adjacentPaneInDirection(maximized ?? state.root, focusedPane.id, direction));
+        if (!isAvailable) continue;
+        actions.push({id, label, description: formatShortcut(entry.keys, platform), run: () => {
+          if (id === 'panel.catalog') setPicker({...request, kind: 'catalog'});
+          else {
+            if (source && (splitCommandSides[id] || focusCommandDirections[id])) window.focus();
+            handleLayoutCommand(id);
+          }
+        }});
+      }
+      if (!locked && !compact) {
+        if (canClose) {
+          const tile = source ?? pane.active;
+          actions.push({id: 'tile.close', label: `Close ${titleFor(tile)}`, run: () => {
+            window.focus();
+            closeTile(tile);
+          }});
+        }
+        if (allPanes.includes(pane) && (allPanes.length > 1 || maximized)) {
+          actions.push({id: 'tile.maximize', label: maximized === pane ? 'Restore pane' : 'Maximize pane', run: () => {
+            window.focus();
+            dispatch({type: 'maximize', pane: pane.id});
+            refocusTab();
+          }});
+        }
+        actions.push({id: 'layout.reset', label: 'Reset layout', run: () => {
+          window.focus();
+          setResetFrom(`workbench-arrange-${focusedPane.id}`);
+        }});
+      }
+    }
+
+    const commands = request.kind === 'commands';
+    function addPlacedTile(tile: Tile, owner: Pane, isHidden: boolean) {
+      const detached = windows.has(tile);
+      if (!detached && (compact && tile !== 'chat' || isHidden && locked)) return;
+      const title = titleFor(tile);
+      actions.push({id: tile, label: commands ? `Open ${title} tile` : title, description: detached ? 'Detached' : isHidden ? 'Hidden' : 'In layout', run: () => {
+        if (detached) {
+          showWindow(tile);
+        } else {
+          dispatch(isHidden ? {type: 'open', pane: focusedPane.id, tile} : {type: 'select', pane: owner.id, tile});
+          window.focus();
+          refocusTab();
+        }
+      }});
+    }
+    for (const owner of allPanes) for (const tile of owner.tabs) addPlacedTile(tile, owner, false);
+    for (const owner of hidden) for (const tile of owner.tabs) addPlacedTile(tile, owner, true);
+    if (!locked && !compact && canAdd) for (const choice of available) {
+      actions.push({id: choice.key, label: commands ? `Open ${choice.label} tile` : choice.label, description: 'Add tile', run: () => {
+        if (!allPanes.includes(pane)) dispatch({type: 'restore', pane: pane.id});
+        dispatch({type: 'open', pane: pane.id, tile: makeTile(choice)});
+        window.focus();
+        refocusTab();
+      }});
+    }
+    if (author.status === 'error') actions.push({id: 'catalog.retry', label: 'Retry loading user tiles', run: author.retry});
+    actions.push(
+      {id: 'catalog.create', label: 'Create tile', run: () => { window.focus(); author.open({mode: 'create'}); }},
+      {id: 'catalog.manage', label: 'Manage tiles', run: () => { window.focus(); author.open(); }},
+    );
+    return actions;
+  }
+
+  const activePicker = picker && (!picker.source || windows.get(picker.source)?.root === picker.root) ? picker : undefined;
+  const pickerBody = activePicker && <CommandPicker key={activePicker.kind}
+    title={activePicker.kind === 'commands' ? 'Command palette' : 'Tile catalog'} actions={pickerActions(activePicker, layout)}
+    dialog={pickerDialog} onDismiss={() => setPicker(undefined)} />;
+
   return <section className="tile-workbench" ref={workbench} aria-label="Tile workspace" data-compact={compact} data-locked={locked}>
     {compact ? body('chat') : renderGrid(maximized ?? layout.root)}
     {resetFrom && <Dialog aria-label="Reset layout?" isOpen purpose="info" width="min(90vw, 27rem)"
@@ -924,9 +1197,12 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     {Array.from(windows, ([tile, record]) => {
       const title = titleFor(tile);
       return <DetachedTile key={tile} tile={tile} window={title === record.title ? record : {...record, title}} mount={mountFor(tile)}
-        onReturn={() => redock(tile)} onLayoutCommand={handleLayoutCommand} locked={locked} />;
+        onReturn={() => redock(tile)} locked={locked} />;
     })}
-    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(renderTile(tile, visible, windows.has(tile)), mountFor(tile), tile) : null)}
+    {activePicker?.root ? createPortal(pickerBody, activePicker.root) : pickerBody}
+    {BUILTIN_TILES.map(tile => visible.has(tile) || visited.has(tile) ? createPortal(
+      <BuiltinTileContent tile={tile} shown={visible.has(tile)} visible={visible} detached={windows.has(tile)} renderTile={renderTile} />,
+      mountFor(tile), tile) : null)}
     {Array.from(visible, tile => isBuiltinTile(tile) ? null : createPortal(userBody(tile), mountFor(tile), tile))}
   </section>;
 }

@@ -24,6 +24,7 @@ pub use services::small_model_summarizers;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use omgui_contracts_harness::Adapter;
@@ -41,6 +42,7 @@ pub(crate) struct Inner {
     pub(crate) remote: remote::RemoteSessions,
     pub(crate) host_prompts: host_prompts::HostPrompts,
     library: Arc<Library>,
+    session_catalog: Mutex<api::SessionCatalog>,
     config: ConfigStore,
     data: PathBuf,
     node: String,
@@ -49,7 +51,32 @@ pub(crate) struct Inner {
     sessions: Mutex<session::Sessions>,
     session_services: Mutex<Option<(PathBuf, omgui_projects::Summarizers)>>,
     events: broadcast::Sender<AppEvent>,
+    /// Work an integration started for a session's live binding. It runs before that binding is
+    /// torn down, so closing or rebinding the session can stop and await that work.
+    closers: Mutex<HashMap<String, HashMap<u64, CloseHook>>>,
 }
+
+/// Work to finish before a session's live binding is shut down. It must be bounded.
+pub type CloseHook = Arc<dyn Fn() -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+
+/// Keeps one close hook registered for as long as the integration that owns it lives.
+pub struct CloseRegistration {
+    app: Application,
+    id: String,
+    key: u64,
+}
+
+impl Drop for CloseRegistration {
+    fn drop(&mut self) {
+        let mut closers = self.app.0.closers.locked();
+        if let Some(hooks) = closers.get_mut(&self.id) {
+            hooks.remove(&self.key);
+            if hooks.is_empty() { closers.remove(&self.id); }
+        }
+    }
+}
+
+static NEXT_CLOSE_HOOK: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 struct RegisteredAdapter {
@@ -71,6 +98,7 @@ impl Application {
             remote: remote::RemoteSessions::new(peer),
             host_prompts: Default::default(),
             library,
+            session_catalog: Mutex::default(),
             config: ConfigStore::in_dir(&data),
             data,
             node,
@@ -79,6 +107,7 @@ impl Application {
             sessions: Mutex::default(),
             session_services: Mutex::default(),
             events: broadcast::channel(256).0,
+            closers: Mutex::default(),
         }))
     }
 
@@ -112,5 +141,26 @@ impl Application {
 
     pub fn bindings(&self) -> Vec<String> {
         self.0.sessions.locked().slots.iter().filter_map(|(id, slot)| slot.binding().map(|_| id.clone())).collect()
+    }
+
+    /// Register work to finish before this session's live binding is torn down.
+    ///
+    /// Closing a session, or replacing its binding, cancels and awaits the work, so an
+    /// integration's background run cannot outlive the session that admitted it. Hooks run at
+    /// most once per registration; dropping the registration removes it.
+    pub fn on_close(&self, id: &str, hook: CloseHook) -> CloseRegistration {
+        let key = NEXT_CLOSE_HOOK.fetch_add(1, Ordering::Relaxed);
+        self.0.closers.locked().entry(id.to_owned()).or_default().insert(key, hook);
+        CloseRegistration { app: self.clone(), id: id.to_owned(), key }
+    }
+
+    /// Take the hooks for a binding that is ending; each runs exactly once.
+    fn take_close_hooks(&self, id: &str) -> Vec<CloseHook> {
+        self.0.closers.locked().remove(id).map(|hooks| hooks.into_values().collect()).unwrap_or_default()
+    }
+
+    /// Run a closed or rebinding session's close hooks before its binding goes away.
+    pub(crate) async fn run_close_hooks(&self, id: &str) {
+        futures::future::join_all(self.take_close_hooks(id).into_iter().map(|hook| hook())).await;
     }
 }

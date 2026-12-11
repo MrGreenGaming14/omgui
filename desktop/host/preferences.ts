@@ -20,7 +20,7 @@ function nativeJson<T>(source: string): T {
   return JSON.parse(source) as T;
 }
 
-export function registerPreferences(handle: DesktopHandle, native: PreferencesNative, dataDir: string): void {
+export function registerPreferences(handle: DesktopHandle, native: PreferencesNative, dataDir: string) {
   const projects = new WeakMap<BrowserWindow, PreferencesProject>();
   const prompting = new WeakSet<BrowserWindow>();
   function projectPath(window: BrowserWindow, token: string | null): string | null {
@@ -89,4 +89,5 @@ export function registerPreferences(handle: DesktopHandle, native: PreferencesNa
     }
     return nativeJson<PreferencesSettings>(await native.preferencesEditSetting(dataDir, JSON.stringify(change)));
   });
+  return projectPath;
 }

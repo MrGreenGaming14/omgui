@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use napi::{Error, Result, Status};
 use napi_derive::napi;
-use omgui_app::launch_session;
+use omgui_app::{Application, launch_session};
 use omgui_contracts_harness::SessionConfig;
 use omgui_core::attr;
 use omgui_settings::app::{ConfigStore, UpdateChannel, UpdaterSettings};
@@ -377,24 +377,60 @@ async fn launch<T, F: Future<Output = omgui_util::error::Result<T>>>(
     }).await
 }
 
+async fn contribute_tools(lease: &Lease, app: &Application, harness: &str, config: &mut SessionConfig) -> Option<crate::tools::SessionToolsLaunch> {
+    if config.delegated_access.is_some() || app.binding(&config.session_id).is_some() { return None; }
+    // Surfaces contribute first so the project filter covers their host tools too.
+    let session = config.session_id.clone();
+    let manager = lease.tools().mcp_manager(lease.data_dir()).await.ok();
+    crate::surfaces::contribute_config(app, lease.data_dir(), harness, &session, config, manager).await;
+    crate::session_tools::contribute(lease, app, harness, config).await
+}
+
 pub(crate) async fn start(lease: &Lease, harness: &str, config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
-    launch(installation(lease, harness).await?, config, |config| app.start(harness, config)).await
+    launch(installation(lease, harness).await?, config, |mut config| async move {
+        let tools = contribute_tools(lease, app, harness, &mut config).await;
+        crate::sandbox::contribute(app, harness, None, &mut config);
+        let result = app.start(harness, config).await;
+        if let (Ok(_), Some(tools)) = (&result, tools) { tools.commit(); }
+        result
+    }).await
         .map(drop).map_err(|e| operation_error("Start session", e))
 }
 
 pub(crate) async fn resume(lease: &Lease, id: &str, config: SessionConfig) -> Result<()> {
     let app = lease.load().await?;
-    let harness = blocking({
+    let target = blocking({
         let id = id.to_owned();
         let app = app.clone();
-        move || Ok(app.snapshot(&id).ok().and_then(|dom| dom.root()?.str_attr(attr::HARNESS).map(str::to_owned)))
+        move || Ok(app.snapshot(&id).ok().and_then(|dom| {
+            let root = dom.root()?;
+            Some((
+                root.str_attr(attr::HARNESS).map(str::to_owned)?,
+                root.str_attr(attr::PROJECT).map(str::to_owned),
+                root.attr(attr::DELEGATED_ACCESS).is_some(),
+            ))
+        }))
     }).await?;
-    let managed = match harness {
-        Some(harness) => installation(lease, &harness).await?,
-        None => None, // Resume reports the actual missing/invalid journal error.
+    let managed = match target.as_ref() {
+        Some((harness, _, _)) => installation(lease, harness).await?,
+        // Resume reports the actual missing/invalid journal error.
+        None => None,
     };
-    launch(managed, config, |config| app.resume(id, config)).await
+    launch(managed, config, |mut config| async move {
+        let tools = if let Some((harness, project, false)) = target {
+            config.session_id = id.to_owned();
+            config.project = project;
+            let tools = contribute_tools(lease, app, &harness, &mut config).await;
+            crate::sandbox::contribute(app, &harness, Some(id), &mut config);
+            tools
+        } else {
+            None
+        };
+        let result = app.resume(id, config).await;
+        if let (Ok(_), Some(tools)) = (&result, tools) { tools.commit(); }
+        result
+    }).await
         .map(drop).map_err(|e| operation_error("Resume session", e))
 }
 

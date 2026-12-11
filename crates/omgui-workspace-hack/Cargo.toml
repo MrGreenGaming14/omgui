@@ -63,7 +63,6 @@ regex = { version = "1" }
 regex-automata = { version = "0.4" }
 regex-syntax = { version = "0.8" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "rustls-no-provider", "stream"] }
-resvg = { version = "0.45" }
 schemars = { version = "1", features = ["chrono04"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -89,7 +88,6 @@ toml_writer = { version = "1" }
 ttf-parser = { version = "0.25", features = ["gvar-alloc", "no-std-float"] }
 typenum = { version = "1", default-features = false, features = ["const-generics"] }
 unicode-normalization = { version = "0.1" }
-usvg = { version = "0.45", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 winnow = { version = "1" }
 yoke = { version = "0.8", features = ["derive"] }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }

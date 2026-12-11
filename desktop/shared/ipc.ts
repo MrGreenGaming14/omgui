@@ -1,7 +1,7 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type ComposerCommand, type FullOutputRef, type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionChanges, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type UnavailableUserTile, type UserTileCatalog,
   type UserTileDef, type UserTileInput,
 } from './api';
@@ -11,6 +11,7 @@ import {
   hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
+import {DETACHED_GESTURE_ACTIONS} from './detachedGesture';
 import {isNoteRevision, parseNoteProject} from './notes';
 import {localImagePath} from './localImage';
 import {isMermaidPreviewSource} from './mermaid';
@@ -28,6 +29,13 @@ const MAX_TILE_NODE_DEPTH = 128;
 
 export const MAX_LAYOUT_BYTES = 65_536;
 export const RENDERER_URL_ARG = '--omgui-renderer-url=';
+export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
+
+/** Orders both pushes and initial snapshots, including unavailable states. */
+export interface SessionChangesMessage {
+  revision: number;
+  changes: SessionChanges | null;
+}
 
 export interface Request<Args extends unknown[]> {
   channel: string;
@@ -319,6 +327,7 @@ function parseDeliveryReceipt([id, receipt]: readonly unknown[]): [string, strin
 
 export const requests = {
   listSessions: request<[]>('listSessions', 0, () => []),
+  sessionChangesSnapshot: request<[]>('sessionChangesSnapshot', 0, () => []),
   listSessionPins: request<[]>('listSessionPins', 0, () => []),
   setSessionPinned: request<[string, boolean]>('setSessionPinned', 2, ([id, pinned]) => {
     if (typeof pinned !== 'boolean') throw new TypeError('Invalid session pin state');
@@ -369,6 +378,12 @@ export const requests = {
   loadLayout: request<[]>('loadLayout', 0, () => []),
   saveLayout: request<[LayoutState]>('saveLayout', 1, ([layout]) => [requireLayout(layout)]),
   authorizeTileWindow: request<[Tile]>('authorizeTileWindow', 1, ([tile]) => [parseTile(tile)]),
+  detachedGesture: request<[string]>('detachedGesture', 1, ([action]) => {
+    if (typeof action !== 'string' || !DETACHED_GESTURE_ACTIONS.has(action)) {
+      throw new TypeError('Invalid detached gesture action');
+    }
+    return [action];
+  }),
   userTiles: request<[string | null]>('userTiles', 1, ([revision]) => {
     if (revision !== null && !isCatalogRevision(revision)) throw new TypeError('Invalid user tile catalog revision');
     return [revision];
@@ -486,6 +501,18 @@ export function parseTileNode(json: string): TileNode {
   return root;
 }
 
+export function parseSessionChanges(value: unknown): SessionChanges {
+  if (!hasExactKeys(value, ['cursor', 'resync', 'changed', 'removed'])) {
+    throw new TypeError('Invalid session changes');
+  }
+  const {cursor, resync, changed, removed} = value;
+  if (typeof cursor !== 'string' || !cursor || cursor.length > 128 || typeof resync !== 'boolean' ||
+      !Array.isArray(changed) || !Array.isArray(removed)) {
+    throw new TypeError('Invalid session changes');
+  }
+  return {cursor, resync, changed: changed.map(parseSessionId), removed: removed.map(parseSessionId)};
+}
+
 export function parseSessionRows(json: string): SessionRow[] {
   const rows: unknown = JSON.parse(json);
   if (!Array.isArray(rows)) throw new TypeError('Expected a session row array');
@@ -495,11 +522,12 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    const { id, title, project, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
+    const { id, title, project, delegated, harness, node, waiting, working, bound, updated, seq } = row as Record<string, unknown>;
     if (
       typeof id !== 'string' ||
       typeof title !== 'string' ||
       (project !== null && typeof project !== 'string') ||
+      typeof delegated !== 'boolean' ||
       (harness !== null && typeof harness !== 'string') ||
       typeof node !== 'string' ||
       typeof waiting !== 'boolean' ||
@@ -511,7 +539,7 @@ export function parseSessionRows(json: string): SessionRow[] {
       throw new TypeError(`Invalid session row at index ${index}`);
     }
 
-    return { id, title, project, harness, node, waiting, working, bound, updated };
+    return { id, title, project, delegated, harness, node, waiting, working, bound, updated };
   });
 }
 

@@ -3,6 +3,7 @@ mod api;
 pub mod board;
 pub(crate) mod exec;
 pub(crate) mod incidents;
+mod library;
 mod native_board;
 pub(crate) mod pings;
 pub(crate) mod runner;

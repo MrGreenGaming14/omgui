@@ -352,7 +352,7 @@ function ActivityRow({activity, text, sessionId, autoExpandPreview, working}: {
   const {kind, label, status, preview} = activity;
   const id = useId();
   const [manualExpansion, setManualExpansion] = useState<boolean>();
-  const expanded = manualExpansion ?? Boolean(autoExpandPreview && preview);
+  const expanded = manualExpansion ?? autoExpandPreview;
   const live = working && (status === 'pending' || status === 'running' || status === 'streaming');
   const statusText = status === 'awaiting-approval' ? 'Awaiting approval'
     : status === 'denied' ? 'Denied — not run'
@@ -406,6 +406,12 @@ export const MessageContent = memo(function MessageContent({role, text, sessionI
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
   if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
+  if (role === 'irc') return (
+    <VStack as="section" aria-label="IRC message" className="transcript-irc" gap={1} padding={3}>
+      <Text type="code" weight="semibold" color="secondary">IRC message</Text>
+      <Text as="p" type="code" style={plainStyle} data-transcript-message="">{text}</Text>
+    </VStack>
+  );
   if (activity) return <ActivityRow activity={activity} text={text} sessionId={sessionId}
     autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;

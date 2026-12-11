@@ -147,6 +147,9 @@ impl CloseSession {
             state.starting_btw = None;
             (state.bound.take(), state.retiring.take())
         };
+        // Cancel and await integration work (for example a sandbox worker) before the binding's
+        // transport goes away, so work a detached harness task started can't outlive the session.
+        self.app.run_close_hooks(&self.id).await;
         let shutdown = if let Some(mut bound) = bound {
             if !delete { bound.prompts.reject_undelivered(&bound.writer); }
             self.app.forget_decisions(&self.id, &bound.decisions);
@@ -371,6 +374,8 @@ impl Application {
             }
             (state.retiring.clone(), state.bound.take())
         };
+        // A replacement binding starts after the previous one's integration work has stopped.
+        self.run_close_hooks(id).await;
         if let Some(mut closed) = closed {
             closed.prompts.reject_undelivered(&closed.writer);
             self.forget_decisions(id, &closed.decisions);
@@ -501,7 +506,9 @@ impl Application {
         let mut bound = state.bound.take()?;
         state.disconnect = bound.closed_reason();
         self.forget_decisions(id, &bound.decisions);
+        let hooks = self.take_close_hooks(id);
         let retire = async move {
+            futures::future::join_all(hooks.into_iter().map(|hook| hook())).await;
             bound.prompts.reject_undelivered(&bound.writer);
             bound.running.shutdown().await
         }.boxed().shared();
@@ -512,7 +519,8 @@ impl Application {
         Some(retire)
     }
 
-    pub(super) fn unbind_closed(&self, id: &str) {
+    pub(super) async fn unbind_closed(&self, id: &str) {
+        self.run_close_hooks(id).await;
         if let Some(mut bound) = self.existing_slot(id).and_then(|slot| slot.state.locked().bound.take()) {
             bound.prompts.reject_undelivered(&bound.writer);
             self.forget_decisions(id, &bound.decisions);

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type {ProfileLayout} from '../../shared/profiles';
 import {
-  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, isBuiltinTile, LEGACY_TILE_IDS, MAX_LAYOUT_TILES,
-  parseLayout, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
+  adjacentPaneInDirection, BUILTIN_TILES, decodeLayout, defaultLayout, electronLayoutToProfileLayout, isBuiltinTile,
+  isLayoutEdit, LEGACY_TILE_IDS, MAX_LAYOUT_TILES, parseLayout, profileLayoutForSave, profileLayoutToElectronLayout,
+  profileTabToTile, reducer, TILE_CATALOG, type LayoutAction, type LayoutState, type Pane, type Split, type Tile, type Tree,
 } from './model';
 
 function pane(tree: Tree): Pane {
@@ -275,9 +277,8 @@ test('persistence rejects structurally invalid layouts and decode falls back for
 
 test('catalog entries have unique IDs, titles and icons, and aliases target catalog entries', () => {
   assert.equal(MAX_LAYOUT_TILES, 64);
-  assert.equal(TILE_CATALOG.length, 22);
   assert.deepEqual(BUILTIN_TILES, TILE_CATALOG.map(entry => entry.id));
-  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'process-manager', 'screen.sessions', 'screen.projects', 'usage', 'screen.updates', 'appearance']) {
+  for (const requiredId of ['agents', 'jobs', 'session', 'btw', 'harnesses', 'tools', 'sandbox', 'process-manager', 'surfaces', 'screen.sessions', 'screen.projects', 'screen.models', 'screen.agents', 'screen.workflows', 'usage', 'screen.updates', 'appearance', 'profiles', 'buttons', 'peers', 'screen.peers', 'remote-shell']) {
     assert.ok(isBuiltinTile(requiredId), `missing catalog entry ${requiredId}`);
   }
   const ids = new Set<string>();
@@ -446,7 +447,7 @@ test('decodeLayout drops unknown tabs, collapses empty panes and splits, and kee
       id: 'outer',
       axis: 'row',
       ratio: 0.3,
-      first: {type: 'pane', id: 'dead', tabs: ['screen.models'], active: 'screen.models'},
+      first: {type: 'pane', id: 'dead', tabs: ['unknown.models'], active: 'unknown.models'},
       second: {
         type: 'split',
         id: 'inner',
@@ -636,4 +637,98 @@ test('adjacentPaneInDirection navigates split geometry without wrapping', () => 
   assert.equal(adjacentPaneInDirection(asymmetric, 'tr', 'down'), 'br');
   assert.equal(adjacentPaneInDirection(asymmetric, 'br', 'left'), 'bl');
   assert.equal(adjacentPaneInDirection(asymmetric, 'br', 'up'), 'tr');
+});
+
+function uuid(n: number): string {
+  return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+}
+
+test('profile tab ids map legacy, scripted and bar tiles through the single catalog', () => {
+  assert.equal(profileTabToTile('screen.decisions'), 'decisions');
+  assert.equal(profileTabToTile('bar.review'), 'buttons');
+  assert.equal(profileTabToTile('tile.hello#2', () => uuid(9)), `user:hello:${uuid(9)}`);
+  assert.equal(profileTabToTile('tile.hello', () => uuid(4)), `user:hello:${uuid(4)}`);
+  assert.equal(profileTabToTile('tile.hello#02'), null, 'instance numbers must be canonical');
+  assert.equal(profileTabToTile('tile.hello#0'), null);
+  assert.equal(profileTabToTile('editor:/tmp/a.txt'), null);
+  assert.equal(profileTabToTile('future.view'), null);
+});
+
+test('a profile layout becomes an Electron layout with hidden placement and folded windows', () => {
+  let n = 0;
+  const layout: ProfileLayout = {
+    main: {split: 'row', ratio: 0.25, a: {tabs: ['sidebar'], active: 0}, b: {
+      split: 'column', ratio: 0.6,
+      a: {tabs: ['chat', 'screen.decisions'], active: 1},
+      b: {tabs: ['tile.notes', 'tile.notes#2', 'bar.review'], active: 2},
+    }},
+    hidden: [{tabs: ['btw'], active: 0, beside: 'chat', besideEnd: null, axis: 'row', after: true, ratio: 0.7}],
+    windows: [{tab: 'files', width: 900, height: 700}],
+  };
+  const state = profileLayoutToElectronLayout(layout, () => uuid(++n));
+  const root = split(state.root);
+  assert.equal(root.ratio, 0.25);
+  assert.deepEqual(pane(root.first).tabs, ['sidebar']);
+  const right = split(root.second);
+  assert.equal(right.ratio, 0.6);
+  assert.deepEqual(pane(right.first).tabs, ['chat', 'decisions', 'files']);
+  assert.equal(pane(right.first).active, 'decisions');
+  assert.deepEqual(pane(right.second).tabs, ['user:notes:' + uuid(1), 'user:notes:' + uuid(2), 'buttons']);
+  assert.equal(pane(right.second).active, 'buttons');
+  assert.equal(state.focus, 'pane-2');
+  assert.deepEqual(state.hidden?.[0], {
+    type: 'pane', id: 'pane-4', tabs: ['btw'], active: 'btw',
+    placement: {split: 'split-3', beside: 'pane-2', axis: 'row', ratio: 0.7, after: true},
+  });
+});
+
+test('a profile with only unknown tabs falls back to the default layout', () => {
+  const layout: ProfileLayout = {main: {tabs: ['editor:/tmp/a.txt'], active: 0}, hidden: [], windows: []};
+  assert.deepEqual(profileLayoutToElectronLayout(layout), defaultLayout());
+});
+
+test('the Electron layout converts back to profile tabs, hidden anchors and no detached windows', () => {
+  const instance = `user:notes:${uuid(1)}` as Tile;
+  const state: LayoutState = {
+    root: {type: 'split', id: 'outer', axis: 'row', ratio: 0.3,
+      first: {type: 'pane', id: 'side', tabs: ['sidebar'], active: 'sidebar'},
+      second: {type: 'split', id: 'inner', axis: 'column', ratio: 0.5,
+        first: {type: 'pane', id: 'main', tabs: ['chat', 'decisions', instance], active: 'decisions'},
+        second: {type: 'pane', id: 'edge', tabs: ['notes'], active: 'notes'}}},
+    focus: 'main',
+    locked: true,
+    maximized: null,
+    hidden: [{type: 'pane', id: 'inspector', tabs: ['files'], active: 'files',
+      placement: {split: 'old', beside: 'main', axis: 'row', ratio: 0.6, after: true}}],
+  };
+  assert.deepEqual(electronLayoutToProfileLayout(state), {
+    main: {split: 'row', ratio: 0.3, a: {tabs: ['sidebar'], active: 0}, b: {
+      split: 'column', ratio: 0.5,
+      a: {tabs: ['chat', 'screen.decisions', 'tile.notes'], active: 1},
+      b: {tabs: ['notes'], active: 0},
+    }},
+    hidden: [{tabs: ['files'], active: 0, beside: 'screen.decisions', besideEnd: null, axis: 'row', after: true, ratio: 0.6}],
+    windows: [],
+  });
+});
+
+test('leaving an untouched profile stores no layout, while an edited one does', () => {
+  const state = defaultLayout();
+  assert.equal(profileLayoutForSave(state, false), undefined);
+  assert.equal(profileLayoutForSave(undefined, true), undefined);
+  assert.deepEqual(profileLayoutForSave(state, true), electronLayoutToProfileLayout(state));
+});
+
+test('only structural layout actions count as a profile layout change', () => {
+  const viewActions: LayoutAction[] = [
+    {type: 'focus', pane: 'chat'}, {type: 'maximize', pane: 'chat'}, {type: 'lock'},
+    {type: 'select', pane: 'chat', tile: 'files'},
+  ];
+  const editActions: LayoutAction[] = [
+    {type: 'open', pane: 'chat', tile: 'files'}, {type: 'close', tile: 'files'},
+    {type: 'resize', split: 'workspace', ratio: 0.5}, {type: 'hide', pane: 'chat'},
+    {type: 'restore', pane: 'files'}, {type: 'reset'},
+  ];
+  for (const action of viewActions) assert.equal(isLayoutEdit(action), false, action.type);
+  for (const action of editActions) assert.equal(isLayoutEdit(action), true, action.type);
 });

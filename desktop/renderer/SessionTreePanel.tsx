@@ -1,86 +1,37 @@
-import {useCallback, useEffect, useState, type CSSProperties} from 'react';
+import {useState, type CSSProperties} from 'react';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Layout';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Heading, Text} from '@astryxdesign/core/Text';
-import type {RewindResult, SessionTreeRow, SessionTreeSnapshot} from '../shared/sessionActivity';
-import {TREE_POLL_MS, toggleSessionCollapsed, visibleTreeRows} from './sessionActivityModel';
+import type {RewindResult, SessionTreeRow} from '../shared/sessionActivity';
+import {errorMessage, toggleSessionCollapsed, usePanelNavigationGuard, useSessionSnapshot, visibleTreeRows} from './sessionActivityModel';
 import './sessionActivity.css';
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error);
-}
+const loadTree = (id: string) => window.omgui.sessionTree(id);
 
-interface TreeState {
-  sessionId: string | null;
-  snapshot?: SessionTreeSnapshot;
-  error?: string;
-}
-
-export function SessionTreePanel({
-  sessionId,
-  shown,
-  onSelectSession,
-  onForked,
-  onRewound,
-}: {
+interface SessionTreeProps {
   sessionId: string | null;
   shown: boolean;
   onSelectSession: (sessionId: string) => void;
   onForked: (newSessionId: string) => void;
   onRewound: (sessionId: string, result: RewindResult) => void;
-}) {
-  const [state, setState] = useState<TreeState>({sessionId});
-  const [revision, setRevision] = useState(0);
+}
+
+export function SessionTreePanel(props: SessionTreeProps) {
+  return <SessionTreeContent key={props.sessionId ?? ''} {...props} />;
+}
+
+function SessionTreeContent({sessionId, shown, onSelectSession, onForked, onRewound}: SessionTreeProps) {
+  // A newly created descendant isn't present in the current rows yet.
+  const {current, refresh} = useSessionSnapshot(sessionId, shown, loadTree, 'all');
+  const canNavigate = usePanelNavigationGuard();
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [busyRowId, setBusyRowId] = useState<string>();
   const [confirmRewind, setConfirmRewind] = useState<SessionTreeRow>();
   const [statusMessage, setStatusMessage] = useState<string>();
   const [actionError, setActionError] = useState<string>();
-
-  const current = state.sessionId === sessionId ? state : {sessionId};
-
-  const refresh = useCallback(() => {
-    setRevision(n => n + 1);
-  }, []);
-
-  useEffect(() => {
-    setCollapsedIds(new Set());
-    setBusyRowId(undefined);
-    setConfirmRewind(undefined);
-    setStatusMessage(undefined);
-    setActionError(undefined);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (!sessionId || !shown) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = () => {
-      void window.omgui.sessionTree(sessionId).then(snapshot => {
-        if (!active) return;
-        setState({sessionId, snapshot});
-        timer = setTimeout(poll, TREE_POLL_MS);
-      }, error => {
-        if (!active) return;
-        setState(prev => ({
-          sessionId,
-          snapshot: prev.sessionId === sessionId ? prev.snapshot : undefined,
-          error: errorMessage(error),
-        }));
-        timer = setTimeout(poll, TREE_POLL_MS);
-      });
-    };
-
-    poll();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [sessionId, shown, revision]);
 
   const forkAt = async (row: SessionTreeRow) => {
     if (!sessionId || row.turnNodeId === undefined) return;
@@ -89,7 +40,7 @@ export function SessionTreePanel({
     setBusyRowId(row.rowId);
     try {
       const forkedId = await window.omgui.sessionTreeFork(sessionId, row.turnNodeId);
-      onForked(forkedId);
+      if (canNavigate.current) onForked(forkedId);
       refresh();
     } catch (cause) {
       setActionError(errorMessage(cause));
@@ -106,7 +57,7 @@ export function SessionTreePanel({
     try {
       const result = await window.omgui.sessionTreeRewind(sessionId, row.turnNodeId);
       setConfirmRewind(undefined);
-      onRewound(sessionId, result);
+      if (canNavigate.current) onRewound(sessionId, result);
       if (result.status === 'recovery') {
         setStatusMessage(result.message ?? 'Rewind fell back to a new draft; original session preserved.');
       } else {

@@ -88,6 +88,8 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
         let id = id.clone();
         move || app.request_close(&id).map_err(|error| operation_error("Close session", error))
     }).await?;
+    // The closing slot no longer admits tool calls. Retire its bearer before waiting for teardown.
+    lease.tools().forget_session(&id);
     if let Err(error) = closing.finish(true, false).await {
         let app = app.clone();
         let session = id.clone();
@@ -97,6 +99,8 @@ async fn delete_session(data_dir: String, id: String) -> Result<()> {
         }
         eprintln!("Session was deleted but teardown reported: {error}");
     }
+    // A deleted session leaves nothing open: its browser tabs and desktops close with it.
+    crate::surfaces::close_owned(lease.data_dir(), &id).await;
     drop(lease);
     // Deletion is already committed; failure to clean up a stale preference cannot undo it.
     if let Err(error) = crate::preferences::set_session_pinned(data_dir, id, false).await {

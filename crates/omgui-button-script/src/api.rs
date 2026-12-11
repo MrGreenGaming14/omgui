@@ -4,15 +4,17 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use serde::Serialize;
+use serde::ser::{SerializeStruct, Serializer};
 use sha2::{Digest as Sha256Digest, Sha256};
 
 use omgui_settings::app::{Button, TileDef};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 
-use crate::script::steps::{is_nested_button, parse_step, resolve_script_file};
+use crate::steps::{is_nested_button, parse_step, resolve_script_file};
 
 /// The maximum number of actions a single run may collect (#488).
-const MAX_ACTIONS: usize = 64;
+pub const MAX_ACTIONS: usize = 64;
 
 /// A single collected action, in the order it was produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,58 @@ pub enum Action {
     Set(String, String),
     Notify(String),
     Copy(String),
+}
+
+impl Action {
+    /// The wire kind for the Electron host (`lowerCamelCase`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Action::Command(_) => "command",
+            Action::Prompt(_) => "prompt",
+            Action::Insert(_) => "insert",
+            Action::Shell(_) => "shell",
+            Action::Open(_) => "open",
+            Action::Close(_) => "close",
+            Action::Focus(_) => "focus",
+            Action::Theme(_) => "theme",
+            Action::Profile(_) => "profile",
+            Action::Set(..) => "set",
+            Action::Notify(_) => "notify",
+            Action::Copy(_) => "copy",
+        }
+    }
+}
+
+impl Serialize for Action {
+    /// `{kind, value}` for unary actions and commands, `{kind: "set", key, value}`
+    /// otherwise. This is the shared button-action tuple both frontends consume.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Action::Set(key, value) = self {
+            let mut action = serializer.serialize_struct("ButtonAction", 3)?;
+            action.serialize_field("kind", "set")?;
+            action.serialize_field("key", key)?;
+            action.serialize_field("value", value)?;
+            return action.end();
+        }
+        let value = match self {
+            Action::Command(value)
+            | Action::Prompt(value)
+            | Action::Insert(value)
+            | Action::Shell(value)
+            | Action::Open(value)
+            | Action::Close(value)
+            | Action::Focus(value)
+            | Action::Theme(value)
+            | Action::Profile(value)
+            | Action::Notify(value)
+            | Action::Copy(value) => value,
+            Action::Set(..) => unreachable!("handled above"),
+        };
+        let mut action = serializer.serialize_struct("ButtonAction", 2)?;
+        action.serialize_field("kind", self.kind())?;
+        action.serialize_field("value", value)?;
+        action.end()
+    }
 }
 
 /// Rhai functions and step prefixes that map to a single-text action.
@@ -54,13 +108,16 @@ pub enum Program {
 }
 
 /// The read-only execution context exposed to scripts as the `ctx` object.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Context {
     /// The active session id, or none.
+    #[serde(default)]
     pub session: Option<String>,
     /// Whether the active session is busy.
     pub busy: bool,
     /// The active project id, or none.
+    #[serde(default)]
     pub project: Option<String>,
     pub cwd: String,
     pub profile: String,
