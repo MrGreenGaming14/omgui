@@ -4,6 +4,7 @@ import {createContext, isValidElement, memo, type ReactNode, type SVGProps, useC
 import {Button} from '@astryxdesign/core/Button';
 import {Icon} from '@astryxdesign/core/Icon';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
 import {Markdown, type MarkdownComponents} from '@astryxdesign/core/Markdown';
 import {createMarkdownFenceTransform, createMarkdownPlugin, type MarkdownExtensionNode} from '@astryxdesign/core/Markdown/plugins';
 import {Text} from '@astryxdesign/core/Text';
@@ -13,8 +14,10 @@ import {ImageInspector} from './ImageInspector';
 import {MermaidPreview} from './MermaidPreview';
 import {ToolPreview} from './ToolPreview';
 import {filePreviewLineCounts} from './toolPreviewModel';
+import {createTranscriptFootnotes} from './transcriptFootnoteModel';
 
 const SessionContext = createContext<string | undefined>(undefined);
+const FootnoteScopeContext = createContext('');
 const unavailable = {
   missing: 'File not found in this session folder.',
   unsupported: 'Only still PNG, JPEG, and WebP images within the size limit can be previewed.',
@@ -110,7 +113,7 @@ const mermaidFenceTransform = createMarkdownFenceTransform<readonly ['mermaid'],
   createNode: ({code}) => ({type: 'extension', plugin: 'mermaid', name: 'diagram', display: 'block', data: code}),
 });
 
-const markdownPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
+const mermaidPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
   name: 'mermaid',
   apiVersion: 1,
   // Astryx's transform fast path looks for a language immediately after the
@@ -124,7 +127,68 @@ const markdownPlugins = [createMarkdownPlugin<'mermaid', MermaidFence>({
   },
 })];
 
+const mermaidFence = /(?:```|~~~)\s*mermaid(?=\s|$)/;
+
 const plainStyle = {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'} as const;
+const footnoteReferenceStyle = {verticalAlign: 'super'} as const;
+const footnoteStyle = {borderInlineStart: 'thin solid var(--color-border)', scrollMarginBlockStart: 'var(--spacing-2)'};
+
+function useFootnoteTargetId(number: number) {
+  return `${useContext(FootnoteScopeContext)}-footnote-${number}`;
+}
+
+function FootnoteReference({number}: {number: number}) {
+  const id = useFootnoteTargetId(number);
+  // Without an href, Link is a native button: it supports Enter and Space
+  // without exposing a navigation target.
+  return <Link label={`Footnote ${number}`} aria-controls={id} type="inherit" size="xsm" hasUnderline
+    style={footnoteReferenceStyle} onClick={event => {
+      const note = event.currentTarget.ownerDocument.getElementById(id);
+      if (!note) return;
+      note.focus({preventScroll: true});
+      note.scrollIntoView({block: 'start', inline: 'nearest'});
+    }}>{number}</Link>;
+}
+
+function FootnoteNote({number, content}: {number: number; content: string}) {
+  const id = useFootnoteTargetId(number);
+  return <HStack as="aside" role="doc-footnote" id={id} aria-label={`Footnote ${number}`} tabIndex={-1}
+    gap={2} align="start" paddingInlineStart={2} style={footnoteStyle}>
+    <Text color="secondary" weight="semibold" aria-hidden="true">{number}.</Text>
+    <Markdown density="compact" headingLevelStart={4} components={markdownComponents}
+      plugins={mermaidFence.test(content) ? mermaidPlugins : undefined}>{content}</Markdown>
+  </HStack>;
+}
+
+const footnotePlugins = [createTranscriptFootnotes({
+  reference: {
+    render: ({node: {source, data: {label, number}}}) => number === undefined
+      ? source ?? `[^${label}]` : <FootnoteReference number={number} />,
+    toText: ({source, data: {label}}) => source ?? `[^${label}]`,
+  },
+  note: {
+    render: ({node: {source, data: {number, content}}}) => number === undefined
+      ? <Text as="p" display="block" style={plainStyle}>{source ?? content}</Text>
+      : <FootnoteNote number={number} content={content} />,
+    toText: ({source, data: {content}}) => source ?? content,
+  },
+})] as const;
+const footnoteAndMermaidPlugins = [...footnotePlugins, ...mermaidPlugins];
+
+function AssistantMarkdown({text, sessionId}: {text: string; sessionId?: string}) {
+  const scope = useId();
+  const footnotes = text.includes('[^');
+  const mermaid = mermaidFence.test(text);
+  const plugins = footnotes ? (mermaid ? footnoteAndMermaidPlugins : footnotePlugins) : (mermaid ? mermaidPlugins : undefined);
+  return <SessionContext.Provider value={sessionId}>
+    <FootnoteScopeContext.Provider value={scope}>
+      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>
+        {text}
+      </Markdown>
+    </FootnoteScopeContext.Provider>
+  </SessionContext.Provider>;
+}
+
 const outputStyle = {...plainStyle, maxHeight: '18rem', overflow: 'auto'} as const;
 const maxPreviewLength = 1_200;
 const maxPreviewLines = 12;
@@ -273,16 +337,7 @@ function ActivityRow({activity, text, autoExpandPreview, working}: {
 export const MessageContent = memo(function MessageContent({role, text, sessionId, activity, autoExpandPreview = false, working = false}: {
   role: string; text: string; sessionId?: string; activity?: TranscriptActivity; autoExpandPreview?: boolean; working?: boolean;
 }) {
-  if (role === 'assistant') {
-    // Only opt into the transform for potential Mermaid fences. The transform
-    // itself checks the parsed language and never acts on ordinary prose.
-    const plugins = /(?:```|~~~)\s*mermaid(?=\s|$)/.test(text) ? markdownPlugins : undefined;
-    return <SessionContext.Provider value={sessionId}>
-      <Markdown headingLevelStart={4} components={markdownComponents} data-transcript-message="" plugins={plugins}>
-        {text}
-      </Markdown>
-    </SessionContext.Provider>;
-  }
+  if (role === 'assistant') return <AssistantMarkdown text={text} sessionId={sessionId} />;
   if (activity) return <ActivityRow activity={activity} text={text} autoExpandPreview={autoExpandPreview} working={working} />;
   return <Text as="p" display="block" style={plainStyle} data-transcript-message="">{text}</Text>;
 });
