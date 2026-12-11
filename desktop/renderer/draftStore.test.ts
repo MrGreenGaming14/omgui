@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createDraftStore} from './draftStore';
-import {activeImages, changeDraftText, emptyDraft, pasteImages} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, emptyDraft, hasDraftContent, pasteImages} from './promptDraft';
 
 const text = (value: string) => changeDraftText(emptyDraft, value);
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
@@ -63,6 +63,22 @@ test('clearing visible text retains image bindings for native undo after navigat
   store.setDraft('second', text('another conversation'));
   const restored = changeDraftText(store.getSnapshot('first').draft, attached.text);
   assert.deepEqual(activeImages(restored).map(({file}) => file), [image]);
+});
+
+test('a file-only launch draft can move to a conversation, send, and be restored', () => {
+  const store = createDraftStore();
+  const notes = new File(['notes'], 'notes.txt');
+  const draft = addFiles(emptyDraft, [notes]).draft!;
+  store.setDraft(null, draft);
+  assert.equal(hasDraftContent(store.getSnapshot(null).draft), true);
+  store.moveNewDraft('session', draft, true);
+  assert.equal(store.getSnapshot(null).draft, emptyDraft);
+  const submitted = store.getSnapshot('session').draft;
+  assert.deepEqual(submitted.files.map(({file}) => file), [notes]);
+  store.take('session', submitted);
+  assert.equal(store.getSnapshot('session').draft, emptyDraft);
+  store.restore('session', submitted);
+  assert.deepEqual(store.getSnapshot('session').draft.files.map(({file}) => file), [notes]);
 });
 
 test('late launches transfer unchanged drafts but leave a newly edited launch draft behind', () => {

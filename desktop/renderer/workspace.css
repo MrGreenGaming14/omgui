@@ -359,6 +359,16 @@ body,
   padding: var(--spacing-1);
 }
 
+.composer-files {
+  max-block-size: 20dvh;
+  overflow-y: auto;
+  padding: var(--spacing-1);
+}
+
+.sent-files {
+  padding-block-start: var(--spacing-1);
+}
+
 .composer-image,
 .sent-image-border {
   border: thin solid var(--prompt-image-color);

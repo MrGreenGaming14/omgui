@@ -5,6 +5,7 @@ mod local_png;
 #[cfg(windows)]
 mod windows_image_file;
 mod runtime;
+mod sent_files;
 mod sent_images;
 mod transcript;
 mod user_tile_store;
@@ -189,11 +190,20 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
             }
         } else {
             let rows = projected["messages"].as_array_mut().expect("transcript message list");
-            app.visit_queued_prompts(&id, |sequence, text, images| {
-                let preview = if text.trim().is_empty() && images > 0 {
-                    format!("{images} image attachment{}", if images == 1 { "" } else { "s" })
+            app.visit_queued_prompts_summary(&id, |sequence, text, images, context| {
+                let files = context.map(sent_files::parse_manifest_files).unwrap_or_default();
+                let preview = if text.trim().is_empty() && (images > 0 || !files.is_empty()) {
+                    match (images, files.len()) {
+                        (i, 0) => format!("{i} image attachment{}", if i == 1 { "" } else { "s" }),
+                        (0, f) => format!("{f} file attachment{}", if f == 1 { "" } else { "s" }),
+                        (i, f) => format!("{i} image{}, {f} file attachment{}", if i == 1 { "" } else { "s" }, if f == 1 { "" } else { "s" }),
+                    }
                 } else { text.to_owned() };
-                rows.push(serde_json::json!({"id": queued_row_id(sequence), "role": "queued", "text": preview}));
+                let mut row = serde_json::json!({"id": queued_row_id(sequence), "role": "queued", "text": preview});
+                if !files.is_empty() {
+                    row["files"] = serde_json::to_value(&files).unwrap_or_else(|_| Value::Array(Vec::new()));
+                }
+                rows.push(row);
             });
         }
         Ok(projected.to_string())
@@ -324,8 +334,14 @@ enum SendResult {
     Queued { sequence: u64, task: tokio::task::JoinHandle<DeliveryOutcome> },
 }
 
+#[napi(object)]
+struct PromptFileInput {
+    pub name: String,
+    pub bytes: Buffer,
+}
+
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>) -> Result<AsyncBlock<SendOutcome>> {
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>, files: Option<Array<'_>>) -> Result<AsyncBlock<SendOutcome>> {
     let input = validate_session_id(&id).and_then(|()| {
         let mode = match mode.as_deref() {
             None => None,
@@ -333,11 +349,16 @@ fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Arr
             Some("queue") => Some(PromptMode::Queue),
             Some(_) => return Err(Error::new(Status::InvalidArg, "Message delivery must be 'steer' or 'queue'")),
         };
-        Ok((prompt_images(&text, images)?, mode))
+        let images = prompt_images(images)?;
+        let files = prompt_files(files)?;
+        if images.is_empty() && files.is_empty() && text.trim().is_empty() {
+            return Err(Error::new(Status::InvalidArg, "Enter a message to send"));
+        }
+        Ok((images, files, mode))
     });
     AsyncBlockBuilder::build_with_map(&env, async move {
-        let (images, mode) = input?;
-        send_prompt(data_dir, id, text, images, mode).await
+        let (images, files, mode) = input?;
+        send_prompt(data_dir, id, text, images, files, mode).await
     }, |env, result| {
         Ok(match result {
             SendResult::Settled(DeliveryOutcome { state, message }) => SendOutcome { state, message, row_id: None, delivery: None },
@@ -370,7 +391,7 @@ async fn withdraw_queued_message(data_dir: String, id: String, row_id: String) -
     }
 }
 
-fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
+fn prompt_images(images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> {
     let mut owned = Vec::new();
     if let Some(images) = images {
         if images.len() > sent_images::MAX_IMAGES {
@@ -390,17 +411,62 @@ fn prompt_images(text: &str, images: Option<Array<'_>>) -> Result<Vec<Vec<u8>>> 
             owned.push(bytes.to_vec());
         }
     }
-    if owned.is_empty() && text.trim().is_empty() {
-        return Err(Error::new(Status::InvalidArg, "Enter a message to send"));
+    Ok(owned)
+}
+
+fn prompt_files(files: Option<Array<'_>>) -> Result<Vec<sent_files::RawPromptFile>> {
+    let mut owned = Vec::new();
+    if let Some(files) = files {
+        if files.len() > sent_files::MAX_FILES {
+            return Err(Error::new(Status::InvalidArg, "Send at most 16 files at a time"));
+        }
+        let mut remaining = sent_files::MAX_BYTES;
+        owned.reserve_exact(files.len() as usize);
+        for index in 0..files.len() {
+            let item = files.get::<PromptFileInput>(index)?
+                .ok_or_else(|| Error::new(Status::InvalidArg, "Attached files must be { name, bytes } objects"))?;
+            sent_files::validate_file_name(&item.name)
+                .map_err(|reason| Error::new(Status::InvalidArg, reason))?;
+            if item.bytes.starts_with(sent_images::PNG_SIGNATURE) {
+                return Err(Error::new(Status::InvalidArg, "Send PNG attachments as images"));
+            }
+            remaining = remaining.checked_sub(item.bytes.len())
+                .ok_or_else(|| Error::new(Status::InvalidArg, "Attached files must total at most 32 MiB"))?;
+            owned.push(sent_files::RawPromptFile {
+                name: item.name,
+                bytes: item.bytes.to_vec(),
+            });
+        }
     }
     Ok(owned)
 }
 
-async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, mode: Option<PromptMode>) -> Result<SendResult> {
+async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec<u8>>, files: Vec<sent_files::RawPromptFile>, mode: Option<PromptMode>) -> Result<SendResult> {
     let lease = Lease::acquire(data_dir).await?;
     let app = {
         let _projects = lease.lock_projects().await;
         let app = lease.load().await?;
+        if !files.is_empty() {
+            let check_app = app.clone();
+            let check_id = id.clone();
+            let is_local = blocking(move || {
+                let dom = check_app.snapshot(&check_id)
+                    .map_err(|error| operation_error("Inspect session", error))?;
+                Ok(dom.root().is_some_and(|root| {
+                    root.str_attr(omgui_core::attr::ID) == Some(check_id.as_str())
+                        && root.str_attr(omgui_core::attr::NODE) == Some(check_app.node())
+                }))
+            }).await;
+            match is_local {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(SendResult::Settled(DeliveryOutcome::rejected(
+                        "File attachments are only supported in local sessions.".into(),
+                    )));
+                }
+                Err(error) => return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason))),
+            }
+        }
         if app.binding(&id).is_none() {
             if let Some(reason) = app.session_disconnect(&id) {
                 return Ok(SendResult::Settled(DeliveryOutcome::rejected(format!("Reconnect this session before sending. {reason}"))));
@@ -411,6 +477,12 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         }
         app
     };
+    if !files.is_empty() && sent_files::is_rename_command(&text)
+        && app.binding(&id).is_some_and(|binding| binding.harness() == "claude-code") {
+        return Ok(SendResult::Settled(DeliveryOutcome::rejected(
+            "Remove the attached files before using Claude’s /rename command.".into(),
+        )));
+    }
     let mut prompt = Prompt { text, ..Prompt::default() };
     let staged = if images.is_empty() {
         None
@@ -425,9 +497,26 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         (prompt.attachments, prompt.sent_images) = (attachments, keys);
         Some(staged)
     };
+    let staged_files = if files.is_empty() {
+        None
+    } else {
+        let dir = sent_images::session_dir(lease.data_dir(), &id);
+        let (batch, manifest) = match blocking(move || {
+            sent_files::persist(&dir, files).map_err(|error| operation_error("Store attached files", error))
+        }).await {
+            Ok(persisted) => persisted,
+            Err(error) => return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason))),
+        };
+        prompt.context = Some(match prompt.context {
+            Some(existing) if !existing.is_empty() => format!("{existing}\n\n{manifest}"),
+            _ => manifest,
+        });
+        Some(batch)
+    };
     let delivery = match app.send_with_mode(&id, prompt, mode).await {
         Ok(PromptDelivery::Queued { sequence, receipt }) => {
             let staged = staged.map(|staged| (staged, app.clone()));
+            let staged_files = staged_files.map(|batch| (batch, app.clone()));
             // Settle the attachments even if the JS caller disappears. Losing the
             // sender after dispatch starts is not proof of a rejection.
             let task = tokio::spawn(async move {
@@ -437,13 +526,20 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
                             blocking(move || staged.close().map_err(|error| operation_error("Remove withdrawn prompt images", error)))
                                 .await.unwrap_or_else(|error| eprintln!("{error}"));
                         }
+                        if let Some((batch, _)) = staged_files {
+                            blocking(move || batch.close().map_err(|error| operation_error("Remove withdrawn prompt files", error)))
+                                .await.unwrap_or_else(|error| eprintln!("{error}"));
+                        }
                         return DeliveryOutcome { state: "withdrawn".into(), message: None };
                     }
                     Ok(result) => DeliveryOutcome::from(result.map(|_| ())),
                     Err(_) => DeliveryOutcome::unconfirmed("The delivery receipt was lost.".into()),
                 };
                 if let Some((staged, app)) = staged {
-                    finish_sent_images(app, id, staged, delivery.state == "rejected").await;
+                    finish_sent_images(app.clone(), id.clone(), staged, delivery.state == "rejected").await;
+                }
+                if let Some((batch, app)) = staged_files {
+                    finish_sent_files(app, id, batch, delivery.state == "rejected").await;
                 }
                 delivery
             });
@@ -453,7 +549,10 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         Err(error) => DeliveryOutcome::from(Err(error)),
     };
     if let Some(staged) = staged {
-        finish_sent_images(app.clone(), id, staged, delivery.state == "rejected").await;
+        finish_sent_images(app.clone(), id.clone(), staged, delivery.state == "rejected").await;
+    }
+    if let Some(batch) = staged_files {
+        finish_sent_files(app.clone(), id, batch, delivery.state == "rejected").await;
     }
     Ok(SendResult::Settled(delivery))
 }
@@ -471,6 +570,23 @@ async fn finish_sent_images(app: Application, id: String, staged: tempfile::Temp
             }
             Ok(())
         }).await.unwrap_or_else(|error| eprintln!("Finish sent prompt images: {error}"));
+    } else {
+        let _ = staged.keep();
+    }
+}
+
+async fn finish_sent_files(app: Application, id: String, staged: tempfile::TempDir, rejected: bool) {
+    if rejected {
+        blocking(move || {
+            if sent_files::recorded(&app, &id, sent_files::batch_dir_name(&staged)) == Some(false) {
+                if let Err(error) = staged.close() {
+                    eprintln!("Remove rejected prompt files: {error}");
+                }
+            } else {
+                let _ = staged.keep();
+            }
+            Ok(())
+        }).await.unwrap_or_else(|error| eprintln!("Finish sent prompt files: {error}"));
     } else {
         let _ = staged.keep();
     }

@@ -24,7 +24,7 @@ import {SessionTreePanel} from './SessionTreePanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
-import {sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {emptyDraft, hasDraftContent, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createDraftStore} from './draftStore';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
@@ -481,7 +481,7 @@ function Workspace() {
   }
 
   async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
-    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
     patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
     drafts.take(session, submitted);
@@ -513,7 +513,7 @@ function Workspace() {
   async function start(sendDraft: boolean) {
     if (!harness || launching.current) return;
     const {draft} = drafts.getSnapshot(null);
-    if (sendDraft && !draft.text.trim()) return;
+    if (sendDraft && !hasDraftContent(draft)) return;
     launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;
@@ -709,10 +709,10 @@ function Workspace() {
                 onRewound={(rewoundSessionId, result) => {
                   if (result.draft) {
                     if (result.status === 'recovery') {
-                      updateDraft(null, {text: result.draft, images: [], lastImage: 0});
+                      updateDraft(null, {...emptyDraft, text: result.draft});
                       select(null, active?.project ?? undefined);
                     } else {
-                      updateDraft(rewoundSessionId, {text: result.draft, images: [], lastImage: 0});
+                      updateDraft(rewoundSessionId, {...emptyDraft, text: result.draft});
                       invalidate(rewoundSessionId);
                       focusEditor();
                     }
@@ -732,14 +732,23 @@ function Workspace() {
           : conversation.renderTile(tile, visible, detached)}
         renderUserTile={(instance, definition) =>
           <UserTileBody instance={instance} definition={definition} session={id} revision={operation?.revision} />} />
-      {page && <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
-        onOpenChange={open => { if (!open) setPage(null); }}>
-        <div className="page-dialog-body">
-          {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : page.name === 'Updates' ? <UpdatesPanel />
-            : <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined} initialSettings={page.accounts ? 'Accounts' : undefined} />}
-        </div>
-        <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
-      </Dialog>}
+      {page && (page.name === 'Settings' || page.name === 'Configs' ? (
+        <Dialog aria-label={page.name} className="preferences-dialog" isOpen width="min(92dvw, 64rem)" maxHeight="85dvh" padding={0}
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <DialogHeader title={page.name} hasDivider className="preferences-dialog-header"
+            onOpenChange={open => { if (!open) setPage(null); }} />
+          <PreferencesPanel page={page.name} initialConfig={page.rules ? 'Rules' : undefined}
+            initialSettings={page.accounts ? 'Accounts' : undefined} />
+        </Dialog>
+      ) : (
+        <Dialog aria-label={page.name} isOpen width="min(90vw, 48rem)" maxHeight="85dvh"
+          onOpenChange={open => { if (!open) setPage(null); }}>
+          <div className="page-dialog-body">
+            {page.name === 'Usage' ? <UsagePanel selection={page.selection} /> : <UpdatesPanel />}
+          </div>
+          <Button label="Close" size="sm" variant="secondary" onClick={() => setPage(null)} />
+        </Dialog>
+      ))}
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />

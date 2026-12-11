@@ -1,11 +1,14 @@
 import type {BusySendMode} from './preferences';
 import {
   isUserTileDefinitionId, MAX_USER_TILE_SOURCE_BYTES, MAX_USER_TILE_TITLE_BYTES, parseUserTileInstance,
-  type HarnessChoice, type PendingDecision, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
+  type HarnessChoice, type PendingDecision, type PromptFile, type SentFile, type SentImage, type SessionRow, type TileEvent, type TileNode, type Transcript,
   type TranscriptActivity, type TranscriptActivityPreview, type UserTileCatalog, type UserTileDef, type UserTileInput,
 } from './api';
 import { isTile, parseLayout, type LayoutState, type Tile } from '../renderer/tiling/model';
 import { MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES } from './promptImages';
+import {
+  hasPngSignature, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, validatePromptFileName,
+} from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {isNoteRevision, parseNoteProject} from './notes';
 import {localPngPath} from './localPng';
@@ -69,16 +72,13 @@ function parseHarnessId(value: unknown): string {
   return value;
 }
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-
 function parsePromptImages(value: unknown): Uint8Array[] {
   if (!Array.isArray(value) || value.length > MAX_PROMPT_IMAGES) {
     throw new TypeError(`Invalid prompt images: expected an array of at most ${MAX_PROMPT_IMAGES} PNG images`);
   }
   let totalBytes = 0;
   for (const image of value) {
-    if (!(image instanceof Uint8Array) || !ArrayBuffer.isView(image) ||
-        !PNG_SIGNATURE.every((byte, i) => image[i] === byte)) {
+    if (!(image instanceof Uint8Array) || !ArrayBuffer.isView(image) || !hasPngSignature(image)) {
       throw new TypeError('Invalid prompt image: expected PNG bytes');
     }
     totalBytes += image.byteLength;
@@ -89,16 +89,44 @@ function parsePromptImages(value: unknown): Uint8Array[] {
   return value;
 }
 
-export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?] {
-  if (args.length < 2 || args.length > 4) throw new TypeError('send expects 2 to 4 arguments');
-  const [id, text, images, mode] = args;
+function parsePromptFiles(value: unknown): PromptFile[] {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
+    throw new TypeError(`Invalid prompt files: expected an array of at most ${MAX_PROMPT_FILES} files`);
+  }
+  let totalBytes = 0;
+  const parsed: PromptFile[] = [];
+  for (const entry of value) {
+    if (!hasExactKeys(entry, ['name', 'bytes'])) {
+      throw new TypeError('Invalid prompt file: expected { name, bytes }');
+    }
+    const { name, bytes } = entry;
+    const nameError = typeof name === 'string' ? validatePromptFileName(name) : 'Attached file name must be a string.';
+    if (nameError) throw new TypeError(`Invalid prompt file name: ${nameError}`);
+    if (!(bytes instanceof Uint8Array) || !ArrayBuffer.isView(bytes)) {
+      throw new TypeError('Invalid prompt file: expected Uint8Array bytes');
+    }
+    if (hasPngSignature(bytes)) throw new TypeError('Send PNG attachments as images');
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_PROMPT_FILE_BYTES) {
+      throw new TypeError(`Invalid prompt files: total size exceeds ${MAX_PROMPT_FILE_BYTES} bytes`);
+    }
+    parsed.push({ name: name as string, bytes });
+  }
+  return parsed;
+}
+
+export function parseSend(args: readonly unknown[]): [string, string, Uint8Array[]?, BusySendMode?, PromptFile[]?] {
+  if (args.length < 2 || args.length > 5) throw new TypeError('send expects 2 to 5 arguments');
+  const [id, text, images, mode, files] = args;
   if (mode !== undefined && mode !== 'queue' && mode !== 'steer') throw new TypeError('Invalid busy send mode');
   const session = parseSessionId(id);
   const attachments = images === undefined ? undefined : parsePromptImages(images);
+  const attachedFiles = files === undefined ? undefined : parsePromptFiles(files);
   if (typeof text !== 'string' || text.length > MAX_MESSAGE_LENGTH || text.includes('\0') ||
-      (!attachments?.length && !/\S/.test(text))) {
-    throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one image`);
+      (!attachments?.length && !attachedFiles?.length && !/\S/.test(text))) {
+    throw new TypeError(`Invalid message: expected text of at most ${MAX_MESSAGE_LENGTH} characters without NUL, with nonblank text or at least one attachment`);
   }
+  if (attachedFiles !== undefined) return [session, text, attachments, mode, attachedFiles];
   if (mode !== undefined) return [session, text, attachments, mode];
   return attachments === undefined ? [session, text] : [session, text, attachments];
 }
@@ -481,6 +509,24 @@ function parseSentImages(value: unknown): SentImage[] {
   });
 }
 
+function parseSentFiles(value: unknown): SentFile[] {
+  if (!Array.isArray(value) || value.length > MAX_PROMPT_FILES) {
+    throw new TypeError('Invalid transcript files');
+  }
+  return value.map((file: unknown) => {
+    if (typeof file !== 'object' || file === null || Array.isArray(file)) {
+      throw new TypeError('Invalid transcript file');
+    }
+    const { name, kind, bytes } = file as Record<string, unknown>;
+    if (typeof name !== 'string' || validatePromptFileName(name) !== undefined ||
+        typeof kind !== 'string' || !kind || kind.length > 128 ||
+        typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_PROMPT_FILE_BYTES) {
+      throw new TypeError('Invalid transcript file');
+    }
+    return { name, kind, bytes };
+  });
+}
+
 function parseTranscriptActivityPreview(value: unknown): TranscriptActivityPreview {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new TypeError('Invalid transcript activity preview');
@@ -543,12 +589,13 @@ export function parseTranscript(json: string): Transcript {
       if (typeof message !== 'object' || message === null || Array.isArray(message)) {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
-      const { id, role, text, images, activity } = message as Record<string, unknown>;
+      const { id, role, text, images, files, activity } = message as Record<string, unknown>;
       if (typeof id !== 'string' || typeof role !== 'string' || typeof text !== 'string') {
         throw new TypeError(`Invalid transcript message at index ${index}`);
       }
       const projected: Transcript['messages'][number] = {id, role, text};
       if (images !== undefined) projected.images = parseSentImages(images);
+      if (files !== undefined) projected.files = parseSentFiles(files);
       if (activity !== undefined) projected.activity = parseTranscriptActivity(activity);
       return projected;
     }),

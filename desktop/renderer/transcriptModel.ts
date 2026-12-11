@@ -17,7 +17,12 @@ export function sameTranscript(previous: Transcript, next: Transcript) {
         && a?.preview?.output === b?.preview?.output && a?.preview?.startedAt === b?.preview?.startedAt
         && message.images?.length === other.images?.length
         && (!message.images || message.images.every((image, i) =>
-          image.key === other.images![i].key && image.label === other.images![i].label));
+          image.key === other.images![i].key && image.label === other.images![i].label))
+        && message.files?.length === other.files?.length
+        && (!message.files || message.files.every((file, i) => {
+          const next = other.files![i];
+          return file.name === next.name && file.kind === next.kind && file.bytes === next.bytes;
+        }));
     })
     && JSON.stringify(previous.decisions) === JSON.stringify(next.decisions);
 }

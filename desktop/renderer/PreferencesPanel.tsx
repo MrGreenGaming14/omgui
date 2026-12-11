@@ -1,6 +1,8 @@
-import {useCallback, useEffect, useState, type FormEvent, type ReactNode} from 'react';
+import {useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {Button} from '@astryxdesign/core/Button';
+import {VStack} from '@astryxdesign/core/Layout';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
+import {Switch} from '@astryxdesign/core/Switch';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {AccountsPanel} from './AccountsPanel';
 import {ThemeAppearance} from './ThemeAppearance';
@@ -322,8 +324,11 @@ function Tools() {
   </>;
 }
 
-const settingsTabs = ['General', 'Appearance', 'Accounts', 'Interop'] as const;
-export type SettingsTab = typeof settingsTabs[number];
+const settingsGroups = [
+  {label: 'Application', items: ['General', 'Appearance']},
+  {label: 'Connections', items: ['Accounts', 'Interop']},
+] as const;
+export type SettingsTab = typeof settingsGroups[number]['items'][number];
 
 function useSettingsEditor() {
   const fetch = useCallback(() => window.omgui.preferencesSettings(), []);
@@ -403,39 +408,105 @@ export function AppearanceSettings() {
 
 function GeneralOrInteropSettings({tab}: {tab: Exclude<SettingsTab, 'Appearance' | 'Accounts'>}) {
   const {value, error, reload, busy, notice, saveError, save} = useSettingsEditor();
+  const defaultHarnessId = useId();
+  const defaultHarnessHelpId = useId();
+  const busyModeLabelId = useId();
+  const busyModeHelpId = useId();
   if (!value) return <LoadState error={error} reload={reload} />;
+
+  const appRuleHarnesses = value.harnesses.filter(
+    (harness): harness is typeof harness & {appRules: boolean} => harness.appRules !== null,
+  );
 
   return <>
     <Heading level={2}>{tab}</Heading>
-    <div className="preferences-fields" aria-busy={busy}>
-      {tab === 'General' && <>
-        <label>Default harness<select value={value.defaultHarness} disabled={busy}
-          onChange={event => void save({kind: 'defaultHarness', value: event.currentTarget.value})}>
-          {!value.harnesses.some(h => h.id === value.defaultHarness) && <option value={value.defaultHarness}>{value.defaultHarness}</option>}
-          {value.harnesses.map(h => <option key={h.id} value={h.id}>{h.label}</option>)}
-        </select></label>
-        <Text type="supporting">Used when opening the new-session picker if that harness is available.</Text>
-        <Heading level={3}>Messages while busy</Heading>
-        <SegmentedControl label="Messages while busy" value={value.busyMessageMode} size="sm" isDisabled={busy}
-          onChange={mode => {
-            if (mode === 'queue' || mode === 'steer') void save({kind: 'busyMessageMode', value: mode});
-          }}>
-          <SegmentedControlItem value="queue" label="Queue" />
-          <SegmentedControlItem value="steer" label="Steer" />
-        </SegmentedControl>
-        <Text type="supporting">Both wait for the current turn to finish. Queue goes after earlier messages; Steer goes ahead of queued followups. Ctrl+Enter uses the other mode for one message.</Text>
+    <Text as="p" type="supporting">
+      {tab === 'General'
+        ? 'Default harness and message delivery behavior.'
+        : 'Cross-harness delegation and app-managed rules.'}
+    </Text>
+    <VStack gap={3} width="100%" className="preferences-groups" aria-busy={busy}>
+      {tab === 'General' ? <>
+        <VStack as="section" gap={3} className="preferences-group">
+          <Heading level={3}>Sessions</Heading>
+          <VStack className="preferences-setting-row">
+            <VStack gap={1} className="preferences-setting-copy">
+              <label htmlFor={defaultHarnessId}>Default harness</label>
+              <Text as="p" id={defaultHarnessHelpId} type="supporting">
+                Used when opening the new-session picker if that harness is available.
+              </Text>
+            </VStack>
+            <VStack className="preferences-setting-control">
+              <select id={defaultHarnessId} aria-describedby={defaultHarnessHelpId}
+                value={value.defaultHarness} disabled={busy}
+                onChange={event => void save({kind: 'defaultHarness', value: event.currentTarget.value})}>
+                {!value.harnesses.some(h => h.id === value.defaultHarness) &&
+                  <option value={value.defaultHarness}>{value.defaultHarness}</option>}
+                {value.harnesses.map(h => <option key={h.id} value={h.id}>{h.label}</option>)}
+              </select>
+            </VStack>
+          </VStack>
+        </VStack>
+        <VStack as="section" gap={3} className="preferences-group">
+          <Heading level={3}>Composer</Heading>
+          <VStack className="preferences-setting-row">
+            <VStack gap={1} className="preferences-setting-copy">
+              <Text as="p" id={busyModeLabelId} type="label">Messages while busy</Text>
+              <Text as="p" id={busyModeHelpId} type="supporting">
+                Both wait for the current turn to finish. Queue goes after earlier messages; Steer goes ahead of queued followups. Ctrl+Enter uses the other mode for one message.
+              </Text>
+            </VStack>
+            <VStack className="preferences-setting-control">
+              <SegmentedControl label="Messages while busy" aria-labelledby={busyModeLabelId}
+                aria-describedby={busyModeHelpId} value={value.busyMessageMode} size="sm" isDisabled={busy}
+                onChange={mode => {
+                  if (mode === 'queue' || mode === 'steer') void save({kind: 'busyMessageMode', value: mode});
+                }}>
+                <SegmentedControlItem value="queue" label="Queue" />
+                <SegmentedControlItem value="steer" label="Steer" />
+              </SegmentedControl>
+            </VStack>
+          </VStack>
+        </VStack>
+      </> : <>
+        <VStack as="section" gap={3} className="preferences-group">
+          <Heading level={3}>Delegation</Heading>
+          <Switch
+            label="Enable session interop"
+            description="Control app-provided cross-harness delegation and session tools for new sessions."
+            value={value.interopEnabled}
+            isDisabled={busy}
+            size="sm"
+            labelPosition="start"
+            labelSpacing="spread"
+            width="100%"
+            onChange={checked => void save({kind: 'interopEnabled', value: checked})}
+          />
+        </VStack>
+        <VStack as="section" gap={3} className="preferences-group">
+          <Heading level={3}>App rules</Heading>
+          <Text as="p" type="supporting">Let the app provide rules to harnesses without native rules integration.</Text>
+          {appRuleHarnesses.length > 0 && (
+            <VStack gap={2} className="preferences-switch-list">
+              {appRuleHarnesses.map(harness => (
+                <VStack key={harness.id} className="preferences-switch-row">
+                  <Switch
+                    label={harness.label}
+                    value={harness.appRules}
+                    isDisabled={busy}
+                    size="sm"
+                    labelPosition="start"
+                    labelSpacing="spread"
+                    width="100%"
+                    onChange={checked => void save({kind: 'appRules', harness: harness.id, value: checked})}
+                  />
+                </VStack>
+              ))}
+            </VStack>
+          )}
+        </VStack>
       </>}
-      {tab === 'Interop' && <>
-        <label className="preferences-checkbox"><input type="checkbox" checked={value.interopEnabled} disabled={busy}
-          onChange={event => void save({kind: 'interopEnabled', value: event.currentTarget.checked})} />Enable session interop</label>
-        <Text type="supporting">Control app-provided cross-harness delegation and session tools for new sessions.</Text>
-        <Heading level={3}>App rules</Heading>
-        <Text type="supporting">Let the app provide rules to harnesses without native rules integration.</Text>
-        {value.harnesses.map(harness => harness.appRules === null ? null :
-          <label key={harness.id} className="preferences-checkbox"><input type="checkbox" checked={harness.appRules} disabled={busy}
-            onChange={event => void save({kind: 'appRules', harness: harness.id, value: event.currentTarget.checked})} />{harness.label}</label>)}
-      </>}
-    </div>
+    </VStack>
     <Notice message={notice} error={saveError} />
   </>;
 }
@@ -446,24 +517,62 @@ function Settings({tab}: {tab: SettingsTab}) {
   return <GeneralOrInteropSettings tab={tab} />;
 }
 
-const configsTabs = ['Model roles', 'Agents', 'Skills', 'Tools & MCP', 'Rules'] as const;
-type ConfigsTab = typeof configsTabs[number];
+const configsGroups = [
+  {label: 'Models', items: ['Model roles']},
+  {label: 'Files', items: ['Rules', 'Agents', 'Skills']},
+  {label: 'Integrations', items: ['Tools & MCP']},
+] as const;
+type ConfigsTab = typeof configsGroups[number]['items'][number];
+
+function NavGroup<T extends string>({label, items, active, onSelect}: {
+  label: string; items: readonly T[]; active: T; onSelect: (tab: T) => void;
+}) {
+  const labelId = useId();
+  return (
+    <VStack gap={1} role="group" aria-labelledby={labelId} className="preferences-nav-group">
+      <Text as="p" id={labelId} type="supporting" color="secondary" className="preferences-nav-label">{label}</Text>
+      {items.map(tab => {
+        const current = tab === active;
+        return (
+          <Button
+            key={tab}
+            label={tab}
+            size="sm"
+            variant={current ? 'secondary' : 'ghost'}
+            className="preferences-nav-item"
+            aria-current={current ? 'page' : undefined}
+            onClick={() => onSelect(tab)}
+          />
+        );
+      })}
+    </VStack>
+  );
+}
 
 export function PreferencesPanel({page, initialConfig = 'Model roles', initialSettings = 'General'}: {
   page: 'Configs' | 'Settings'; initialConfig?: ConfigsTab; initialSettings?: SettingsTab;
 }) {
   const [config, setConfig] = useState<ConfigsTab>(initialConfig);
   const [settings, setSettings] = useState<SettingsTab>(initialSettings);
-  return <div className="preferences-panel">
-    <nav className="preferences-actions" aria-label={`${page} sections`}>
-      {page === 'Configs' ? configsTabs.map(tab => <Button key={tab} size="sm" label={tab} aria-pressed={config === tab}
-        variant={config === tab ? 'primary' : 'ghost'} onClick={() => setConfig(tab)} />)
-        : settingsTabs.map(tab => <Button key={tab} size="sm" label={tab} aria-pressed={settings === tab}
-          variant={settings === tab ? 'primary' : 'ghost'} onClick={() => setSettings(tab)} />)}
+  const contentRef = useRef<HTMLElement>(null);
+  const activeTab = page === 'Settings' ? settings : config;
+
+  useEffect(() => {
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+      contentRef.current.scrollLeft = 0;
+    }
+  }, [page, activeTab]);
+
+  return <VStack gap={0} className="preferences-panel preferences-shell">
+    <nav className="preferences-nav" aria-label={`${page} sections`}>
+      {page === 'Configs'
+        ? configsGroups.map(group => <NavGroup<ConfigsTab> key={group.label} label={group.label} items={group.items} active={config} onSelect={setConfig} />)
+        : settingsGroups.map(group => <NavGroup<SettingsTab> key={group.label} label={group.label} items={group.items} active={settings} onSelect={setSettings} />)}
     </nav>
-    <section className="preferences-content" aria-label={page === 'Settings' ? settings : config}>
+    <section ref={contentRef} className="preferences-content" aria-label={activeTab} tabIndex={0}>
       {page === 'Settings' ? <Settings tab={settings} /> : config === 'Model roles' ? <ModelRoles /> : config === 'Tools & MCP' ? <Tools />
         : <DocumentConfigs key={config} tab={config === 'Rules' ? 'rules' : config === 'Agents' ? 'agents' : 'skills'} />}
     </section>
-  </div>;
+  </VStack>;
 }
