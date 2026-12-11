@@ -32,6 +32,9 @@ export const TILE_CATALOG = [
   {id: 'appearance', title: 'Appearance', icon: 'wrench'},
   {id: 'screen.sessions', title: 'Sessions', icon: 'viewColumns'},
   {id: 'screen.projects', title: 'Projects', icon: 'folder'},
+  {id: 'screen.models', title: 'Models', icon: 'viewColumns'},
+  {id: 'screen.agents', title: 'Agent Definitions', icon: 'notes'},
+  {id: 'screen.workflows', title: 'Workflows', icon: 'arrowsUpDown'},
 ] as const satisfies readonly TileCatalogEntry[];
 
 export type BuiltinTile = (typeof TILE_CATALOG)[number]['id'];

@@ -45,6 +45,12 @@ pub enum Rules {
 #[derive(Clone, Debug)]
 pub struct WorkflowSnapshot { config: Snapshot, rules: Snapshot }
 
+impl WorkflowSnapshot {
+    pub fn contents(&self) -> [Option<&[u8]>; 2] {
+        [self.config.contents(), self.rules.contents()]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkflowFiles { pub config: PathBuf, pub rules: PathBuf }
 

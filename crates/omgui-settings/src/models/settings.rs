@@ -338,13 +338,15 @@ fn write_custom_provider(models: &mut ModelsYml, old: Option<&CustomProvider>, n
         }
         edits.push(("api", text(&new.api)));
     }
-    if changed(|p| &p.api_key_env) {
+    // A newly configured endpoint may share an existing credential-only provider.
+    // Neither an absent key nor the default auth mode is an instruction to erase its credentials.
+    if old.is_some_and(|old| old.api_key_env != new.api_key_env) || old.is_none() && !new.api_key_env.is_empty() {
         if !new.api_key_env.is_empty() && !is_env_var_name(&new.api_key_env) {
             return refuse("an environment variable name is upper case letters, digits and `_`");
         }
         edits.push(("apiKey", text(&new.api_key_env)));
     }
-    if old.is_none_or(|old| old.auth != new.auth) {
+    if old.is_some_and(|old| old.auth != new.auth) || old.is_none() && new.auth != AuthMode::ApiKey {
         edits.push(("auth", (old.is_some() || new.auth != AuthMode::ApiKey).then(|| ystr(new.auth.as_str()))));
     }
     if old.is_none_or(|old| old.models != new.models) {

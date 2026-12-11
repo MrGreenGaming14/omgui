@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+
+const native = createRequire(import.meta.url)('./omgui_app.node');
+const unsupported = {skip: process.platform === 'win32'};
+
+async function fixture(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'omgui-domain-screens-')));
+  const data = join(dir, 'data');
+  const omp = join(dir, 'omp');
+  const agentDir = join(dir, 'agent');
+  t.after(async () => {
+    await native.shutdown(data);
+    await rm(dir, {recursive: true, force: true});
+  });
+  await mkdir(data);
+  await mkdir(join(agentDir, 'agents'), {recursive: true});
+  await writeFile(join(data, 'config.toml'), `version = 1\n[harness.executables]\nomp = ${JSON.stringify(omp)}\n`);
+  await writeFile(join(agentDir, 'config.yml'), 'modelRoles:\n  default: test/small\n  RESEARCH: test/small\n');
+  await writeFile(omp, `#!${process.execPath}
+const {createInterface} = require('node:readline');
+const [first, second] = process.argv.slice(2);
+if (first === 'config' && second === 'path') { console.log(${JSON.stringify(agentDir)}); process.exit(0); }
+if (first === 'models' && second === 'ls') { console.log('[]'); process.exit(0); }
+const emit = value => console.log(JSON.stringify(value));
+emit({type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1, 2], maxFrameBytes: 1048576});
+const model = {provider: 'test', id: 'small', name: 'Example small'};
+const answers = {
+  negotiate_protocol: {protocolVersion: 2},
+  get_available_models: {models: [model]},
+  get_login_providers: {providers: [{id: 'test', name: 'Example Provider', available: true, authenticated: true}]},
+  get_model_picker: {rows: []},
+  get_state: {sessionId: 'fixture', sessionFile: '/tmp/fixture.jsonl', model, isStreaming: false, dumpTools: []},
+};
+createInterface({input: process.stdin}).on('line', line => {
+  const {id, type} = JSON.parse(line);
+  emit({type: 'response', id, command: type, success: Object.hasOwn(answers, type), data: answers[type]});
+});
+`, {mode: 0o755});
+  return {data, dir, agentDir};
+}
+
+test('catalog resolves roles and model overrides or new endpoints preserve provider credentials', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const path = join(agentDir, 'models.yml');
+  await writeFile(path, 'providers:\n  test:\n    apiKey: fixture-private-value\n    auth: oauth\n');
+  const catalog = JSON.parse(await native.modelsCatalog(data));
+  assert.deepEqual(catalog.models.find(row => row.selector === 'test/small'), {
+    selector: 'test/small', name: 'Example small', provider: 'Example Provider',
+  });
+  assert.equal(catalog.roles.find(row => row.role === 'RESEARCH')?.selector, 'test/small');
+  const before = await native.modelsSettings(data);
+  assert.doesNotMatch(before, /fixture-private-value/);
+  const saved = JSON.parse(await native.modelsEdit(data, JSON.parse(before).revision, JSON.stringify({
+    kind: 'override', value: {selector: 'test/small', fields: {contextWindow: 32768, reasoning: false}},
+  })));
+  assert.deepEqual(saved.overrides.find(row => row.selector === 'test/small')?.fields, {contextWindow: 32768, reasoning: false});
+  assert.match(await readFile(path, 'utf8'), /apiKey: fixture-private-value/);
+  const provider = JSON.parse(await native.modelsEdit(data, saved.revision, JSON.stringify({
+    kind: 'customProvider', value: {id: 'test', baseUrl: 'https://example.com', api: '', models: []},
+  })));
+  assert.equal(provider.customProviders.find(row => row.id === 'test')?.baseUrl, 'https://example.com');
+  assert.match(await readFile(path, 'utf8'), /apiKey: fixture-private-value/);
+  assert.match(await readFile(path, 'utf8'), /auth: oauth/);
+});
+
+test('editing a disabled project agent preserves its unknown front matter and rejects stale edits', unsupported, async t => {
+  const {data, dir} = await fixture(t);
+  const project = join(dir, 'project');
+  const agents = join(project, '.omp', 'agents');
+  const path = join(agents, 'scout.md.disabled');
+  await mkdir(agents, {recursive: true});
+  await writeFile(path, '---\nname: scout\ndescription: Old description\nfutureField: keep-me\n---\nOld prompt.\n');
+  const {agents: [original]} = JSON.parse(await native.agentDefinitions(data, project));
+  assert.equal(original.scope, 'project');
+  const base = {id: original.id, revision: original.revision};
+  const input = {kind: 'save', base, template: null, replace: null,
+    draft: {name: 'scout', description: 'Find sources', model: ['@default', 'test/small'], thinking: 'low', tools: [], spawns: [], body: 'New prompt.\n'}};
+  const saved = JSON.parse(await native.agentDefinitionEdit(data, project, JSON.stringify(input)));
+  assert.equal(saved.listing.agents.find(row => row.id === saved.selected).enabled, false);
+  assert.match(await readFile(path, 'utf8'), /futureField: keep-me[\s\S]*New prompt\./);
+  await assert.rejects(native.agentDefinitionEdit(data, project, JSON.stringify(input)), /Changed on disk/);
+  await assert.rejects(readFile(join(agents, 'scout.md')), {code: 'ENOENT'});
+});
+
+test('saving managed workflow routing round-trips rules without overwriting unrelated edits', unsupported, async t => {
+  const {data, agentDir} = await fixture(t);
+  const path = join(agentDir, 'RULES.md');
+  await writeFile(path, '# Rules\n\nExisting instructions.\n');
+  const before = JSON.parse(await native.workflowDefinitions(data));
+  const rules = {kind: 'managed', name: 'Research', description: 'Research sources', allowed: ['scout'], disallowed: ['writer'],
+    notes: 'Keep citations.', routing: [{agent: 'scout', note: 'Find sources.'}], steps: ['Look up sources.', 'Summarize.'],
+    blocks: [{heading: 'Naming', text: 'Use canonical names.'}]};
+  const edit = {kind: 'save', previousRole: 'RESEARCH', workflow: {role: 'RESEARCH', models: ['test/small'], rules}};
+  await native.workflowEdit(data, before.revision, JSON.stringify(edit));
+  const after = JSON.parse(await native.workflowDefinitions(data));
+  assert.deepEqual(after.workflows.find(row => row.role === 'RESEARCH')?.rules, rules);
+  assert.match(await readFile(path, 'utf8'), /^# Rules\n\nExisting instructions\./);
+  await assert.rejects(native.workflowEdit(data, before.revision, JSON.stringify(edit)), /Changed on disk/);
+});
