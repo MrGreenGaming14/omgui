@@ -820,6 +820,13 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
   assert.deepEqual(geometry.sidebar.tabs, [['sidebar', 'true']]);
   assert.deepEqual(geometry.chat.tabs, [['chat', 'true']]);
   assert.deepEqual(geometry.decisions.tabs, [['decisions', 'true'], ['composer', 'false']]);
+  const chatHeight = geometry.chat.bounds.height;
+  const stackHeight = chatHeight + geometry.decisions.bounds.height;
+  const matchesPane = (pane, {id, tabs}) => pane?.id === id && pane.tabs?.length === tabs.length &&
+    tabs.every(([tile, selected], index) => pane.tabs[index] === tile && (pane.active === tile) === (selected === 'true'));
+
+  // An earlier queued save can already have Decisions focused. Wait for the
+  // final tab move and divider resize too, allowing for CSS pixel rounding.
   let saved;
   const layout = await waitFor(async () => {
     const raw = await readFile(layoutPath, 'utf8').catch(error => {
@@ -827,9 +834,11 @@ async function exerciseWorkspaceFocus(window, checkpoint) {
       throw error;
     });
     saved = raw && JSON.parse(raw);
-    const lower = saved?.root.second?.second;
-    return lower?.id === geometry.decisions.id && lower.active === 'decisions' && saved.focus === lower.id && saved;
-  }, () => `The host did not save the lower pane as focused with Decisions selected: ${JSON.stringify(saved)}`);
+    const stack = saved?.root.second;
+    return saved?.focus === geometry.decisions.id && matchesPane(saved.root.first, geometry.sidebar) &&
+      matchesPane(stack?.first, geometry.chat) && matchesPane(stack?.second, geometry.decisions) &&
+      Math.abs(stack.ratio * stackHeight - chatHeight) <= 1 && saved;
+  }, () => `The host did not save the resized layout with Decisions focused: ${JSON.stringify(saved)}`);
   const focus = await evaluate(contents, decisionsKeyboardFocus);
   assert.ok(focus.decisions, `Decisions must have keyboard focus before closing the window, not ${focus.target}`);
   await screenshot(contents, 'workspace-focus-before');
