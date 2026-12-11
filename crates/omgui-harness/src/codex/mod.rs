@@ -5,7 +5,7 @@ pub mod rollout;
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer, startup_error};
 use crate::kit::{Framing, Inbound, JsonRpc2, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, ElementKind, MessageStatus, NodeId, PatchSink, Role, SCHEMA_VERSION, SessionMode, attr};
@@ -306,6 +306,8 @@ impl CodexSession {
         open: Open<'_>,
         attach: impl FnOnce(&str, Option<&str>, &DomWriter) -> Result<Mapper>,
     ) -> Result<Self> {
+        // Codex has no verified launch that runs a sandbox worker without host tools or settings.
+        refuse_sandbox_launch("Codex", &config)?;
         let boot = async move {
             let mut command = crate::kit::proc::session_command(&config, &adapter.executable);
             command.args(mcp_overrides(&config)).args(["app-server", "--listen", "stdio://"]);

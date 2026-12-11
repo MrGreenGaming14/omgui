@@ -4,7 +4,7 @@ use crate::claude::{HARNESS, activity::{Activity, Deadline}, apps, attachments, 
 use crate::kit::rpc::{STARTUP_TIMEOUT, Writer};
 use crate::kit::{Framing, Inbound, Incoming, NativeCodec, RpcError, StdioRpc};
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint};
+use omgui_contracts_harness::{Adapter, Answer, Availability, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, McpApp, McpAppPermission, McpAuthChallenge, McpAuthStatus, ModelSelection, ModelSwitch, PreparedRewindFork, Prompt, RecoveredInput, RewindBinding, RewindOutcome, RewindReceipt, RewindRecorder, SessionConfig, SessionEvent, SessionOption, SessionState, SubagentTranscript, VerifiedRewindCheckpoint, refuse_sandbox_launch};
 use omgui_contracts_account::McpTransport;
 use omgui_contracts_base::tools::{self, CallCtx, ToolSpec};
 use omgui_core::{DecisionKind, Dom, DomWriter, Draft, ElementKind, JobStatus, MemorySink, MessageStatus, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, Value as V, attr};
@@ -102,6 +102,9 @@ impl ClaudeAdapter {
     }
 
     async fn launch_with_retry(&self, mut config: SessionConfig, mapper: Mapper, resume: &[String], recovery: LaunchRecovery) -> Result<Box<dyn HarnessSession>> {
+        // Claude Code has no verified launch that runs a sandbox worker without host tools,
+        // extensions or project settings, so it must not start one with the caller's policy.
+        refuse_sandbox_launch(HARNESS, &config)?;
         mapper.restore_effort(&mut config);
         let retry_config = (!config.mcp_servers.is_empty()).then(|| config.clone());
         let (error, retry) = match self.launch_once(config, mapper, resume, false).await {

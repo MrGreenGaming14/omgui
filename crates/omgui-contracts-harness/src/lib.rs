@@ -26,6 +26,15 @@ pub fn unsupported(harness: &str, what: &str) -> Error {
     Error::new(Errc::Unsupported, format!("{harness} doesn't support {what}"))
 }
 
+/// Refuse a launch marked sandbox-only unless the adapter enforces that policy.
+///
+/// Adapters that don't implement it call this before starting, so a worker's harness can never
+/// fall back to the caller's unrestricted launch.
+pub fn refuse_sandbox_launch(harness: &str, config: &SessionConfig) -> Result<()> {
+    if config.sandbox_only { return Err(unsupported(harness, "sandbox-only launches")) }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RewindBinding {
     pub session_id: String,
@@ -224,6 +233,11 @@ pub struct SessionConfig {
     pub disabled_tools: Vec<String>,
     /// Tools the harness may run without asking, in its native naming.
     pub allowed_tools: Vec<String>,
+    /// Launch a sandbox worker's outer harness with only the explicitly registered host tools:
+    /// no native tools, extensions, MCP servers, skills, rules or tool configuration. Only an
+    /// adapter that reports [`Capabilities::sandbox_only`] may receive this; every other adapter
+    /// refuses the launch instead of starting with the caller's full-access session.
+    pub sandbox_only: bool,
     pub env: BTreeMap<String, String>,
     pub executable: Option<PathBuf>,
     pub named: bool,
@@ -236,7 +250,7 @@ impl std::fmt::Debug for SessionConfig {
         d.field("session_id", &self.session_id).field("node", &self.node).field("cwd", &self.cwd);
         d.field("project", &self.project).field("model", &self.model).field("mode", &self.mode);
         d.field("approval_mode", &self.approval_mode).field("host_tools", &self.host_tools.len());
-        d.field("mcp_servers", &self.mcp_servers.len()).finish_non_exhaustive()
+        d.field("mcp_servers", &self.mcp_servers.len()).field("sandbox_only", &self.sandbox_only).finish_non_exhaustive()
     }
 }
 

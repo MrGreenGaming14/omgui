@@ -13,7 +13,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {ToastViewport} from '@astryxdesign/core/Toast';
 import {PlusIcon} from './SidebarIcons';
-import {Text} from '@astryxdesign/core/Text';
+import {Heading, Text} from '@astryxdesign/core/Text';
 import {FilesPanel} from './FilesPanel';
 import {TerminalPanel} from './TerminalPanel';
 import {DiffPanel} from './DiffPanel';
@@ -36,6 +36,7 @@ import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
+import {SandboxPanel, ToolsPanel} from './ToolsPanel';
 import {sessionLaunchChoices, clearSessionLaunchChoices} from './SessionControls';
 import {UsagePanel} from './Usage';
 import type {UsageSelection} from './usageModel';
@@ -48,11 +49,12 @@ import {PeersTile} from './PeersPanel';
 import {RemoteShellPanel} from './RemoteShellPanel';
 import {TileWorkbench, type TileAuthorStart, type TileWorkbenchCommands} from './tiling/TileWorkbench';
 import {electronLayoutToProfileLayout, profileLayoutForSave, profileLayoutToElectronLayout} from './tiling/model';
-import type {ProfileLayout} from '../shared/profiles';
+import type {ProfileButtonContext, ProfileLayout} from '../shared/profiles';
 import {ProfilesPanel} from './ProfilesPanel';
 import {ButtonsPanel} from './ButtonsPanel';
 import {ProfileButtonBar, useButtonRunner} from './ProfileButtons';
 import {buttonShortcuts, type RendererActionHost} from './buttonActions';
+import {buildButtonContext} from './buttonContext';
 import {createActionSession} from './actionSession';
 import {placedButtons} from './profilesModel';
 import {profilesStore, useProfiles} from './profilesStore';
@@ -61,7 +63,7 @@ import {UserTileBody} from './UserTile';
 import {UserTileAuthor} from './UserTileAuthor';
 import './workspace.css';
 import './theme.css';
-import {attachTheme, editTheme, refreshTheme} from './liveTheme';
+import {activeThemeId, attachTheme, editTheme, refreshTheme} from './liveTheme';
 
 type SessionKey = string | null;
 type SendFeedback = {message: string; failed?: boolean};
@@ -440,11 +442,24 @@ function Workspace() {
     }
   }, [compact, focusEditor, id, sections, select, showPicker]);
 
-  const actionHost = useRef<Omit<RendererActionHost, 'notify'>>(null!);
+  const actionHost = useRef<Omit<RendererActionHost, 'notify' | 'runShell'>>(null!);
   const [actionSession] = useState(createActionSession);
   const getActionHost = useCallback(() => actionHost.current, []);
-  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.origin);
-  const buttonBindings = useMemo(() => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform).bindings, [activeProfile]);
+  const buttonContext = useCallback((): ProfileButtonContext => buildButtonContext({
+    session: id,
+    busy: Boolean(operations.get(id)?.send || operations.get(id)?.interrupt),
+    project: selectedProject ?? null,
+    profile: activeProfile?.slug ?? '',
+    theme: activeThemeId(),
+    layout: workbench.current?.getLayout(),
+    draft: drafts.getSnapshot(id).draft.text,
+  }), [activeProfile, drafts, id, operations, selectedProject]);
+  const {run: runButton, dialog: buttonDialog} = useButtonRunner(getActionHost, activeProfile?.slug ?? null, buttonContext);
+  const buttonShortcutState = useMemo(
+    () => buttonShortcuts(activeProfile?.buttons ?? [], navigator.platform, activeProfile?.origin),
+    [activeProfile],
+  );
+  const buttonBindings = buttonShortcutState.bindings;
   const topbarButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'topbar') : [], [activeProfile]);
   const composerButtons = useMemo(() => activeProfile ? placedButtons(activeProfile.bars, activeProfile.buttons, 'composer') : [], [activeProfile]);
 
@@ -768,6 +783,12 @@ function Workspace() {
       actionSession.move(destination);
       if (destination !== undefined) select(destination);
     },
+    interruptSession: async () => {
+      const session = actionSession.resolve(id);
+      if (!session) throw new Error('No active session to interrupt.');
+      await interruptSession(session);
+    },
+    focusComposer: focusEditor,
     focusSidebarSearch: () => runWorkspaceCommand('sidebar.search'),
     toggleSessionPin: async () => {
       const session = actionSession.resolve(id);
@@ -946,6 +967,10 @@ function Workspace() {
             ? <PeersTile screen shown={visible.has(tile)} onSessionForked={sessionForked} />
           : tile === 'remote-shell'
             ? <RemoteShellPanel shown={visible.has(tile)} />
+          : tile === 'tools'
+            ? <section className="standalone-tools" aria-label="Tools"><ToolsPanel shown={visible.has(tile)} detached={detached} /></section>
+          : tile === 'sandbox'
+            ? <section className="standalone-sandbox" aria-label="Sandbox"><SandboxPanel shown={visible.has(tile)} detached={detached} /></section>
           : tile === 'files' || tile === 'terminal' || tile === 'diff'
             ? visible.has(tile) && <ProjectTool tile={tile} active={active} detached={detached} />
           : <ConversationTile tile={tile} visible={visible} detached={detached} />}
@@ -977,13 +1002,30 @@ function Workspace() {
       {shortcutsOpen && <Dialog aria-label="Keyboard shortcuts" isOpen width="min(90vw, 34rem)" maxHeight="85dvh"
         onOpenChange={open => { if (!open) setShortcutsOpen(false); }}>
         <DialogHeader title="Keyboard shortcuts" onOpenChange={setShortcutsOpen} />
-        <VStack className="page-dialog-body" gap={0}>
+        <VStack className="page-dialog-body" gap={3}>
           <List edge="flush" density="compact" hasDividers>
             {KEYMAP.map(entry => (
               <ListItem key={entry.id} label={entry.label}
                 endContent={<Text type="code" color="secondary">{formatShortcut(entry.keys, navigator.platform)}</Text>} />
             ))}
           </List>
+          {buttonBindings.length > 0 && (
+            <VStack gap={1}>
+              <Heading level={3}>Profile buttons</Heading>
+              <List edge="flush" density="compact" hasDividers>
+                {buttonBindings.map(binding => (
+                  <ListItem key={binding.value.id} label={`Button: ${binding.value.label}`}
+                    description={binding.eligibility.summary}
+                    endContent={<Text type="code" color="secondary">
+                      {formatShortcut(binding.keys, navigator.platform)}
+                    </Text>} />
+                ))}
+              </List>
+            </VStack>
+          )}
+          {buttonShortcutState.notices.map(notice => (
+            <Text key={notice} type="supporting" color="secondary">{notice}</Text>
+          ))}
         </VStack>
         <HStack hAlign="end">
           <Button label="Close" size="sm" variant="secondary" onClick={() => setShortcutsOpen(false)} />

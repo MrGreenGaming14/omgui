@@ -5,9 +5,10 @@ use omgui_bus::{Authorize, NodeKey, Persist, SessionId, SessionWriter, WriterCon
 use omgui_core::{Dom, Draft, ElementKind, NodeId, Patch, PatchSink, SessionMode, Value, attr};
 use omgui_sandbox::isolation::{apply_patch, patch_files};
 use omgui_sandbox::proto::ExecRequest;
-use omgui_sandbox::{Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
+use omgui_sandbox::{Admission, Approvals, Machine, OpenJournal, Sandbox, SandboxEvent, SandboxKind, SandboxService, SandboxSpec, SandboxTaskResult, StubClient};
 use omgui_util::error::{Errc, Error, Result};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::Notify;
 
@@ -101,6 +102,14 @@ struct Scripted {
     asks: bool,
     check: Option<fn(&SessionConfig)>,
     log: Arc<Mutex<Vec<String>>>,
+    /// Report no sandbox-only launch support, for the adapters that must be refused.
+    without_sandbox: bool,
+    /// Keeps the worker busy until its run is cancelled.
+    hang: bool,
+    /// Signals that a worker session started.
+    started: Arc<Notify>,
+    /// Signals that a worker session's shutdown returned.
+    closed: Arc<Notify>,
 }
 
 struct Session {
@@ -109,7 +118,9 @@ struct Session {
     sink: Arc<dyn PatchSink>,
     calls: Calls,
     asks: bool,
+    hang: bool,
     answered: Notify,
+    closed: Arc<Notify>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -126,12 +137,18 @@ impl Session {
 #[async_trait]
 impl Adapter for Scripted {
     fn harness(&self) -> &'static str { "scripted" }
-    fn capabilities(&self) -> Capabilities { Capabilities::default() }
+    fn capabilities(&self) -> Capabilities {
+        let caps = Capabilities::builder();
+        if self.without_sandbox { caps.build() } else { caps.host_tools().sandbox_only().build() }
+    }
     async fn start(&self, config: SessionConfig, sink: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
+        assert!(config.sandbox_only, "the worker's harness must launch sandbox-only");
         assert!(!config.host_tools.is_empty() && config.host_tools.iter().all(|tool| tool.name.starts_with("sandbox_") && tool.name != "sandbox_task"));
         self.check.inspect(|check| check(&config));
         let (calls, asks, log) = (self.calls, self.asks, Arc::clone(&self.log));
-        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, answered: Notify::new(), log }))
+        let (hang, closed) = (self.hang, Arc::clone(&self.closed));
+        self.started.notify_one();
+        Ok(Box::new(Session { tools: config.host_tools, id: config.session_id, sink, calls, asks, hang, answered: Notify::new(), closed, log }))
     }
     async fn resume(&self, _: SessionConfig, _: &Dom, _: Arc<dyn PatchSink>) -> Result<Box<dyn HarnessSession>> {
         Err(Error::new(Errc::Unsupported, "unexpected resume"))
@@ -160,13 +177,17 @@ impl HarnessSession for Session {
     fn harness(&self) -> &'static str { "scripted" }
     fn state(&self) -> SessionState { SessionState::Idle }
     async fn wait_idle(&self) -> Result<()> {
+        if self.hang { std::future::pending::<()>().await; }
         if self.asks {
             self.answered.notified().await;
             self.call().await?;
         }
         Ok(())
     }
-    async fn shutdown(&self) -> Result<()> { Ok(()) }
+    async fn shutdown(&self) -> Result<()> {
+        self.closed.notify_one();
+        Ok(())
+    }
 }
 
 async fn connect(root: &Path) -> (StubClient, Sandbox) {
@@ -228,7 +249,7 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
         asks: true,
         check: Some(|config| {
             assert_eq!(config.env.get("HOST_API_KEY").map(String::as_str), Some("host-only-value"));
-            assert!(config.mcp_servers.is_empty() && config.disabled_tools.iter().any(|name| name == "bash"));
+            assert!(config.mcp_servers.is_empty() && config.sandbox_only, "the worker's harness may load no host configuration");
             assert!(!config.cwd.join("tracked.txt").exists(), "the harness cwd shows the workspace");
         }),
         ..Scripted::default()
@@ -265,6 +286,119 @@ async fn an_isolated_run_keeps_secrets_on_the_host_and_returns_the_patch() {
     apply_patch(repo.path(), patch.as_bytes()).unwrap();
     assert_eq!(std::fs::read_to_string(repo.path().join("notes/hello.txt")).unwrap().replace("\r\n", "\n"), "from the sandbox\n");
     assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap().replace("\r\n", "\n"), "changed\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admitted_run_is_rechecked_before_any_provider_starts() {
+    let repo = repository();
+    // Reaching this provider would report a spawn error; the admission must answer first.
+    let seen = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&seen);
+    let service = service().with_stub(Some(std::env::temp_dir().join("omgui-missing-sandbox-stub")))
+        .with_observer(Arc::new(move |_| { observed.fetch_add(1, Ordering::Relaxed); }));
+    let mut events = service.subscribe();
+    let template = SessionConfig { session_id: "parent".into(), cwd: repo.path().into(), ..SessionConfig::default() };
+    let admission = Admission {
+        kinds: Some(vec![SandboxKind::Local]),
+        lock_options: true,
+        approvals: Approvals::Deny,
+        check: Some(Arc::new(|ctx: &omgui_sandbox::CallCtx| {
+            if ctx.session_id == "parent" { Ok(()) } else { Err(Error::new(Errc::PermissionDenied, "the caller is not admitted")) }
+        })),
+        cancel: None,
+    };
+    let spec = service.host_tool_admitted(Arc::new(Scripted::default()), &template, admission).expect("the local provider is offered");
+    assert!(spec.input_schema["properties"].get("options").is_none(), "a locked tool advertises no options");
+
+    let denied = (spec.run)(CallCtx { session_id: "delegate".into(), ..Default::default() }, serde_json::json!({"task": "x", "kind": "local"}))
+        .await.unwrap_err();
+    assert_eq!((denied.code, denied.msg.as_str()), (Errc::PermissionDenied, "the caller is not admitted"));
+    assert!(events.try_recv().is_err(), "a denied caller starts nothing and emits no run");
+    assert_eq!(seen.load(Ordering::Relaxed), 0, "a denied caller never reaches the run lifecycle");
+
+    // Options are refused, never narrowed into a privilege override.
+    let refused = (spec.run)(CallCtx { session_id: "parent".into(), ..Default::default() },
+        serde_json::json!({"task": "x", "kind": "local", "options": {"network": true}})).await.unwrap_err();
+    assert_eq!(refused.code, Errc::PermissionDenied);
+    assert!(events.try_recv().is_err(), "a refused option emits no run");
+    assert_eq!(seen.load(Ordering::Relaxed), 0, "a refused option never reaches the run lifecycle");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_stops_the_worker_and_waits_for_its_teardown() {
+    let repo = repository();
+    let service = service();
+    let mut events = service.subscribe();
+    let adapter = Arc::new(Scripted { hang: true, ..Scripted::default() });
+    let (started, closed) = (Arc::clone(&adapter.started), Arc::clone(&adapter.closed));
+    let template = SessionConfig { session_id: "parent".into(), node: "host".into(), cwd: repo.path().into(), ..SessionConfig::default() };
+    let (cancel, trigger) = omgui_sandbox::Cancel::pair();
+    let admission = Admission {
+        kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: Some(cancel),
+    };
+    let spec = service.host_tool_admitted(adapter, &template, admission).expect("the local provider is offered");
+    let args = serde_json::json!({"task": "keep working", "kind": "local", "isolation": true});
+    let run = tokio::spawn(async move {
+        call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args).await
+    });
+    assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(30), events.recv()).await.unwrap().unwrap(), SandboxEvent::Started(_)));
+    tokio::time::timeout(std::time::Duration::from_secs(30), started.notified()).await.expect("the worker session starts");
+
+    trigger.cancel();
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(30), run).await.expect("the cancelled run ends").unwrap().unwrap_err();
+    assert_eq!(error.code, Errc::Cancelled, "{}", error.msg);
+    tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified()).await.expect("the worker session shut down before the call returned");
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+    assert!(matches!(event, SandboxEvent::Failed { .. }), "a cancelled run reports failure, not a finished patch: {event:?}");
+    assert_eq!(std::fs::read_to_string(repo.path().join("tracked.txt")).unwrap(), "original\n", "the cancelled run changed the workspace");
+    let worktrees = std::process::Command::new("git").args(["worktree", "list"]).current_dir(repo.path()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&worktrees.stdout).lines().count(), 1, "the isolated checkout is removed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn denied_worker_approvals_are_refused_and_observed_natively() {
+    let workspace = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&seen);
+    let service = service().with_observer(Arc::new(move |event: SandboxEvent| {
+        observed.lock().unwrap().push(match event {
+            SandboxEvent::Started(_) => "started",
+            SandboxEvent::Finished { .. } => "finished",
+            SandboxEvent::Failed { .. } => "failed",
+        });
+    }));
+    let adapter = Arc::new(Scripted {
+        asks: true,
+        check: Some(|config| assert!(config.allowed_tools.is_empty() && config.session_events.is_none(), "an admitted worker inherits no exemptions or event sinks")),
+        ..Scripted::default()
+    });
+    let log = Arc::clone(&adapter.log);
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let template = SessionConfig {
+        session_id: "parent".into(), node: "host".into(), cwd: workspace.path().into(),
+        allowed_tools: vec!["Bash".into()], session_events: Some(events), ..SessionConfig::default()
+    };
+    let admission = Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: None };
+    let spec = service.host_tool_admitted(adapter, &template, admission).unwrap();
+    let args = serde_json::json!({"task": "Write the notes", "kind": "local"});
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30),
+        call(std::slice::from_ref(&spec), CallCtx { session_id: "parent".into(), ..Default::default() }, "sandbox_task", args))
+        .await.expect("the worker doesn't wait on nobody").unwrap();
+    let _: SandboxTaskResult = serde_json::from_str(&result.joined_text()).unwrap();
+    assert_eq!(log.lock().unwrap().clone(), ["deny by host"], "a worker approval is refused, never blanket-allowed");
+    assert_eq!(seen.lock().unwrap().clone(), ["started", "finished"], "a native observer sees the run without a subscriber");
+}
+
+#[test]
+fn an_adapter_without_verified_sandbox_launch_is_not_offered_a_worker() {
+    let workspace = tempfile::tempdir().unwrap();
+    let service = service();
+    let template = SessionConfig { session_id: "parent".into(), cwd: workspace.path().into(), ..SessionConfig::default() };
+    let admission = || Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: None };
+    let unsupported = || Arc::new(Scripted { without_sandbox: true, ..Scripted::default() });
+    assert!(service.host_tool(unsupported(), &template).is_none(), "a harness that can't launch sandbox-only must not be offered a worker");
+    assert!(service.host_tool_admitted(unsupported(), &template, admission()).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

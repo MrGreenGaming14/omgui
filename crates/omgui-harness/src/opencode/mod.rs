@@ -6,7 +6,7 @@ pub use native::OpenCodeNative;
 
 use crate::kit::NativeCodec;
 use async_trait::async_trait;
-use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, unsupported};
+use omgui_contracts_harness::{Adapter, Answer, Availability, AvailabilityStatus, Capabilities, ContextDelivery, DeliveryError, Feature, HarnessModel, HarnessSession, ModelSelection, ModelSwitch, Prompt, SessionConfig, SessionState, refuse_sandbox_launch, unsupported};
 use omgui_contracts_account::McpTransport;
 use omgui_core::{DecisionKind, Dom, DomWriter, NodeId, PatchSink, SCHEMA_VERSION, SessionMode, attr};
 use omgui_util::LockExt;
@@ -79,6 +79,8 @@ impl OpenCodeAdapter {
     }
 
     async fn attach(&self, config: SessionConfig, sink: Arc<dyn PatchSink>, mapper: impl AsyncFnOnce(&Client, &DomWriter) -> Result<Mapper>) -> Result<Box<dyn HarnessSession>> {
+        // An OpenCode server owns its own tool policy; this adapter can't isolate a sandbox worker.
+        refuse_sandbox_launch(HARNESS, &config)?;
         let client = Client::new(&self.base, &config.cwd.to_string_lossy());
         let events = client.endpoint(Method::GET, "/event", None).await?;
         let mapper = mapper(&client, &DomWriter::new(&*sink)).await?;

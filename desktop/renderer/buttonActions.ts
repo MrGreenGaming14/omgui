@@ -1,4 +1,6 @@
-import {isValidControlId, isValidProfileSlug, type ProfileButton, type ProfileOrigin} from '../shared/profiles';
+import {
+  isValidControlId, isValidProfileSlug, type ButtonAction, type PreparedButton, type ProfileButton, type ProfileOrigin,
+} from '../shared/profiles';
 import {builtinShortcutFor, parseShortcut, sameShortcut, type KeyChord, type LayoutShortcutId} from './keymap';
 import {resolveTileId, type Tile} from './tiling/model';
 
@@ -43,7 +45,11 @@ export type MappedButtonAction =
   | {kind: 'themeOverride'; key: string; value: string}
   | {kind: 'profile'; slug: string}
   | {kind: 'notify'; text: string}
-  | {kind: 'copy'; text: string};
+  | {kind: 'copy'; text: string}
+  | {kind: 'shell'; index: number}
+  | {kind: 'interruptSession'}
+  | {kind: 'focusComposer'}
+  | {kind: 'noop'};
 
 /**
  * A mapped step. `command` is the palette command the Rust runtime checks for imported
@@ -53,14 +59,22 @@ export type StepMappingResult =
   | {mappable: true; raw: string; action: MappedButtonAction; command: string | null; privileged: boolean}
   | {mappable: false; raw: string; reason: string};
 
-export type ButtonAnalysis =
-  | {runnable: false; kind: 'script' | 'file' | 'empty'; reason: string}
+/** What the editor and keymap list say about a button without compiling it. */
+export interface ButtonEligibility {
+  runnable: boolean;
+  /** A Rhai script or file must compile in the native step before it is known runnable. */
+  checkedOnRun: boolean;
+  summary: string;
+  reasons: string[];
+}
+
+/** The result of mapping every native action before any of them runs. */
+export type PreparedButtonAnalysis =
+  | {runnable: false; actions: MappedButtonAction[]; reason: string}
   | {
-    runnable: boolean;
-    kind: 'steps';
-    steps: StepMappingResult[];
-    unmappable: Extract<StepMappingResult, {mappable: false}>[];
+    runnable: true;
     actions: MappedButtonAction[];
+    unmappable: Extract<StepMappingResult, {mappable: false}>[];
     needsConfirmation: boolean;
   };
 
@@ -89,6 +103,10 @@ export interface RendererActionHost {
   switchProfile(slug: string): Promise<void>;
   notify(text: string): void;
   copyText(text: string): Promise<void>;
+  interruptSession(): Promise<void>;
+  focusComposer(): void;
+  /** Runs the already-approved shell action at this index; the host never takes a command or cwd. */
+  runShell(index: number): Promise<string | null>;
 }
 
 export function parseButtonStep(rawStep: string): ParsedButtonStep {
@@ -124,19 +142,41 @@ function unmappableCommandReason(id: string): string {
       id === 'tile.add' || id.startsWith('tile.arrange.') || id === 'focus.next' || id === 'focus.previous' ||
       id === 'activity.pins.open' || id === 'project.tabs.toggle' || id.startsWith('appearance.text.') ||
       id === 'appearance.export' || id.startsWith('help.') || id.startsWith('chat.pin.') ||
-      id.startsWith('chat.load.') || id.startsWith('session.goto.') || id.startsWith('panel.tab.')) {
+      id.startsWith('chat.load.')) {
     return `Command \`${id}\` belongs to the Rust app's palette, dock or arrange mode, which Electron does not have.`;
+  }
+  if (id.startsWith('session.goto.') || id.startsWith('panel.tab.')) {
+    return `Command \`${id}\` jumps by position in the Rust layout; Electron does not expose that position to buttons.`;
   }
   if (id === 'profile.new' || id === 'profile.import' || id === 'profile.export' || id === 'profile.preview-chat-first') {
     return `Command \`${id}\` opens a profile flow; use the Profiles tile in Electron.`;
   }
-  if (id === 'session.interrupt' || id.startsWith('sessions.') || id.startsWith('composer.') || id.startsWith('harness.')) {
-    return `Command \`${id}\` controls a session through the Rust composer, which Electron's composer does not expose to buttons yet.`;
+  if (id.startsWith('sessions.')) {
+    return `Command \`${id}\` is a Rust session screen action; use the Sessions tile in Electron.`;
   }
-  if (id === 'sidebar.tools' || id === 'sidebar.peers' || id.startsWith('tools.') || id.startsWith('surfaces.') ||
-      id.startsWith('agents.') || id.startsWith('workflows.') || id.startsWith('peers.') || id.startsWith('sandbox.') ||
-      id.startsWith('decisions.') || id === 'models.model' || id === 'models.sign-in' || id.startsWith('projects.')) {
-    return `Command \`${id}\` opens a Rust screen that has no Electron tile yet.`;
+  if (id.startsWith('composer.') || id.startsWith('harness.')) {
+    return `Command \`${id}\` changes the Rust composer; use Electron's composer controls instead.`;
+  }
+  if (id.startsWith('surfaces.')) {
+    return `Command \`${id}\` opens a specific Rust surface; use the Surfaces tile in Electron.`;
+  }
+  if (id.startsWith('peers.')) {
+    return `Command \`${id}\` controls the Rust Peers screen; use the Peers tile in Electron.`;
+  }
+  if (id.startsWith('projects.')) {
+    return `Command \`${id}\` opens the Rust Projects screen; use the Projects tile in Electron.`;
+  }
+  if (id.startsWith('tools.')) {
+    return `Command \`${id}\` opens a Rust tools screen; use Configs → Tools & MCP in Electron.`;
+  }
+  if (id.startsWith('agents.') || id.startsWith('workflows.')) {
+    return `Command \`${id}\` opens a Rust agents screen; use the Live Agents tile in Electron.`;
+  }
+  if (id.startsWith('sandbox.') || id.startsWith('decisions.')) {
+    return `Command \`${id}\` opens a Rust settings screen; use Electron's settings instead.`;
+  }
+  if (id === 'models.model' || id === 'models.sign-in') {
+    return `Command \`${id}\` manages Rust model accounts; use Settings → Accounts in Electron.`;
   }
   return `Command \`${id}\` has no Electron equivalent.`;
 }
@@ -154,6 +194,8 @@ function mapTile(raw: string, rawTile: string, kind: 'openTile' | 'closeTile' | 
 function mapCommand(id: string, raw: string): StepMappingResult {
   switch (id) {
     case 'session.new': return mapped(raw, {kind: 'sessionNew'}, id);
+    case 'session.interrupt': return mapped(raw, {kind: 'interruptSession'}, id);
+    case 'composer.focus': return mapped(raw, {kind: 'focusComposer'}, id);
     case 'session.next': return mapped(raw, {kind: 'sessionStep', direction: 'next'}, id);
     case 'session.previous': return mapped(raw, {kind: 'sessionStep', direction: 'previous'}, id);
     case 'project.tab.next': return mapped(raw, {kind: 'projectStep', direction: 'next'}, id);
@@ -178,6 +220,8 @@ function mapCommand(id: string, raw: string): StepMappingResult {
     case 'panel.agents': return mapped(raw, {kind: 'openTile', tile: 'agents'}, id);
     case 'appearance.open': return mapped(raw, {kind: 'openTile', tile: 'appearance'}, id);
     case 'profiles.open': return mapped(raw, {kind: 'openTile', tile: 'profiles'}, id);
+    case 'sidebar.peers': return mapped(raw, {kind: 'openTile', tile: 'peers'}, id);
+    case 'sidebar.tools': return mapped(raw, {kind: 'openPage', page: 'Configs'}, id);
     case 'updater.open':
     case 'updater.check':
       return mapped(raw, {kind: 'openTile', tile: 'screen.updates'}, id);
@@ -198,14 +242,15 @@ function mapCommand(id: string, raw: string): StepMappingResult {
 }
 
 /** Maps one button step to a renderer action, or explains why Electron cannot run it. */
-export function mapButtonStep(rawStep: string): StepMappingResult {
+export function mapButtonStep(rawStep: string, index = 0): StepMappingResult {
   const parsed = parseButtonStep(rawStep);
   switch (parsed.kind) {
     case 'empty': return deferred(rawStep, 'Step is empty.');
     case 'malformedSet': return deferred(parsed.raw, 'Malformed `set:` step (expected `set: key=value`).');
     case 'nestedButton': return deferred(parsed.raw, 'Nested `button.*` references are not allowed.');
     case 'shell':
-      return deferred(parsed.raw, 'Headless `shell:` steps need the Rust script runner; use the Terminal tile in Electron.');
+      // The Rust runtime accepts an empty shell command as a no-op.
+      return mapped(parsed.raw, parsed.value ? {kind: 'shell', index} : {kind: 'noop'});
     case 'prompt':
       return parsed.value
         ? mapped(parsed.raw, {kind: 'prompt', text: parsed.value}, null, true)
@@ -235,34 +280,126 @@ export function mapButtonStep(rawStep: string): StepMappingResult {
 }
 
 /**
- * Decides whether Electron can run a button. Like the Rust runtime, imported profiles may
- * only run the Diff command and must confirm prompts; Electron cannot record approvals,
- * so every imported button counts as unapproved.
+ * Maps one native compiler action to the renderer control that performs it. `index` is the
+ * action's position in the native plan, so a shell step resolves to its retained command.
  */
-export function analyzeButton(button: Pick<ProfileButton, 'steps' | 'script' | 'file'>, origin: ProfileOrigin = 'local'): ButtonAnalysis {
+export function mapButtonAction(action: ButtonAction, index = 0): StepMappingResult {
+  if (action.kind === 'set') {
+    if (!THEME_OVERRIDE_KEY_RE.test(action.key) || action.key.length > 160 || !action.value ||
+        action.value.length > MAX_THEME_OVERRIDE_VALUE_BYTES || action.value.includes('\0')) {
+      return deferred(action.key, `Invalid theme override \`${action.key}\`.`);
+    }
+    return mapped(action.key, {kind: 'themeOverride', key: action.key, value: action.value});
+  }
+  switch (action.kind) {
+    case 'shell':
+      // The Rust runtime accepts an empty shell command as a no-op.
+      return mapped(action.value, action.value.trim() ? {kind: 'shell', index} : {kind: 'noop'});
+    case 'prompt':
+      // The Rust runtime treats an empty prompt as a no-op.
+      return mapped(action.value, action.value.trim() ? {kind: 'prompt', text: action.value} : {kind: 'noop'}, null, true);
+    case 'insert': return mapped(action.value, {kind: 'insert', text: action.value});
+    case 'open': return mapTile(action.value, action.value, 'openTile', `tab.${action.value}`);
+    case 'close': return mapTile(action.value, action.value, 'closeTile', null);
+    case 'focus': return mapTile(action.value, action.value, 'focusTile', null);
+    case 'theme':
+      return isValidControlId(action.value)
+        ? mapped(action.value, {kind: 'theme', id: action.value}, `theme.${action.value}`)
+        : deferred(action.value, `Invalid theme ID \`${action.value}\`.`);
+    case 'profile':
+      return isValidProfileSlug(action.value)
+        ? mapped(action.value, {kind: 'profile', slug: action.value}, `profile.${action.value}`)
+        : deferred(action.value, `Invalid profile slug \`${action.value}\`.`);
+    case 'notify': return mapped(action.value, {kind: 'notify', text: action.value});
+    case 'copy': return mapped(action.value, {kind: 'copy', text: action.value});
+    case 'command':
+      return action.value.trim()
+        ? mapCommand(action.value.trim(), action.value)
+        : deferred(action.value, 'Command step is empty.');
+  }
+}
+
+/**
+ * Preflights every action the native compiler returned. Imported profiles are rechecked
+ * against the runtime's Diff-only command policy; any unsupported action stops the run
+ * before the renderer or host performs a write.
+ */
+export function analyzePreparedButton(prepared: PreparedButton): PreparedButtonAnalysis {
+  const imported = prepared.origin === 'imported';
+  const mappedSteps = prepared.actions.map((action, index) => {
+    const result = mapButtonAction(action, index);
+    return imported && result.mappable && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND
+      ? deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`)
+      : result;
+  });
+  const unmappable = mappedSteps.filter(
+    (step): step is Extract<StepMappingResult, {mappable: false}> => !step.mappable,
+  );
+  const actions = mappedSteps.flatMap(step => step.mappable ? [step.action] : []);
+  const hasShell = actions.some(action => action.kind === 'shell');
+  if (hasShell && prepared.shellCwd === null) {
+    return {runnable: false, actions, reason: 'The button run did not provide a safe shell folder.'};
+  }
+  if (unmappable.length > 0) {
+    return {runnable: false, actions, reason: unmappable.map(step => `${step.raw}: ${step.reason}`).join(' ')};
+  }
+  return {
+    runnable: true,
+    actions,
+    unmappable,
+    // Imported code always needs review; local shell steps need it because they leave the app.
+    needsConfirmation: imported || hasShell,
+  };
+}
+
+/**
+ * The editor and keymap report whether a button is known runnable before it is compiled.
+ * Steps are checked against the local controls; Rhai is checked by the native compiler on run.
+ */
+export function buttonEligibility(
+  button: Pick<ProfileButton, 'steps' | 'script' | 'file'>,
+  origin: ProfileOrigin = 'local',
+): ButtonEligibility {
   if (button.script !== null) {
-    return {runnable: false, kind: 'script', reason: 'Rhai scripts need the Rust script runner; convert the button to steps to run it here.'};
+    return {
+      runnable: true, checkedOnRun: true,
+      summary: origin === 'imported'
+        ? 'Rhai script · reviewed before it runs; the native compiler checks it on each run'
+        : 'Rhai script · the native compiler checks it on each run',
+      reasons: [],
+    };
   }
   if (button.file !== null) {
-    return {runnable: false, kind: 'file', reason: `Rhai script files (${button.file}) need the Rust script runner; convert the button to steps to run it here.`};
+    return {
+      runnable: true, checkedOnRun: true,
+      summary: origin === 'imported'
+        ? `Rhai file ${button.file} · reviewed before it runs; the native compiler checks it on each run`
+        : `Rhai file ${button.file} · the native compiler checks it on each run`,
+      reasons: [],
+    };
   }
-  if (button.steps.length === 0) return {runnable: false, kind: 'empty', reason: 'The button has no steps.'};
+  if (button.steps.length === 0) {
+    return {runnable: false, checkedOnRun: false, summary: 'No steps or script', reasons: ['The button has no steps.']};
+  }
   const imported = origin === 'imported';
-  const steps = button.steps.map(step => {
+  const mappedSteps = button.steps.map(step => {
     const result = mapButtonStep(step);
     return imported && result.mappable && result.command !== null && result.command !== IMPORTED_ALLOWED_COMMAND
       ? deferred(result.raw, `Command \`${result.command}\` is not allowed for imported profiles.`)
       : result;
   });
-  const unmappable = steps.filter((step): step is Extract<StepMappingResult, {mappable: false}> => !step.mappable);
-  const runnable = steps.filter((step): step is Extract<StepMappingResult, {mappable: true}> => step.mappable);
+  const unmappable = mappedSteps.filter(
+    (step): step is Extract<StepMappingResult, {mappable: false}> => !step.mappable,
+  );
+  const count = `${button.steps.length} step${button.steps.length === 1 ? '' : 's'}`;
+  const confirmation = imported ? ' · asks before running' : mappedSteps.some(step => step.mappable && step.action.kind === 'shell')
+    ? ' · shell steps ask before running'
+    : '';
   return {
     runnable: unmappable.length === 0,
-    kind: 'steps',
-    steps,
-    unmappable,
-    actions: runnable.map(step => step.action),
-    needsConfirmation: imported && runnable.some(step => step.privileged),
+    checkedOnRun: false,
+    summary: unmappable.length === 0 ? `${count}${confirmation}` : `${count} · some steps cannot run here`,
+    reasons: unmappable.map(step => step.reason),
   };
 }
 
@@ -292,6 +429,14 @@ export async function executeMappedActions(actions: readonly MappedButtonAction[
         case 'profile': await host.switchProfile(action.slug); break;
         case 'notify': host.notify(action.text); break;
         case 'copy': await host.copyText(action.text); break;
+        case 'interruptSession': await host.interruptSession(); break;
+        case 'focusComposer': host.focusComposer(); break;
+        case 'shell': {
+          const output = await host.runShell(action.index);
+          if (output) host.notify(output);
+          break;
+        }
+        case 'noop': break;
       }
     }
   } finally {
@@ -299,13 +444,21 @@ export async function executeMappedActions(actions: readonly MappedButtonAction[
   }
 }
 
-export type ButtonShortcut = {readonly keys: KeyChord; readonly value: ProfileButton};
+export type ButtonShortcut = {
+  readonly keys: KeyChord;
+  readonly value: ProfileButton;
+  readonly eligibility: ButtonEligibility;
+};
 
 /**
  * Binds button shortcuts like the Rust keymap: built-ins win, the first button wins a
  * duplicate, and every skipped shortcut gets a notice.
  */
-export function buttonShortcuts(buttons: readonly ProfileButton[], platform = ''): {bindings: ButtonShortcut[]; notices: string[]} {
+export function buttonShortcuts(
+  buttons: readonly ProfileButton[],
+  platform = '',
+  origin: ProfileOrigin = 'local',
+): {bindings: ButtonShortcut[]; notices: string[]} {
   const bindings: ButtonShortcut[] = [];
   const notices: string[] = [];
   for (const button of buttons) {
@@ -321,7 +474,11 @@ export function buttonShortcuts(buttons: readonly ProfileButton[], platform = ''
       notices.push(`Button \`${button.id}\`: ${button.keys} is already ${builtin ? builtin.label : `Button: ${earlier!.value.label}`}`);
       continue;
     }
-    bindings.push({keys, value: button});
+    const eligibility = buttonEligibility(button, origin);
+    if (!eligibility.runnable) {
+      notices.push(`Button \`${button.id}\`: ${eligibility.reasons[0] ?? 'it cannot run here'}`);
+    }
+    bindings.push({keys, value: button, eligibility});
   }
   return {bindings, notices};
 }

@@ -99,6 +99,11 @@ export function createOmguiBridge(
       if (Object.hasOwn(gesturePeerActions, name) && !hasGesture(name)) {
         return Promise.reject(new Error(gesturePeerActions[name]));
       }
+      if ((name === 'toolsAddServer' || name === 'toolsImportSubmit' || name === 'toolsServerAction' ||
+          name === 'toolsSaveLimits' || name === 'sandboxSave' || name === 'sandboxRunApply' || name === 'toolsPluginRun' ||
+          name === 'toolsOpenAgyMarketplace' || name === 'toolsAnswerHostPrompt') && !hasGesture(name)) {
+        return Promise.reject(new Error('Changing tools requires a user gesture.'));
+      }
       if (name === 'importSession' && !hasUserActivation()) {
         return Promise.reject(new Error('Importing a session requires a user gesture.'));
       }
@@ -122,6 +127,9 @@ export function createOmguiBridge(
       }
       if (name === 'profilesDelete' && !hasGesture(name)) {
         return Promise.reject(new Error('Deleting a profile requires a user gesture.'));
+      }
+      if (name === 'profilesPrepareButton' && !hasGesture(name)) {
+        return Promise.reject(new Error('Running a profile button requires a user gesture.'));
       }
       return invoke(request, args);
     }])) as unknown as FeatureApi,

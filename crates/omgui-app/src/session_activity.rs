@@ -735,7 +735,7 @@ mod tests {
         let busy = app.list().unwrap().remove(0);
         assert_eq!((busy.bound, busy.working, busy.seq), (true, true, turn.seq));
 
-        app.unbind_closed("active");
+        app.unbind_closed("active").await;
         let history = app.list().unwrap().remove(0);
         assert_eq!((history.bound, history.working, history.seq), (false, false, busy.seq));
         app.close("active", false).await.unwrap();

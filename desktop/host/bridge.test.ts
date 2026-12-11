@@ -377,6 +377,21 @@ test('a native gesture in a detached popup waives activation only for its own ti
   assert.equal(invoke.mock.callCount(), 2);
 });
 
+test('sandbox patch application requires activation and accepts only a retained run id', async () => {
+  let active = false;
+  const invoke = mock.fn(async () => null);
+  const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => active);
+
+  await assert.rejects(api.sandboxRunApply(3), /requires a user gesture/);
+  active = true;
+  await assert.rejects(api.sandboxRunApply(-1), /sandbox run/);
+  await assert.rejects(Reflect.apply(api.sandboxRunApply, undefined, [3, 'C:/other-checkout']), /expects 1 arguments/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  await api.sandboxRunApply(3);
+  assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [['omgui:sandboxRunApply', 3]]);
+});
+
 test('a failing detached gesture lookup rejects instead of reaching privileged IPC', async () => {
   const invoke = mock.fn(async () => assert.fail('Unexpected asynchronous IPC'));
   const api = createOmguiBridge({invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')}, () => false, () => {
@@ -384,6 +399,43 @@ test('a failing detached gesture lookup rejects instead of reaching privileged I
   });
   await assert.rejects(api.profilesDelete('work'), /requires a user gesture/);
   assert.equal(invoke.mock.callCount(), 0);
+});
+
+test('preparing a profile button requires a user gesture, including the Buttons tile gesture', async () => {
+  const context = {
+    session: null, busy: false, project: null, cwd: '', profile: 'work',
+    theme: 'dark', tiles: ['chat'], draft: '',
+  };
+  let active = false;
+  let detachedAllowed = false;
+  let detached = false;
+  const invoke = mock.fn(async (..._args: unknown[]) => null);
+  const api = createOmguiBridge(
+    {invoke, sendSync: () => assert.fail('Unexpected synchronous IPC')},
+    () => active,
+    action => {
+      detached = detachedAllowed && action === 'profilesPrepareButton';
+      return detached;
+    },
+  );
+
+  await assert.rejects(api.profilesPrepareButton('work', 'run', context), /requires a user gesture/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  active = true;
+  await api.profilesPrepareButton('work', 'run', context);
+  assert.deepEqual(invoke.mock.calls[0].arguments, [
+    'omgui:profilesPrepareButton', 'work', 'run', context,
+  ]);
+
+  active = false;
+  detachedAllowed = true;
+  await api.profilesPrepareButton('work', 'run', context);
+  assert.equal(detached, true);
+  assert.equal(invoke.mock.callCount(), 2);
+  await assert.rejects(api.profilesPrepareButton('Work', 'run', context), /Invalid profile slug/);
+  await assert.rejects(Reflect.apply(api.profilesPrepareButton, undefined, ['work', 'run', context, '/tmp']),
+    /expects 3 arguments/);
 });
 
 test('session subscriptions reconcile a push before the initial reply, then see failure and recovery', async () => {

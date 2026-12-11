@@ -39,8 +39,9 @@ import {registerTheme, type ThemeNative} from './theme';
 import {PEERS_NATIVE_EXPORTS, registerPeers, type PeersNative} from './peers';
 import {REMOTE_SHELL_NATIVE_EXPORTS, registerRemoteShell, type RemoteShellNative} from './remoteShell';
 import {registerDomainScreens, type DomainScreensNative} from './domainScreens';
+import {registerTools, TOOLS_NATIVE_EXPORTS, type ToolsNative} from './tools';
 
-interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative {
+interface NativeBinding extends AccountsNative, SessionActivityNative, SessionChangesNative, SessionControlsNative, VoiceNative, UpdatesNative, UsageNative, PreferencesNative, ProfilesNative, ProcessManagerNative, ProjectToolsNative, JamNative, ProjectsNative, SessionsNative, SurfacesNative, ThemeNative, PeersNative, RemoteShellNative, DomainScreensNative, ToolsNative {
   listSessions(dataDir: string): Promise<string>;
   listSessionPins(dataDir: string): Promise<string[]>;
   setSessionPinned(dataDir: string, id: string, pinned: boolean): Promise<void>;
@@ -173,12 +174,14 @@ async function start(): Promise<void> {
     "listProjects", "projectOverview", "createProject", "setProjectFolder", "saveProjectSettings", "setProjectSessionIncluded",
     "profilesSnapshot", "profilesSwitch", "profilesCreate", "profilesRename", "profilesDelete", "profilesSaveLayout",
     "profilesExport", "profilesImport", "profilesActiveFolder", "profilesSaveButton", "profilesDeleteButton", "profilesSaveBar",
+    "profilesPrepareButton", "profilesRunButtonShell", "profilesFinishButton",
     "interrupt", "answer",
     "probeSessionImage", "readSessionImage", "updatesAppHandoff", "migrateLegacyData", "initWorkload", "shutdownWorkload",
     "surfacesSnapshot", "surfacesOpenUrl", "surfacesOpenFile", "surfacesConnect", "surfacesOpenAvailable", "surfacesClose",
     "surfacesSetCapture", "surfacesFrame", "surfacesRelease", "surfacesInput", "surfacesDocument", "surfacesPage",
     "surfacesLinkUrl",
     ...PEERS_NATIVE_EXPORTS, ...REMOTE_SHELL_NATIVE_EXPORTS,
+    ...TOOLS_NATIVE_EXPORTS,
   ] as const) {
     if (typeof native[method] !== "function") throw new Error(`Native binding does not export ${method}`);
   }
@@ -284,11 +287,13 @@ async function start(): Promise<void> {
   registerUsage(handle, native, dataDir);
   const preferencesProject = registerPreferences(handle, native, dataDir);
   registerDomainScreens(handle, native, dataDir, preferencesProject, (window, options) => dialog.showMessageBox(window, options));
-  registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
+  const profiles = registerProfiles(handle, native, dataDir, folder => shell.openPath(folder), {
     showSaveDialog: (window, options) => dialog.showSaveDialog(window, options),
     showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+    showMessageBox: (window, options) => dialog.showMessageBox(window, options),
   }, () => quitState !== "running");
   registerProcessManager(handle, native, dataDir);
+  registerTools(handle, native, dataDir, url => shell.openExternal(url));
   const bindWindowTheme = registerTheme(handle, native, dataDir);
   registerJam(handle, native, dataDir);
   registerSessions(handle, native, dataDir, () => quitState !== "running");
@@ -536,6 +541,7 @@ async function start(): Promise<void> {
       },
     });
     mainWindow = window;
+    profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
     window.on("closed", () => { mainWindow = undefined; });

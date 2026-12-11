@@ -41,7 +41,9 @@ body,
 .standalone-updates,
 .standalone-appearance,
 .standalone-sessions,
-.standalone-projects {
+.standalone-projects,
+.standalone-tools,
+.standalone-sandbox {
   inline-size: 100%;
   block-size: 100%;
   min-inline-size: 0;

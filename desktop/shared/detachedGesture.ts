@@ -23,7 +23,8 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   jam: jamActions,
   'jam.graph': jamActions,
   'jam.board': jamActions,
-  chat: ['jamReview'],
+  // Profile buttons appear in the chat topbar, the composer bar and the Buttons tile.
+  chat: ['jamReview', 'profilesPrepareButton'],
   decisions: ['jamReview'],
   surfaces: [
     'surfacesOpenUrl', 'surfacesOpenFile', 'surfacesConnect', 'surfacesOpenAvailable',
@@ -34,9 +35,16 @@ export const DETACHED_TILE_GESTURE_ACTIONS = {
   'remote-shell': [
     'remoteShellOpen', 'remoteShellSubmit', 'remoteShellKey', 'remoteShellAnswerHostKey',
   ],
+  tools: [
+    'toolsAddServer', 'toolsImportSubmit', 'toolsServerAction', 'toolsPluginRun',
+    'toolsOpenAgyMarketplace', 'toolsAnswerHostPrompt', 'toolsSaveLimits', 'sandboxSave', 'sandboxRunApply',
+  ],
+  sandbox: ['sandboxSave', 'sandboxRunApply'],
   profiles: [
     'profilesExport', 'profilesImport', 'profilesOpenFolder', 'profilesDelete',
   ],
+  composer: ['profilesPrepareButton'],
+  buttons: ['profilesPrepareButton'],
 } as const;
 
 const allowlists: ReadonlyMap<string, ReadonlySet<string>> = new Map(
