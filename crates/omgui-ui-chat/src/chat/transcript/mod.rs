@@ -622,19 +622,20 @@ impl State {
         let start = self.items.len();
         let last_entries = self.items.last().map_or(0, |last| last.entries.len());
         let was_mixed = self.items.last().is_some_and(|last| last.mixed);
+        let was_standalone_job = self.items.last().is_some_and(Item::is_standalone_job);
         let mut items = std::mem::take(&mut self.items);
         self.emit(dom, top, id, &mut items);
         self.items = items;
         if start > 0 && self.items[start - 1].entries.len() != last_entries {
             let item = &self.items[start - 1];
             if let Some(activity) = self.activities.get_mut(&item.key) {
-                if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
+                if was_standalone_job {
+                    if self.expanded.contains(&item.key) { self.expanded_entries.insert(item.key); }
+                    else { self.expanded_entries.remove(&item.key); }
+                    if self.collapsed.contains(&item.key) { self.collapsed_entries.insert(item.key); }
+                    else { self.collapsed_entries.remove(&item.key); }
+                } else if self.expanded.contains(&item.key) && !was_mixed && !activity.individual_folds && item.mixed {
                     self.expanded_entries.extend(item.entries[activity.range(last_entries)].iter().copied());
-                }
-                if !was_mixed && last_entries == 1 && dom.get(item.key).is_some_and(|node| node.kind == ElementKind::Job)
-                    && self.collapsed.contains(&item.key)
-                {
-                    self.collapsed_entries.insert(item.key);
                 }
             }
             if self.live.contains(&item.key) && self.expanded.contains(&item.key) && item.mixed {
@@ -679,7 +680,7 @@ impl State {
     fn rebuild_top(&mut self, dom: &Dom, top: NodeId, range: Range<usize>) {
         let mut fresh = Vec::new();
         self.emit(dom, top, top, &mut fresh);
-        let kept: HashSet<NodeId> = fresh.iter().map(|r| r.key).collect();
+        let kept: HashMap<_, _> = fresh.iter().map(|r| (r.key, r)).collect();
         let mut visible = HashSet::new();
         for old in &self.items[range.clone()] {
             if let Some(activity) = self.activities.get(&old.key)
@@ -690,7 +691,10 @@ impl State {
                     !(old.mixed || activity.individual_folds) || self.expanded_entries.contains(id)
                 }));
             }
-            if old.is_standalone_job() {
+            // An unchanged standalone job still takes its disclosure from the row, not an entry.
+            if old.is_standalone_job() && dom.contains(old.key)
+                && !kept.get(&old.key).is_some_and(|item| item.is_standalone_job())
+            {
                 if self.expanded.contains(&old.key) { self.expanded_entries.insert(old.key); }
                 else { self.expanded_entries.remove(&old.key); }
                 if self.collapsed.contains(&old.key) { self.collapsed_entries.insert(old.key); }
@@ -702,7 +706,7 @@ impl State {
                     self.collapsed_entries.remove(id);
                 }
             }
-            if !kept.contains(&old.key) {
+            if !kept.contains_key(&old.key) {
                 self.activities.remove(&old.key);
                 self.pos.remove(&old.key);
                 self.measured.remove(&old.key);

@@ -320,8 +320,8 @@ fn completed_activity_turn(w: &omgui_core::DomWriter<'_>) -> NodeId {
     w.insert(session, ElementKind::Turn, [(attr::STATUS, TurnStatus::Done)], "").unwrap()
 }
 
-fn failed_bash_with_shell_job(w: &omgui_core::DomWriter<'_>, turn: NodeId, title: Option<&str>, explicit_link: bool) {
-    use omgui_core::{Attrs, CallStatus, JobKind, JobStatus, Value};
+fn failed_bash(w: &omgui_core::DomWriter<'_>, turn: NodeId, title: Option<&str>) -> NodeId {
+    use omgui_core::{Attrs, CallStatus, Value};
     let mut call_attrs = vec![
         (attr::TOOL, Value::from("bash")), (attr::CALL_ID, "bash-call".into()),
         (attr::STATUS, CallStatus::Error.into()),
@@ -331,18 +331,28 @@ fn failed_bash_with_shell_job(w: &omgui_core::DomWriter<'_>, turn: NodeId, title
     let call = w.insert(turn, ElementKind::Call, call_attrs, "").unwrap();
     w.insert(call, ElementKind::Input, Attrs::new(), FAILED_BASH_INPUT).unwrap();
     w.insert(call, ElementKind::Result, [(attr::IS_ERROR, true)], FAILED_BASH_RESULT).unwrap();
+    call
+}
+
+fn shell_job(w: &omgui_core::DomWriter<'_>, turn: NodeId, call: Option<NodeId>) {
+    use omgui_core::{JobKind, JobStatus, Value};
 
     // Give the explicit job a different native ID so it cannot use the legacy match.
-    let job_id = if explicit_link { "shell-job" } else { "bash-call" };
+    let job_id = if call.is_some() { "shell-job" } else { "bash-call" };
     let mut job_attrs = vec![
         (attr::KIND, Value::from(JobKind::Shell)), (attr::ID, job_id.into()),
         (attr::STATUS, JobStatus::Error.into()), (attr::COMMAND, "cat missing.txt".into()),
         (attr::STARTED, 1_000i64.into()), (attr::ENDED, 2_000i64.into()), (attr::EXIT_CODE, 1i64.into()),
     ];
-    if explicit_link {
+    if let Some(call) = call {
         job_attrs.push((attr::CALL, call.into()));
     }
     w.insert(turn, ElementKind::Job, job_attrs, SHELL_JOB_LOG).unwrap();
+}
+
+fn failed_bash_with_shell_job(w: &omgui_core::DomWriter<'_>, turn: NodeId, title: Option<&str>, explicit_link: bool) {
+    let call = failed_bash(w, turn, title);
+    shell_job(w, turn, explicit_link.then_some(call));
 }
 
 fn render_shell_activity<'a>(state: &'a State, dom: &'a Dom) -> iced_test::Simulator<'a, Message> {
@@ -393,6 +403,58 @@ fn shell_activity_single_failed_command_opens_without_a_duplicate_fold() {
         let mut ui = render_shell_activity(&state, &dom);
         assert!(ui.find(SHELL_JOB_LOG).is_err(), "the Shell row can be closed again");
         assert!(ui.find(FAILED_BASH_RESULT).is_ok(), "closing the Shell row keeps the original error visible");
+    }
+}
+
+#[test]
+fn shell_activity_preserves_the_latest_shell_disclosure_after_regrouping() {
+    use omgui_core::{DomWriter, Draft, MemorySink, Value};
+
+    for expand_activity in [false, true] {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(2_000);
+        let turn = completed_activity_turn(&w);
+        shell_job(&w, turn, None);
+        let mut dom = sink.dom();
+        let mut applied = sink.patches().len();
+        let mut apply_new = |dom: &mut Dom, state: &mut State| {
+            let patches = sink.patches();
+            for patch in &patches[applied..] {
+                dom.apply(patch).unwrap();
+                state.apply(patch, dom);
+            }
+            applied = patches.len();
+        };
+        let mut state = State::default();
+        state.set_expand_activity(expand_activity, None);
+        state.load(&dom);
+
+        for message in click_activity_fold(render_shell_activity(&state, &dom), "Shell") { let _ = state.update(message); }
+        w.commit(Draft::Insert {
+            parent: turn, index: Some(0), kind: ElementKind::Message,
+            attrs: [(attr::ROLE.to_owned(), Value::from(Role::Assistant))].into(),
+            text: "Inspect the missing file".into(),
+        }).unwrap();
+        apply_new(&mut dom, &mut state);
+
+        let mut ui = render_shell_activity(&state, &dom);
+        assert_eq!(ui.find(SHELL_JOB_LOG).is_ok(), !expand_activity, "the standalone row keeps its fold through a rebuild");
+        for message in click_activity_fold(ui, "Shell") { let _ = state.update(message); }
+        assert_eq!(render_shell_activity(&state, &dom).find(SHELL_JOB_LOG).is_ok(), expand_activity, "the user reverses the standalone fold");
+
+        failed_bash(&w, turn, None);
+        apply_new(&mut dom, &mut state);
+        if !expand_activity {
+            for message in click_activity_fold(render_shell_activity(&state, &dom), "Ran 1 command") { let _ = state.update(message); }
+        }
+        let mut ui = render_shell_activity(&state, &dom);
+        assert!(ui.find(FAILED_BASH_RESULT).is_ok(), "the outer summary shows the result");
+        assert_eq!(ui.find(SHELL_JOB_LOG).is_ok(), expand_activity, "regrouping preserves the latest Shell disclosure");
+        for message in click_activity_fold(ui, "Shell") { let _ = state.update(message); }
+
+        let mut ui = render_shell_activity(&state, &dom);
+        assert_eq!(ui.find(SHELL_JOB_LOG).is_ok(), !expand_activity, "the nested Shell row still toggles independently");
+        assert!(ui.find(FAILED_BASH_RESULT).is_ok());
     }
 }
 
