@@ -109,8 +109,10 @@ export async function exerciseAskForm(window, {clickButton, evaluate, expectPage
     visible(resetDialog) && document.activeElement === button('Cancel', resetDialog));
   pressKey(contents, '2');
   pressKey(contents, 'Enter');
-  await expectPage(contents, 'Enter closed the unrelated dialog without selecting a color', ({main, resetDialog, visible}) =>
-    !visible(resetDialog) && !main.querySelector('input[type="radio"]:checked'));
+  // Cancel restores focus on the next animation frame, after the dialog disappears.
+  await expectPage(contents, 'the unrelated dialog closed, restored Arrange focus, and left colors unselected',
+    ({button, main, menu, paneFor, resetDialog, visible}) => !visible(resetDialog) && !menu &&
+      document.activeElement === button('Arrange layout', paneFor('chat')) && !main.querySelector('input[type="radio"]:checked'));
   await expectNoReply();
 
   // From the Notes field, Shift+Tab reaches the native single-choice group.
