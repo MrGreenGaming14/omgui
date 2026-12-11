@@ -65,7 +65,7 @@ pub struct Cards { cards: BTreeMap<NodeId, Card> }
 fn cards(session: &Session) -> Option<&Cards> { session.cards.get() }
 
 impl Cards {
-    fn focused(&self, view_only: bool) -> Option<NodeId> { if view_only { None } else { self.cards.values().find(|c| c.open()).map(|c| c.decision.id) } }
+    fn focused(&self, view_only: bool) -> Option<&Card> { if view_only { None } else { self.cards.values().find(|c| c.open()) } }
 }
 
 #[derive(Default)]
@@ -191,7 +191,7 @@ pub fn card<'a>(app: &'a App, session: &SessionId, node: NodeId) -> Element<'a, 
     let Some((session, card)) = app.sessions().get(key).and_then(|s| Some((s, cards(s)?.cards.get(&node)?))) else { return plain("Decision no longer available", T::Body).into() };
     let view_only = session.remote().is_some_and(|remote| remote.view_only());
     let focused = app.shell.screen.is_none() && omgui_ui_session::sessions::subagents::decision_session(app) == Some(key)
-        && cards(session).and_then(|c| c.focused(view_only)) == Some(node);
+        && cards(session).and_then(|c| c.focused(view_only)).is_some_and(|c| c.decision.id == node);
     let t = tokens();
     let by = card.decision.by.as_deref().map(|by| answerer(app, by));
     let cx = Cx { focused, view_only, by, markdown: kit::markdown(&t) };
@@ -207,9 +207,12 @@ fn answerer(app: &App, by: &str) -> String {
     omgui_ui_session::sessions::remote::peer_name(app, by)
 }
 
-pub fn focused(app: &App) -> bool {
-    app.shell.screen.is_none() && omgui_ui_session::sessions::subagents::decision_session(app).and_then(|key| app.sessions().get(key))
-        .is_some_and(|s| cards(s).and_then(|c| c.focused(s.remote().is_some_and(|remote| remote.view_only()))).is_some())
+pub fn focused(app: &App) -> bool { focused_card(app).is_some() }
+
+fn focused_card(app: &App) -> Option<&Card> {
+    if app.shell.screen.is_some() { return None }
+    let session = app.sessions().get(omgui_ui_session::sessions::subagents::decision_session(app)?)?;
+    cards(session)?.focused(session.remote().is_some_and(|remote| remote.view_only()))
 }
 
 pub fn dismiss(app: &mut App) -> Task<Message> { shortcut(app, Shortcut::Dismiss) }
@@ -266,7 +269,7 @@ fn card_msg(app: &mut App, key: String, msg: CardMsg) -> Task<Message> {
         return Task::none();
     }
     let id = match &msg {
-        CardMsg::Shortcut(_) => cards.focused(view_only),
+        CardMsg::Shortcut(_) => cards.focused(view_only).map(|c| c.decision.id),
         CardMsg::Choose(id, _) | CardMsg::Submit(id) | CardMsg::Skip(id) | CardMsg::Text(id, _) | CardMsg::SubmitText(id) | CardMsg::EditPlan(id, _) | CardMsg::CancelEdit(id) | CardMsg::Field(id, ..) => {
             (!view_only).then_some(*id)
         }
@@ -375,7 +378,11 @@ pub fn changed(app: &mut App, change: &Change) -> Task<Message> {
 }
 
 pub fn subscription(app: &App) -> Subscription<Message> {
-    if focused(app) && !app.shell.palette.is_open() && app.shell.windows.overlay.is_none() {
+    // Approval numbers and Enter belong to the focusable choices, not ignored
+    // events from the composer, reason field, or another chat.
+    if focused_card(app).is_some_and(|c| c.decision.kind != DecisionKind::Approval)
+        && !app.shell.palette.is_open() && app.shell.windows.overlay.is_none()
+    {
         iced::event::listen_with(|event, status, _| match (event, status) {
             (iced::Event::Keyboard(event), iced::event::Status::Ignored) => key_shortcut(&event).map(|k| own(Msg::Key(k))),
             _ => None,

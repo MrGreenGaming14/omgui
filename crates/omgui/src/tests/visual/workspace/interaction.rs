@@ -6,6 +6,8 @@ use iced::keyboard::key::Named;
 use iced_test::selector::{Candidate, Target};
 use omgui_contracts_harness::DraftAttachments;
 
+mod approval;
+
 fn widget_actions(
     task: iced::Task<Message>,
     ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>,
@@ -93,6 +95,16 @@ fn frame(
         (Event::Window(event @ (window::Event::Focused | window::Event::Resized(_))), _) => Some(Message::Window(main, event.clone())),
         _ => None,
     }));
+    // Run the decision subscription against the same widget event statuses,
+    // including keys ignored by text inputs without a submit handler.
+    use iced_futures::subscription::{Event as SubscriptionEvent, into_recipes};
+    for recipe in into_recipes(decisions::subscription(&test.app)) {
+        let interactions = events.iter().cloned().zip(statuses.iter().copied())
+            .map(|(event, status)| SubscriptionEvent::Interaction { window: main, event, status })
+            .collect::<Vec<_>>();
+        let stream = recipe.stream(futures::stream::iter(interactions).boxed());
+        messages.extend(futures::executor::block_on(stream.collect::<Vec<_>>()));
+    }
     let mut stale = matches!(state, iced_runtime::user_interface::State::Outdated);
     while stale || !messages.is_empty() {
         stale = false;
@@ -103,7 +115,7 @@ fn frame(
         };
         ui = UserInterface::build(test.app.view_window(main), WORKSPACE_SIZE, cache, renderer);
         if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-            futures::executor::block_on(async {
+            test.runtime.block_on(async {
                 while let Some(action) = stream.next().await {
                     match action {
                         Action::Output(message) => messages.push(message),

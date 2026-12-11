@@ -871,9 +871,9 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P826 | Decision: all | Card header | `{harness or "The agent"} {label}` + tool (accent) + title (muted; omitted for approval with tool); focused card uses attention surface | session/decisions/card.rs:229 |
 | P827 | Decision: all | Footer status | `Sending answer…` (pending); `View only: you can't answer this prompt`; answered: summary + ` by {who}` / ` by timeout (default answer)`; `Skipped` when empty; `Expired` (+ by); `Cancelled`; form answer JSON mono; reason line (mono for edited plan) | session/decisions/card.rs:245 |
 | P828 | Decision: all | Who name | Local key shown as local host name; 32+ char alnum ids shortened to 8 chars | session/decisions/card.rs:280 |
-| P829 | Decision: all | Focus | Oldest open (waiting, not pending) card of active session takes keys; none when view-only | session/decisions/mod.rs:135 |
-| P830 | Decision: keys | Digit 1–9 (no Ctrl/Alt/Logo) | Highlights option n (multi question: toggles it) | session/decisions/mod.rs:55 |
-| P831 | Decision: keys | Enter | Confirm focused card (highlighted option / typed text / form / edited plan) | session/decisions/mod.rs:53 |
+| P829 | Decision: keyboard focus | Shift+Tab from the composer focuses the waiting approval choices; other decision shortcuts go to the oldest open card of the focused chat when the widget doesn't handle the key. View-only cards can't be answered. | decisions/mod.rs |
+| P830 | Decision: keys | Digit 1–9 (no Ctrl/Alt/Logo) | Highlights option n (multi question: toggles it); approvals use the displayed digits only while the choices have focus | decisions/mod.rs |
+| P831 | Decision: keys | Enter | Confirms the selected choice, or submits the answer on a question, plan or form | decisions/card.rs |
 | P832 | Decision: keys | Esc (app Esc chain, after overlays/full panes) | Dismisses focused card: deny / reject / leave plan edit / skip | app.rs:611 |
 | P833 | Decision: keys | Keys while a screen is shown | Ignored; Dismiss closes the screen | areas/decisions/mod.rs:181 |
 | P834 | Decision: answer | Any answer | Card locks (pending) until DOM records it; sent to harness; remote-host decisions forwarded to tools area; app plan reviews forwarded to sessions AnswerPlan | areas/decisions/mod.rs:104 |
@@ -884,8 +884,8 @@ This file lists every user-visible interaction of the old iced GUI crate `crates
 | P839 | Decision: approval | Header | TriangleAlert, `wants to run` (with tool) / `needs approval` | session/decisions/card.rs:363 |
 | P840 | Decision: approval | Preview | Unified diff (path + tinted +/- lines, first 300 lines) or mono body | session/decisions/card.rs:372 |
 | P841 | Decision: approval | Click `Show all {n} lines` / `Show fewer lines` | Toggles full diff (diffs >300 lines) | session/decisions/card.rs:375 |
-| P842 | Decision: approval | Click `1 Allow once` / `2 Allow for this session` (only if offered) / `Deny` | Answers allow_once / allow_session / deny (+ reason) | session/decisions/card.rs:367 |
-| P843 | Decision: approval | Type in `Reason for denying (optional)`; Enter in it | Reason text; Enter denies with reason | session/decisions/card.rs:383 |
+| P842 | Decision: approval | Click `1 Allow once` / `2 Allow for this session` (only if offered) / `3 Deny`, or focus the choices and press the displayed number then Enter | Answers allow_once / allow_session / deny (+ reason) | decisions/card.rs |
+| P843 | Decision: approval | Type in `Reason for denying (optional)` | Enter does not answer; deliberately choosing Deny sends the reason | decisions/card.rs |
 | P844 | Decision: approval | Answered tone | Allowed/`Allowed for this session` green, `Denied` red | session/decisions/card.rs:390 |
 | P845 | Decision: question | Header | CircleDot `asks` + title; body text | session/decisions/card.rs:406 |
 | P846 | Decision: question | Click numbered option (single) | Answers that option | session/decisions/card.rs:410 |

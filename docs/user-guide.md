@@ -16,7 +16,9 @@
 
 A request that needs your input appears as a card in chat. For a tool approval, review the command or change before choosing **Allow once**, **Allow for this session** (only when offered), or **Deny**. You can add a reason when declining. Denying answers the request without authorizing it; it does not undo earlier work or necessarily stop the turn. For plan review, use **Reject** to decline the plan. Questions and forms have their own reply controls.
 
-When a decision card has focus, number keys pick an option and Enter confirms. Esc can deny a focused approval or reject a focused plan; outside a prompt it may close a UI layer or interrupt the turn. If you leave a session running unattended, review **Unattended prompt settings** rather than assuming it will time out. The [permissions guide](permissions.md) explains harness approval modes and other trust boundaries.
+In Iced Chat, typing in the composer still edits your draft while approval is waiting. Press **Shift+Tab** from the composer to focus the approval choices, then press the number shown and **Enter** to confirm. **1** is **Allow once** and **3** is **Deny**. Pressing **Enter** in the optional reason field does not answer the request. Move back to the choices or click **Deny** to send your reason.
+
+For other decision cards, number keys pick an option and Enter confirms when the card has focus. Esc can deny a pending approval or reject a pending plan; outside a prompt it may close a UI layer or interrupt the turn. If you leave a session running unattended, review **Unattended prompt settings** rather than assuming it will time out. The [permissions guide](permissions.md) explains harness approval modes and other trust boundaries.
 
 ## Agents and Background Jobs
 

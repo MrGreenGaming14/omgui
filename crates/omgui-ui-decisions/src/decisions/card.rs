@@ -1,5 +1,7 @@
+mod approval;
+
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, markdown, row, text_editor};
+use iced::widget::{Id, button, column, container, markdown, row, text_editor};
 use iced::{Element, Fill};
 use omgui_core::{DecisionKind as K, DecisionStatus, NodeId, answer};
 
@@ -22,6 +24,7 @@ fn reply(value: impl Into<String>, reason: Option<String>) -> Option<Reply> { So
 pub struct Card {
     pub decision: Decision, pub pending: bool, pub selected: Option<usize>, pub picked: Vec<bool>, pub text: String, plan: Vec<markdown::Item>,
     pub editor: Option<text_editor::Content>, form: Option<Result<Form, String>>, diff: Option<usize>, pub show_full: bool,
+    approval_focus: Id,
 }
 
 const PREVIEW_LINES: usize = 300;
@@ -30,7 +33,7 @@ pub struct Cx { pub focused: bool, pub view_only: bool, pub by: Option<String>, 
 
 impl Card {
     pub fn new(decision: Decision) -> Self {
-        let mut card = Self { decision, pending: false, selected: None, picked: Vec::new(), text: String::new(), plan: Vec::new(), editor: None, form: None, diff: None, show_full: false };
+        let mut card = Self { decision, pending: false, selected: None, picked: Vec::new(), text: String::new(), plan: Vec::new(), editor: None, form: None, diff: None, show_full: false, approval_focus: Id::unique() };
         card.parse(true, true, true);
         card
     }
@@ -67,7 +70,6 @@ impl Card {
 
     fn options(&self) -> usize {
         match self.decision.kind {
-            K::Approval => self.decision.approvals().len(),
             K::Question => self.decision.options.len(),
             K::Plan if self.editor.is_none() => PLANS.len(),
             _ => 0,
@@ -95,11 +97,14 @@ impl Card {
     }
 
     pub fn choose(&mut self, i: usize) -> Option<Reply> {
-        if i >= self.options() {
-            return None;
-        }
         match self.decision.kind {
-            K::Approval => self.answer_choice(self.decision.approvals()[i]),
+            K::Approval => {
+                // Resolve the advertised key, not a position in the filtered row.
+                // A changed set of options must not reinterpret a queued click or key.
+                let value = APPROVALS.get(i)?.0;
+                self.answer_choice(self.decision.approval(value).filter(|c| c.0 == value)?)
+            }
+            _ if i >= self.options() => None,
             K::Plan => self.answer_choice(PLANS[i]),
             K::Question if !self.decision.multi => reply(self.decision.options[i].clone(), None),
             _ => {
@@ -113,7 +118,7 @@ impl Card {
     pub fn confirm(&mut self) -> Option<Reply> {
         let d = &self.decision;
         match d.kind {
-            K::Approval => self.answer_choice(*d.approvals().get(self.selected?)?),
+            K::Approval => None,
             K::Question if d.multi && self.picked.contains(&true) => Some((d.options.iter().zip(&self.picked).filter(|(_, p)| **p).map(|(o, _)| o.clone()).collect(), None)),
             K::Question => match self.selected {
                 Some(i) if !d.multi => reply(d.options[i].clone(), None),
@@ -141,7 +146,7 @@ impl Card {
 
     pub fn submit_text(&mut self) -> Option<Reply> {
         match self.decision.kind {
-            K::Approval => self.answer_choice(APPROVALS[2]),
+            K::Approval => None,
             K::Plan => self.answer_choice(PLANS[2]),
             K::Question => reply(self.reason()?, None),
             K::Form => None,
@@ -209,7 +214,12 @@ impl Card {
                     None => container(code(&d.body, T::Label)).padding([sp(Sp::Xs), sp(Sp::S)]).width(Fill).style(kit::container(Surface::Raised)).into(),
                 };
                 let buttons = waiting.then(|| {
-                    column![choices(&d.approvals()), field("Reason for denying (optional)")].spacing(sp(Sp::M))
+                    let reason = input("Reason for denying (optional)", &self.text, T::Label, [sp(Sp::S), sp(Sp::M)])
+                        .on_input_maybe(active.then_some(move |text| CardMsg::Text(id, text)));
+                    let hint = active.then(|| label(approval::KEY_HINT, T::Caption, Tone::Muted));
+                    column![reason].push(hint)
+                        .push(approval::choices(d, active.then_some(&self.approval_focus)))
+                        .spacing(sp(Sp::M))
                 });
                 column![preview].push(buttons).spacing(sp(Sp::M)).into()
             }

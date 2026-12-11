@@ -14,6 +14,7 @@ pub struct Seen {
     pub configs: Vec<SessionConfig>,
     pub prompts: Vec<String>,
     pub child_messages: Vec<(String, String)>,
+    pub answers: Vec<(NodeId, Answer)>,
     pub interrupts: usize,
     pub promoted: Vec<String>,
     pub removed: Vec<(QueueKind, String)>,
@@ -184,6 +185,7 @@ impl HarnessSession for ScriptedSession {
     }
 
     async fn answer(&self, decision: NodeId, answer: Answer) -> Result<()> {
+        self.adapter.seen.locked().answers.push((decision, answer.clone()));
         let turn = self.waiting.locked().take().ok_or_else(|| Error::new(Errc::NotFound, format!("unknown decision {decision}")))?;
         DomWriter::new(self.sink.as_ref()).answer(decision, answer.values, &answer.by, answer.reason.as_deref())?;
         self.sink.commit(Draft::set(turn, attr::STATUS, TurnStatus::Running))?;
