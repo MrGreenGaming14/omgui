@@ -177,6 +177,7 @@ pub mod native_attr {
     }
     pub const OMP_WORKER: &str = "x-omgui-host-omp-worker";
     pub const OMP_EDIT_DIFF: &str = "x-omgui-host-omp-edit-diff";
+    pub const OMP_FULL_OUTPUT: &str = "x-omgui-host-omp-full-output";
     pub const SENT_IMAGES: &str = "x-omgui-host-sent-images";
     existing! {
         CLAUDE_FORK = "x-claude-recovery-fork",

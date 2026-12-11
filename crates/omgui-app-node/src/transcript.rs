@@ -431,6 +431,9 @@ fn project_call(dom: &Dom, call: &Node) -> Value {
         } else { None });
         with_preview(meta, preview_kind, preview_input, output, path, started_at)
     } else { meta };
+    if let Some(full_output) = omgui_app::session_activity::full_output_ref(dom, call) {
+        projected["activity"]["fullOutput"] = serde_json::json!(full_output);
+    }
     projected
 }
 

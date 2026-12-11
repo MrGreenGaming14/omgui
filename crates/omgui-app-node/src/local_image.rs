@@ -79,6 +79,14 @@ mod platform {
     }
 }
 
+// Open an existing file without following links or accepting hard-linked aliases.
+pub(crate) fn open_scoped_file(root: &Path, relative: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return platform::open_for_history(root, relative);
+    #[cfg(not(windows))]
+    platform::open(root, relative)
+}
+
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;

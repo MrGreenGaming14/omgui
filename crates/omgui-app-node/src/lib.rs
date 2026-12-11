@@ -1,6 +1,7 @@
 #[cfg(windows)]
 mod chrome;
 mod decisions;
+mod full_output;
 mod local_image;
 mod mermaid;
 #[cfg(windows)]

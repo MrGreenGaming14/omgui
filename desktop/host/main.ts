@@ -45,6 +45,7 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   deleteSession(dataDir: string, id: string): Promise<void>;
   transcript(dataDir: string, id: string): Promise<string>;
   renderMermaidPreview(source: string): Promise<MermaidPreview>;
+  readFullOutput(dataDir: string, id: string, callId: string): Promise<string | null | undefined>;
   sentImage(dataDir: string, id: string, key: string): Promise<Buffer | null | undefined>;
   harnesses(dataDir: string): Promise<string>;
   startSession(dataDir: string, harness: string, cwd: string, choices?: string, project?: string): Promise<string>;
@@ -155,7 +156,7 @@ async function start(): Promise<void> {
   const requireNative = createRequire(__filename);
   const native = requireNative(join(__dirname, "..", "native", "omgui_app.node")) as NativeBinding;
   for (const method of [
-    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "harnesses", "startSession", "send",
+    "listSessions", "listSessionPins", "setSessionPinned", "transcript", "readFullOutput", "harnesses", "startSession", "send",
     "renderMermaidPreview",
     "reconnectSession",
     "listProjectPins", "setProjectPinned", "renameSession", "moveSession", "deleteSession", "projectSessionFolder",
@@ -300,6 +301,12 @@ async function start(): Promise<void> {
     return view;
   });
   handle(requests.renderMermaidPreview, (_window, source) => native.renderMermaidPreview(source));
+  handle(requests.copyFullOutput, async (_window, id, callId) => {
+    const text = await native.readFullOutput(dataDir, id, callId);
+    if (text == null) return {status: 'unavailable'};
+    clipboard.writeText(text);
+    return {status: 'copied'};
+  });
   handle(requests.sentImage, async (_window, id, key) => (await native.sentImage(dataDir, id, key)) ?? null);
   handle(requests.harnesses, async () => parseHarnesses(await native.harnesses(dataDir)));
   handle(requests.reconnectSession, (_window, id) => native.reconnectSession(dataDir, id));

@@ -62,12 +62,15 @@ export interface TranscriptActivityPreview {
   startedAt?: number;
 }
 
+export type FullOutputRef = {callId: string} | {status: 'unavailable'};
+
 export interface TranscriptActivity {
   kind: 'file' | 'search' | 'command' | 'agent' | 'tool' | 'thought';
   label: string;
   status: 'pending' | 'running' | 'streaming' | 'done' | 'error' | 'cancelled' | null;
   durationMs: number | null;
   preview?: TranscriptActivityPreview;
+  fullOutput?: FullOutputRef;
 }
 
 export interface ComposerActivity {
@@ -177,6 +180,7 @@ export interface OmguiApi extends FeatureApi {
   deleteSession(id: string): Promise<void>;
   transcript(id: string): Promise<Transcript>;
   renderMermaidPreview(source: string): Promise<MermaidPreview>;
+  copyFullOutput(id: string, callId: string): Promise<{status: 'copied' | 'unavailable'}>;
   sentImage(id: string, key: string): Promise<Uint8Array | null>;
   harnesses(): Promise<HarnessChoice[]>;
   startSession(harness: string, choices?: SessionLaunchChoices, project?: string): Promise<string>;

@@ -71,6 +71,9 @@ export function createOmguiBridge(
       : Promise.reject(new Error('Deleting a session requires a user gesture.')),
     transcript: (...args: unknown[]) => invoke(requests.transcript, args),
     renderMermaidPreview: (...args: unknown[]) => invoke(requests.renderMermaidPreview, args),
+    copyFullOutput: (...args: unknown[]) => hasUserActivation()
+      ? invoke(requests.copyFullOutput, args)
+      : Promise.reject(new Error('Copying the full output requires a user gesture.')),
     sentImage: (...args: unknown[]) => invoke(requests.sentImage, args),
     harnesses: (...args: unknown[]) => invoke(requests.harnesses, args),
     startSession: (...args: unknown[]) => invoke(requests.startSession, args),

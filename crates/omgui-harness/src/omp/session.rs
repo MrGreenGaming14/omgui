@@ -659,6 +659,7 @@ impl OmpAdapter {
         let initial = if state.is_streaming { SessionState::Running } else { SessionState::Idle };
         let queue = state.queued_messages;
         let mut mapper = Mapper::new(root).titled(titled || config.named);
+        mapper.native_output_scope = state.session_id;
         if let Some((dom, rows)) = reopened {
             mapper.todos = CurrentTodos::adopt(dom);
             if let Some(rows) = rows {
@@ -767,8 +768,14 @@ impl Adapter for OmpAdapter {
         if session.request::<CancellationResult>(Command::Fork { entry_id: None }).await?.cancelled {
             return fail(Errc::Protocol, "omp cancelled fork");
         }
-        if let Some(path) = session.request::<rpc::SessionState>(Command::GetState).await?.session_file {
-            DomWriter::new(&*session.shared.sink).set(root, X_SESSION_FILE, path)?;
+        let state = session.request::<rpc::SessionState>(Command::GetState).await?;
+        let w = DomWriter::new(&*session.shared.sink);
+        if let Some(path) = state.session_file {
+            w.set(root, X_SESSION_FILE, path)?;
+        }
+        if !state.session_id.is_empty() {
+            w.set(root, attr::NATIVE_ID, state.session_id.as_str())?;
+            session.shared.mapper.locked().native_output_scope = state.session_id;
         }
         Ok(Box::new(session))
     }
