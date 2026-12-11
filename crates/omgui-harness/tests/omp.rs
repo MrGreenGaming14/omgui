@@ -1397,6 +1397,89 @@ async fn acknowledged_image_prompts_are_journaled_without_assistant_events() {
     assert_eq!(wire[1]["images"], json!([{"type":"image","data":pngs[1],"mimeType":"image/png"}]));
 }
 
+async fn wait_for_omp_command(fake: &FakeProcess, command: &str, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.received().iter().filter(|frame| frame["type"] == command).count() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap_or_else(|_| panic!("OMP did not read {count} {command} frame(s)"));
+}
+
+#[tokio::test]
+async fn cancelled_prompt_waiter_keeps_one_unacknowledged_submission() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str("< prompt detached\nawait-file acknowledge\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{detached}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":false}}\n");
+    script.push_str("< prompt latest\n");
+    script.push_str("> {\"type\":\"agent_start\"}\nawait-file complete-turn\n");
+    script.push_str("> {\"type\":\"prompt_result\",\"id\":\"{{latest}}\",\"status\":\"completed\",\"agentInvoked\":true}\n");
+    script.push_str("< prompt after\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{latest}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":true}}\n");
+    script.push_str("> {\"type\":\"thinking_level_changed\",\"thinkingLevel\":\"low\"}\nawait-file acknowledge-third\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{after}}\",\"command\":\"prompt\",\"success\":true,\"data\":{\"agentInvoked\":false}}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), named: true, ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+    let detached = "x".repeat(256 * 1024);
+    let editor_files = DraftAttachments { files: vec!["notes.txt".into()], ..Default::default() };
+    let mut waiter = Box::pin(session.send(Prompt {
+        text: detached.clone(), by: "original author".into(), editor_files: editor_files.clone(), ..Default::default()
+    }));
+    tokio::select! {
+        result = &mut waiter => panic!("detached prompt settled before its ACK: {result:?}"),
+        () = wait_for_omp_command(&fake, "prompt", 1) => {}
+    }
+    drop(waiter);
+
+    // The wire has no request ID on agent_start. Don't allow eight ambiguous
+    // submissions to accumulate while the first one could still execute.
+    for _ in 1..8 {
+        let error = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt {
+            text: "y".repeat(256 * 1024), ..Default::default()
+        })).await.expect("overlap should be rejected without waiting for the missing ACK").unwrap_err();
+        assert_eq!(error.code, Errc::Busy);
+    }
+    std::fs::write(dir.path().join("acknowledge"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    let mut waiter = Box::pin(session.send(Prompt { text: "latest prompt".into(), by: "new author".into(), ..Default::default() }));
+    tokio::select! {
+        result = &mut waiter => panic!("an anonymous agent_start cannot acknowledge the send: {result:?}"),
+        () = sink.until("the actual turn", |dom| dom.iter().any(|n| n.is_user_message() && n.text == "latest prompt")) => {}
+    }
+    drop(waiter);
+    let overlap = tokio::time::timeout(Duration::from_secs(1), session.send(Prompt { text: "overlap".into(), ..Default::default() })).await.unwrap().unwrap_err();
+    assert_eq!(overlap.code, Errc::Busy);
+    std::fs::write(dir.path().join("complete-turn"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), session.wait_idle()).await.unwrap().unwrap();
+    // A terminal result naming the request is enough. The next submission
+    // need not wait for the old ACK, and that ACK must not settle the new send.
+    let mut waiter = Box::pin(session.send(Prompt { text: "after identified result".into(), by: "third author".into(), ..Default::default() }));
+    tokio::select! {
+        biased;
+        result = &mut waiter => panic!("the late ACK settled a different request: {result:?}"),
+        () = sink.until("the frame after the late ACK", |dom| dom.root().and_then(|r| r.str_attr(attr::EFFORT)) == Some("low")) => {}
+    }
+    std::fs::write(dir.path().join("acknowledge-third"), "").unwrap();
+    waiter.await.unwrap();
+    session.shutdown().await.unwrap();
+
+    sink.inner.with_dom(|dom| {
+        let messages: Vec<_> = dom.iter().filter(|n| n.is_user_message()).collect();
+        assert_eq!(messages.iter().map(|n| (n.text.as_str(), n.str_attr(attr::BY))).collect::<Vec<_>>(),
+            [(detached.as_str(), Some("original author")), ("latest prompt", Some("new author")), ("after identified result", Some("third author"))]);
+        assert_eq!(DraftAttachments::from_message(messages[0]).unwrap(), editor_files);
+        let turns: Vec<_> = dom.iter().filter(|n| n.kind == ElementKind::Turn).collect();
+        assert_eq!(turns.len(), 3);
+        assert!(turns.iter().all(|n| n.str_attr(attr::STATUS) == Some("done")));
+    });
+    let frames = fake.received();
+    let prompts: Vec<_> = frames.iter().filter(|f| f["type"] == "prompt").collect();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1]["message"], "latest prompt");
+}
+
 #[tokio::test]
 async fn live_voice_events_stay_ephemeral() {
     let mut script = session_script(r#"{"sessionId":"audio","isStreaming":false}"#, true);
@@ -1529,6 +1612,65 @@ async fn closing_omp_settles_an_in_flight_shell_job() {
         });
     });
     assert_eq!(interrupted.unwrap_err().code, Errc::Closed);
+}
+
+#[tokio::test]
+async fn cancelled_shell_waiter_preserves_result_and_deduplicates_interrupt() {
+    let mut script = session_script(r#"{"sessionId":"parent","isStreaming":false}"#, false);
+    script.push_str("< bash running\n");
+    script.push_str("< abort_bash abort\nawait-file finish-bash\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{abort}}\",\"command\":\"abort_bash\",\"success\":true,\"data\":null}\n");
+    script.push_str("> {\"type\":\"response\",\"id\":\"{{running}}\",\"command\":\"bash\",\"success\":true,\"data\":{\"output\":\"actual output\",\"exitCode\":17,\"cancelled\":false}}\n");
+    script.push_str("< bash no_response\n");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeProcess::install(dir.path(), &script).unwrap();
+    let sink = Arc::new(WatchSink::default());
+    let config = SessionConfig { session_id: "app".into(), cwd: dir.path().to_owned(), ..Default::default() };
+    let session = adapter(dir.path(), &fake).start(config, sink.clone()).await.unwrap();
+
+    let mut waiter = Box::pin(session.shell("running".into(), false));
+    tokio::select! {
+        result = &mut waiter => panic!("bash settled before its result: {result:?}"),
+        () = wait_for_omp_command(&fake, "bash", 1) => {}
+    }
+    drop(waiter);
+    let status = |command: &str, expected: &str| sink.inner.with_dom(|dom| {
+        let row = dom.iter().find(|n| n.str_attr(attr::COMMAND) == Some(command)).unwrap();
+        assert_eq!(row.str_attr(attr::STATUS), Some(expected));
+        assert_eq!(row.int_attr(attr::ENDED).is_some(), expected != "running");
+    });
+    status("running", "running");
+    let overlap = tokio::time::timeout(Duration::from_secs(1), session.shell("overlap".into(), false)).await.unwrap().unwrap_err();
+    assert_eq!(overlap.code, Errc::Busy);
+    let mut interrupt = Box::pin(session.interrupt());
+    tokio::select! {
+        result = &mut interrupt => panic!("interrupt settled before its ACK: {result:?}"),
+        () = wait_for_omp_command(&fake, "abort_bash", 1) => {}
+    }
+    drop(interrupt);
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(1), session.interrupt()).await.unwrap().unwrap();
+    }
+    std::fs::write(dir.path().join("finish-bash"), "").unwrap();
+    sink.until("the real bash result", |dom| dom.iter().any(|row| row.str_attr(attr::COMMAND) == Some("running") && row.int_attr(attr::ENDED).is_some())).await;
+    status("running", "error");
+    sink.inner.with_dom(|dom| {
+        let row = dom.iter().find(|n| n.str_attr(attr::COMMAND) == Some("running")).unwrap();
+        assert_eq!((row.text.as_str(), row.int_attr("exit_code")), ("actual output", Some(17)));
+    });
+
+    let mut waiter = Box::pin(session.shell("no response".into(), false));
+    tokio::select! {
+        result = &mut waiter => panic!("bash settled despite no result: {result:?}"),
+        () = wait_for_omp_command(&fake, "bash", 2) => {}
+    }
+    drop(waiter);
+    status("no response", "running");
+    session.shutdown().await.unwrap();
+    status("no response", "cancelled");
+    status("running", "error");
+    let frames = fake.received();
+    assert_eq!(frames.iter().filter(|f| f["type"] == "abort_bash").count(), 1);
 }
 
 #[tokio::test]

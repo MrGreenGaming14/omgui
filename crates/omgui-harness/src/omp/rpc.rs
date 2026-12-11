@@ -34,6 +34,8 @@ const MAX_PROTOCOL: u32 = 2;
 const EVENT_CAPACITY: usize = 1024;
 const AUDIO_CAPACITY: usize = 256;
 const DEFAULT_REASSEMBLY_LIMIT: u64 = 64 * 1024 * 1024;
+// Session prompts are acknowledged on the event stream, in stdout order.
+const PROMPT_ID_PREFIX: &str = "prompt-";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename = "image", rename_all = "camelCase")]
@@ -212,6 +214,11 @@ impl Ready {
 #[serde(rename_all = "camelCase")]
 pub struct PromptAck {
     pub agent_invoked: Option<bool>,
+}
+
+pub(super) fn prompt_response(frame: &Value) -> Option<(&str, Result<PromptAck>)> {
+    let id = frame["id"].as_str().filter(|id| id.starts_with(PROMPT_ID_PREFIX))?;
+    (frame["type"] == "response").then(|| (id, rpc::v1_result(frame).and_then(rpc::decode)))
 }
 
 #[derive(Default, Deserialize)]
@@ -821,6 +828,15 @@ impl RpcClient {
         format!("c{}", self.inner.rpc.next_id())
     }
 
+    pub(super) fn reserve_prompt_id(&self) -> String {
+        format!("{PROMPT_ID_PREFIX}{}", self.inner.rpc.next_id())
+    }
+
+    pub(super) fn send_prompt_as(&self, id: &str, message: String, images: Vec<ImageContent>, streaming_behavior: Option<&'static str>) -> Result<()> {
+        let frame = serde_json::to_value(Command::Prompt { message, images, streaming_behavior })?;
+        self.inner.rpc.send(&rpc::v1_command(Some(&json!(id)), "prompt", frame))
+    }
+
     pub async fn request_as<T: DeserializeOwned>(&self, id: String, command: Command) -> Result<T> {
         rpc::decode(self.begin_request_as(id, command)?.await?)
     }
@@ -961,10 +977,12 @@ impl Framing for OmpFrames {
                 }
                 rpc::Incoming::Notification { method: kind, params: msg }
             }
-            "response" if msg["id"].is_string() => {
-                let id = msg["id"].as_str().unwrap_or_default().to_owned();
-                rpc::Incoming::Response { id, result: rpc::v1_result(&msg) }
-            }
+            "response" => match msg["id"].as_str() {
+                Some(id) if !id.starts_with(PROMPT_ID_PREFIX) => {
+                    rpc::Incoming::Response { id: id.to_owned(), result: rpc::v1_result(&msg) }
+                }
+                _ => rpc::Incoming::Notification { method: kind, params: msg },
+            },
             "host_tool_call" | "host_uri_request" => rpc::Incoming::Request { id: msg["id"].clone(), method: kind, params: msg },
             "host_tool_cancel" | "host_uri_cancel" => rpc::Incoming::Cancel { id: msg["targetId"].clone() },
             _ => rpc::Incoming::Notification { method: kind, params: msg },

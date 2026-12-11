@@ -2,7 +2,7 @@ use super::audio;
 use super::mapper::{Input, Mapper, RENAME, Reply};
 use super::native::{self, X_SESSION_FILE};
 use omgui_settings::models::rpc::ModelInfo;
-use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, PromptStatus, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
+use super::rpc::{self, BashResult, CancellationResult, Command, CompactionResult, Event, ImageContent, Incoming, PromoteQueuedResult, PromptAck, QueuedQueue, RemoveQueuedResult, RestoredQueue, RpcClient, RpcModelPickerResult, RpcModelPickerRow, SpawnOptions, StartFailure, WeakRpcClient, WordPrediction};
 use super::{GOAL_CONTINUATION, HARNESS, MEMORY_OFF};
 use super::todo::{self, CurrentTodos};
 use crate::kit::rpc::RpcError;
@@ -666,7 +666,13 @@ impl OmpAdapter {
             }
         }
         let mapper = Mutex::new(mapper);
-        let shared = Arc::new(Shared { sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(), events: Mutex::new(session_events), shell: tokio::sync::RwLock::new(()) });
+        let shared = Arc::new(Shared {
+            sink, mapper, state: watch::Sender::new(initial), failure: Mutex::new(None), client: client.downgrade(),
+            events: Mutex::new(session_events),
+            prompt_delivery: Mutex::default(),
+            shell: Arc::default(),
+            active_shell: Mutex::default(),
+        });
         if let Some(queue) = queue {
             shared.emit(SessionEvent::QueueUpdate { steering: queue.steering, follow_up: queue.follow_up });
         }
@@ -864,6 +870,11 @@ const DICTATION_DEADLINE: Duration = Duration::from_secs(600);
 const SETTLE_GRACE: Duration = Duration::from_millis(500);
 pub(super) const CONTEXT_CLEARED: &str = "Context cleared";
 
+struct PromptDelivery {
+    id: String,
+    reply: tokio::sync::oneshot::Sender<Result<(), DeliveryError>>,
+}
+
 struct Shared {
     sink: Arc<dyn PatchSink>,
     mapper: Mutex<Mapper>,
@@ -871,7 +882,9 @@ struct Shared {
     failure: Mutex<Option<String>>,
     client: WeakRpcClient,
     events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
-    shell: tokio::sync::RwLock<()>,
+    prompt_delivery: Mutex<Option<PromptDelivery>>,
+    shell: Arc<tokio::sync::RwLock<()>>,
+    active_shell: Mutex<ShellState>,
 }
 
 impl Shared {
@@ -905,13 +918,37 @@ impl Shared {
                 self.emit(SessionEvent::Notice(message));
                 return Ok(());
             }
+            Input::Frame(Incoming::Event(Event::Unknown(raw))) if raw["type"] == "response" => {
+                if let Some((id, response)) = rpc::prompt_response(&raw) {
+                    self.acknowledge_prompt(id, response);
+                }
+                return Ok(());
+            }
             input => self.feed_input(input)?,
         }
         Ok(())
     }
 
     fn feed_input(self: &Arc<Self>, input: Input) -> Result<()> {
-        let replies = self.update(|mapper, w| mapper.apply(input, w))?;
+        let replies = match &input {
+            Input::Frame(Incoming::Event(Event::PromptResult { id: Some(id), .. })) => {
+                // A terminal result for this exact request proves delivery even
+                // if the ACK has not arrived. Anonymous events do not free the slot.
+                let mut pending = self.prompt_delivery.locked();
+                let delivery = pending.take_if(|delivery| delivery.id == *id);
+                let result = self.update(|mapper, w| {
+                    if delivery.is_some() {
+                        let _ = w.set(mapper.session(), X_REWIND_ENTRY, "");
+                    }
+                    mapper.apply(input, w)
+                });
+                if let Some(delivery) = delivery {
+                    let _ = delivery.reply.send(result.as_ref().map(|_| ()).map_err(|error| DeliveryError::Uncertain(error.clone())));
+                }
+                result?
+            }
+            _ => self.update(|mapper, w| mapper.apply(input, w))?,
+        };
         if let Some(client) = self.client.upgrade() {
             for Reply { response, .. } in replies {
                 if let Err(error) = client.respond_ui(&response) && error.errc() != Errc::Closed {
@@ -921,6 +958,41 @@ impl Shared {
         }
         self.rename_if_due();
         Ok(())
+    }
+
+    fn acknowledge_prompt(self: &Arc<Self>, id: &str, response: Result<PromptAck, RpcError>) {
+        let mut pending = self.prompt_delivery.locked();
+        let Some(delivery) = pending.take_if(|delivery| delivery.id == id) else { return };
+        let rejected = matches!(&response, Err(RpcError::Command { .. }));
+        let result = self.update(|mapper, w| match response {
+            Ok(ack) => {
+                let _ = w.set(mapper.session(), X_REWIND_ENTRY, "");
+                if ack.agent_invoked == Some(false) {
+                    mapper.complete_local_prompt(w, id)?;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                mapper.withdraw(id);
+                Err(error.into())
+            }
+        });
+        let _ = delivery.reply.send(result.map_err(|error| {
+            if rejected { DeliveryError::Rejected(error) } else { DeliveryError::Uncertain(error) }
+        }));
+        drop(pending);
+        self.rename_if_due();
+    }
+
+    fn available_prompt_slot(&self) -> Result<std::sync::MutexGuard<'_, Option<PromptDelivery>>, DeliveryError> {
+        let pending = self.prompt_delivery.locked();
+        if *self.state.borrow() == SessionState::Closed {
+            return Err(DeliveryError::Rejected(self.closed()));
+        }
+        if pending.is_some() {
+            return Err(DeliveryError::Rejected(Error::new(Errc::Busy, "omp has not acknowledged the previous prompt; retry once it responds")));
+        }
+        Ok(pending)
     }
 
     fn update<T>(&self, f: impl FnOnce(&mut Mapper, &DomWriter) -> Result<T>) -> Result<T> {
@@ -933,7 +1005,7 @@ impl Shared {
     }
 
     fn rename_if_due(self: &Arc<Self>) {
-        if !self.mapper.locked().take_rename() {
+        if self.prompt_delivery.locked().is_some() || !self.mapper.locked().take_rename() {
             return;
         }
         let Some(client) = self.client.upgrade() else { return };
@@ -960,14 +1032,19 @@ impl Shared {
         // Pending Bash replies have already been resolved by the RPC reader; let them
         // publish their result before announcing that the session is closed.
         let _shell = self.shell.write().await;
+        let mut pending = self.prompt_delivery.locked();
         let mut mapper = self.mapper.locked();
         let settled = mapper.settle(&DomWriter::new(&*self.sink));
         if let Err(error) = &settled {
             tracing::warn!(%error, "could not settle the omp journal");
         }
+        let delivery = pending.take().map(|delivery| (delivery, Error::new(Errc::Closed, message.clone())));
         *self.failure.locked() = Some(message);
         self.state.send_replace(SessionState::Closed);
         self.events.locked().take();
+        if let Some((delivery, error)) = delivery {
+            let _ = delivery.reply.send(Err(DeliveryError::Uncertain(error)));
+        }
         settled
     }
 
@@ -995,17 +1072,42 @@ pub struct OmpSession {
     _mcp_plugin: Option<PluginDir>,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum ShellState {
+    #[default]
+    Idle,
+    Running,
+    AbortRequested,
+}
+
 struct ShellJob<'a> {
     writer: DomWriter<'a>,
     node: NodeId,
-    pending: bool,
 }
 
-impl Drop for ShellJob<'_> {
-    fn drop(&mut self) {
-        if self.pending && let Err(error) = self.writer.close(self.node, JobStatus::Cancelled) {
-            tracing::warn!(%error, "could not cancel the omp shell job");
-        }
+impl ShellJob<'_> {
+    fn finish(self, outcome: Result<BashResult>) -> Result<()> {
+        let (status, result) = match outcome {
+            Ok(result) => {
+                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|code| code != 0) { JobStatus::Error } else { JobStatus::Done };
+                let details = (|| {
+                    if !result.output.is_empty() {
+                        self.writer.append(self.node, result.output)?;
+                    }
+                    if let Some(code) = result.exit_code {
+                        self.writer.set(self.node, "exit_code", i64::from(code))?;
+                    }
+                    Ok(())
+                })();
+                (status, details)
+            }
+            Err(error) => {
+                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
+                (status, Err(error))
+            }
+        };
+        self.writer.close(self.node, status)?;
+        result
     }
 }
 
@@ -1107,8 +1209,7 @@ impl OmpSession {
     }
 
     async fn send_prompt(&self, prompt: Prompt) -> Result<(), DeliveryError> {
-        let _change = self.changes.lock().await;
-        self.open().map_err(DeliveryError::Rejected)?;
+        drop(self.shared.available_prompt_slot()?);
         let mut images = Vec::new();
         // Bound the inline RPC payload locally. Upstream may set tighter provider limits.
         let mut remaining_image_bytes = 20 * 1024 * 1024;
@@ -1117,31 +1218,27 @@ impl OmpSession {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
-        let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
-        let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
-        let id = self.client.reserve_id();
-        self.shared.feed(Input::Sent { id: id.clone(), prompt }).map_err(DeliveryError::Rejected)?;
-        let command = Command::Prompt { message, images, streaming_behavior };
-        let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
-            Ok(ack) => ack,
-            Err(error) => {
-                self.shared.update(|mapper, _| {
+        let response = {
+            let _change = self.changes.lock().await;
+            // The slot is locked through enqueueing; the reader cannot resolve
+            // the delivery until both its mapper entry and waiter are registered.
+            let mut pending = self.shared.available_prompt_slot()?;
+            let id = self.client.reserve_prompt_id();
+            let message = prompt_message(prompt.model_text(), &prompt.editor_files.files).into_owned();
+            let (reply, response) = tokio::sync::oneshot::channel();
+            self.shared.update(|mapper, w| {
+                let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
+                mapper.apply(Input::Sent { id: id.clone(), prompt }, w)?;
+                if let Err(error) = self.client.send_prompt_as(&id, message, images, streaming_behavior) {
                     mapper.withdraw(&id);
-                    Ok(())
-                }).map_err(DeliveryError::Uncertain)?;
-                self.shared.rename_if_due();
-                return Err(match error {
-                    RpcError::Command { .. } => DeliveryError::Rejected(error.into()),
-                    _ => DeliveryError::Uncertain(error.into()),
-                });
-            }
+                    return Err(error.into());
+                }
+                Ok(())
+            }).map_err(DeliveryError::Uncertain)?;
+            *pending = Some(PromptDelivery { id, reply });
+            response
         };
-        let _ = self.shared.write(|w, session| w.set(session, X_REWIND_ENTRY, ""));
-        if ack.agent_invoked == Some(false) {
-            let settled = Event::PromptResult { id: Some(id), agent_invoked: false, status: PromptStatus::Completed, error: None };
-            self.shared.feed(Input::Frame(Incoming::Event(settled))).map_err(DeliveryError::Uncertain)?;
-        }
-        Ok(())
+        response.await.map_err(|_| DeliveryError::Uncertain(self.shared.closed()))?
     }
 
     fn open(&self) -> Result<()> {
@@ -1174,8 +1271,19 @@ impl HarnessSession for OmpSession {
 
     async fn interrupt(&self) -> Result<()> {
         self.open()?;
-        if self.shared.shell.try_write().is_err() {
-            self.request::<Json>(Command::AbortBash).await?;
+        let abort = {
+            let mut active = self.shared.active_shell.locked();
+            if *active == ShellState::Running {
+                // Enqueue while this job is still active: abort_bash has no target ID.
+                let reply = self.client.begin_request_as(self.client.reserve_id(), Command::AbortBash)?;
+                *active = ShellState::AbortRequested;
+                Some(reply)
+            } else {
+                None
+            }
+        };
+        if let Some(reply) = abort {
+            reply.await?;
         }
         if self.state() == SessionState::Idle {
             return Ok(());
@@ -1319,34 +1427,37 @@ impl HarnessSession for OmpSession {
     }
 
     async fn shell(&self, command: String, exclude_from_context: bool) -> Result<()> {
-        let _shell = self.shared.shell.read().await;
+        let lease = self.shared.shell.clone().read_owned().await;
         self.open()?;
         if exclude_from_context && self.client.ready().supports_bash_exclude_from_context != Some(true) {
             return Err(unsupported(HARNESS, "excluding bash output from context"));
         }
-        let w = DomWriter::new(&*self.shared.sink);
-        let session = self.shared.mapper.locked().session();
-        let job = w.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
-        let mut guard = ShellJob { writer: w, node: job, pending: true };
-        let outcome = self.request::<BashResult>(Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) }).await;
-        guard.pending = false;
-        match outcome {
-            Ok(result) => {
-                let status = if result.cancelled { JobStatus::Cancelled } else if result.exit_code.is_some_and(|c| c != 0) { JobStatus::Error } else { JobStatus::Done };
-                if !result.output.is_empty() {
-                    w.append(job, result.output)?;
-                }
-                if let Some(code) = result.exit_code {
-                    w.set(job, "exit_code", i64::from(code))?;
-                }
-                w.close(job, status)
+        let (node, reply) = {
+            let mut active = self.shared.active_shell.locked();
+            if *active != ShellState::Idle {
+                return fail(Errc::Busy, "an omp shell command is already running");
             }
-            Err(error) => {
-                let status = if matches!(error.code, Errc::Closed | Errc::Cancelled) { JobStatus::Cancelled } else { JobStatus::Error };
-                w.close(job, status)?;
-                Err(error)
-            }
-        }
+            let writer = DomWriter::new(&*self.shared.sink);
+            let session = self.shared.mapper.locked().session();
+            let node = writer.insert(session, ElementKind::Job, [(attr::KIND, Value::from(JobKind::Shell)), (attr::STATUS, JobStatus::Running.into()), (attr::COMMAND, command.as_str().into())], "")?;
+            let command = Command::Bash { command, exclude_from_context: exclude_from_context.then_some(true) };
+            let reply = match self.client.begin_request_as(self.client.reserve_id(), command) {
+                Ok(reply) => reply,
+                Err(error) => return ShellJob { writer, node }.finish(Err(error.into())),
+            };
+            *active = ShellState::Running;
+            (node, reply)
+        };
+        // Dropping the caller only detaches this task. The pending reply and the
+        // lease that makes session finish wait for the journal stay with it.
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            let outcome = reply.await.and_then(crate::kit::rpc::decode).map_err(Error::from);
+            let result = ShellJob { writer: DomWriter::new(&*shared.sink), node }.finish(outcome);
+            *shared.active_shell.locked() = ShellState::Idle;
+            result
+        }).await.map_err(|error| Error::new(Errc::Internal, format!("omp shell task failed: {error}")))?
     }
 
     async fn subagent_transcript(&self, id: &str) -> Result<SubagentTranscript> {
@@ -1407,6 +1518,9 @@ impl HarnessSession for OmpSession {
             SessionState::Idle => {}
             SessionState::Closed => return RewindOutcome::Unchanged(self.shared.closed()),
             _ => return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for the omp turn to finish before rewinding")),
+        }
+        if self.shared.prompt_delivery.locked().is_some() {
+            return RewindOutcome::Unchanged(Error::new(Errc::Busy, "Wait for omp to acknowledge the previous prompt before rewinding"));
         }
         let Some(selected) = source.get(binding.target).filter(|node| node.is_user_message()) else {
             return RewindOutcome::Unchanged(Error::new(Errc::NotFound, "The selected prompt is absent from the source session"));

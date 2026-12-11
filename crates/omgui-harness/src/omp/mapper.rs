@@ -234,7 +234,10 @@ impl Mapper {
         // (and ordinary message events) may need to open one. Late structured results
         // must never synthesize a blank turn.
         let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
-        if needs_turn || (command_output && !self.queued.is_empty()) {
+        // Unidentified command output must not consume a previously queued steer.
+        let local_command = command_output && self.queued.len() == 1
+            && self.queued.front().is_some_and(|(_, prompt)| prompt.text.starts_with('/'));
+        if needs_turn || local_command {
             self.ensure_turn(w)?;
         }
         let session = self.session();
@@ -1067,6 +1070,10 @@ impl Mapper {
         }
     }
 
+    pub(super) fn complete_local_prompt(&mut self, w: &DomWriter, id: &str) -> Result<()> {
+        self.prompt_result(w, Some(id), false, PromptStatus::Completed, None)
+    }
+
     fn prompt_result(&mut self, w: &DomWriter, id: Option<&str>, agent_invoked: bool, status: PromptStatus, error: Option<&PromptError>) -> Result<()> {
         let status = match status {
             PromptStatus::Completed => TurnStatus::Done,
@@ -1079,7 +1086,7 @@ impl Mapper {
             w.set(turn, attr::ENDED, w.now())?;
             self.turns.push(turn);
             w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
-        } else if id.is_none() || self.open.prompt.is_none() || self.open.prompt.as_deref() == id {
+        } else if id.is_none() || self.open.prompt.as_deref() == id || (agent_invoked && self.open.prompt.is_none()) {
             let ran_prompt = self.open.prompt.is_some();
             self.finish(w, status)?;
             if ran_prompt && agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
