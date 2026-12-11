@@ -107,6 +107,8 @@ function tokens(values: Values) {
     const paint = hex(values[`color.${role}`]);
     for (const name of names) put(`--color-${name}`, paint);
   }
+  // Invert the warning text and ground colors, but don't make the numeral translucent.
+  put('--color-on-warning', hex(values['color.ground'])?.slice(0, 7));
   for (const role of colorRoles) put(`--omgui-color-${cssKey(role)}`, hex(values[`color.${role}`]));
   put('--focus-outline-color', hex(values['color.focus']));
   put('--color-syntax-added-marker', hex(values['color.ok']));
