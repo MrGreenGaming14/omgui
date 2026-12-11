@@ -14,7 +14,7 @@ import type {MermaidPreview} from '../shared/mermaid';
 import {
   assertRendererSender, MAX_LAYOUT_BYTES, parseHarnesses, parseSessionId, parseSessionRows, parseStoredLayout,
   parseTileNode, parseTranscript, parseUserTileReview, parseUserTiles, RENDERER_URL_ARG, requests,
-  SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
+  NOTES_CLOSE_CHANNEL, SESSION_CHANGES_CHANNEL, tileWindowPolicy, type Request,
 } from "../shared/ipc";
 import { resolveDataDir } from "./data-dir";
 import {registerAccounts, type AccountsNative} from './accounts';
@@ -28,6 +28,7 @@ import {registerPreferences, type PreferencesNative} from './preferences';
 import {registerProfiles, type ProfilesNative} from './profiles';
 import {registerProcessManager, type ProcessManagerNative} from './processManager';
 import {parseNoteProject, parseProjectNote} from '../shared/notes';
+import {createNotesCloseGate} from './notesClose';
 import {registerProjectTools, type ProjectToolsNative} from './projectTools';
 import {localImagePath, type InspectedImage, type LocalImageStatus} from '../shared/localImage';
 import {registerJam, type JamNative} from './jam';
@@ -208,6 +209,14 @@ async function start(): Promise<void> {
   let quitState: "running" | "stopping" | "stopped" = "running";
   let restartExecutable: string | undefined;
   let mainWindow: BrowserWindow | undefined;
+  const notesClose = createNotesCloseGate();
+  function sendNotesClose(window: BrowserWindow, id: number): void {
+    window.webContents.send(NOTES_CLOSE_CHANNEL, id);
+  }
+  function resetNotesClose(): void {
+    if (notesClose.setReady(false)) restartExecutable = undefined;
+  }
+  let closingApproved = false;
   const sessionChanges = startSessionChanges(native, dataDir, message => {
     if (!mainWindow || mainWindow.isDestroyed() || quitState !== "running") return;
     const contents = mainWindow.webContents;
@@ -220,6 +229,13 @@ async function start(): Promise<void> {
     if (quitState === "stopped") return;
     event.preventDefault();
     if (quitState === "stopping") return;
+    const window = mainWindow;
+    if (window && !window.isDestroyed() && !closingApproved &&
+        notesClose.request('quit', id => sendNotesClose(window, id))) return;
+    beginQuit();
+  });
+
+  function beginQuit(): void {
     quitState = "stopping";
     sessionChanges.stop();
     void (async () => {
@@ -237,7 +253,7 @@ async function start(): Promise<void> {
       if (restartExecutable) relaunch(restartExecutable);
       else app.quit();
     })();
-  });
+  }
 
   const rendererSession = session.fromPartition("omgui-desktop", { cache: false });
   rendererSession.setPermissionCheckHandler(() => false);
@@ -329,6 +345,25 @@ async function start(): Promise<void> {
     parseProjectNote(JSON.parse(await native.loadProjectNote(dataDir, project))));
   handle(requests.saveProjectNote, async (_window, project, revision, text, shared) =>
     parseProjectNote(JSON.parse(await native.saveProjectNote(dataDir, project, revision, text, shared))));
+  handle(requests.answerNotesClose, async (window, id, answer) => {
+    switch (notesClose.answer(id, answer)) {
+      case 'prompt':
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        break;
+      case 'cancel':
+        restartExecutable = undefined;
+        break;
+      case 'quit':
+        beginQuit();
+        break;
+      case 'close':
+        closingApproved = true;
+        window.close();
+        break;
+    }
+  });
 
   handle(requests.listSessions, async () => parseSessionRows(await native.listSessions(dataDir)));
   handle(requests.sessionChangesSnapshot, async () => sessionChanges.snapshot());
@@ -544,9 +579,37 @@ async function start(): Promise<void> {
     profiles.watchWindow(window);
     bindWindowTheme(window, false);
     bindProjectTools(window);
-    window.on("closed", () => { mainWindow = undefined; });
+    window.on("close", event => {
+      if (quitState === "stopped" || closingApproved) return;
+      if (quitState === "stopping" || notesClose.request('close', id => sendNotesClose(window, id))) {
+        event.preventDefault();
+      }
+    });
+    window.on("closed", () => {
+      resetNotesClose();
+      closingApproved = false;
+      mainWindow = undefined;
+    });
     const contents = window.webContents;
     restrictNavigation(contents);
+    contents.on("render-process-gone", resetNotesClose);
+    contents.on("did-start-navigation", details => {
+      if (details.isMainFrame && !details.isSameDocument) resetNotesClose();
+    });
+    const readiness = requests.notesCloseReady;
+    contents.ipc.on(readiness.channel, (event, ...args: unknown[]) => {
+      let registered = false;
+      try {
+        requireMainWindow(event);
+        const [ready] = readiness.parse(args);
+        if (ready) notesClose.setReady(true);
+        else resetNotesClose();
+        registered = true;
+      } catch {
+        // A readiness flag is only accepted from the authenticated main frame.
+      }
+      event.returnValue = registered;
+    });
     const popupPolicy = tileWindowPolicy();
     const detached = new Set<Tile>();
     const detachedGesture = createDetachedGestureGate();

@@ -1,6 +1,6 @@
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
@@ -114,6 +114,11 @@ function explain(message: string, error: unknown) {
 function Workspace() {
   const compact = useCompact();
   const busyMessageMode = useDesktopPreferences();
+  const notesCloseRequest = useRef<((id: number) => void) | null>(null);
+  useLayoutEffect(() => window.omgui.onNotesCloseRequested(id => {
+    if (notesCloseRequest.current) notesCloseRequest.current(id);
+    else void window.omgui.answerNotesClose(id, 'allow');
+  }), []);
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
   const workspacePage = useRef<HTMLDialogElement>(null);
@@ -879,7 +884,7 @@ function Workspace() {
         workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
-          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />
+          : tile === 'notes' ? <NotesPanel project={active?.project ?? null} closeRequest={notesCloseRequest} />
           : tile === 'usage' ? visible.has(tile) && <section className="standalone-usage" aria-label="Usage"><UsagePanel /></section>
           : tile === 'process-manager' ? <ProcessManagerTile isVisible={visible.has(tile)} isDetached={detached} />
           : tile === 'surfaces' ? <SurfacesTile sessionId={id} isVisible={visible.has(tile)} isDetached={detached} />

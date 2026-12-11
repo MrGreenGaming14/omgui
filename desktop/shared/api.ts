@@ -6,7 +6,7 @@ import type {BusySendMode} from './preferences';
 import type {MermaidPreview} from './mermaid';
 import type {FeatureApi} from './features';
 import type {InspectedImage, LocalImageStatus} from './localImage';
-import type {ProjectNote} from './notes';
+import type {NotesCloseAnswer, ProjectNote} from './notes';
 import type {SessionLaunchChoices} from './sessionControls';
 import type { Tile } from '../renderer/tiling/model';
 
@@ -221,6 +221,8 @@ export interface OmguiApi extends FeatureApi {
   chooseNoteProject(): Promise<string | null>;
   loadProjectNote(project: string): Promise<ProjectNote>;
   saveProjectNote(project: string, revision: string, text: string, shared: boolean): Promise<ProjectNote>;
+  onNotesCloseRequested(listener: (id: number) => void): () => void;
+  answerNotesClose(id: number, answer: NotesCloseAnswer): Promise<void>;
 }
 
 declare global {

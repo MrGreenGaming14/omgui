@@ -12,7 +12,7 @@ import {
 } from './promptFiles';
 import {parseSessionLaunchChoices, type SessionLaunchChoices} from './sessionControls';
 import {DETACHED_GESTURE_ACTIONS} from './detachedGesture';
-import {isNoteRevision, parseNoteProject} from './notes';
+import {isNoteRevision, parseNoteProject, type NotesCloseAnswer} from './notes';
 import {localImagePath} from './localImage';
 import {isMermaidPreviewSource} from './mermaid';
 
@@ -30,6 +30,11 @@ const MAX_TILE_NODE_DEPTH = 128;
 export const MAX_LAYOUT_BYTES = 65_536;
 export const RENDERER_URL_ARG = '--omgui-renderer-url=';
 export const SESSION_CHANGES_CHANNEL = 'omgui:sessionChanges';
+export const NOTES_CLOSE_CHANNEL = 'omgui:notesCloseRequested';
+
+export function isNotesCloseId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
 
 /** Orders both pushes and initial snapshots, including unavailable states. */
 export interface SessionChangesMessage {
@@ -398,6 +403,16 @@ export const requests = {
   chooseNoteProject: request<[]>('chooseNoteProject', 0, () => []),
   loadProjectNote: request<[string]>('loadProjectNote', 1, ([project]) => [parseNoteProject(project)]),
   saveProjectNote: request('saveProjectNote', 4, parseSaveProjectNote),
+  notesCloseReady: request<[boolean]>('notesCloseReady', 1, ([ready]) => {
+    if (typeof ready !== 'boolean') throw new TypeError('Invalid notes close readiness');
+    return [ready];
+  }),
+  answerNotesClose: request<[number, NotesCloseAnswer]>('answerNotesClose', 2, ([id, answer]) => {
+    if (!isNotesCloseId(id) || (answer !== 'prompt' && answer !== 'allow' && answer !== 'cancel')) {
+      throw new TypeError('Invalid notes close answer');
+    }
+    return [id, answer];
+  }),
 };
 
 export function assertRendererSender(

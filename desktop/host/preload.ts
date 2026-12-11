@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { requests } from '../shared/ipc';
 import type { OmguiApi } from '../shared/api';
-import { createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
+import { createNotesCloseBridge, createOmguiBridge, createSessionChangesBridge, shouldExposeOmguiBridge } from './bridge';
 
 if (shouldExposeOmguiBridge(process.isMainFrame, window.location.href, process.argv)) {
   const detachedGesture = requests.detachedGesture;
@@ -16,6 +16,7 @@ if (shouldExposeOmguiBridge(process.isMainFrame, window.location.href, process.a
   const api: OmguiApi = {
     ...bridge,
     watchSessionChanges: createSessionChangesBridge(ipcRenderer),
+    onNotesCloseRequested: createNotesCloseBridge(ipcRenderer),
   };
   contextBridge.exposeInMainWorld('omgui', api);
 }

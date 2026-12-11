@@ -16,6 +16,7 @@ import {exerciseLocalImages, localImageTurn, seedLocalImages} from './image-smok
 import {exerciseApprovalKeys} from './approval-keys-smoke.mjs';
 import {exerciseAskForm} from './ask-form-smoke.mjs';
 import {exerciseJam} from './jam-smoke.mjs';
+import {exerciseNotesClose} from './notes-smoke.mjs';
 
 const askFormOnly = process.argv.includes('--ask-form-only');
 const liveToolsFlag = process.argv.find(flag => ['--live-command', '--live-files', '--full-output-only'].includes(flag));
@@ -29,6 +30,7 @@ const steerOnly = process.argv.includes('--steer-only');
 const approvalKeysOnly = process.argv.includes('--approval-keys-only');
 const resetLayoutOnly = process.argv.includes('--workbench-reset-only');
 const profileContrastOnly = process.argv.includes('--profile-contrast-only');
+const notesCloseOnly = process.argv.includes('--notes-close-only');
 
 const require = createRequire(import.meta.url);
 const script = fileURLToPath(import.meta.url);
@@ -108,6 +110,15 @@ async function launch() {
       .map(name => mkdir(join(root, name), {mode: 0o700})));
     const electron = join(electronPackage, 'dist', executable);
     const electronEnv = {...env, LP_NUM_THREADS: '1'};
+    if (notesCloseOnly) {
+      for (const phase of ['save', 'discard', 'check']) {
+        await childRun(`Desktop Notes close: ${phase}`, electron,
+          ['--disable-background-networking', '--disable-breakpad', script, '--notes-close-only'],
+          {...electronEnv, OMGUI_SMOKE_NOTES_PHASE: phase}, 20_000, {processGroup: true});
+      }
+      console.log('Desktop Notes smoke passed: stale recovery and copy, hidden close, failed save, detached quit, and clean close');
+      return;
+    }
     if (resetLayoutOnly) return await replayWorkbenchReset(electron, electronEnv);
     if (profileContrastOnly) {
       await seedProfileContrast(appData(env));
@@ -329,6 +340,7 @@ function inPage(action, args) {
     getComputedStyle(element).visibility === 'visible' && !element.closest('[aria-hidden="true"], [inert]');
   const name = element => (element.getAttribute('aria-label') ?? element.innerText).trim();
   const nav = [...document.querySelectorAll(':is(nav, [role="navigation"])[aria-label="Sessions"]')].find(visible);
+  const notes = [...document.querySelectorAll('section[aria-label="Project notes"]')].find(visible);
   const dialog = document.querySelector('dialog[open][aria-label="Sessions"]');
   const resetDialog = document.querySelector('dialog[open][aria-label="Reset layout?"]');
   const menu = document.querySelector('[popover]:popover-open');
@@ -337,6 +349,7 @@ function inPage(action, args) {
   const main = [...document.querySelectorAll('main, [role="main"]')].find(visible);
   const button = (title, scope = document) => [...(scope?.querySelectorAll('button') ?? [])]
     .find(element => visible(element) && name(element) === title);
+  const notesCloseDialog = document.querySelector('dialog[open][aria-label="Unsaved project notes"]');
   const author = document.querySelector('dialog[open][aria-label="User tiles"]');
   const field = label => [...(author?.querySelectorAll('input, textarea') ?? [])].find(element =>
     (element.getAttribute('aria-label') ?? [...element.labels].flatMap(node => [...node.childNodes])
@@ -370,7 +383,7 @@ function inPage(action, args) {
     return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
   };
   return action({author, button, commandPalette, composer, dialog, field, harness, hasMessage, headingIs, main, menu, name, nav,
-    paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, tileCatalog, transcript, userTileFor, visible}, ...args);
+    notes, notesCloseDialog, paneFor, paneIds, paneRect, point, ready, resetDialog, sessionPicker, tabFor, tileCatalog, transcript, userTileFor, visible}, ...args);
 }
 
 function evaluate(contents, action, ...args) {
@@ -1463,9 +1476,11 @@ function runInElectron() {
   try {
     const root = process.env.OMGUI_SMOKE_ROOT;
     assert.ok(root, 'Run the smoke with npm run smoke from an isolated display');
-    const consent = resetLayoutOnly || profileContrastOnly ? undefined : interceptSessionConsent(dialog);
+    const consent = resetLayoutOnly || profileContrastOnly || notesCloseOnly ? undefined : interceptSessionConsent(dialog);
     const checkpoint = tileCheckpoint(root);
     async function run(window) {
+      if (notesCloseOnly) return exerciseNotesClose(window, {app, BrowserWindow, clipboard, dialog},
+        process.env.OMGUI_SMOKE_NOTES_PHASE, appData(), join(root, 'orchard'), tileUI, () => { completed = true; });
       if (resetLayoutOnly) return exerciseWorkbenchReset(window, process.env.OMGUI_SMOKE_RESET_PHASE);
       if (paneSplitMenuOnly) return exercisePaneSplitMenu(window, BrowserWindow);
       if (projectToolKeysOnly || jamOnly) {
@@ -1565,7 +1580,7 @@ function runInElectron() {
     // Keep the real renderer request filter, and enforce offline Chromium too.
     app.on('session-created', session => session.enableNetworkEmulation({offline: true}));
     let completed = false;
-    app.on('before-quit', () => {
+    app.on(notesCloseOnly ? 'will-quit' : 'before-quit', () => {
       if (!completed) fail(new Error('Desktop quit before the smoke completed'));
     });
     app.on('browser-window-created', () => {
@@ -1573,6 +1588,7 @@ function runInElectron() {
     });
     app.once('browser-window-created', (_event, window) => {
       void run(window).then(() => {
+        if (notesCloseOnly) return; // The tested close path itself must exit.
         completed = true;
         if (workspaceFocusOnly) window.close();
         else app.quit();
