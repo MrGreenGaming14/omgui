@@ -22,7 +22,7 @@ import {SessionControls} from './SessionControls';
 import {LiveVoice} from './LiveVoice';
 import {PastedImage} from './PastedImage';
 import {ImageInspector} from './ImageInspector';
-import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, type Draft} from './promptDraft';
+import {activeImages, addFiles, changeDraftText, hasDraftContent, imageColor, imageTokens, isPngFile, pasteImages, removeFile, removeImage, unavailableOmpSessionCommand, type Draft} from './promptDraft';
 import type {DraftStore} from './draftStore';
 import {harnessConfigLocation, harnessRecovery} from './harnessRecovery';
 import {ComposerTextarea} from './ComposerTextarea';
@@ -455,6 +455,11 @@ function Composer({options, todos, voice, voiceTrigger, editor, working, activeT
   function sendDraft(override = false) {
     if (!canSubmit) return;
     editor.current?.focus({preventScroll: true});
+    const command = harness === 'omp' && !isNonlocal && unavailableOmpSessionCommand(getSnapshot().draft.text);
+    if (command) {
+      options.sendBlocked(`${command} is not available in the desktop composer.`);
+      return;
+    }
     const blocked = sendBlock ?? (!id && !canStart ? 'Choose a model for the new session first.' : undefined);
     if (blocked) {
       options.sendBlocked(blocked);

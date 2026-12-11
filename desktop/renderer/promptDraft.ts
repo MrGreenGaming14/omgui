@@ -24,6 +24,10 @@ export function hasDraftContent(draft: Draft): boolean {
   return Boolean(draft.text.trim() || draft.files.length);
 }
 
+export function unavailableOmpSessionCommand(text: string): string | undefined {
+  return /^\s*(\/(?:resume|branch))(?=\s|$)/.exec(text)?.[1];
+}
+
 export async function isPngFile(file: File): Promise<boolean> {
   if (file.size < PNG_SIGNATURE.length) return false;
   try {
