@@ -534,12 +534,30 @@ test('does not expose the host review binding or undeclared native definition fi
   const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
   const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
-  const catalog = {revision: '1', definitions: [publicDefinition], notices: []};
+  const catalog = {revision: '1', definitions: [publicDefinition], unavailable: [], notices: []};
   assert.deepEqual(parseUserTiles(JSON.stringify({...catalog, definitions: [review]})), catalog);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, definitions: new Array(65).fill(publicDefinition)})),
     /Invalid native user tile catalog/);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, notices: ['a'.repeat(1025)]})),
     /Invalid native user tile catalog/);
+});
+
+test('carries a missing script location separately without exposing executable tile fields', () => {
+  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.RHAI'};
+  const catalog = {revision: '2', definitions: [publicDefinition], unavailable: [missing], notices: []};
+  assert.deepEqual(parseUserTiles(JSON.stringify(catalog)), catalog);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, granted: true}]})),
+    /Invalid unavailable user tile/);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: new Array(64).fill(missing)})),
+    /Invalid native user tile catalog/);
+  for (const scriptPath of [
+    '/profile/scripts/reader.rhai', 'C:/profile/scripts/reader.rhai', 'scripts\\reader.rhai',
+    'scripts/../reader.rhai', 'scripts/./reader.rhai', 'scripts//reader.rhai', 'scripts/C:/reader.rhai',
+  ]) {
+    assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, scriptPath}]})),
+      /Invalid unavailable user tile/);
+  }
 });
 
 test('preview accepts only bounded source and a capability declaration, never session access', () => {
