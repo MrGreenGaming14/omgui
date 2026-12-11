@@ -522,6 +522,13 @@ pub trait HarnessSession: Send + Sync {
         self.send(prompt).await.map_err(DeliveryError::Uncertain)
     }
 
+    /// Submit input to the specified active journal turn at the next native steering
+    /// boundary. Never intentionally dispatch it as a new turn or interrupt the turn.
+    async fn steer_with_delivery(&self, _turn: NodeId, _prompt: Prompt) -> Result<(), DeliveryError> {
+        Err(DeliveryError::Rejected(Error::new(Errc::Unsupported,
+            "This harness does not support steering a running turn. Use Queue to send after the turn ends.")))
+    }
+
     fn reserve_notice(self: Arc<Self>) -> NoticeAdmission where Self: 'static {
         NoticeAdmission::Ready(Box::new(move |prompt| Box::pin(async move { self.send(prompt).await })))
     }

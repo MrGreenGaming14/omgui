@@ -501,6 +501,21 @@ while IFS= read -r line; do
           printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"steer-answer","content":[{"type":"text","text":"Steer answered."}]}}'
           printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuid":"%s"}\n' "$steer"
           ;;
+        *'begin active steer fixture'*)
+          first=$(uid "$line")
+          printf '%s\n' '{"type":"system","subtype":"init","session_id":"cc-fake","model":"fake-model","permissionMode":"default","tools":["Agent"]}'
+          printf '{"type":"user","isReplay":true,"uuid":"%s","message":{"role":"user"}}\n' "$first"
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"active-steer-call","content":[{"type":"tool_use","id":"toolu_foreground","name":"Agent","input":{"description":"Read fixture"}}]}}'
+          printf '%s\n' '{"type":"system","subtype":"task_started","task_type":"local_agent","task_id":"foreground-agent","description":"Read fixture","tool_use_id":"toolu_foreground","is_backgrounded":false}'
+          ;;
+        *'submit active steer fixture'*)
+          steer=$(uid "$line")
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"queued"}\n' "$steer"
+          printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_foreground","content":"still completed normally"}]}}'
+          printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$steer"
+          printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"active-steer-answer","content":[{"type":"text","text":"Steered after the tool."}]}}'
+          printf '{"type":"result","subtype":"success","terminal_reason":"completed","user_message_uuids":["%s","%s"]}\n' "$first" "$steer"
+          ;;
         *'start shell fixture'*)
           printf '%s\n' '{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","permissionMode":"default"}'
           printf '%s\n' '{"type":"system","subtype":"task_started","task_id":"shell-live","task_type":"local_bash","description":"Build output"}'

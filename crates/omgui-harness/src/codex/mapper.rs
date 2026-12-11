@@ -184,6 +184,16 @@ impl Mapper {
         self.turn_id.as_deref()
     }
 
+    pub fn steer_turn(&self, turn: NodeId) -> Result<&str> {
+        if self.state() == SessionState::Waiting {
+            return fail(Errc::Busy, "Answer the pending decision before steering the current turn.");
+        }
+        if !self.ledger.turn().is_some_and(|current| current.node == turn) {
+            return fail(Errc::Conflict, "The selected Codex turn has already ended.");
+        }
+        self.turn_id().ok_or_else(|| Error::new(Errc::Busy, "Codex has not acknowledged the previous prompt."))
+    }
+
     pub fn model(&self) -> Option<&str> {
         self.model.as_deref()
     }

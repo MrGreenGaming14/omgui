@@ -30,6 +30,41 @@ import {FolderIcon} from './SidebarIcons';
 import {latestToolPreviewId, sameTranscript} from './transcriptModel';
 import {ComposerStatus} from './ComposerStatus';
 
+type Todo = NonNullable<Transcript['todos']>[number];
+
+const todoStatus: Record<Todo['state'], string> = {
+  pending: 'Pending',
+  in_progress: 'In progress',
+  done: 'Done',
+  blocked: 'Blocked',
+  cancelled: 'Cancelled',
+};
+
+const SessionTodos = memo(function SessionTodos({todos}: {todos: Transcript['todos']}) {
+  if (!todos?.length) return null;
+
+  const done = todos.reduce((count, todo) => count + Number(todo.state === 'done'), 0);
+  return (
+    <details className="session-todos" open>
+      <summary>
+        <Text type="supporting" weight="semibold">Session todos</Text>
+        <Text type="supporting" color="secondary"> · {done} of {todos.length} done</Text>
+      </summary>
+      <ul className="todo-list" aria-label="Session todos" role="list">
+        {todos.map(({id, text, state, phase}) => (
+          <li key={id}>
+            <Text as="p" type="supporting">{text}</Text>
+            <Text as="p" type="supporting" color="secondary">
+              <Text type="inherit" className="todo-status" data-state={state}>{todoStatus[state]}</Text>
+              {phase && <> · Phase: {phase}</>}
+            </Text>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+});
+
 interface TranscriptRead {
   id: string | null;
   data?: Transcript;
@@ -301,7 +336,7 @@ interface ConversationOptions extends QueuedControls {
   compactNav?: ReactNode;
   compactNew?: ReactNode;
   busyMessageMode: BusySendMode;
-  send: (mode: BusySendMode) => void;
+  send: (mode?: BusySendMode, turn?: string) => void;
   sendBlocked: (reason: string) => void;
   interrupt: () => void;
   reconnect: () => void;
@@ -366,6 +401,7 @@ function SessionContext({id, title, project, harness, context, newSession, canSt
 type ComposerProps = {
   options: Pick<ConversationOptions, 'id' | 'harness' | 'drafts' | 'updateDraft'
     | 'openRules' | 'sendBlocked' | 'newSession' | 'busyMessageMode' | 'send' | 'interrupt'>;
+  todos?: Transcript['todos'];
   voice: ReactNode;
   voiceTrigger: ReactNode;
   cliReady: boolean;
@@ -375,6 +411,7 @@ type ComposerProps = {
   feedback?: ConversationOptions['sendFeedback'];
   sending: boolean;
   working: boolean;
+  activeTurn?: string;
   canInterrupt: boolean;
   canEscapeInterrupt: boolean;
   status: ReactNode;
@@ -382,7 +419,7 @@ type ComposerProps = {
   editor: RefObject<HTMLTextAreaElement | null>;
 };
 
-function Composer({options, voice, voiceTrigger, editor, working, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
+function Composer({options, todos, voice, voiceTrigger, editor, working, activeTurn, cliReady, canStart, onModelReady, sendBlock, feedback, sending, canInterrupt, canEscapeInterrupt, status, recovery}: ComposerProps) {
   const {id, harness, drafts, updateDraft, newSession, send, interrupt} = options;
   const isNonlocal = Boolean(id?.startsWith('peer:'));
   const draftSession = useRef(id);
@@ -400,7 +437,7 @@ function Composer({options, voice, voiceTrigger, editor, working, cliReady, canS
 
   const mode = options.busyMessageMode;
   const alternate = mode === 'queue' ? 'steer' : 'queue';
-  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer goes next after the current turn, ahead of Queue.`;
+  const busyHelp = `Enter to ${mode}; Ctrl+Enter to ${alternate}. Steer adds to this turn when supported; Queue sends after it ends.`;
   const sendLabel = !working ? 'Send' : mode === 'queue' ? 'Queue' : 'Steer';
   function sendDraft(override = false) {
     if (!canSubmit) return;
@@ -410,8 +447,16 @@ function Composer({options, voice, voiceTrigger, editor, working, cliReady, canS
       options.sendBlocked(blocked);
       return;
     }
-    if (id) send(override ? alternate : mode);
-    else newSession.start(true);
+    if (!id) {
+      newSession.start(true);
+      return;
+    }
+    const delivery = working ? (override ? alternate : mode) : undefined;
+    if (delivery === 'steer' && !activeTurn) {
+      options.sendBlocked('Steer is unavailable for this turn. Use Queue to send after it ends.');
+      return;
+    }
+    send(delivery, delivery === 'steer' ? activeTurn : undefined);
   }
 
   function onEditorKey(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -488,6 +533,7 @@ function Composer({options, voice, voiceTrigger, editor, working, cliReady, canS
 
   return (
     <VStack gap={2} className="composer-area">
+      {id && <SessionTodos key={id} todos={todos} />}
       {error && <Text role="alert" type="supporting" className="action-error">{error}</Text>}
       {recovery}
       {!sending && feedback?.failed && <Text role="alert" type="supporting" className="action-error">{feedback.message}</Text>}
@@ -838,10 +884,10 @@ export function useConversationTiles(options: ConversationOptions) {
   const decisionSlot = decisions?.length ? <section className="decision-slot" ref={decision.attach} /> : null;
   const portals = (
     <>
-      {createPortal(<Composer options={options}
+      {createPortal(<Composer options={options} todos={data?.todos}
         voice={<VStack ref={voice.attach} gap={0} className="live-voice-slot" />}
         voiceTrigger={<HStack ref={voiceTrigger.attach} gap={0} className="session-control-voice-slot" />}
-        working={working} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
+        working={working} activeTurn={data?.activeTurn} cliReady={cliReady} canStart={canStart} onModelReady={setModelReady}
         sendBlock={sendBlock} sending={sending} feedback={options.sendFeedback}
         canInterrupt={canInterrupt} canEscapeInterrupt={canEscapeInterrupt} editor={editor}
         status={<ComposerStatus phase={phase} startedAt={phase === 'working' ? startedAt : undefined}

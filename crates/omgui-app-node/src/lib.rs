@@ -180,7 +180,14 @@ async fn transcript(data_dir: String, id: String) -> Result<String> {
         let app = app.ok_or_else(|| Error::from_reason(format!("Session {id} doesn't exist")))?;
         let dom = app.snapshot(&id).map_err(|error| operation_error("Read transcript", error))?;
         let mut projected = transcript::project(&dom);
-        if app.binding(&id).is_none() {
+        let binding = app.binding(&id);
+        if binding.as_ref().is_some_and(|binding| binding.state() == omgui_contracts_harness::SessionState::Running)
+            && let Some(turn) = dom.root().and_then(|root| dom.children_of_kind(root.id, omgui_core::ElementKind::Turn).last())
+                .filter(|turn| turn.str_attr(omgui_core::attr::STATUS) == Some(omgui_core::TurnStatus::Running.as_str()))
+        {
+            projected["activeTurn"] = Value::String(turn.id.0.to_string());
+        }
+        if binding.is_none() {
             // Abandoned or externally owned turns are history, not controls for this runtime.
             projected["working"] = Value::Bool(false);
             projected["decisions"] = Value::Array(Vec::new());
@@ -341,11 +348,17 @@ struct PromptFileInput {
 }
 
 #[napi]
-fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>, files: Option<Array<'_>>) -> Result<AsyncBlock<SendOutcome>> {
+fn send(env: Env, data_dir: String, id: String, text: String, images: Option<Array<'_>>, mode: Option<String>,
+    files: Option<Array<'_>>, turn: Option<String>) -> Result<AsyncBlock<SendOutcome>>
+{
     let input = validate_session_id(&id).and_then(|()| {
         let mode = match mode.as_deref() {
             None => None,
-            Some("steer") => Some(PromptMode::Steer),
+            Some("steer") => {
+                let turn = turn.as_deref().map(str::parse::<u64>).transpose()
+                    .map_err(|_| Error::new(Status::InvalidArg, "The steering turn must be a journal node ID"))?;
+                Some(PromptMode::Steer { turn: turn.map(omgui_core::NodeId) })
+            }
             Some("queue") => Some(PromptMode::Queue),
             Some(_) => return Err(Error::new(Status::InvalidArg, "Message delivery must be 'steer' or 'queue'")),
         };
@@ -471,6 +484,9 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
             if let Some(reason) = app.session_disconnect(&id) {
                 return Ok(SendResult::Settled(DeliveryOutcome::rejected(format!("Reconnect this session before sending. {reason}"))));
             }
+            if matches!(mode, Some(PromptMode::Steer { .. })) {
+                return Ok(SendResult::Settled(DeliveryOutcome::rejected("There is no active turn to steer. Use Send or Queue instead.".into())));
+            }
             if let Err(error) = updates::resume(&lease, &id, SessionConfig::default()).await {
                 return Ok(SendResult::Settled(DeliveryOutcome::rejected(error.reason)));
             }
@@ -513,7 +529,9 @@ async fn send_prompt(data_dir: String, id: String, text: String, images: Vec<Vec
         });
         Some(batch)
     };
-    let delivery = match app.send_with_mode(&id, prompt, mode).await {
+    // A regular composer Send must still respect a busy turn or existing queue
+    // if the live session has changed since the renderer chose its mode.
+    let delivery = match app.send_with_mode(&id, prompt, mode.or(Some(PromptMode::Queue))).await {
         Ok(PromptDelivery::Queued { sequence, receipt }) => {
             let staged = staged.map(|staged| (staged, app.clone()));
             let staged_files = staged_files.map(|batch| (batch, app.clone()));

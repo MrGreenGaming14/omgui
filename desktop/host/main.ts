@@ -52,7 +52,7 @@ interface NativeBinding extends AccountsNative, SessionActivityNative, SessionCo
   registerNoteFolder(dataDir: string, cwd: string): Promise<string>;
   loadProjectNote(dataDir: string, project: string): Promise<string>;
   saveProjectNote(dataDir: string, project: string, revision: string, text: string, shared: boolean): Promise<string>;
-  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode, files?: {name: string; bytes: Buffer}[]):
+  send(dataDir: string, id: string, text: string, images?: Buffer[], mode?: BusySendMode, files?: {name: string; bytes: Buffer}[], turn?: string):
     Promise<Exclude<SendOutcome, {state: 'queued'}> | {state: 'queued'; rowId: string; delivery: Promise<DeliveryOutcome>}>;
   withdrawQueuedMessage(dataDir: string, id: string, rowId: string): Promise<void>;
   interrupt(dataDir: string, id: string): Promise<void>;
@@ -302,10 +302,10 @@ async function start(): Promise<void> {
   const deliveries = new WeakMap<BrowserWindow, Map<string, {
     session: string; rowId: string; outcome: Promise<DeliveryOutcome>; claimed: boolean;
   }>>();
-  handle(requests.send, async (window, id, text, images = undefined, mode = undefined, files = undefined): Promise<SendOutcome> => {
+  handle(requests.send, async (window, id, text, images = undefined, mode = undefined, files = undefined, turn = undefined): Promise<SendOutcome> => {
     const result = await native.send(dataDir, id, text,
       images?.map(image => Buffer.from(image.buffer, image.byteOffset, image.byteLength)), mode,
-      files?.map(file => ({name: file.name, bytes: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)})));
+      files?.map(file => ({name: file.name, bytes: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)})), turn);
     if (result.state !== 'queued') return result;
     const receipt = randomUUID();
     let pending = deliveries.get(window);

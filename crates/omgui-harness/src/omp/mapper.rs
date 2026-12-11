@@ -5,7 +5,7 @@ use crate::kit::TurnLedger;
 use omgui_contracts_base::agent_run::RunDetails;
 use omgui_contracts_harness::{Answer, Prompt, SessionState};
 use omgui_core::schema::{TEXT, native_attr};
-use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, ElementKind as K, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
+use omgui_core::{CallStatus, DecisionKind, DecisionStatus, DomWriter, Draft, ElementKind as K, IntoAttrs, JobStatus, MessageKind, MessageStatus, NodeId, Role, TurnStatus, Value, answer, attr};
 use omgui_util::error::{Errc, Error, Result};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -38,7 +38,8 @@ pub struct Reply {
 
 #[derive(Debug, Default)]
 struct Open {
-    prompt: Option<String>,
+    primary: Option<String>,
+    children: u32,
     echo: bool,
     calls: HashMap<String, NodeId>,
     /// Tool name recorded per live call id, so end/update events can tell the
@@ -55,6 +56,17 @@ struct Open {
     inputs: HashMap<String, ToolInput>,
     closed: HashSet<NodeId>,
     typed: Option<String>,
+}
+
+impl Open {
+    fn insert(&mut self, w: &DomWriter, turn: Option<NodeId>, draft: Draft) -> Result<NodeId> {
+        let direct = matches!(&draft, Draft::Insert { parent, .. } if Some(*parent) == turn);
+        let node = w.commit(draft)?;
+        if direct {
+            self.children += 1;
+        }
+        Ok(node)
+    }
 }
 
 #[derive(Debug)]
@@ -90,11 +102,97 @@ struct SubagentJob {
 }
 
 #[derive(Debug)]
+struct PendingPrompt {
+    id: String,
+    prompt: Prompt,
+    first_target: Option<PromptTarget>,
+    later_targets: VecDeque<PromptTarget>,
+}
+
+impl PendingPrompt {
+    fn observe_primary(&mut self, target: PromptTarget) {
+        match self.first_target {
+            None => self.first_target = Some(target),
+            // An observed steer stays with its original turn.
+            Some(PromptTarget::Steer { .. }) => {}
+            Some(_) => self.later_targets.push_back(target),
+        }
+    }
+
+    fn latest_target_mut(&mut self) -> Option<&mut PromptTarget> {
+        self.later_targets.back_mut().or(self.first_target.as_mut())
+    }
+
+    fn target_for(&self, agent_invoked: bool) -> Option<PromptTarget> {
+        self.first_target.into_iter().chain(self.later_targets.iter().copied())
+            .find(|target| target.invokes_agent() == agent_invoked)
+    }
+
+    fn disprove_primary(&mut self) -> Option<NodeId> {
+        let target = self.first_target.filter(|target| !matches!(target, PromptTarget::Steer { .. }))?;
+        self.first_target = self.later_targets.pop_front();
+        Some(target.delivery().turn())
+    }
+}
+
+#[derive(Debug)]
+struct QueuedPrompt {
+    id: String,
+    prompt: Prompt,
+    // An ACK without agentInvoked confirms delivery, not whether this output
+    // was the whole result. Only this request's named terminal can claim it.
+    local_output: Option<NodeId>,
+}
+
+/// A wire event can suggest a turn but cannot confirm the prompt's delivery.
+#[derive(Clone, Copy, Debug)]
+enum PromptTarget {
+    Start { turn: NodeId, echoed: bool },
+    Steer { turn: NodeId, index: u32 },
+    LocalOutput(NodeId),
+}
+
+impl PromptTarget {
+    fn delivery(self) -> DeliveredPrompt {
+        match self {
+            Self::Start { turn, .. } | Self::LocalOutput(turn) => DeliveredPrompt::Primary(turn),
+            Self::Steer { turn, .. } => DeliveredPrompt::Steer(turn),
+        }
+    }
+
+    fn index(self) -> u32 {
+        match self {
+            Self::Steer { index, .. } => index,
+            _ => 0,
+        }
+    }
+
+    fn invokes_agent(self) -> bool { !matches!(self, Self::LocalOutput(_)) }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DeliveredPrompt {
+    Primary(NodeId),
+    Steer(NodeId),
+}
+
+impl DeliveredPrompt {
+    fn turn(self) -> NodeId {
+        match self {
+            Self::Primary(turn) | Self::Steer(turn) => turn,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Mapper {
     ledger: TurnLedger<String>,
     open: Open,
     subagents: HashMap<String, Vec<SubagentJob>>,
-    queued: VecDeque<(String, Prompt)>,
+    queued: VecDeque<QueuedPrompt>,
+    pending: Option<PendingPrompt>,
+    // Journaled requests outside the live primary slot: steers and already closed primaries.
+    delivered: HashMap<String, DeliveredPrompt>,
     turns: Vec<NodeId>,
     pub(super) todos: CurrentTodos,
     status_items: BTreeMap<String, String>,
@@ -109,13 +207,13 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(session: NodeId) -> Self {
         let ledger = TurnLedger::new(session);
-        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
+        Self { ledger, open: Open::default(), subagents: HashMap::new(), queued: VecDeque::new(), pending: None, delivered: HashMap::new(), turns: Vec::new(), todos: CurrentTodos::default(), status_items: BTreeMap::new(), current_message: None, commands: None, titled: false, rename: Rename::Idle, retrying: None, compaction: None }
     }
 
     pub fn apply(&mut self, input: Input, w: &DomWriter) -> Result<Vec<Reply>> {
         let reply = match input {
             Input::Sent { id, prompt } => {
-                self.queued.push_back((id, prompt));
+                self.pending = Some(PendingPrompt { id, prompt, first_target: None, later_targets: VecDeque::new() });
                 None
             }
             Input::Frame(Incoming::Event(event)) => self.event(w, &event).map(|()| None)?,
@@ -148,8 +246,10 @@ impl Mapper {
     }
 
     pub(super) fn settle(&mut self, w: &DomWriter) -> Result<()> {
+        self.pending = None;
         self.queued.clear();
         let turn = self.finish(w, TurnStatus::Cancelled);
+        self.delivered.clear();
         turn.and(self.cancel_subagents(w))
     }
 
@@ -175,24 +275,51 @@ impl Mapper {
         self.ledger.session
     }
 
-    fn turn(&self) -> Option<NodeId> {
+    pub(super) fn turn(&self) -> Option<NodeId> {
         self.ledger.turn().map(|t| t.node)
     }
 
     pub fn state(&self) -> SessionState {
         match self.ledger.state() {
-            SessionState::Idle if !self.queued.is_empty() => SessionState::Running,
+            SessionState::Idle if self.pending.is_some() || !self.queued.is_empty() => SessionState::Running,
             state => state,
         }
     }
 
-    pub fn withdraw(&mut self, id: &str) {
-        self.queued.retain(|(queued, _)| queued != id);
+    pub fn withdraw(&mut self, w: &DomWriter, id: &str) -> Result<()> {
+        if let Some(PromptTarget::LocalOutput(turn)) = self.take_pending(id).and_then(|mut pending| pending.latest_target_mut().copied())
+            && self.turn() == Some(turn)
+        {
+            // Keep real command output, but don't leave its synthetic turn running.
+            self.finish(w, TurnStatus::Done)?;
+        }
+        Ok(())
+    }
+
+    fn take_pending(&mut self, id: &str) -> Option<PendingPrompt> {
+        self.pending.take_if(|pending| pending.id == id)
+    }
+
+    fn pop_queued_prompt(&mut self) -> Option<QueuedPrompt> {
+        let index = self.queued.iter().position(|queued| queued.local_output.is_none())?;
+        self.queued.remove(index)
+    }
+
+    fn expects_command_output(&self) -> bool {
+        let mut queued = self.queued.iter().filter(|queued| queued.local_output.is_none());
+        match (queued.next(), self.pending.as_ref()) {
+            (None, Some(pending)) => pending.prompt.text.starts_with('/'),
+            (Some(prompt), None) => prompt.prompt.text.starts_with('/') && queued.next().is_none(),
+            _ => false,
+        }
     }
 
     pub fn reset_after_rewind(&mut self) {
         self.open = Open::default();
         self.subagents.clear();
+        self.pending = None;
+        self.queued.clear();
+        self.delivered.clear();
         self.ledger = TurnLedger::new(self.session());
         self.turns.clear();
         self.current_message = None;
@@ -203,24 +330,36 @@ impl Mapper {
         w.set(node, attr::STATUS, status)
     }
 
-    fn open_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
+    fn open_turn(&mut self, w: &DomWriter, local_output: bool) -> Result<NodeId> {
         self.finish(w, TurnStatus::Done)?;
-        let prompt = self.queued.pop_front();
         let turn = self.ledger.begin_with(w, None)?;
-        if let Some((_, p)) = &prompt {
-            w.commit(p.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, p.by.as_str())])?)?;
+        if let Some(QueuedPrompt { id, prompt, .. }) = self.pop_queued_prompt() {
+            self.journal_prompt(w, turn, &prompt, None)?;
+            self.open.echo = true;
+            self.open.primary = Some(id);
+        } else if let Some(pending) = &mut self.pending {
+            pending.observe_primary(if local_output {
+                PromptTarget::LocalOutput(turn)
+            } else {
+                PromptTarget::Start { turn, echoed: false }
+            });
         }
         w.set(turn, attr::STARTED, w.now())?;
         self.turns.push(turn);
-        self.open.echo = prompt.is_some();
-        self.open.prompt = prompt.map(|(id, _)| id);
         Ok(turn)
     }
 
     fn ensure_turn(&mut self, w: &DomWriter) -> Result<NodeId> {
-        match self.turn() {
-            Some(turn) => Ok(turn),
-            None => self.open_turn(w),
+        if let Some(turn) = self.turn() {
+            if let Some(pending) = &mut self.pending
+                && let Some(target @ PromptTarget::LocalOutput(_)) = pending.latest_target_mut()
+                && matches!(*target, PromptTarget::LocalOutput(node) if node == turn)
+            {
+                *target = PromptTarget::Start { turn, echoed: false };
+            }
+            Ok(turn)
+        } else {
+            self.open_turn(w, false)
         }
     }
 
@@ -234,14 +373,19 @@ impl Mapper {
         // (and ordinary message events) may need to open one. Late structured results
         // must never synthesize a blank turn.
         let needs_turn = matches!(event, Event::MessageStart { .. } | Event::MessageUpdate { .. } | Event::MessageEnd { .. } | Event::ToolExecutionStart { .. });
-        if needs_turn || (command_output && !self.queued.is_empty()) {
+        // Unidentified command output must not consume a previously queued steer.
+        if needs_turn {
             self.ensure_turn(w)?;
+        } else if command_output && self.turn().is_none() && self.expects_command_output() {
+            self.open_turn(w, true)?;
         }
         let session = self.session();
         match event {
             Event::AgentStart | Event::TurnStart => self.ensure_turn(w).map(drop),
             Event::SessionSettled => {
                 tracing::info!("omp session settled");
+                // Settling the transcript is not a request terminal; the primary's ID
+                // and any unconfirmed prompt target remain available for later frames.
                 self.finish(w, TurnStatus::Done)
             }
             Event::PromptResult { id, agent_invoked, status, error } => {
@@ -334,15 +478,15 @@ impl Mapper {
         }
         if self.open.echo {
             self.open.echo = false;
-        } else if !self.queued.is_empty() {
-            match self.turn() {
-                Some(turn) => {
-                    let (_, prompt) = self.queued.pop_front().expect("queued prompt");
-                    w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
-                }
-                None => {
-                    self.open_turn(w)?;
-                    self.open.echo = false;
+        } else if let Some(turn) = self.turn() {
+            if let Some(QueuedPrompt { id, prompt, .. }) = self.pop_queued_prompt() {
+                self.journal_prompt(w, turn, &prompt, None)?;
+                self.delivered.insert(id, DeliveredPrompt::Steer(turn));
+            } else if let Some(pending) = &mut self.pending {
+                match pending.latest_target_mut() {
+                    Some(PromptTarget::Start { turn: started, echoed }) if *started == turn => *echoed = true,
+                    None => pending.first_target = Some(PromptTarget::Steer { turn, index: self.open.children }),
+                    _ => {}
                 }
             }
         }
@@ -363,7 +507,7 @@ impl Mapper {
         if message["role"] == "assistant" {
             self.current_message = None;
             if let (Some(target), Some(attrs)) = (blocks.into_iter().max().or(self.turn()), usage(message)) {
-                w.insert(target, K::Usage, attrs, "")?;
+                self.insert(w, target, K::Usage, attrs, "")?;
             }
         }
         Ok(())
@@ -385,7 +529,7 @@ impl Mapper {
         } else {
             let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Running.into()), (attr::STARTED, started.into())];
             attrs.extend(intent.map(|i| (attr::TITLE, Value::from(i))));
-            let call = w.insert(turn, K::Call, attrs, "")?;
+            let call = self.insert(w, turn, K::Call, attrs, "")?;
             self.open.calls.insert(id.to_owned(), call);
             self.open.tools.insert(id.to_owned(), tool.to_owned());
             call
@@ -403,7 +547,8 @@ impl Mapper {
             let mut attrs = vec![(attr::KIND, Value::from("shell")), (attr::STATUS, JobStatus::Running.into()), (attr::ID, id.into()), (attr::CALL, call.into()), (attr::STARTED, started.into())];
             let command = args.and_then(|v| v.get("command").or_else(|| v.get("cmd"))).and_then(Json::as_str);
             attrs.extend(command.map(|c| (attr::COMMAND, Value::from(c))));
-            self.open.jobs.insert(id.to_owned(), w.insert(turn, K::Job, attrs, "")?);
+            let node = self.insert(w, turn, K::Job, attrs, "")?;
+            self.open.jobs.insert(id.to_owned(), node);
         }
         if let Some(args) = args { self.tool_input(w, id, call, args)?; }
         if existing.is_some() { w.set(call, attr::STATUS, CallStatus::Running)?; }
@@ -519,7 +664,7 @@ impl Mapper {
             let text = raw["text"].as_str().unwrap_or_default();
             match self.turn().or_else(|| self.turns.last().copied()) {
                 Some(turn) => {
-                    w.insert(turn, K::Message, [(attr::ROLE, "assistant"), (attr::KIND, MessageKind::Text.as_str()), (attr::STATUS, MessageStatus::Done.as_str())], text)?;
+                    self.insert(w, turn, K::Message, [(attr::ROLE, "assistant"), (attr::KIND, MessageKind::Text.as_str()), (attr::STATUS, MessageStatus::Done.as_str())], text)?;
                 }
                 None => self.ext(w, COMMAND_OUTPUT, raw)?,
             }
@@ -534,6 +679,7 @@ impl Mapper {
     fn worker_delegate(&mut self, w: &DomWriter, payload: &Json) -> Result<()> {
         let event = &payload["event"];
         let Some(call_id) = event["toolCallId"].as_str() else { return Ok(()) };
+        let active = self.turn();
         let Some(runs) = payload["id"].as_str().and_then(|id| self.subagents.get_mut(id)) else { return Ok(()) };
         let mut running = runs.iter_mut().filter(|job| job.status == JobStatus::Running);
         let Some(job) = running.next().filter(|_| running.next().is_none()) else { return Ok(()) };
@@ -543,8 +689,8 @@ impl Mapper {
                     && omgui_contracts_base::tools::interop_tool(name) == Some("delegate")) else { return Ok(()) };
                 let (Some(turn), Some(args)) = (job.turn.or_else(|| self.turns.last().copied()), event.get("args")) else { return Ok(()) };
                 // Project the real worker call; the spawning task or eval may have already ended.
-                let call = w.insert(turn, K::Call, [(attr::TOOL, Value::from(tool)), (attr::CALL_ID, call_id.into()),
-                    (attr::STATUS, CallStatus::Running.into()), (native_attr::OMP_WORKER, job.node.into()), (attr::STARTED, w.now().into())], "")?;
+                let call = self.open.insert(w, active, Draft::insert(turn, K::Call, [(attr::TOOL, Value::from(tool)), (attr::CALL_ID, call_id.into()),
+                    (attr::STATUS, CallStatus::Running.into()), (native_attr::OMP_WORKER, job.node.into()), (attr::STARTED, w.now().into())], ""))?;
                 w.insert(call, K::Input, [(attr::FORMAT, "json")], json_text(args))?;
                 job.delegates.insert(call_id.to_owned(), call);
             }
@@ -569,7 +715,8 @@ impl Mapper {
                 let kind = if matches!(event, AssistantEvent::ThinkingStart { .. }) { MessageKind::Thinking } else { MessageKind::Text };
                 let turn = self.ensure_turn(w)?;
                 let attrs = [(attr::ROLE, "assistant"), (attr::KIND, kind.as_str()), (attr::STATUS, MessageStatus::Streaming.as_str()), (attr::ID, prefix.as_str())];
-                self.open.messages.insert(key, w.insert(turn, K::Message, attrs, "")?);
+                let node = self.insert(w, turn, K::Message, attrs, "")?;
+                self.open.messages.insert(key, node);
             }
             AssistantEvent::TextDelta { content_index, delta } | AssistantEvent::ThinkingDelta { content_index, delta } => {
                 let Some(key) = self.open.blocks.get(content_index) else { return Ok(()) };
@@ -594,7 +741,7 @@ impl Mapper {
                 let turn = self.ensure_turn(w)?;
                 let mut attrs = vec![(attr::TOOL, tool.into()), (attr::CALL_ID, id.into()), (attr::STATUS, CallStatus::Pending.into())];
                 attrs.extend(block.and_then(|b| b["intent"].as_str()).map(|intent| (attr::TITLE, Value::from(intent))));
-                let call = w.insert(turn, K::Call, attrs, "")?;
+                let call = self.insert(w, turn, K::Call, attrs, "")?;
                 // The wire delta is literal for custom-format tools, JSON text otherwise.
                 let raw = block.is_some_and(|b| b["customWireName"].is_string());
                 let node = w.insert(call, K::Input, [(attr::FORMAT, if raw { "text" } else { "json" })], "")?;
@@ -805,7 +952,7 @@ impl Mapper {
         let call = call_id.and_then(|c| self.open.calls.get(c).copied());
         attrs.extend(call.map(|c| (attr::CALL, c.into())));
         let parent = self.turn().unwrap_or_else(|| self.session());
-        let node = w.insert(parent, K::Job, attrs, details.description.as_deref().unwrap_or(""))?;
+        let node = self.insert(w, parent, K::Job, attrs, details.description.as_deref().unwrap_or(""))?;
         let encoded = details.encode();
         w.set(node, attr::RUN_DETAILS, encoded.as_str())?;
         let turn = self.turn();
@@ -936,7 +1083,7 @@ impl Mapper {
                     self.titled = true;
                     w.set(self.session(), attr::TITLE, title.as_str())
                 }
-                UiRequest::SetEditorText { text, .. } => w.insert(self.turn().unwrap_or(self.session()), K::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "set_editor_text")], text.as_str()).map(drop),
+                UiRequest::SetEditorText { text, .. } => self.insert(w, self.turn().unwrap_or(self.session()), K::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, "set_editor_text")], text.as_str()).map(drop),
                 UiRequest::OpenUrl { url, launch_url, instructions, .. } => self.ext(w, "open_url", &json!({"url":url,"launchUrl":launch_url,"instructions":instructions})),
                 _ => Ok(()),
             };
@@ -994,7 +1141,7 @@ impl Mapper {
         if let Some(schema) = fields_schema {
             attrs.push((attr::FIELDS, schema.into()));
         }
-        let node = w.insert(turn, K::Decision, attrs, body)?;
+        let node = self.insert(w, turn, K::Decision, attrs, body)?;
         self.open.decisions.insert(request.id().to_owned(), node);
         self.open.requests.insert(node, request.clone());
         self.ledger.wait(node);
@@ -1067,33 +1214,148 @@ impl Mapper {
         }
     }
 
+    pub fn acknowledge_prompt(&mut self, w: &DomWriter, id: &str, agent_invoked: Option<bool>) -> Result<()> {
+        if agent_invoked == Some(false) {
+            return self.prompt_result(w, Some(id), false, PromptStatus::Completed, None);
+        }
+        let Some(pending) = self.take_pending(id) else { return Ok(()) };
+        let target = if agent_invoked == Some(true) { pending.target_for(true) } else { pending.first_target };
+        let PendingPrompt { id, prompt, .. } = pending;
+        if let Some(target @ (PromptTarget::Start { .. } | PromptTarget::Steer { .. })) = target {
+            let delivery = target.delivery();
+            let turn = delivery.turn();
+            self.journal_prompt(w, turn, &prompt, Some(target.index()))?;
+            if let PromptTarget::Start { echoed, .. } = target && self.turn() == Some(turn) {
+                self.open.primary = Some(id);
+                self.open.echo = !echoed;
+            } else {
+                self.delivered.insert(id, delivery);
+            }
+        } else {
+            let local_output = match target {
+                Some(PromptTarget::LocalOutput(turn)) => Some(turn),
+                _ => None,
+            };
+            self.queued.push_back(QueuedPrompt { id, prompt, local_output });
+        }
+        Ok(())
+    }
+
+    fn take_delivered(&mut self, id: &str) -> Option<DeliveredPrompt> {
+        if self.open.primary.as_deref() == Some(id) && let Some(turn) = self.turn() {
+            self.open.primary = None;
+            Some(DeliveredPrompt::Primary(turn))
+        } else {
+            self.delivered.remove(id)
+        }
+    }
+
+    fn take_legacy_primary(&mut self) -> Option<NodeId> {
+        if let Some(turn) = self.turn() {
+            return self.open.primary.take().map(|_| turn);
+        }
+        // A legacy anonymous terminal can identify a closed primary only when
+        // it is the sole unresolved primary and belongs to the last turn.
+        if self.pending.is_some() || !self.queued.is_empty() {
+            return None;
+        }
+        let mut primaries = self.delivered.values().filter_map(|delivery| match delivery {
+            DeliveredPrompt::Primary(turn) => Some(*turn),
+            DeliveredPrompt::Steer(_) => None,
+        });
+        let turn = primaries.next()?;
+        if primaries.next().is_some() || self.turns.last() != Some(&turn) {
+            return None;
+        }
+        self.delivered.retain(|_, delivery| !matches!(delivery, DeliveredPrompt::Primary(_)));
+        Some(turn)
+    }
+
+    fn take_unjournaled(&mut self, id: &str, agent_invoked: bool) -> Option<(Prompt, Option<PromptTarget>)> {
+        if let Some(pending) = self.take_pending(id) {
+            let target = pending.target_for(agent_invoked);
+            return Some((pending.prompt, target));
+        }
+        let index = self.queued.iter().position(|queued| queued.id == id)?;
+        let queued = self.queued.remove(index)?;
+        let target = if agent_invoked { None } else { queued.local_output.map(PromptTarget::LocalOutput) };
+        Some((queued.prompt, target))
+    }
+
+    fn unknown_prompt_turn(&mut self, agent_invoked: bool) -> Option<NodeId> {
+        if !agent_invoked {
+            return None;
+        }
+        // Disprove only the oldest candidate, even if settlement already closed
+        // it. A steer shares its turn with the primary and survives its result.
+        if let Some(turn) = self.pending.as_mut().and_then(PendingPrompt::disprove_primary) {
+            return Some(turn);
+        }
+        if self.open.primary.is_none() { self.turn() } else { None }
+    }
+
     fn prompt_result(&mut self, w: &DomWriter, id: Option<&str>, agent_invoked: bool, status: PromptStatus, error: Option<&PromptError>) -> Result<()> {
         let status = match status {
             PromptStatus::Completed => TurnStatus::Done,
             PromptStatus::Aborted => TurnStatus::Cancelled,
             PromptStatus::Error => TurnStatus::Error,
         };
-        if let Some(index) = id.and_then(|id| self.queued.iter().position(|(queued, _)| queued == id)) {
-            let (_, prompt) = self.queued.remove(index).expect("position is in the queue");
-            let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
-            w.set(turn, attr::ENDED, w.now())?;
-            self.turns.push(turn);
-            w.commit(prompt.journal_message(turn, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?)?;
-        } else if id.is_none() || self.open.prompt.is_none() || self.open.prompt.as_deref() == id {
-            let ran_prompt = self.open.prompt.is_some();
+        let delivery = if let Some(id) = id {
+            if let Some(delivery) = self.take_delivered(id) {
+                delivery
+            } else if let Some((prompt, target)) = self.take_unjournaled(id, agent_invoked) {
+                if let Some(target) = target {
+                    let delivery = target.delivery();
+                    self.journal_prompt(w, delivery.turn(), &prompt, Some(target.index()))?;
+                    delivery
+                } else {
+                    let turn = w.insert(self.session(), K::Turn, [(attr::STATUS, status.as_str())], "")?;
+                    w.set(turn, attr::ENDED, w.now())?;
+                    self.turns.push(turn);
+                    self.journal_prompt(w, turn, &prompt, None)?;
+                    return self.prompt_error(w, Some(turn), error);
+                }
+            } else {
+                let turn = self.unknown_prompt_turn(agent_invoked);
+                if turn.is_some() && turn == self.turn() {
+                    self.finish(w, status)?;
+                }
+                return self.prompt_error(w, turn, error);
+            }
+        } else if let Some(turn) = self.take_legacy_primary() {
+            DeliveredPrompt::Primary(turn)
+        } else {
+            let turn = self.turn();
             self.finish(w, status)?;
-            if ran_prompt && agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
+            return self.prompt_error(w, turn, error);
+        };
+        let turn = delivery.turn();
+        if let DeliveredPrompt::Primary(_) = delivery {
+            if self.turn() == Some(turn) {
+                self.finish(w, status)?;
+            } else {
+                // The anonymous settlement already stamped ENDED.
+                w.set(turn, attr::STATUS, status)?;
+            }
+            if agent_invoked && status == TurnStatus::Done && self.rename == Rename::Idle {
                 self.rename = Rename::Due;
             }
         }
-        match error {
-            Some(e) => self.ext(w, "prompt_error", &json!({"message":e.message,"provider":e.provider,"model":e.model,"code":e.code,"retryable":e.retryable})),
-            None => Ok(()),
+        self.prompt_error(w, Some(turn), error)
+    }
+
+    fn prompt_error(&mut self, w: &DomWriter, turn: Option<NodeId>, error: Option<&PromptError>) -> Result<()> {
+        if let Some(e) = error {
+            self.ext_at(w, turn.or(self.turn()).unwrap_or(self.session()), "prompt_error", &json!({"message":e.message,"provider":e.provider,"model":e.model,"code":e.code,"retryable":e.retryable}))?;
         }
+        Ok(())
     }
 
     /// The open turn and the newest send, so a cancel can tell whether anything started since.
-    pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) { (self.turn(), self.queued.back().map(|(id, _)| id.clone())) }
+    pub(super) fn mark(&self) -> (Option<NodeId>, Option<String>) {
+        let id = self.pending.as_ref().map(|pending| &pending.id).or_else(|| self.queued.back().map(|queued| &queued.id));
+        (self.turn(), id.cloned())
+    }
 
     pub(super) fn cancel_turn(&mut self, w: &DomWriter, mark: &(Option<NodeId>, Option<String>)) -> Result<()> {
         if mark.0.is_none() || self.mark() != *mark { return Ok(()) }
@@ -1111,7 +1373,10 @@ impl Mapper {
             TurnStatus::Error => MessageStatus::Error,
             _ => MessageStatus::Done,
         };
-        let open = take(&mut self.open);
+        let mut open = take(&mut self.open);
+        if let Some(id) = open.primary.take() {
+            self.delivered.insert(id, DeliveredPrompt::Primary(turn));
+        }
         let still = |map: &HashMap<String, NodeId>| map.values().copied().filter(|id| !open.closed.contains(id)).collect::<Vec<_>>();
         still(&open.messages).into_iter().try_for_each(|id| w.set(id, attr::STATUS, message))?;
         let (call_status, job_status) = if status == TurnStatus::Error {
@@ -1127,16 +1392,34 @@ impl Mapper {
         Ok(())
     }
 
-    fn ext(&self, w: &DomWriter, kind: &str, raw: &Json) -> Result<()> {
-        let mut raw = raw.clone();
-        raw.sort_all_objects();
-        w.ext(self.turn().unwrap_or(self.session()), HARNESS, kind, raw).map(drop)
+    fn insert(&mut self, w: &DomWriter, parent: NodeId, kind: K, attrs: impl IntoAttrs, text: impl Into<String>) -> Result<NodeId> {
+        let turn = self.turn();
+        self.open.insert(w, turn, Draft::insert(parent, kind, attrs, text))
     }
 
-    fn status(&self, w: &DomWriter, kind: Option<MessageKind>, status: MessageStatus, by: &str, text: impl Into<String>) -> Result<NodeId> {
+    fn journal_prompt(&mut self, w: &DomWriter, parent: NodeId, prompt: &Prompt, position: Option<u32>) -> Result<()> {
+        let mut draft = prompt.journal_message(parent, [(attr::ROLE, "user"), (attr::STATUS, MessageStatus::Done.as_str()), (attr::BY, prompt.by.as_str())])?;
+        if let Draft::Insert { index, .. } = &mut draft {
+            *index = position;
+        }
+        let turn = self.turn();
+        self.open.insert(w, turn, draft).map(drop)
+    }
+
+    fn ext(&mut self, w: &DomWriter, kind: &str, raw: &Json) -> Result<()> {
+        self.ext_at(w, self.turn().unwrap_or(self.session()), kind, raw)
+    }
+
+    fn ext_at(&mut self, w: &DomWriter, parent: NodeId, kind: &str, raw: &Json) -> Result<()> {
+        let mut raw = raw.clone();
+        raw.sort_all_objects();
+        self.insert(w, parent, K::Ext, [(attr::HARNESS, HARNESS), (attr::TYPE, kind)], raw.to_string()).map(drop)
+    }
+
+    fn status(&mut self, w: &DomWriter, kind: Option<MessageKind>, status: MessageStatus, by: &str, text: impl Into<String>) -> Result<NodeId> {
         let mut attrs: Vec<(&str, Value)> = vec![(attr::ROLE, Role::System.into()), (attr::STATUS, status.into()), (attr::BY, by.into())];
         attrs.extend(kind.map(|k| (attr::KIND, k.into())));
-        w.insert(self.turn().unwrap_or(self.session()), K::Message, attrs, text)
+        self.insert(w, self.turn().unwrap_or(self.session()), K::Message, attrs, text)
     }
 
     fn retry_row(&mut self, w: &DomWriter, status: MessageStatus, text: String, end: bool) -> Result<()> {

@@ -33,6 +33,14 @@ export const backgroundTurn = {
   finished: 'The survey is complete.',
   release: 'finish-background-survey',
 };
+export const steeringTurn = {
+  prompt: 'Inspect the orchard watering plan',
+  focus: 'west beds',
+  tool: 'read',
+  releaseTool: 'finish-watering-plan-read',
+  releaseTurn: 'finish-watering-plan-turn',
+  nextReply: focus => `I’ll check only the ${focus} in the watering plan.`,
+};
 export const approvalTurn = {
   prompt: 'What should we check before planting?',
   partial: 'I’ll check the planting notes first.',
@@ -58,6 +66,7 @@ async function serve() {
   const emit = frame => process.stdout.write(`${JSON.stringify(frame)}\n`);
   const result = (id, payload = {}) => emit({id, result: payload});
   const notify = (method, params) => emit({method, params: {threadId, ...params}});
+  const logFrame = frame => appendFileSync(log, `${JSON.stringify(frame)}\n`);
   let initialized = false;
   let threadId;
   let turnNumber = 0;
@@ -75,9 +84,38 @@ async function serve() {
     active = undefined;
   }
 
+  async function checkpoint(name) {
+    for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
+      assert.ok(attempt < 600, `Harness checkpoint never reached: ${name}`);
+      await delay(25);
+    }
+  }
+
+  async function inspectWateringPlan() {
+    const turnId = active.id;
+    const item = {id: 'watering-plan-read', type: 'dynamicToolCall', tool: steeringTurn.tool, arguments: {path: 'watering-plan.md'}};
+    notify('item/started', {turnId, item});
+    await checkpoint(steeringTurn.releaseTool);
+    logFrame({event: 'watering-tool-completed', turnId});
+    notify('item/completed', {turnId, item: {...item, success: true, contentItems: [
+      {type: 'inputText', text: 'Watering plan: east beds, west beds.'},
+    ]}});
+    const input = active.steering;
+    assert.ok(input, 'The next model step needs the steer submitted during the tool');
+    notify('item/completed', {turnId, item: {id: 'watering-steer', type: 'userMessage', content: input}});
+    const focus = /^Focus on: (.+)$/.exec(input[0].text)?.[1];
+    assert.ok(focus);
+    const reply = steeringTurn.nextReply(focus);
+    logFrame({event: 'watering-model-step', turnId, focus});
+    delta(reply);
+    await checkpoint(steeringTurn.releaseTurn);
+    logFrame({event: 'watering-turn-completed', turnId});
+    finish('completed', reply);
+  }
+
   for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
     const frame = JSON.parse(line);
-    appendFileSync(log, `${JSON.stringify(frame)}\n`);
+    logFrame(frame);
     const {id, method, params} = frame;
     switch (method) {
       case 'initialize':
@@ -121,12 +159,6 @@ async function serve() {
         } else if (text === localImageTurn.prompt) {
           finish('completed', localImageReply(process.cwd()));
         } else if (text === feedbackTurn) {
-          async function checkpoint(name) {
-            for (let attempt = 0; !existsSync(join(root, name)); attempt++) {
-              assert.ok(attempt < 600, `Feedback check never reached ${name}`);
-              await delay(25);
-            }
-          }
           notify('item/reasoning/summaryTextDelta', {turnId: active.id, itemId: 'plan', delta: 'Compare arrival times.'});
           await checkpoint('read-timetable');
           notify('item/completed', {turnId: active.id, item: {id: 'plan', type: 'reasoning', summary: ['Compare arrival times.']}});
@@ -165,6 +197,9 @@ async function serve() {
           emit({id: approvalId, method: 'item/commandExecution/requestApproval', params: {
             threadId, turnId: active.id, itemId: 'planting-notes', command: approvalTurn.command,
           }});
+        } else if (text === steeringTurn.prompt) {
+          // Stay on the RPC read loop so a steer can arrive during the tool.
+          void inspectWateringPlan();
         } else if (text === backgroundTurn.prompt) {
           delta(backgroundTurn.reply);
           const release = join(root, backgroundTurn.release);
@@ -182,6 +217,15 @@ async function serve() {
         }
         break;
       }
+      case 'turn/steer':
+        assert.equal(active?.prompt, steeringTurn.prompt, 'Steer must target the active watering turn');
+        assert.equal(params.threadId, threadId);
+        assert.equal(params.expectedTurnId, active.id);
+        assert.ok(!active.steering && !existsSync(join(root, steeringTurn.releaseTool)), 'Submit once, before the tool finishes');
+        assert.equal(params.input[0]?.type, 'text');
+        active.steering = params.input;
+        result(id, {turnId: active.id});
+        break;
       case 'turn/interrupt': {
         assert.ok([interruptTurn, seedInterruptTurn].some(entry => entry.prompt === active?.prompt),
           `Unexpected interrupt for ${active?.prompt}`);

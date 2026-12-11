@@ -50,7 +50,7 @@ test('rejects unexpected IPC arguments, including a renderer-supplied project or
     [requests.transcript, []],
     [requests.transcript, [row.id, '/tmp/session-store']],
     [requests.send, [row.id]],
-    [requests.send, [row.id, 'Hello', [], 'queue', [], '/tmp/session-store']],
+    [requests.send, [row.id, 'Hello', [], 'steer', [], '42', '/tmp/session-store']],
     [requests.reconnectSession, [row.id, 'do not send this draft']],
     [requests.awaitDelivery, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
     [requests.withdrawQueuedMessage, [row.id, 'aabbccdd-eeff-0000-1111-222233334444', '/tmp/session-store']],
@@ -232,6 +232,16 @@ test('enforces both prompt image count and aggregate byte limits', () => {
   assert.throws(() => requests.send.parse([row.id, '', [half, half, png]]), /total size exceeds/);
 });
 
+test('only a steer can target a valid active journal turn', () => {
+  const target = '18446744073709551615';
+  const args = [row.id, 'Focus on the west beds', undefined, 'steer', undefined, target] as const;
+  assert.deepEqual(requests.send.parse(args), args);
+  assert.throws(() => requests.send.parse([row.id, 'Later', undefined, 'queue', undefined, target]), /steer turn ID/);
+  for (const invalid of [42, '0', '042', `${target}0`, '/tmp/session-store']) {
+    assert.throws(() => requests.send.parse([...args.slice(0, -1), invalid]), /steer turn ID/);
+  }
+});
+
 test('accepts valid file-only and mixed prompts while rejecting unsafe filenames, extra keys, and raw paths', () => {
   const txt = { name: 'notes.txt', bytes: new TextEncoder().encode('hello') };
   const emptyFile = { name: 'Makefile', bytes: new Uint8Array(0) };
@@ -330,9 +340,9 @@ test('projects transcript data and rejects malformed messages or status', () => 
   const message = { id: 'm1', role: 'assistant', text: 'Hello' };
   assert.deepEqual(
     parseTranscript(JSON.stringify({
-      messages: [{ ...message, hidden: true }], status: 'Working', working: true, decisions: [], hidden: true,
+      messages: [{ ...message, hidden: true }], status: 'Working', working: true, activeTurn: '42', decisions: [], hidden: true,
     })),
-    { messages: [message], status: 'Working', working: true, decisions: [] },
+    { messages: [message], status: 'Working', working: true, activeTurn: '42', decisions: [] },
   );
   for (const transcript of [
     null,
@@ -341,9 +351,32 @@ test('projects transcript data and rejects malformed messages or status', () => 
     { messages: [{ ...message, text: 42 }], status: '', working: false, decisions: [] },
     { messages: [], status: null, working: false, decisions: [] },
     { messages: [], status: '', working: 'false', decisions: [] },
+    { messages: [], status: 'Working', working: true, activeTurn: 42, decisions: [] },
     { messages: [], status: '', working: false },
   ]) {
     assert.throws(() => parseTranscript(JSON.stringify(transcript)), /Invalid transcript/);
+  }
+});
+
+test('transcript todos preserve order, state and optional phase without forwarding extra fields', () => {
+  const transcript = {messages: [], status: '', working: false, decisions: []};
+  const parse = (todos: unknown) => parseTranscript(JSON.stringify({...transcript, todos}));
+  const active = {id: '9', text: 'Review changes', state: 'in_progress', phase: ' Phase 2 '};
+  const todos = [
+    active,
+    {id: '5', text: 'Write tests', state: 'pending'},
+    {id: '4', text: 'First draft', state: 'done'},
+    {id: '7', text: 'Await credentials', state: 'blocked'},
+    {id: '6', text: 'Superseded task', state: 'cancelled'},
+  ];
+  assert.deepEqual(parse([{...active, internal: true}, ...todos.slice(1)]), {...transcript, todos});
+  assert.deepEqual(parse(undefined), transcript);
+  assert.deepEqual(parse([]), {...transcript, todos: []});
+  for (const invalid of [
+    null, {}, [null], [[]], [{...active, id: 9}], [{...active, text: false}],
+    [{...active, state: 'running'}], [{...active, phase: null}],
+  ]) {
+    assert.throws(() => parse(invalid), /Invalid transcript todo/);
   }
 });
 
@@ -534,12 +567,30 @@ test('does not expose the host review binding or undeclared native definition fi
   const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
   const review = { ...publicDefinition, grant_revision: 'b'.repeat(64) };
   assert.deepEqual(parseUserTileReview(JSON.stringify(review)), publicDefinition);
-  const catalog = {revision: '1', definitions: [publicDefinition], notices: []};
+  const catalog = {revision: '1', definitions: [publicDefinition], unavailable: [], notices: []};
   assert.deepEqual(parseUserTiles(JSON.stringify({...catalog, definitions: [review]})), catalog);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, definitions: new Array(65).fill(publicDefinition)})),
     /Invalid native user tile catalog/);
   assert.throws(() => parseUserTiles(JSON.stringify({...catalog, notices: ['a'.repeat(1025)]})),
     /Invalid native user tile catalog/);
+});
+
+test('carries a missing script location separately without exposing executable tile fields', () => {
+  const publicDefinition = { ...definition, multiple: true, granted: false, revision: tileRevision };
+  const missing = {id: 'ferry-reader', title: 'Ferry reader', scriptPath: 'scripts/tools/lecteur été.RHAI'};
+  const catalog = {revision: '2', definitions: [publicDefinition], unavailable: [missing], notices: []};
+  assert.deepEqual(parseUserTiles(JSON.stringify(catalog)), catalog);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, granted: true}]})),
+    /Invalid unavailable user tile/);
+  assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: new Array(64).fill(missing)})),
+    /Invalid native user tile catalog/);
+  for (const scriptPath of [
+    '/profile/scripts/reader.rhai', 'C:/profile/scripts/reader.rhai', 'scripts\\reader.rhai',
+    'scripts/../reader.rhai', 'scripts/./reader.rhai', 'scripts//reader.rhai', 'scripts/C:/reader.rhai',
+  ]) {
+    assert.throws(() => parseUserTiles(JSON.stringify({...catalog, unavailable: [{...missing, scriptPath}]})),
+      /Invalid unavailable user tile/);
+  }
 });
 
 test('preview accepts only bounded source and a capability declaration, never session access', () => {
