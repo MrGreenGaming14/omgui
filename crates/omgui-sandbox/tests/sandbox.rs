@@ -395,7 +395,7 @@ fn an_adapter_without_verified_sandbox_launch_is_not_offered_a_worker() {
     let workspace = tempfile::tempdir().unwrap();
     let service = service();
     let template = SessionConfig { session_id: "parent".into(), cwd: workspace.path().into(), ..SessionConfig::default() };
-    let admission = || Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None };
+    let admission = || Admission { kinds: Some(vec![SandboxKind::Local]), lock_options: true, approvals: Approvals::Deny, check: None, cancel: None };
     let unsupported = || Arc::new(Scripted { without_sandbox: true, ..Scripted::default() });
     assert!(service.host_tool(unsupported(), &template).is_none(), "a harness that can't launch sandbox-only must not be offered a worker");
     assert!(service.host_tool_admitted(unsupported(), &template, admission()).is_none());

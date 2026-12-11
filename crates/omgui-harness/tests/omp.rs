@@ -621,6 +621,7 @@ const DELEGATION_HELP: &str = r#"
 "#;
 
 /// A stock OMP help page with every flag a sandbox-only launch needs.
+#[cfg(unix)]
 const SANDBOX_HELP: &str = r#"
   --no-tools    Allow only the built-in tools named in --tools; load no MCP,
                 LSP, extensions, custom tools or memory
@@ -634,6 +635,7 @@ const SANDBOX_HELP: &str = r#"
   --approval-mode=<value>    Override tools.approvalMode for this session (always-ask|always-ask-cached|write|yolo)
 "#;
 
+#[cfg(unix)]
 fn sandbox_tool(name: &str) -> ToolSpec {
     ToolSpec {
         name: name.into(), description: "A sandbox tool".into(), input_schema: json!({"type": "object"}),
@@ -642,6 +644,7 @@ fn sandbox_tool(name: &str) -> ToolSpec {
     }
 }
 
+#[cfg(unix)]
 fn sandbox_script(state: &str) -> String {
     let mut script = handshake_v2();
     for command in ["set_event_filter", "set_subagent_subscription", "set_ask_dialog", "set_host_tools"] {
@@ -652,6 +655,7 @@ fn sandbox_script(state: &str) -> String {
     script
 }
 
+#[cfg(unix)]
 fn sandbox_config(dir: &Path) -> SessionConfig {
     SessionConfig {
         session_id: "worker".into(), cwd: dir.to_owned(), sandbox_only: true, approval_mode: Some("yolo".into()),

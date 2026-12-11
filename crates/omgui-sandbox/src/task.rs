@@ -354,8 +354,17 @@ impl Task {
         let (parent, workspace) = (self.template.session_id.clone(), self.template.cwd.clone());
         let (kind, task, isolated) = (args.kind, args.task.clone(), args.isolation);
         // A patch is applied to the parent workspace later, so record its original identity now.
-        let identity = if isolated { Some(CheckoutIdentity::capture(&workspace)?) } else { None };
+        // A workspace that can't be isolated is still reported as a failed run.
+        let identity = isolated.then(|| CheckoutIdentity::capture(&workspace)).transpose();
+        let (identity, refused) = match identity {
+            Ok(identity) => (identity, None),
+            Err(error) => (None, Some(error)),
+        };
         self.emit(SandboxEvent::Started(SandboxRun { run, parent, worker: worker.clone(), kind, task, isolated, workspace, identity }));
+        if let Some(error) = refused {
+            self.emit(SandboxEvent::Failed { run, error: error.to_string() });
+            return Err(error);
+        }
         let mut outcome = Outcome { task: self, run, done: false };
         let name = format!("omgui-sbx-{}-{started:x}-{run}", std::process::id());
         let result = self.work(name, worker, args).await;
