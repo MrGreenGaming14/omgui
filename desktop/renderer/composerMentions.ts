@@ -68,7 +68,9 @@ export function useProjectSuggestions(session: string | null, project: string | 
     : !searchable ? 'Enter a path relative to this project.'
     : !result ? 'Searching project files…'
     : result.status === 'unavailable' ? 'This project’s files are unavailable.'
-    : result.status === 'partial' ? 'Results are limited. Refine your search.'
+    : result.status === 'partial' ? result.limit === 'traversal'
+      ? 'Search stopped early. Try a project-relative folder path.'
+      : 'More matches are available. Refine your search.'
     : !rows.length ? 'No matching project files.' : undefined;
   return {rows, status};
 }

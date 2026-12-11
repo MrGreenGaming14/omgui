@@ -51,8 +51,13 @@ enum SearchResult {
     #[cfg(any(target_os = "linux", windows))]
     Complete { paths: Vec<String> },
     #[cfg(any(target_os = "linux", windows))]
-    Partial { paths: Vec<String> },
+    Partial { paths: Vec<String>, limit: SearchLimit },
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SearchLimit { Traversal, Results }
 
 #[derive(Debug, Serialize)]
 struct Entry {
@@ -173,26 +178,28 @@ fn valid_search_query(query: &str) -> bool {
 fn search(root: &Path, query: &str) -> SearchResult {
     let Ok(root) = Root::open(root) else { return SearchResult::Unavailable };
     let query = query.to_lowercase();
+    let scoped_folder = query.rsplit_once('/').map(|(folder, _)| folder);
     let mut pending = VecDeque::<Vec<String>>::from([Vec::new()]);
     let mut directories_left = MAX_SEARCH_DIRECTORIES - 1;
     let mut remaining = MAX_SEARCH_SCANNED;
     let mut matches = BinaryHeap::<(u8, String)>::new();
-    let mut partial = false;
+    let mut traversal_limited = false;
+    let mut results_limited = false;
 
     while let Some(segments) = pending.pop_front() {
         if remaining == 0 {
-            partial = true;
+            traversal_limited = true;
             break;
         }
         let mut listing = match root.list(&segments, &mut remaining) {
             Ok(listing) => listing,
             Err(_) if segments.is_empty() => return SearchResult::Unavailable,
             Err(_) => {
-                partial = true;
+                traversal_limited = true;
                 continue;
             }
         };
-        partial |= listing.truncated;
+        traversal_limited |= listing.truncated;
         listing.sort();
         let mut path = segments.join("/");
         if !path.is_empty() {
@@ -201,13 +208,25 @@ fn search(root: &Path, query: &str) -> SearchResult {
         let prefix_len = path.len();
 
         for Entry { name, kind } in listing.entries {
-            if prefix_len + name.len() + 1 > MAX_PATH_BYTES {
-                partial = true;
-                continue;
-            }
             if kind == EntryKind::Directory {
-                if directories_left == 0 || segments.len() == MAX_SEARCH_DEPTH {
-                    partial = true;
+                if matches!(name.as_str(), ".git" | ".hg" | ".svn" | "node_modules" | ".venv" | "__pycache__")
+                    || (segments.is_empty() && name == "target")
+                {
+                    continue;
+                }
+                if let Some(folder) = scoped_folder {
+                    path.truncate(prefix_len);
+                    path.push_str(&name);
+                    let directory = path.to_lowercase();
+                    if directory != folder
+                        && !folder.strip_prefix(directory.as_str()).is_some_and(|tail| tail.starts_with('/'))
+                        && !directory.strip_prefix(folder).is_some_and(|tail| tail.starts_with('/'))
+                    {
+                        continue;
+                    }
+                }
+                if directories_left == 0 || segments.len() == MAX_SEARCH_DEPTH || prefix_len + name.len() + 1 > MAX_PATH_BYTES {
+                    traversal_limited = true;
                 } else {
                     directories_left -= 1;
                     let mut child = Vec::with_capacity(segments.len() + 1);
@@ -215,6 +234,10 @@ fn search(root: &Path, query: &str) -> SearchResult {
                     child.push(name);
                     pending.push_back(child);
                 }
+                continue;
+            }
+            if prefix_len + name.len() + 1 > MAX_PATH_BYTES {
+                traversal_limited = true;
                 continue;
             }
 
@@ -236,7 +259,7 @@ fn search(root: &Path, query: &str) -> SearchResult {
                 }
             };
             if matches.len() == MAX_SEARCH_RESULTS {
-                partial = true;
+                results_limited = true;
                 if matches.peek().is_some_and(|(worst_rank, worst_path)| {
                     (rank, path.as_str()) >= (*worst_rank, worst_path.as_str())
                 }) {
@@ -249,7 +272,13 @@ fn search(root: &Path, query: &str) -> SearchResult {
     }
 
     let paths = matches.into_sorted_vec().into_iter().map(|(_, path)| path).collect();
-    if partial { SearchResult::Partial { paths } } else { SearchResult::Complete { paths } }
+    if traversal_limited {
+        SearchResult::Partial { paths, limit: SearchLimit::Traversal }
+    } else if results_limited {
+        SearchResult::Partial { paths, limit: SearchLimit::Results }
+    } else {
+        SearchResult::Complete { paths }
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

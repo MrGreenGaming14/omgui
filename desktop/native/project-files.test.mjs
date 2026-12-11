@@ -56,7 +56,24 @@ test('search ranks before applying its explicit result limit', {skip: !supported
   const root = await fixture(t);
   const files = Array.from({length: 65}, (_, i) => `a-${String(i).padStart(2, '0')}-calc.py`);
   await Promise.all([...files, 'calc.py'].map(name => writeFile(join(root, name), '')));
-  assert.deepEqual(await search(root, 'calc.py'), {status: 'partial', paths: ['calc.py', ...files.slice(0, 63)]});
+  assert.deepEqual(await search(root, 'calc.py'), {status: 'partial', limit: 'results', paths: ['calc.py', ...files.slice(0, 63)]});
+});
+
+test('dependency folders cannot starve nested source files, and a qualified query bypasses unrelated subtrees', {skip: !supported}, async t => {
+  const root = await fixture(t);
+  const source = join(root, 'src', 'a', 'b');
+  const ignored = join(root, 'node_modules');
+  await Promise.all([mkdir(source, {recursive: true}), mkdir(ignored)]);
+  await Promise.all(Array.from({length: 260}, (_, i) => mkdir(join(ignored, `package-${i}`))));
+  await writeFile(join(ignored, 'target.py'), '');
+  await writeFile(join(source, 'target.py'), '');
+  assert.deepEqual(await search(root, 'target'), {status: 'complete', paths: ['src/a/b/target.py']});
+
+  const unrelated = join(root, 'assets');
+  await mkdir(unrelated);
+  await Promise.all(Array.from({length: 260}, (_, i) => mkdir(join(unrelated, `archive-${i}`))));
+  assert.equal((await search(root, 'target')).limit, 'traversal');
+  assert.deepEqual(await search(root, 'SRC/a/b/tAr'), {status: 'complete', paths: ['src/a/b/target.py']});
 });
 
 test('project names cannot smuggle traversals, absolute paths or stream names to native lookup', async t => {

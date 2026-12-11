@@ -17,13 +17,14 @@ export type ProjectFileResult =
 /**
  * Up to 64 slash-separated, project-relative regular file paths.
  * Exact, prefix, then substring matches on basename or relative path are ranked
- * case-insensitively, with case-sensitive lexical ties. An empty query ranks
- * all files lexically. `partial` may omit matches due to a traversal or result
- * limit or a subtree that could not be listed. `unavailable` means the local
- * project root could not be searched.
+ * case-insensitively, with case-sensitive lexical ties. A slash scopes the
+ * search to a project-relative folder. Build, dependency and VCS internals
+ * are not searched. `partial` distinguishes a traversal limit from the
+ * result limit; `unavailable` means the local project root could not be searched.
  */
 export type ProjectFileSearchResult =
-  | {status: 'complete' | 'partial'; paths: string[]}
+  | {status: 'complete'; paths: string[]}
+  | {status: 'partial'; paths: string[]; limit: 'traversal' | 'results'}
   | {status: 'unavailable'};
 
 const encoder = new TextEncoder();
