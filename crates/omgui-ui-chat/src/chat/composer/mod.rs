@@ -5,9 +5,11 @@ mod working;
 
 use crate::chat::StateAccess as _;
 use omgui_ui_session::sessions::StateAccess as _;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -29,7 +31,7 @@ use omgui_ui_core::shell::{self, button_bars, picker};
 use omgui_ui_kit::icons::{Icon, colored, icon, muted};
 use omgui_ui_kit::style::{self as kit, ButtonKind, Surface, Tone};
 use omgui_ui_kit::theme::{LayoutRole, RadiusRole, SpaceRole as Sp, TextRole as T, sp, text_size as ts, tokens, width};
-use omgui_ui_kit::widgets::{input as field_input, label, plain, popover, scrollable, tab_scroll, tip, width_responsive};
+use omgui_ui_kit::widgets::{height_responsive, input as field_input, label, plain, popover, scrollable, tab_scroll, tip, width_responsive};
 use omgui_ui_session::{harness, hooks as session_hooks, sessions};
 use iced::widget::tooltip::Position::Top;
 use input::{EditKind, History, KeyContext, Popup, PopupKind, Queue, Snapshot, Trigger};
@@ -1343,6 +1345,10 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let ctx = KeyContext { popup_open: popup.is_some(), composing: chat.composing, busy: is_busy && local,
         scoped: pinned || sessions::shows_pinned_chat(app), selection: state.content.cursor().selection.is_some(),
         ghost: state.ghost.is_some(), prediction: !is_busy && state.offered().is_some(), alternative: next.is_some() };
+    let (popup, popup_fits) = popup.filter(|_| app.shell.picker.is_none()).map(|popup| {
+        let fits = Rc::new(Cell::new(false));
+        (popup_view(popup, own.clone(), can_steer, fits.clone()), fits)
+    }).unzip();
     let harness = if pinned { key.and_then(|id| app.sessions().get(id.as_str())).and_then(sessions::Session::harness_id) }
         else { harness::current(app) };
     let placeholder = match (state.predicted(), harness) {
@@ -1356,7 +1362,10 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let editor = iced::widget::text_editor(&state.content).id(state.editor.clone()).placeholder(placeholder).on_action({ let own = own.clone(); move |a| own(Message::Edit(a)) }).height(Length::Shrink);
     let editor = editor.min_height(editor_lines * ts(T::Body)).max_height(MAX_EDITOR_HEIGHT).padding(kit::editor_bare_padding(sp(Sp::S))).size(ts(T::Body)).font(tokens().font(T::Body)).style(kit::editor_flat);
     let confirming = shell::confirming_script(app);
-    let editor = editor.key_binding(move |press| if confirming { None } else { input::bind(press, ctx, &bind) });
+    let editor = editor.key_binding(move |press| {
+        if confirming { return None; }
+        input::bind(press, ctx, popup_fits.as_ref().is_some_and(|fits| fits.get()), &bind)
+    });
     let phase = if state.keyword() && !omgui_ui_kit::motion::reduced() { chat.shimmer } else { 0 };
     let editor = editor.highlight_with::<highlight::Highlighter>(highlight::Settings { phase, ghost: state.ghost_span() }, highlight::format);
     let compact = matches!(layout, ComposerLayout::Compact);
@@ -1414,7 +1423,6 @@ fn view_layout<'a>(app: &'a App, key: Option<&SessionId>, state: &'a State, layo
     let frame = container(column![slot(working), slot(attachments), editor, slot(dictation_line), slot(audio), controls]).width(Length::Fill).padding(kit::surface_padding(Surface::Composer, Padding::ZERO)).style(kit::container(Surface::Composer));
     let queue = key.as_ref().and_then(|id| app.sessions().get(id.as_str())).filter(|session| !session.queue.is_empty());
     let queue = if queue.is_some() || !state.queue.items.is_empty() { Some(queue_view(state, own.clone(), queue)) } else { None };
-    let popup = popup.filter(|_| app.shell.picker.is_none()).map(|popup| popup_view(popup, &own, can_steer));
     if pinned {
         return popover(column![slot(queue), frame].spacing(sp(Sp::Xs)), popup).into();
     }
@@ -1547,26 +1555,55 @@ fn popup_selects_steer(popup: &Popup, row: Option<usize>) -> bool {
         && popup.matches.get(row.unwrap_or(popup.selected)).is_some_and(|(name, _)| name == STEER)
 }
 
-fn popup_view<'a>(popup: &'a Popup, own: &impl Fn(Message) -> AppMessage, can_steer: bool) -> Element<'a, AppMessage> {
-    let first = popup.selected.saturating_sub(VISIBLE_POPUP_ROWS - 1);
-    let rows = popup.matches.iter().enumerate().skip(first)
-        .filter(|(_, (name, _))| popup.trigger.kind != PopupKind::Command || name != STEER || can_steer)
-        .take(VISIBLE_POPUP_ROWS).map(|(n, (name, about))| {
-        let content = match popup.trigger.kind {
-            PopupKind::Command => row![plain(format!("/{name}"), T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
-            PopupKind::Model => row![plain(name, T::Body), label(about, T::Caption, Tone::Muted)].spacing(sp(Sp::M)),
-            PopupKind::File => row![muted(Icon::FileText, ts(T::Body)), plain(name, T::Body)].spacing(sp(Sp::S)),
-        };
-        let kind = ButtonKind::Row { selected: n == popup.selected };
-        button(content.align_y(Center)).padding(kit::button_padding(kind, sp(Sp::S))).style(kit::button(kind)).width(Length::Fill).on_press(own(Message::PopupAccept(Some(n)))).into()
-    });
+fn popup_view<'a>(popup: &'a Popup, own: impl Fn(Message) -> AppMessage + 'a, can_steer: bool, fits: Rc<Cell<bool>>) -> Element<'a, AppMessage> {
+    let (gap, inset) = (sp(Sp::Xs), sp(Sp::S));
+    let padding = kit::surface_padding(Surface::Popup, gap);
+    let header_padding = Padding::from([gap, inset]);
+    let row_padding = [false, true].map(|selected| kit::button_padding(ButtonKind::Row { selected }, inset));
+    let (body, caption, line_height) = (ts(T::Body), ts(T::Caption), tokens().line_height);
+    let content_height = match popup.trigger.kind {
+        PopupKind::File => body.max(body * line_height),
+        _ => body.max(caption) * line_height,
+    };
+    let row_height = content_height + row_padding[0].y().max(row_padding[1].y());
+    let header_height = caption * line_height + header_padding.y();
     let title = match popup.trigger.kind {
         PopupKind::Command => "Commands",
         PopupKind::Model => "Models",
         PopupKind::File => "Files",
     };
-    let header = container(label(title, T::Caption, Tone::Muted)).padding([sp(Sp::Xs), sp(Sp::S)]);
-    container(column![header, column(rows).spacing(sp(Sp::Xs))].spacing(sp(Sp::Xs))).padding(kit::surface_padding(Surface::Popup, sp(Sp::Xs))).style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    height_responsive(move |available| {
+        // The popover supplies the actual space beside the anchor. In a tight
+        // layout, give the selected row priority over the title and padding.
+        let padding = if available - padding.y() < row_height { padding.vertical(0.0) } else { padding };
+        let room = available - padding.y();
+        let row_fits = room >= row_height;
+        fits.set(row_fits);
+        if !row_fits { return space().into(); }
+        let show_title = room >= header_height + gap + row_height;
+        let room = if show_title { room - header_height - gap } else { room };
+        let count = (((room + gap) / (row_height + gap)) as usize).clamp(1, VISIBLE_POPUP_ROWS);
+
+        let rows = popup.matches.iter().enumerate()
+            .filter(|(_, (name, _))| popup.trigger.kind != PopupKind::Command || name != STEER || can_steer);
+        let before = rows.clone().take_while(|(n, _)| *n < popup.selected).count();
+        let first = before.saturating_sub(count - 1);
+        let rows = rows.skip(first).take(count).map(|(n, (name, about))| {
+            let single_line = w::text::Wrapping::None;
+            let content = match popup.trigger.kind {
+                PopupKind::Command => row![plain(format!("/{name}"), T::Body).wrapping(single_line), label(about, T::Caption, Tone::Muted).wrapping(single_line)].spacing(sp(Sp::M)),
+                PopupKind::Model => row![plain(name, T::Body).wrapping(single_line), label(about, T::Caption, Tone::Muted).wrapping(single_line)].spacing(sp(Sp::M)),
+                PopupKind::File => row![muted(Icon::FileText, body), plain(name, T::Body).wrapping(single_line)].spacing(inset),
+            };
+            let selected = n == popup.selected;
+            let kind = ButtonKind::Row { selected };
+            button(content.align_y(Center)).padding(row_padding[selected as usize]).style(kit::button(kind))
+                .width(Length::Fill).height(row_height).clip(true).on_press(own(Message::PopupAccept(Some(n)))).into()
+        });
+        let header = show_title.then(|| container(label(title, T::Caption, Tone::Muted)).padding(header_padding).height(header_height));
+        container(column![header, column(rows).spacing(gap)].spacing(gap)).padding(padding)
+            .style(kit::container(Surface::Popup)).width(Length::Fill).into()
+    })
 }
 
 fn edit_kind(edit: &Edit) -> EditKind {

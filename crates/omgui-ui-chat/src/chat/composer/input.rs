@@ -231,7 +231,7 @@ pub struct KeyContext {
     pub alternative: bool,
 }
 
-pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
+pub fn bind(press: KeyPress, ctx: KeyContext, popup_fits: bool, own: impl Fn(Message) -> omgui_ui_core::app::Message) -> Option<Binding<omgui_ui_core::app::Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }
@@ -257,9 +257,11 @@ pub fn bind(press: KeyPress, ctx: KeyContext, own: impl Fn(Message) -> omgui_ui_
     }
     let message = match named {
         Some(Named::Enter) if m.shift() => return Some(Binding::Enter),
-        Some(Named::Enter) if ctx.popup_open => Message::PopupAccept(None),
+        Some(Named::Enter | Named::Tab) if ctx.popup_open && !m.shift() => {
+            if !popup_fits { return None; }
+            Message::PopupAccept(None)
+        }
         Some(Named::Enter) => Message::Submit,
-        Some(Named::Tab) if ctx.popup_open && !m.shift() => Message::PopupAccept(None),
         Some(Named::Tab) if ctx.ghost && m.is_empty() => Message::GhostAccept,
         Some(Named::Tab | Named::ArrowRight) if ctx.prediction && m.is_empty() => Message::GhostAccept,
         Some(Named::Tab) if ctx.alternative && m.is_empty() => Message::GhostAccept,

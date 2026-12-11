@@ -796,6 +796,104 @@ fn composer_action_row_keeps_send_and_stop_reachable() {
     check(&welcome, Size::new(1440.0, 900.0), false);
 }
 
+#[test]
+fn slash_popup_keeps_the_keyboard_selection_visible_until_tab_accepts_it() {
+    use iced::advanced::{clipboard, renderer::{self, Headless}, widget::{Operation, operation::{Outcome, black_box}}};
+    use iced_runtime::{core::theme::Base, user_interface::{Cache, UserInterface}};
+    use iced_test::{selector::Selector, simulator::{tap_key, typewrite}};
+    use omgui_ui_kit::{ButtonKind, style::button_look};
+
+    fn replay(
+        test: &mut TestApp, renderer: &mut iced::Renderer, size: Size,
+        events: impl IntoIterator<Item = iced::Event>, highlighted: Option<&str>,
+    ) {
+        let focus = chat::focus_editor(&test.app, test.app.sessions().active.as_ref()).expect("a sendable composer");
+        let mut actions = iced_runtime::task::into_stream(focus).unwrap();
+        let Some(RuntimeAction::Widget(mut focus)) = test.runtime.block_on(actions.next()) else { panic!("expected a composer focus operation") };
+        let theme = theme(&test.app);
+        let mut ui = UserInterface::build(shell::view(&test.app), size, Cache::new(), renderer);
+        ui.operate(renderer, focus.as_mut());
+        let cursor = iced::mouse::Cursor::Unavailable;
+        let mut messages = Vec::new();
+        ui.update(&[iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now()))],
+            cursor, renderer, &mut clipboard::Null, &mut messages);
+
+        if let Some(label) = highlighted {
+            let mut selected = Selector::find(label);
+            ui.operate(renderer, &mut black_box(&mut selected));
+            let Outcome::Some(Some(target)) = selected.finish() else {
+                panic!("{label} is missing in the {size:?} slash popup for {:?}", test.composer());
+            };
+            let bounds = target.bounds();
+            let visible = target.visible_bounds().expect("the selected label has visible bounds");
+            assert!(visible.width > 0.0 && visible.height > 0.0 && visible.is_within(&iced::Rectangle::with_size(size))
+                && (visible.width - bounds.width).abs() < 0.01 && (visible.height - bounds.height).abs() < 0.01,
+                "{label} at {bounds:?} is clipped to {visible:?} in the {size:?} slash popup");
+
+            // Selector bounds don't account for every overlay clip. Check the
+            // painted selection along the full height of the label, and its ink.
+            let base = theme.base();
+            ui.draw(renderer, &theme, &renderer::Style { text_color: base.text_color }, cursor);
+            let scale = 2.0;
+            let physical = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+            let rgba = renderer.screenshot(physical, scale, base.background_color);
+            let start = |v: f32| (v * scale).ceil() as usize;
+            let end = |v: f32| (v * scale).floor() as usize;
+            let look = button_look(&theme, ButtonKind::Row { selected: true }, iced::widget::button::Status::Active);
+            let fill = look.bg.unwrap().into_rgba8();
+            let near = |pixel: &[u8], color: [u8; 4]| (0..3).all(|i| pixel[i].abs_diff(color[i]) <= 2);
+            let mut ink = false;
+            for y in start(visible.y)..end(visible.y + visible.height) {
+                let mut painted = false;
+                for x in start(visible.x)..end(visible.x + visible.width) {
+                    let offset = (y * physical.width as usize + x) * 4;
+                    let pixel = &rgba[offset..offset + 4];
+                    painted |= near(pixel, fill);
+                    ink |= (0..3).any(|i| pixel[i].abs_diff(fill[i]) > 20);
+                }
+                assert!(painted, "{label} is not highlighted through its full height in the {size:?} slash popup (pixel row {y})");
+            }
+            assert!(ink, "{label} in the {size:?} slash popup did not paint any text");
+        }
+
+        ui.update(&events.into_iter().collect::<Vec<_>>(), cursor, renderer, &mut clipboard::Null, &mut messages);
+        drop(ui);
+        for message in messages { test.send(message); }
+        if let Some(label) = highlighted {
+            assert_eq!(test.composer(), format!("{label} "), "Tab must insert the highlighted command");
+        }
+    }
+
+    omgui_ui_kit::fonts::load_builtin();
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::with_name("Fira Sans"), iced::Settings::default().default_text_size, Some("tiny-skia"),
+    )).expect("headless TinySkia renderer");
+    let mut test = TestApp::test("omp");
+    test.session("hi");
+    let regular = Size::new(640.0, 480.0);
+    let compact = Size::new(440.0, 300.0);
+    for size in [regular, compact] {
+        test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+        replay(&mut test, &mut renderer, regular, typewrite("/"), None);
+        assert_eq!(test.composer(), "/", "reopen the unfiltered slash popup");
+        for _ in 0..5 {
+            replay(&mut test, &mut renderer, size, tap_key(Named::ArrowDown, None), None);
+        }
+        if size == compact {
+            for direction in [Named::ArrowDown, Named::ArrowUp] {
+                replay(&mut test, &mut renderer, size, tap_key(direction, None), None);
+            }
+        }
+        replay(&mut test, &mut renderer, size, tap_key(Named::Tab, None), Some("/fork"));
+    }
+
+    test.send(composer::own(&test.app.sessions().active.clone(), composer::Message::Edit(Action::SelectAll)));
+    replay(&mut test, &mut renderer, compact, typewrite("/"), None);
+    replay(&mut test, &mut renderer, compact, tap_key(Named::ArrowDown, None), None);
+    replay(&mut test, &mut renderer, compact, typewrite("new"), None);
+    replay(&mut test, &mut renderer, compact, tap_key(Named::Tab, None), Some("/new"));
+}
+
 fn predicting_test() -> TestApp {
     let capabilities = omgui_contracts_harness::Capabilities::builder().features(&[omgui_contracts_harness::Feature::SessionExtras]).build();
     let harness = ScriptedAdapter::new("predictive").capabilities(capabilities).predict(" there");
