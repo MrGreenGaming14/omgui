@@ -3,8 +3,8 @@ mod inspector;
 
 use std::collections::BTreeMap;
 
-use iced::widget::{Column, Row, Space, column, container, row, slider};
-use iced::{Alignment, Border, Element, Fill, Task};
+use iced::widget::{Column, Row, Space, column, container, row, scrollable, slider, text};
+use iced::{Alignment, Border, Element, Fill, Font, Length, Task};
 
 use omgui_settings::app::ThemeRef;
 
@@ -12,9 +12,9 @@ use omgui_ui_core::app::{App, Message};
 use omgui_ui_core::commands::Command;
 use omgui_ui_core::shell::keymap::{ChordKey::Char as C, PRIMARY};
 use omgui_ui_kit::fonts;
-use omgui_ui_kit::theme::{self, ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens};
-use omgui_ui_kit::style::{ButtonKind, Tone};
-use omgui_ui_kit::widgets::{check, collapsible, confirm, field, label, labeled, pick, scroll, section, text_button};
+use omgui_ui_kit::theme::{self, ColorRole, LayoutRole, RadiusRole, SpaceRole, TextRole, TokenSet, sp, tokens, width};
+use omgui_ui_kit::style::{self, ButtonKind, Surface, Tone};
+use omgui_ui_kit::widgets::{check, collapsible, confirm, field, label, labeled, plain, row_button, scroll, section, text_button};
 use omgui_ui_core::shell;
 
 #[derive(Default)]
@@ -302,10 +302,25 @@ fn theme_row(app: &App) -> Element<'_, Message> {
 }
 
 fn font_section<'a>(app: &'a App, title: &'static str, key: &'static str) -> Element<'a, Message> {
-    let mut options = vec!["Default".to_owned()];
-    options.extend(fonts::families());
-    let selected = Some(font_choice(&tokens(), key));
-    let picker = pick(options, selected, "Family", move |choice| own(Msg::Font(key.to_owned(), choice)));
+    let selected = font_choice(&tokens(), key);
+    let menu = if app.shell.picker == Some(key) {
+        let default = if key == "font.mono" { Font::MONOSPACE } else { fonts::DEFAULT };
+        let rows = std::iter::once("Default".to_owned()).chain(fonts::families()).map(|family| {
+            let current = family == selected;
+            let font = if family == "Default" { default } else { theme::family(&family) };
+            let name = plain(family.clone(), TextRole::Body).width(Fill);
+            let preview = label("Lorem ipsum dolor", TextRole::Body, Tone::Muted)
+                .font(font).shaping(text::Shaping::Advanced).width(Fill).align_x(Alignment::End);
+            let content = row![name, preview].spacing(sp(SpaceRole::M)).align_y(Alignment::Center);
+            row_button(content, current, shell::picker::picked(own(Msg::Font(key.to_owned(), family))))
+        });
+        container(scrollable(column(rows)).height(Length::Shrink).style(style::scrollbar))
+            .padding(style::surface_padding(Surface::Popup, sp(SpaceRole::Xs)))
+            .width(width(LayoutRole::ListWidth)).style(style::container(Surface::Popup)).into()
+    } else {
+        iced::widget::space().into()
+    };
+    let picker = shell::picker::toggle(app, key, plain(selected, TextRole::Label).into(), false, menu);
     let mut body = row![picker].spacing(sp(SpaceRole::S)).align_y(Alignment::Center);
     body = body.push(from_theme_caption(app, key))
         .push(text_button("Reset", ButtonKind::Ghost, Some(own(Msg::Reset(key.to_owned())))));
