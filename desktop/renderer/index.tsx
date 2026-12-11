@@ -148,7 +148,8 @@ function Workspace() {
     }
   }, []);
   const [created, setCreated] = useState<SessionRow>();
-  const [id, setId] = useState<SessionKey>(null);
+  const [selectedId, setId] = useState<SessionKey>();
+  const id = selectedId ?? null;
   const [newProject, setNewProject] = useState<string>();
   const navigation = useRef(0);
   const didSelectInitial = useRef(false);
@@ -219,15 +220,19 @@ function Workspace() {
     setFocusRequest(request => request + 1);
   }, []);
 
-  const select = useCallback((session: SessionKey, project?: string) => {
+  const activateSession = useCallback((session: SessionKey, project?: string) => {
     didSelectInitial.current = true;
     navigation.current++;
     markSeen(session);
     setId(session);
     setNewProject(project);
     setPicker(false);
+  }, [markSeen]);
+
+  const select = useCallback((session: SessionKey, project?: string) => {
+    activateSession(session, project);
     focusEditor();
-  }, [focusEditor, markSeen]);
+  }, [activateSession, focusEditor]);
 
   const refreshHistory = useCallback(() => { void refresh({background: true}); }, [refresh]);
   const selectFromRail = useCallback((session: SessionKey) => {
@@ -251,9 +256,9 @@ function Workspace() {
   useEffect(() => {
     if (didSelectInitial.current || history.status !== 'ready') return;
     didSelectInitial.current = true;
-    if (history.rows[0]) select(history.rows[0].id);
-    else focusEditor();
-  }, [history, select, focusEditor]);
+    if (history.rows[0]) activateSession(history.rows[0].id);
+    else setId(null);
+  }, [history, activateSession]);
 
   useEffect(() => {
     const reload = () => { setHarness(''); requestHarnesses(value => value + 1); };
@@ -659,6 +664,7 @@ function Workspace() {
   return (
     <div className="workspace">
       <TileWorkbench compact={compact} definitions={tileCatalog.definitions}
+        initialSessionReady={selectedId !== undefined || history.status === 'error'}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
