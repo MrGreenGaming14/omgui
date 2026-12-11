@@ -151,6 +151,8 @@ function SidebarRow({label, kind, status, active, expanded, isDisabled, onClick,
       onFocus={() => setFocused(true)}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       data-actions-open={showActions ? '' : undefined} gap={0} vAlign="center">
+      {/* A status row's tooltip names the row in full. Otherwise the label's Text shows a cut name on
+          hover, and Button shows it on keyboard focus, so no row needs its own tab stop or title. */}
       <Button label={label} tooltip={status ? `${label} · ${status}` : undefined} aria-description={status}
         aria-current={kind === 'Session' && active ? 'true' : undefined} aria-expanded={expanded}
         className="session-row" variant="ghost" size="sm" isDisabled={isDisabled} onClick={onClick}>
@@ -197,9 +199,9 @@ const SessionEntry = memo(function SessionEntry({row, active, pinned, onSelect, 
           onClick={() => onAction({kind: 'delete', row})} />
       </>}>
       <VStack gap={0} className="row-label">
-        <Text maxLines={1} hasTruncateTooltip={false} weight={active ? 'semibold' : undefined}>{title}</Text>
+        <Text maxLines={1} hasTruncateTooltip={!status} weight={active ? 'semibold' : undefined}>{title}</Text>
         {row.delegated && <Text type="supporting" color="secondary">Delegated</Text>}
-        {project && <Text type="supporting" color="secondary" maxLines={1}>{project}</Text>}
+        {project && <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip={!status}>{project}</Text>}
       </VStack>
     </SidebarRow>
   );
@@ -338,7 +340,7 @@ export const Sidebar = memo(function Sidebar({
                     <HStack gap={1} vAlign="center" className="row-label">
                       <Icon icon={open ? 'chevronDown' : 'chevronRight'} size="xsm" color="secondary" aria-hidden />
                       <Icon icon={FolderIcon} size="sm" color="secondary" aria-hidden />
-                      <StackItem size="fill"><Text weight={active ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={false}>{project}</Text></StackItem>
+                      <StackItem size="fill"><Text weight={active ? 'semibold' : undefined} maxLines={1} hasTruncateTooltip={!status}>{project}</Text></StackItem>
                     </HStack>
                   </SidebarRow>
                   {open && <VStack gap={0.5} className="project-sessions">{rows.map(sessionRow)}</VStack>}

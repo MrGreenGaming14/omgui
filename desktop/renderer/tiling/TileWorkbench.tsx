@@ -537,6 +537,8 @@ type WorkbenchProps = {
   dialogOpen?: boolean;
   workspaceDialogOpen: boolean;
   workspacePage: RefObject<HTMLDialogElement | null>;
+  /** The compact Sessions picker, while `session.first` may run from inside it. */
+  sessionsPicker?: RefObject<HTMLDialogElement | null>;
   runWorkspaceCommand: (command: WorkspaceShortcutId) => void;
   commandsRef?: RefObject<TileWorkbenchCommands | null>;
 };
@@ -566,7 +568,7 @@ const BuiltinTileContent = memo(function BuiltinTileContent({tile, shown, visibl
   previous.detached === next.detached && previous.renderTile === next.renderTile);
 
 export function TileWorkbench({renderTile, renderUserTile, definitions, unavailable, author, compact, initialSessionReady,
-  revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, runWorkspaceCommand, commandsRef}: WorkbenchProps) {
+  revealSidebarRequest, dialogOpen, workspaceDialogOpen, workspacePage, sessionsPicker, runWorkspaceCommand, commandsRef}: WorkbenchProps) {
   const {layout, dispatch, restoreTile, replaceLayout, isLayoutDirty} = useLayout();
   const workbench = useRef<HTMLElement>(null);
   const startupFocus = useRef<LayoutState | 'settled'>(undefined);
@@ -836,7 +838,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
       function onKeyDown(event: globalThis.KeyboardEvent) {
         const match = matchShortcut(event, {
           platform: owner.navigator.platform, dialogOpen: !location.source && workspaceDialogOpen, workspacePage: workspacePage.current,
-          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined,
+          commandPalette: picker?.kind === 'commands' ? pickerDialog.current : undefined, sessionsPicker: sessionsPicker?.current,
         });
         if (!match || match.scope === 'conversation') return;
         if (match.scope === 'workspace') {
@@ -868,7 +870,7 @@ export function TileWorkbench({renderTile, renderUserTile, definitions, unavaila
     const cleanups = [register(window, {})];
     for (const [source, {popup, root}] of windows) cleanups.push(register(popup, {source, root}));
     return () => { for (const cleanup of cleanups) cleanup(); };
-  }, [dialogOpen, handleLayoutCommand, picker, resetFrom, runWorkspaceAction, windows, workspaceDialogOpen, workspacePage]);
+  }, [dialogOpen, handleLayoutCommand, picker, resetFrom, runWorkspaceAction, sessionsPicker, windows, workspaceDialogOpen, workspacePage]);
 
   useLayoutEffect(() => {
     if (!commandsRef) return;

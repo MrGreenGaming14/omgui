@@ -32,7 +32,7 @@ import {createTranscriptStore} from './transcriptModel';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchCustomShortcut, matchShortcut, type WorkspaceShortcutId} from './keymap';
 import {createSessionChangeFeed} from './sessionChanges';
-import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
+import {firstVisibleSession, nextVisibleSession, stepProjectSession} from './sessionNavigation';
 import {Sidebar, type SidebarPage} from './Sidebar';
 import {NotesPanel} from './NotesPanel';
 import {AppearanceSettings, PreferencesPanel, useDesktopPreferences} from './PreferencesPanel';
@@ -117,6 +117,7 @@ function Workspace() {
   const [picker, setPicker] = useState(false);
   const [page, setPage] = useState<{name: Exclude<SidebarPage, 'Accounts'>; selection?: UsageSelection; rules?: boolean; accounts?: boolean} | null>(null);
   const workspacePage = useRef<HTMLDialogElement>(null);
+  const sessionsPicker = useRef<HTMLDialogElement>(null);
   const openPage = useCallback((name: SidebarPage, selection?: UsageSelection) => {
     // Keep the compact Sessions dialog beneath Usage so its opener survives.
     if (name !== 'Usage') setPicker(false);
@@ -419,6 +420,11 @@ function Workspace() {
       case 'session.previous': {
         const previous = previousVisibleSession(sections, id);
         if (previous !== undefined) select(previous);
+        break;
+      }
+      case 'session.first': {
+        const first = firstVisibleSession(sections, id);
+        if (first !== undefined) select(first);
         break;
       }
       case 'project.next': {
@@ -860,7 +866,7 @@ function Workspace() {
         <Button label="Sessions" size="sm" variant="ghost" icon={<Icon icon="viewColumns" size="sm" />} onClick={showPicker} />
         <Button label="Manage tiles" tooltip="Manage tiles" size="sm" variant="ghost" isIconOnly
           icon={manageTilesIcon} onClick={() => showTileAuthor()} />
-        <Dialog aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
+        <Dialog ref={sessionsPicker} aria-label="Sessions" isOpen={picker} onOpenChange={setPicker} width="min(90vw, 23rem)" maxHeight="min(75dvh, 38rem)" padding={0}>
           <Sidebar {...sidebarProps} onClose={closePicker} />
         </Dialog>
       </>
@@ -877,6 +883,7 @@ function Workspace() {
         initialSessionReady={selectedId !== undefined || history.status === 'error'} commandsRef={workbench}
         revealSidebarRequest={revealSidebarRequest} dialogOpen={dialogOpen}
         workspacePage={workspacePage} workspaceDialogOpen={otherDialogOpen} runWorkspaceCommand={runWorkspaceCommand}
+        sessionsPicker={tileAuthor || shortcutsOpen ? undefined : sessionsPicker}
         author={{status: tileCatalog.status, open: showTileAuthor, retry: retryTiles}}
         renderTile={(tile, visible, detached) => tile === 'sidebar' ? <Sidebar {...sidebarProps} />
           : tile === 'notes' ? <NotesPanel project={active?.project ?? null} />

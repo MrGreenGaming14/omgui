@@ -88,6 +88,8 @@ body,
 
 .session-sidebar {
   inline-size: 100%;
+  /* A long session or project name must not widen the pane past its tile. */
+  min-inline-size: 0;
   block-size: 100%;
   min-block-size: 0;
   padding: var(--spacing-3) var(--spacing-2) var(--spacing-2);
