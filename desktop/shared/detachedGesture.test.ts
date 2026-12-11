@@ -67,6 +67,10 @@ test('native input in one popup cannot authorize another popup', () => {
 });
 
 test('each detached tile owns only its narrowed gesture actions', () => {
+  for (const tile of ['chat', 'decisions', 'jam', 'jam.graph', 'jam.board']) {
+    assert.equal(allowsDetachedGesture(tile, 'jamReview'), true);
+    assert.equal(allowsDetachedGesture(tile, 'jamLibrary'), tile.startsWith('jam'));
+  }
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesOpenLink'), true);
   assert.equal(allowsDetachedGesture('surfaces', 'surfacesFrame'), false);
   for (const tile of ['peers', 'screen.peers']) {

@@ -2,7 +2,7 @@ use omgui_jam::{USER, run::Control};
 use serde::Deserialize;
 
 use crate::Application;
-use super::{incident_action, runner, snapshot::session_board_root};
+use super::{exec, incident_action, runner, snapshot::{review_token, session_board_root}};
 
 /// Desktop actions use the human board principal, never an agent tool caller.
 #[derive(Debug, Deserialize)]
@@ -19,6 +19,7 @@ pub enum JamAction {
     Resume { run: String },
     Cancel { run: String },
     Rerun { run: String },
+    Review { run: String, path: String, token: String, allow: bool },
     Resolve { run: String, incident: u32, action: String, outcome: Option<String> },
 }
 
@@ -82,6 +83,21 @@ impl Application {
                 JamAction::Resume { run } => runner::user_control(runtime, &root, &run, Control::Resume)?,
                 JamAction::Cancel { run } => runner::user_control(runtime, &root, &run, Control::Cancel)?,
                 JamAction::Rerun { run } => runner::user_rerun(runtime, &root, &run)?,
+                JamAction::Review { run, path, token, allow } => {
+                    let key = (root, run);
+                    let stale = "This program has changed or is no longer awaiting review.";
+                    let current = runner::run(runtime, &key).ok_or(stale)?;
+                    let node = current.nodes.iter().find(|node| node.path == path && node.state == omgui_jam::run::NodeState::Held)
+                        .ok_or(stale)?;
+                    if review_token(&key.0, current, node).as_deref() != Some(&token) { return Err(stale.into()); }
+                    let reviewed = node.pending.as_ref().and_then(|pending| pending.reviewed_key()).map(str::to_owned);
+                    let effects = exec::approve(runtime, &key.0, &key.1, &path, allow, reviewed.as_deref());
+                    runtime.launch(effects);
+                    if runner::run(runtime, &key).is_some_and(|run| run.held_exec(&path).is_some()) {
+                        return Err("Program is still held. Review the current command and working directory.".into());
+                    }
+                    return Ok(());
+                }
                 JamAction::Resolve { run, incident, action, outcome } => {
                     runner::resolve_incident(runtime, &root, &run, incident, incident_action(&action, outcome)?, USER)?
                 }

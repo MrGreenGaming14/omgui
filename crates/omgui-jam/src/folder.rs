@@ -12,61 +12,81 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Save a run's graph as a new config, copying its assets if it belongs to a jam folder.
 pub fn save_as(graph: &Graph, into: &Path, name: &str) -> Result<(), String> {
+    save_source_as(&graph::to_toml(graph), &graph.path, into, name, |_| Ok(()))
+}
+
+/// Save edited TOML verbatim, copying the originating bundle's assets when applicable.
+/// The caller can check the new entry against its copied assets before it becomes loadable.
+pub fn save_source_as(
+    text: &str, origin: &Path, into: &Path, name: &str, validate: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if name.trim().is_empty() || !valid_name(name) {
         return Err("Enter a valid jam config name without a path.".into());
     }
+    let source = origin.parent().filter(|_| origin.extension().is_some_and(|ext| ext == JAM_EXT))
+        .map(|dir| omgui_util::fs::canonicalize(dir).map_err(|e| at(dir, e))).transpose()?;
+    let into = if let Some(source) = &source {
+        // Resolve the existing parent before creating anything, so an alias cannot copy a
+        // bundle into itself or redirect cleanup if the alias is later changed.
+        let path = std::path::absolute(into).map_err(|e| at(into, e))?;
+        let mut parent = path.as_path();
+        loop {
+            match omgui_util::fs::canonicalize(parent) {
+                Ok(real) if real.starts_with(source) => return Err(format!(
+                    "{}: cannot save a jam folder inside its source folder", into.display())),
+                Ok(real) => break real.join(path.strip_prefix(parent).expect("destination ancestor")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => parent = parent.parent().ok_or_else(|| at(parent, e))?,
+                Err(e) => return Err(at(parent, e)),
+            }
+        }
+    } else { into.to_owned() };
     let entry = format!("{name}.{JAM_EXT}");
     let standalone = format!("{name}.toml");
-    let Some(source) = graph.folder() else {
-        let dest = into.join(name);
-        fs::create_dir_all(into).map_err(|e| at(into, e))?;
-        if fs::symlink_metadata(dest.join(entry)).is_ok() {
-            return Err(format!("{}: a jam folder with this name exists", dest.display()));
-        }
-        let standalone = into.join(standalone);
-        let mut file = fs::File::create_new(&standalone).map_err(|e| at(&standalone, e))?;
-        return file.write_all(graph::to_toml(graph).as_bytes()).map_err(|e| at(&standalone, e));
-    };
-
-    let source = omgui_util::fs::canonicalize(source).map_err(|e| at(source, e))?;
-    // Resolve the existing parent before creating anything, so a destination alias cannot lead
-    // back to the source (or redirect cleanup if the alias is later changed).
-    let path = std::path::absolute(into).map_err(|e| at(into, e))?;
-    let mut parent = path.as_path();
-    let into = loop {
-        match omgui_util::fs::canonicalize(parent) {
-            Ok(real) if real.starts_with(&source) => return Err(format!(
-                "{}: cannot save a jam folder inside its source folder", into.display())),
-            Ok(real) => break real.join(path.strip_prefix(parent).expect("destination ancestor")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => parent = parent.parent().ok_or_else(|| at(parent, e))?,
-            Err(e) => return Err(at(parent, e)),
-        }
-    };
     let standalone = into.join(standalone);
     let dest = into.join(name);
-    let entry = dest.join(entry);
     fs::create_dir_all(&into).map_err(|e| at(&into, e))?;
-    match fs::symlink_metadata(&standalone) {
-        Ok(_) => return Err(format!("{}: a jam config with this name exists", standalone.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(at(&standalone, e)),
-    }
     fs::create_dir(&dest).map_err(|e| at(&dest, e))?;
+    // Both formats reserve the same name before checking or publishing a standalone entry.
+    let mut cleanup = true;
     let result = (|| {
-        // Reserve the entry name without making a loadable config. This catches collisions using
-        // the destination filesystem's own name rules, including case-insensitive aliases.
-        fs::create_dir(&entry).map_err(|e| at(&entry, e))?;
-        copy_assets(&source, &dest, graph.path.file_name())?;
-        let mut file = tempfile::NamedTempFile::new_in(&dest).map_err(|e| at(&dest, e))?;
-        file.write_all(graph::to_toml(graph).as_bytes()).map_err(|e| at(&entry, e))?;
-        fs::remove_dir(&entry).map_err(|e| at(&entry, e))?;
-        file.persist_noclobber(&entry).map_err(|e| at(&entry, e.error))?;
+        match fs::symlink_metadata(&standalone) {
+            Ok(_) => return Err(format!("{}: a jam config with this name exists", standalone.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(at(&standalone, e)),
+        }
+        let entry = if let Some(source) = &source {
+            let entry = dest.join(entry);
+            // Reserve the entry under the filesystem's name rules without making it loadable,
+            // including when the bundle contains an asset with the same name but different case.
+            fs::create_dir(&entry).map_err(|e| at(&entry, e))?;
+            copy_assets(source, &dest, origin.file_name())?;
+            entry
+        } else { standalone };
+        validate(&entry)?;
+        let parent = if source.is_some() { &dest } else { &into };
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| at(parent, e))?;
+        file.write_all(text.as_bytes()).map_err(|e| at(&entry, e))?;
+        if source.is_some() {
+            if let Err(error) = fs::remove_dir(&entry) {
+                // A competing writer may have replaced or populated the reservation.
+                cleanup = false;
+                return Err(at(&entry, error));
+            }
+        }
+        if let Err(error) = file.persist_noclobber(&entry) {
+            if source.is_some() && error.error.kind() == io::ErrorKind::AlreadyExists { cleanup = false; }
+            return Err(at(&entry, error.error));
+        }
         Ok(())
     })();
     match result {
-        Err(error) => match fs::remove_dir_all(&dest) {
-            Ok(()) => Err(error),
-            Err(e) => Err(format!("{error}; could not remove {}: {e}", dest.display())),
+        Ok(()) if source.is_none() => fs::remove_dir(&dest).map_err(|e| at(&dest, e)),
+        Err(error) if cleanup => {
+            let removed = if source.is_some() { fs::remove_dir_all(&dest) } else { fs::remove_dir(&dest) };
+            match removed {
+                Ok(()) => Err(error),
+                Err(e) => Err(format!("{error}; could not remove {}: {e}", dest.display())),
+            }
         },
         ok => ok,
     }

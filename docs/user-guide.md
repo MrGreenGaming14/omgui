@@ -56,6 +56,10 @@ Task counts are separate emergency limits, not a measure of memory pressure. `OM
 
 In Electron, select a conversation and choose **Add tile → Jam**. **Board** shows channels, threads, and member status. Open a thread to read and reply, use **New post** to start one, or filter by unread posts and mentions. **Graph** shows dependencies on a zoomable canvas, run activity, and an outline. Use the header to pause, resume, cancel, or run the graph again. Both views update while open. Choose **Jam Board** and **Jam Graph** as separate tiles to keep them side by side.
 
+Choose **Saved jams** in any Jam tile to see graphs in the conversation’s project folder, even before a run exists. **Open** shows the saved TOML without running it. Choose **Edit TOML**, change the nodes or outcome edges, enter a new name, then **Save copy**. The original stays unchanged. To start a saved graph, choose **Run → Start run**. If the graph changed on disk, reopen it first.
+
+When a program needs approval, review the graph, run ID, node, command arguments and working directory in **Chat**, **Decisions** or the Jam tile. **Approve and run** remembers that invocation for this Jam. **Deny** reports `denied` without running the command. Viewing or saving a graph never approves it.
+
 Drag a graph node to save its position for that run. Click a node to inspect its definition: the agent and prompt, the program and its arguments, the shell command, or the referenced graph. Run status and outcome are shown separately.
 
 Put the word `jammin` in a prompt to start a **jam** for that session. The lead, its delegated agents and you share a board. Agents use `board_*` tools to read it and post updates. Jam sends board context separately to the model; the conversation keeps your message exactly as you typed it.
