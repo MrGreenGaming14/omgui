@@ -530,6 +530,8 @@ createInterface({input:process.stdin, crlfDelay:Infinity}).on('line', line => {
       return answer(frame, {});
     case 'get_state':
       return answer(frame, {sessionId:'busy-native', isStreaming:!!running});
+    case 'get_btw_history':
+      return answer(frame, {records:[]});
     case 'live_stop':
       return answer(frame, null);
     case 'prompt': {
