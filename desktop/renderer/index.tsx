@@ -20,7 +20,7 @@ import {JamPanel} from './JamPanel';
 import type {DeliveryOutcome, HarnessChoice, SessionRow, UserTileCatalog} from '../shared/api';
 import {useConversationTiles, type QueuedAction} from './Conversation';
 import type {BusySendMode} from '../shared/preferences';
-import {emptyDraft, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
+import {emptyDraft, hasDraftContent, restoreDraft, sendDraft as deliverDraft, type Draft} from './promptDraft';
 import {createSessionHistoryLoader, groupSessions, previousVisibleSession, sessionSections, sessionTitle, type HistoryState} from './history';
 import {formatShortcut, KEYMAP, matchShortcut} from './keymap';
 import {nextVisibleSession, stepProjectSession} from './sessionNavigation';
@@ -421,7 +421,7 @@ function Workspace() {
     didSelectInitial.current = true;
     setDrafts(current => {
       const next = new Map(current);
-      if (value.text || value.images.length) next.set(id, value);
+      if (value.text || value.images.length || value.files.length) next.set(id, value);
       else next.delete(id);
       return next;
     });
@@ -490,7 +490,7 @@ function Workspace() {
   }
 
   async function send(session: string, submitted: Draft, mode: BusySendMode = busyMessageMode) {
-    if (sendingSessions.has(session) || !submitted.text.trim()) return;
+    if (sendingSessions.has(session) || !hasDraftContent(submitted)) return;
     sendingSessions.add(session);
     patchOperation(session, current => ({...current, send: true, sendFeedback: undefined, deliveryFailure: undefined}));
     takeDraft(session, submitted);
@@ -520,7 +520,7 @@ function Workspace() {
   }
 
   async function start(sendDraft: boolean) {
-    if (!harness || launching.current || (sendDraft && !draft.text.trim())) return;
+    if (!harness || launching.current || (sendDraft && !hasDraftContent(draft))) return;
     launching.current = true;
     didSelectInitial.current = true;
     const request = navigation.current;

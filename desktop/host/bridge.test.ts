@@ -122,23 +122,28 @@ test('Jam accepts empty and board/run revisions for live snapshots', async () =>
   assert.equal(await api.jamSnapshot('local-session', 'root:12:18446744073709551615', 'run-1', 30_000), null);
 });
 
-test('sending a prompt forwards PNG bytes and preserves two-argument text IPC', async () => {
+test('sending a prompt forwards PNG bytes and general files while preserving two-argument text IPC', async () => {
   const invoke = mock.fn(async (..._args: unknown[]) => {});
   const api = createOmguiBridge({ invoke, sendSync: () => assert.fail('Unexpected synchronous IPC') }, () => true);
   const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  const ppt = { name: 'deck.ppt', bytes: Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0) };
 
   await api.send('local-session', 'Hello');
   await api.send('local-session', '', [png]);
   await api.send('local-session', 'Next', undefined, 'queue');
   await api.send('local-session', 'Instead', [png], 'steer');
+  await api.send('local-session', 'Inspect', [png], 'queue', [ppt]);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, 'interrupt']), /Invalid busy send mode/);
   await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', ['/tmp/image.png']]), /Invalid prompt image/);
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: '../bad.txt', bytes: ppt.bytes }]]), /Invalid prompt file name/);
+  await assert.rejects(Reflect.apply(api.send, undefined, ['local-session', 'Hello', undefined, undefined, [{ name: 'deck.ppt', bytes: ppt.bytes, path: '/tmp/deck.ppt' }]]), /Invalid prompt file/);
 
   assert.deepEqual(invoke.mock.calls.map(call => call.arguments), [
     ['omgui:send', 'local-session', 'Hello'],
     ['omgui:send', 'local-session', '', [png]],
     ['omgui:send', 'local-session', 'Next', undefined, 'queue'],
     ['omgui:send', 'local-session', 'Instead', [png], 'steer'],
+    ['omgui:send', 'local-session', 'Inspect', [png], 'queue', [ppt]],
   ]);
 });
 

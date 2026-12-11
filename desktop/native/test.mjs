@@ -182,10 +182,23 @@ test('invalid send and start arguments are rejected before opening the workspace
   await assert.rejects(sentImage(dataDir, 's', '../image.png'), /Invalid sent image key/);
   await assert.rejects(sentImage(dataDir, 's', join(dataDir, 'image.png')), /Invalid sent image key/);
   const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: 'renamed.txt', bytes: png}]), /Send PNG attachments as images/);
   await assert.rejects(send(dataDir, 's', 'hello', Array(9).fill(png)), /at most 8 images/);
   const large = Buffer.alloc(8 * 1024 * 1024 + 1);
   png.copy(large);
   await assert.rejects(send(dataDir, 's', 'hello', [large, large]), /at most 16 MiB/);
+  await assert.rejects(send(dataDir, 's', ' \n ', undefined, undefined, []), /Enter a message/);
+  for (const badName of ['../secret.txt', 'sub\\file.txt', 'CON.txt', 'notes.txt:ads', 'bad\nname.txt']) {
+    await assert.rejects(send(dataDir, 's', 'hello', undefined, undefined, [{name: badName, bytes: Buffer.from('hi')}]), /Attached file name/);
+  }
+  await assert.rejects(
+    send(dataDir, 's', 'hello', undefined, undefined, Array.from({length: 17}, (_, i) => ({name: `f${i}.txt`, bytes: Buffer.from('a')}))),
+    /at most 16 files/,
+  );
+  await assert.rejects(
+    send(dataDir, 's', 'hello', undefined, undefined, [{name: 'big.bin', bytes: Buffer.alloc(32 * 1024 * 1024 + 1)}]),
+    /at most 32 MiB/,
+  );
   await assert.rejects(startSession(dataDir, 'unknown', dataDir), /Unknown harness/);
   await assert.rejects(startSession(dataDir, 'omp', '.'), /absolute workspace folder/);
   assert.deepEqual(await readdir(dataDir), []);
@@ -852,4 +865,114 @@ test('runtime-built state cannot exceed tile value nesting limits', async t => {
   `);
   const event = JSON.stringify({kind: 'press', id: 'start', value: null});
   await assert.rejects(runUserTile(dataDir, instance('nested'), null, event), /nesting exceeds/);
+});
+
+test('general file attachments stage privately, keep PNG attachments separate, project safely, and clean up on rejection or withdrawal', {
+  skip: process.platform === 'win32', // Uses the offline Codex shell shim.
+}, async t => {
+  const root = await realpath(await temporaryDataDir(t));
+  const bin = join(root, 'bin');
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const workspace = join(root, 'orchard');
+  await Promise.all([mkdir(bin), mkdir(data), mkdir(home), mkdir(workspace)]);
+  await cp(journals, join(data, 'sessions'), {recursive: true});
+  const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+  const fixture = fileURLToPath(new URL('../smoke-codex.mjs', import.meta.url));
+  await writeFile(join(bin, 'codex'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, {mode: 0o700});
+  await writeFile(join(workspace, 'notes.txt'), 'project file must not be overwritten');
+
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const attachedFiles = [
+    {name: 'notes.txt', bytes: Buffer.from('staged txt content')},
+    {name: 'Makefile', bytes: Buffer.from('build:\n\techo ok\n')},
+    {name: 'deck.ppt', bytes: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00])},
+    {name: 'slides.pptx', bytes: Buffer.from('PK\x03\x04pptx')},
+    {name: 'spec.docx', bytes: Buffer.from('PK\x03\x04docx')},
+    {name: 'budget.xlsx', bytes: Buffer.from('PK\x03\x04xlsx')},
+    {name: 'legacy.xslx', bytes: Buffer.from('PK\x03\x04xslx')},
+    {name: 'paper.pdf', bytes: Buffer.from('%PDF-1.7\n')},
+  ];
+
+  const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {createRequire} from 'node:module';
+    import {readFile, readdir, writeFile} from 'node:fs/promises';
+    import {join} from 'node:path';
+    import {setTimeout as delay} from 'node:timers/promises';
+    const [addon, data, root, workspace, png, filesJson] = process.argv.slice(1);
+    const files = JSON.parse(filesJson).map(entry => ({name: entry.name, bytes: Buffer.from(entry.bytes)}));
+    const native = createRequire(import.meta.url)(addon);
+    try {
+      // Fixture session 's' belongs to 'node-key', not this local node.
+      const nonlocal = await native.send(data, 's', 'Check remote', undefined, undefined, [files[0]]);
+      assert.deepEqual(nonlocal, {state: 'rejected', message: 'File attachments are only supported in local sessions.'});
+      assert.deepEqual((await readdir(join(data, 'sessions', 's'))).filter(name => name.startsWith('files-')), []);
+
+      const id = await native.startSession(data, 'codex', workspace);
+      const accepted = await native.send(data, id, '', [Buffer.from(png, 'base64')], undefined, files);
+      assert.equal(accepted.state, 'accepted');
+      assert.equal(await readFile(join(workspace, 'notes.txt'), 'utf8'), 'project file must not be overwritten');
+
+      const sessionDir = join(data, 'sessions', id);
+      const fileBatches = (await readdir(sessionDir)).filter(name => name.startsWith('files-'));
+      assert.equal(fileBatches.length, 1);
+      const batchDir = join(sessionDir, fileBatches[0]);
+      assert.equal(await readFile(join(batchDir, '1', 'notes.txt'), 'utf8'), 'staged txt content');
+      assert.equal(await readFile(join(batchDir, '2', 'Makefile'), 'utf8'), 'build:\\n\\techo ok\\n');
+      assert.deepEqual(await readFile(join(batchDir, '3', 'deck.ppt')), files[2].bytes);
+
+      const view = JSON.parse(await native.transcript(data, id));
+      assert.equal(view.messages[0].images.length, 1);
+      assert.equal(view.messages[0].files.length, 8);
+      assert.equal(view.messages[0].files[2].kind, 'Legacy PowerPoint (.ppt)');
+      assert.equal(view.messages[0].files[6].kind, 'Excel spreadsheet (.xlsx)');
+      assert.equal(view.messages[0].files.some(entry => 'path' in entry), false);
+
+      // Busy Codex rejects an unqueued send, and its staged files must be cleaned up.
+      assert.equal((await native.send(data, id, ${JSON.stringify(interruptTurn.prompt)})).state, 'accepted');
+      const rejected = await native.send(data, id, 'Should reject', undefined, undefined, [files[0]]);
+      assert.equal(rejected.state, 'rejected');
+      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+
+      // Withdrawn queued prompt with files also cleans up its staged directory.
+      const queued = await native.send(data, id, '', undefined, 'queue', [files[2]]);
+      assert.equal(queued.state, 'queued');
+      const queuedView = JSON.parse(await native.transcript(data, id));
+      assert.equal(queuedView.messages.find(m => m.role === 'queued').text, '1 file attachment');
+      await native.withdrawQueuedMessage(data, id, queued.rowId);
+      assert.equal((await queued.delivery).state, 'withdrawn');
+      assert.deepEqual((await readdir(sessionDir)).filter(name => name.startsWith('files-')), fileBatches);
+
+      await native.interrupt(data, id);
+      process.stdout.write(JSON.stringify({id, batchDir}));
+    } finally {
+      await native.shutdown(data);
+    }
+  `, fileURLToPath(addon), data, root, workspace, png, JSON.stringify(attachedFiles.map(f => ({name: f.name, bytes: Array.from(f.bytes)})))], {
+    env: {
+      OMGUI_SMOKE_ROOT: root,
+      PATH: bin,
+      HOME: home,
+      XDG_DATA_HOME: join(root, 'xdg-data'),
+      XDG_CONFIG_HOME: join(root, 'config'),
+      XDG_CACHE_HOME: join(root, 'cache'),
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'no-session-bus')}`,
+      DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(root, 'no-system-bus')}`,
+    },
+    timeout: 8_000,
+  });
+
+  const {batchDir} = JSON.parse(stdout);
+  const frames = (await readFile(protocolLog(root), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const turn = frames.find(frame => frame.method === 'turn/start');
+  // Only the PNG image goes in Prompt.attachments (localImage); general files go in <app-context>.
+  assert.equal(turn.params.input.length, 2);
+  assert.equal(turn.params.input[1].type, 'localImage');
+  const modelText = turn.params.input[0].text;
+  assert.match(modelText, /<app-context source="omgui">/);
+  assert.match(modelText, /staged txt content/);
+  assert.match(modelText, /Legacy PowerPoint \(\.ppt\)/);
+  assert.match(modelText, /Excel spreadsheet \(\.xlsx\)/);
+  assert.ok(modelText.includes(join(batchDir, '3', 'deck.ppt')));
 });
