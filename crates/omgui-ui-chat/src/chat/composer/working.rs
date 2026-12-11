@@ -7,7 +7,7 @@ use iced::widget::{container, rich_text, row, span};
 use iced::{Color, Element, Font, Length, Padding, Subscription, font};
 use omgui_core::{CallStatus, Dom, ElementKind, MessageStatus, Node, TurnStatus, attr};
 use omgui_ui_kit::style::Tone;
-use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, sp, tokens};
+use omgui_ui_kit::theme::{ColorRole, SpaceRole as Sp, TextRole as T, contrast, sp, tokens};
 use omgui_ui_kit::widgets::{label, spinner};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -97,9 +97,20 @@ pub(super) fn trailer(started: Option<i64>, now: i64) -> String {
 
 /// The label as coloured runs, `[base, mid, peak]` swept across it; a single `peak` run under Reduce motion.
 fn sweep(title: &str, progress: f32, band: f32, palette: [Color; 3], reduced: bool) -> Vec<(Range<usize>, Color)> {
-    if reduced { return if title.is_empty() { Vec::new() } else { vec![(0..title.len(), palette[2])] } }
+    let [base, mid, peak] = palette;
+    if reduced { return if title.is_empty() { Vec::new() } else { vec![(0..title.len(), peak)] } }
+    let palette = [base, mid_over_base(mid, base), peak];
     let center = progress * (title.graphemes(true).count() as f32 + 2.0 * band) - band;
     runs(title, center, band).into_iter().map(|(range, level)| (range, palette[level])).collect()
+}
+
+/// Tint the base glyph ink rather than fading the mid-band into the composer panel.
+fn mid_over_base(mid: Color, base: Color) -> Color {
+    if mid.a == 0.0 { return base; }
+    let a = mid.a + base.a * (1.0 - mid.a);
+    // Normalize the RGB weights by the resulting alpha for translucent base overrides.
+    let [r, g, b] = contrast::over([mid.r, mid.g, mid.b, mid.a / a], [base.r, base.g, base.b]);
+    Color { r, g, b, a } // lint:allow — computed from theme colors
 }
 
 pub(super) fn view<'a>(title: String, trailer: Option<String>, phase: u8) -> Element<'a, Message> {
