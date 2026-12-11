@@ -10,7 +10,7 @@ use crate::{sent_files, sent_images};
 
 pub(crate) fn project(dom: &Dom) -> Value {
     let root = dom.root();
-    let approvals = linked_approvals(dom);
+    let approvals = collect_approvals(dom);
     let mut latest_turn = None;
     let mut working = false;
     let mut current_activity = None;
@@ -105,7 +105,33 @@ enum ApprovalBlock<'a> {
     Cancelled,
 }
 
-type ApprovalLookup<'a> = HashMap<NodeId, (NodeId, Option<ApprovalBlock<'a>>)>;
+#[derive(Default)]
+struct ApprovalLookup<'a> {
+    linked: HashMap<NodeId, (NodeId, Option<ApprovalBlock<'a>>)>,
+    unlinked: HashMap<NodeId, Vec<&'a Node>>,
+}
+
+impl<'a> ApprovalLookup<'a> {
+    fn block(&self, call: NodeId) -> Option<ApprovalBlock<'a>> {
+        self.linked.get(&call).and_then(|&(_, block)| block)
+    }
+
+    fn overlaps_unlinked_permission(&self, call: &Node) -> bool {
+        let Some(decisions) = self.unlinked.get(&call.parent) else { return false; };
+        if self.linked.contains_key(&call.id) || call_operation(call.str_attr(attr::TOOL).unwrap_or_default()).0 != "command" {
+            return false;
+        }
+        let started = call.int_attr(attr::STARTED);
+        let ended = call.int_attr(attr::ENDED);
+        decisions.iter().any(|decision| call.id < decision.id && (decision.created == 0 ||
+            started.is_none_or(|time| time <= decision.created) && ended.is_none_or(|time| time >= decision.created)))
+    }
+
+    fn shows_live_call(&self, dom: &Dom, call: &Node) -> bool {
+        self.block(call.id).is_none() && (!self.overlaps_unlinked_permission(call)
+            || shell_output(dom, call).is_some_and(|output| !output.is_empty()))
+    }
+}
 
 fn linked_call<'a>(dom: &'a Dom, node: &Node) -> Option<&'a Node> {
     let call = |id| dom.get(id).filter(|node| node.kind == ElementKind::Call);
@@ -113,16 +139,29 @@ fn linked_call<'a>(dom: &'a Dom, node: &Node) -> Option<&'a Node> {
         .or_else(|| call(node.parent))
 }
 
-fn linked_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
-    let mut approvals = HashMap::new();
+fn collect_approvals(dom: &Dom) -> ApprovalLookup<'_> {
+    let mut approvals = ApprovalLookup::default();
     let Some(root) = dom.root() else { return approvals; };
     let owner = root.str_attr(attr::NODE);
     let mut record = |node: &'a Node| {
         if node.str_attr(attr::KIND) != Some(DecisionKind::Approval.as_str()) { return; }
-        let Some(call) = linked_call(dom, node) else { return; };
+        let Some(call) = linked_call(dom, node) else {
+            // OMP can omit a call ID when concurrent calls share a tool. A
+            // journaled permission choice makes their execution uncertain, but
+            // is not enough to assign a denial or name a denier for any of them.
+            if root.str_attr(attr::HARNESS) == Some("omp")
+                && node.attr(attr::OPTIONS).and_then(|options| options.as_list()).is_some_and(|options| {
+                    options.iter().any(|option| option.as_str() == Some(answer::DENY))
+                        && options.iter().any(|option| matches!(option.as_str(), Some(answer::ALLOW_ONCE | answer::ALLOW_SESSION)))
+                })
+            {
+                approvals.unlinked.entry(node.parent).or_default().push(node);
+            }
+            return;
+        };
         // Use journal IDs, not tree order: a newer decision may be nested under the call.
         // Keep resolved allows in the lookup too, so they supersede earlier denials.
-        let entry = approvals.entry(call.id).or_insert((node.id, None));
+        let entry = approvals.linked.entry(call.id).or_insert((node.id, None));
         if node.id < entry.0 { return; }
         let choice = node.attr(attr::ANSWER).and_then(|values| values.as_list())
             .and_then(|values| values.first()).and_then(|value| value.as_str());
@@ -141,7 +180,7 @@ fn linked_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
         *entry = (node.id, block);
     };
     // Decisions can sit under the session, a turn or a call. No traversal stack
-    // is needed, and the lookup allocates only once a linked approval is found.
+    // is needed, and the lookups allocate only when they find an approval.
     for node in dom.children(root.id) {
         match node.kind {
             ElementKind::Decision => record(node),
@@ -158,10 +197,6 @@ fn linked_approvals<'a>(dom: &'a Dom) -> ApprovalLookup<'a> {
     approvals
 }
 
-fn approval_block<'a>(approvals: &ApprovalLookup<'a>, call: NodeId) -> Option<ApprovalBlock<'a>> {
-    approvals.get(&call).and_then(|&(_, block)| block)
-}
-
 type LiveActivity<'a> = (u8, NodeId, &'static str, Option<&'a str>);
 
 fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mut Option<LiveActivity<'a>>, node: &'a Node) {
@@ -171,12 +206,12 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
         ElementKind::Ext if node.str_attr(attr::HARNESS) == Some("codex") && node.str_attr(attr::TYPE) == Some("retry") =>
             (3, "retry", Some(node.text.as_str())),
         ElementKind::Call if node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str())
-            && approval_block(approvals, node.id).is_none() =>
+            && approvals.shows_live_call(dom, node) =>
             (2, "tool", node.str_attr(attr::TOOL)),
         ElementKind::Job if node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) => {
             let shell = is_shell(node);
-            if shell && !approvals.is_empty()
-                && linked_call(dom, node).is_some_and(|call| approval_block(approvals, call.id).is_some()) {
+            if shell && (!approvals.linked.is_empty() || !approvals.unlinked.is_empty())
+                && linked_call(dom, node).is_some_and(|call| !approvals.shows_live_call(dom, call)) {
                 return;
             }
             (2, "tool", Some(if shell { "shell" } else { "agent task" }))
@@ -194,7 +229,7 @@ fn consider_activity<'a>(dom: &Dom, approvals: &ApprovalLookup<'_>, current: &mu
 fn project_node(dom: &Dom, approvals: &ApprovalLookup<'_>, node: &Node) -> Option<Value> {
     match node.kind {
         ElementKind::Message => project_message(node),
-        ElementKind::Call => Some(project_call(dom, node, approval_block(approvals, node.id))),
+        ElementKind::Call => Some(project_call(dom, approvals, node)),
         ElementKind::Job if !mirrors_shell_call(dom, node) => Some(project_job(node)),
         ElementKind::Ext => project_notice(node),
         _ => None,
@@ -428,7 +463,8 @@ fn summary_line(text: &str) -> Option<&str> {
     text.trim().lines().next().map(str::trim_end)
 }
 
-fn project_call(dom: &Dom, call: &Node, approval: Option<ApprovalBlock<'_>>) -> Value {
+fn project_call(dom: &Dom, approvals: &ApprovalLookup<'_>, call: &Node) -> Value {
+    let approval = approvals.block(call.id);
     let tool = call.str_attr(attr::TOOL).unwrap_or("tool");
     let mut text = tool.to_owned();
     let title = call.str_attr(attr::TITLE).filter(|title| !title.trim().is_empty() && *title != tool);
@@ -439,10 +475,6 @@ fn project_call(dom: &Dom, call: &Node, approval: Option<ApprovalBlock<'_>>) -> 
     let (kind, verb, count) = call_operation(tool);
     let call_status = call.str_attr(attr::STATUS).and_then(CallStatus::parse);
     let started_at = call.int_attr(attr::STARTED);
-    // OMP journals its execution-start event before the permission prompt.
-    let before_execution = approval.is_some() || kind == "command" && (
-        call_status == Some(CallStatus::Pending) || call_status == Some(CallStatus::Cancelled) && started_at.is_none()
-    );
     let preview_kind = match (kind, verb) {
         ("command", _) => Some("command"),
         ("file", "Edited") => Some("edit"),
@@ -478,6 +510,19 @@ fn project_call(dom: &Dom, call: &Node, approval: Option<ApprovalBlock<'_>>) -> 
         text.push_str(":\n");
         text.push_str(&part.text);
     }
+    let recorded = result.or_else(|| (!call.text.is_empty()).then_some(call.text.as_str()));
+    let overlaps_permission = approvals.overlaps_unlinked_permission(call);
+    let job_output = (approval.is_none() && kind == "command" && (overlaps_permission || recorded.is_none_or(str::is_empty)))
+        .then(|| shell_output(dom, call)).flatten().filter(|output| !output.is_empty());
+    let recorded_output = recorded.filter(|output| !output.is_empty()).or(job_output).unwrap_or_default();
+    // A failed terminal result is not proof of execution when permission
+    // could not be linked. A successful result or actual shell progress is.
+    let uncertain = overlaps_permission && call_status != Some(CallStatus::Done)
+        && job_output.is_none() && !(result.is_some() && !result_error);
+    let before_execution = approval.is_some() || uncertain || kind == "command" && (
+        call_status == Some(CallStatus::Pending)
+            || call_status == Some(CallStatus::Cancelled) && started_at.is_none() && recorded_output.is_empty()
+    );
     let status = match approval {
         Some(ApprovalBlock::Waiting) => Some("awaiting-approval"),
         Some(ApprovalBlock::Denied(by)) => {
@@ -499,7 +544,9 @@ fn project_call(dom: &Dom, call: &Node, approval: Option<ApprovalBlock<'_>>) -> 
                 Some(CallStatus::Cancelled) => text.push_str("\n\n[interrupted]"),
                 _ => {}
             }
-            if !before_execution && result_error { Some("error") } else { call_status.map(CallStatus::as_str) }
+            if uncertain && call_status == Some(CallStatus::Running) { Some("pending") }
+            else if !before_execution && result_error { Some("error") }
+            else { call_status.map(CallStatus::as_str) }
         }
     };
     let denied = status == Some("denied");
@@ -526,11 +573,7 @@ fn project_call(dom: &Dom, call: &Node, approval: Option<ApprovalBlock<'_>>) -> 
     let meta = activity(kind, &label, status, duration_ms);
     // Render denial as detail text, not as the attempted tool's output.
     projected["activity"] = if let Some(preview_kind) = preview_kind.filter(|_| !denied) {
-        let output = if before_execution { "" } else {
-            result.or_else(|| (!call.text.is_empty()).then_some(call.text.as_str()))
-                .or_else(|| (preview_kind == "command").then(|| shell_output(dom, call)).flatten())
-                .unwrap_or_default()
-        };
+        let output = if before_execution { "" } else { recorded_output };
         let started_at = started_at.filter(|_| !before_execution && status != Some("pending"));
         let path = file.or_else(|| if preview_kind == "edit" {
             single_patch_path(&preview_input).map(str::to_owned)
@@ -898,6 +941,61 @@ mod tests {
                 "preview":{"kind":"command","input":"cat notes.txt","output":"permission denied","startedAt":20}
             }));
         }
+    }
+
+    #[test]
+    fn omp_ambiguous_approval_keeps_unconfirmed_calls_neutral() {
+        let (sink, mut mapper) = omp_preview_fixture();
+        omp_frame(&sink, &mut mapper, 80, json!({
+            "type":"tool_execution_start","toolCallId":"confirmed","toolName":"bash","args":{"command":"pwd -P"}
+        }));
+        let waiting = omp_bash_approval(&sink, &mut mapper);
+        assert_eq!(waiting["decisions"].as_array().unwrap().len(), 1);
+        assert!(waiting.get("composerActivity").is_none());
+        for (index, command) in ["pwd -P", "pwd"].into_iter().enumerate() {
+            assert_eq!(waiting["messages"][index]["activity"], json!({
+                "kind":"command","label":format!("Command: {command}"),"status":"pending","durationMs":null,
+                "preview":{"kind":"command","input":command,"output":""}
+            }));
+        }
+        answer_omp_approval(&sink, &mut mapper, &waiting, answer::DENY, "reviewer");
+        let failed = omp_frame(&sink, &mut mapper, 250, json!({
+            "type":"tool_execution_end","toolCallId":"cmd","isError":true,
+            "result":{"content":[{"type":"text","text":"The tool call was rejected."}]}
+        }));
+        assert_eq!(failed["messages"][1]["activity"], json!({
+            "kind":"command","label":"Command: pwd","status":"error","durationMs":null,
+            "preview":{"kind":"command","input":"pwd","output":""}
+        }));
+        assert!(!failed["messages"][1]["text"].as_str().unwrap().contains("reviewer"));
+        let ran = omp_frame(&sink, &mut mapper, 400, json!({
+            "type":"tool_execution_update","toolCallId":"confirmed","toolName":"bash",
+            "partialResult":{"content":[{"type":"text","text":"/work\n"}]}
+        }));
+        assert_eq!(ran["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran pwd -P","status":"running","durationMs":null,
+            "preview":{"kind":"command","input":"pwd -P","output":"/work\n","startedAt":80}
+        }));
+    }
+
+    #[test]
+    fn omp2_cancelled_command_without_start_time_keeps_recorded_output() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let session = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp2".into()),
+            (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(session, ElementKind::Turn, [(attr::STATUS, TurnStatus::Cancelled)], "").unwrap();
+        let call = w.insert(turn, ElementKind::Call, [
+            (attr::TOOL, Attr::from("bash")), (attr::STATUS, CallStatus::Cancelled.into()),
+        ], "").unwrap();
+        w.insert(call, ElementKind::Input, [(attr::FORMAT, "text")], "printf ok").unwrap();
+        w.insert(call, ElementKind::Result, [(attr::IS_ERROR, false)], "ok").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"][0]["activity"], json!({
+            "kind":"command","label":"Ran printf ok","status":"cancelled","durationMs":null,
+            "preview":{"kind":"command","input":"printf ok","output":"ok"}
+        }));
     }
 
     #[test]
