@@ -159,7 +159,7 @@ async fn approvals_gate_writes_and_commands_per_session_and_class() {
         assert!(matched && rig.asked().1.len() == asked, "step {i}: {got:?} {:?}", rig.asked());
     }
     assert_eq!(rig.asked().1[2], "fail");
-    assert!(rig.server.seen("signal").contains(&"KILL".to_owned()));
+    wait_for_kill(&rig).await;
     let rows = rig.service.audit().query(None, 100).unwrap();
     let outcomes: Vec<_> = rows.iter().rev().map(|r| (r.session_id.as_str(), r.outcome)).collect();
     let (ok, denied) = (Outcome::Ok, Outcome::Denied);
@@ -223,11 +223,15 @@ async fn exec_caps_each_output_stream_and_cancellation_signals_the_server() {
         result = tokio::time::timeout(std::time::Duration::from_secs(5), wait_for_exec) => result.unwrap(),
     }
     drop(hang);
+    wait_for_kill(&rig).await;
+}
+
+async fn wait_for_kill(rig: &Rig) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !rig.server.seen("signal").contains(&"KILL".to_owned()) {
+        while !rig.server.seen("signal").iter().any(|signal| signal == "KILL") {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    }).await.expect("SSH server did not receive KILL");
 }
 
 #[tokio::test]
