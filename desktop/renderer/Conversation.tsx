@@ -457,7 +457,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
       <ChatComposer
         onSubmit={() => sendDraft()}
         value={draft.text}
-        density="balanced"
+        density="compact"
         elevation="none"
         className="conversation-composer"
         input={
@@ -493,7 +493,7 @@ function Composer({options, context, voice, editor, working, canStart: cliReady,
               className="composer-input"
               placeholder={working ? `${sendLabel} a message…` : promptHarness ? `Ask ${promptHarness} anything…` : 'Ask anything…'}
               enterKeyHint="send"
-              rows={2}
+              rows={1}
               value={draft.text}
               onChange={event => updateDraft(id, changeDraftText(getSnapshot().draft, event.currentTarget.value))}
               onPaste={event => {

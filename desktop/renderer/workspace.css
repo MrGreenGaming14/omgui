@@ -407,13 +407,7 @@ body,
   outline-offset: calc(-1 * var(--border-width));
 }
 
-.conversation-composer {
-  --composer-frame-inset: var(--spacing-4);
-  --composer-input-lines: 3lh;
-}
-
 .conversation-composer > :has(.composer-keyword-field) {
-  padding: calc(var(--composer-frame-inset) - var(--border-width));
   border-color: var(--color-border);
   border-radius: var(--radius-page);
 }
@@ -459,11 +453,6 @@ body,
 }
 
 @container conversation-pane (width < 28rem) {
-  .conversation-composer {
-    --composer-frame-inset: var(--spacing-3);
-    --composer-input-lines: 2.5lh;
-  }
-
   .chat-header-row {
     gap: var(--spacing-1);
   }

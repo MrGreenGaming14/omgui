@@ -32,7 +32,7 @@
   position: relative;
   display: block;
   inline-size: 100%;
-  min-block-size: var(--composer-input-lines);
+  min-block-size: calc(1lh + 2 * var(--spacing-1));
   max-block-size: min(9lh, 33dvh);
   field-sizing: content;
   resize: none;
@@ -40,6 +40,12 @@
   background: transparent;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+.composer-keyword-field .composer-input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer-keyword-mirror {
