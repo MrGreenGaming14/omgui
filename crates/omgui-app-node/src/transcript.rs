@@ -9,14 +9,27 @@ pub(crate) fn project(dom: &Dom) -> Value {
     let root = dom.root();
     let mut latest_turn = None;
     let mut working = false;
+    let mut current_activity = None;
     for node in root.into_iter().flat_map(|root| dom.children(root.id)) {
         match node.kind {
             ElementKind::Turn => {
                 latest_turn = node.str_attr(attr::STATUS).and_then(TurnStatus::parse);
-                working |= node.is_open_turn();
+                if node.is_open_turn() {
+                    working = true;
+                    for child in dom.children(node.id) {
+                        consider_activity(&mut current_activity, child);
+                    }
+                }
             }
             ElementKind::Job if is_shell(node) => {
-                working |= node.str_attr(attr::STATUS).and_then(JobStatus::parse) == Some(JobStatus::Running);
+                if node.str_attr(attr::STATUS).and_then(JobStatus::parse) == Some(JobStatus::Running) {
+                    working = true;
+                    consider_activity(&mut current_activity, node);
+                }
+            }
+            ElementKind::Message if is_omp_retry(node) => {
+                working = true;
+                consider_activity(&mut current_activity, node);
             }
             _ => {}
         }
@@ -36,6 +49,18 @@ pub(crate) fn project(dom: &Dom) -> Value {
         ("working".into(), Value::Bool(working)),
         ("decisions".into(), Value::Array(crate::decisions::pending(dom))),
     ]);
+    if let Some((_, _, kind, detail)) = current_activity {
+        let mut activity = serde_json::json!({ "kind": kind });
+        if let Some(detail) = detail.and_then(summary_line) {
+            let mut chars = detail.chars();
+            let mut preview: String = chars.by_ref().take(160).collect();
+            if chars.next().is_some() {
+                preview.push('…');
+            }
+            activity["detail"] = Value::String(preview);
+        }
+        view.insert("composerActivity".into(), activity);
+    }
     if let Some(root) = root {
         for (name, attr) in [("cwd", attr::CWD), ("mode", attr::MODE)] {
             if let Some(value) = root.str_attr(attr) {
@@ -44,6 +69,34 @@ pub(crate) fn project(dom: &Dom) -> Value {
         }
     }
     Value::Object(view)
+}
+
+fn is_omp_retry(node: &Node) -> bool {
+    node.str_attr(attr::ROLE) == Some(Role::System.as_str())
+        && node.str_attr(attr::BY) == Some("retry")
+        && node.str_attr(attr::STATUS) == Some(MessageStatus::Streaming.as_str())
+}
+
+type LiveActivity<'a> = (u8, NodeId, &'static str, Option<&'a str>);
+
+fn consider_activity<'a>(current: &mut Option<LiveActivity<'a>>, node: &'a Node) {
+    let (priority, kind, detail) = match node.kind {
+        ElementKind::Message if is_omp_retry(node) =>
+            (3, "retry", Some(node.text.strip_prefix("Retrying ").unwrap_or(&node.text))),
+        ElementKind::Ext if node.str_attr(attr::HARNESS) == Some("codex") && node.str_attr(attr::TYPE) == Some("retry") =>
+            (3, "retry", Some(node.text.as_str())),
+        ElementKind::Call if node.str_attr(attr::STATUS) == Some(CallStatus::Running.as_str()) =>
+            (2, "tool", node.str_attr(attr::TOOL)),
+        ElementKind::Job if node.str_attr(attr::STATUS) == Some(JobStatus::Running.as_str()) =>
+            (2, "tool", Some(if is_shell(node) { "shell" } else { "agent task" })),
+        ElementKind::Message if node.is_thinking() && node.str_attr(attr::STATUS) == Some(MessageStatus::Streaming.as_str()) =>
+            (1, "thinking", None),
+        _ => return,
+    };
+    // Retry supersedes overlapping tools, and a running tool is more informative than thought.
+    if current.is_none_or(|(previous, id, _, _)| (priority, node.id) > (previous, id)) {
+        *current = Some((priority, node.id, kind, detail));
+    }
 }
 
 fn project_node(dom: &Dom, node: &Node) -> Option<Value> {
@@ -261,9 +314,14 @@ fn project_job(job: &Node) -> Value {
     projected
 }
 
-// These OMP extension records carry live user-facing notices, not transcript text
-// in the usual Message node. Do not expose unknown/raw extension payloads.
+// Only project known user-facing records; other extensions can contain raw protocol data.
 fn project_notice(node: &Node) -> Option<Value> {
+    if node.str_attr(attr::TYPE) == Some("error")
+        && matches!(node.str_attr(attr::HARNESS), Some("codex" | "claude-code" | "acp" | "opencode" | "omp2"))
+    {
+        let detail = node.text.trim();
+        return (!detail.is_empty()).then(|| row(node, "system", format!("Session error: {detail}")));
+    }
     if node.str_attr(attr::HARNESS) != Some("omp") { return None }
     let field = match node.str_attr(attr::TYPE)? {
         "prompt_error" | "notice" => "message",
@@ -282,6 +340,22 @@ mod tests {
     use super::*;
     use omgui_core::{DomWriter, Draft, MemorySink, Value as Attr};
     use serde_json::json;
+
+    #[test]
+    fn exposes_reported_harness_failures_but_not_unrelated_extensions() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "codex".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Error)], "").unwrap();
+        let failure = w.ext(turn, "codex", "error", "Quota exceeded; try again tomorrow").unwrap();
+        w.ext(turn, "codex", "debug", "private frame").unwrap();
+        w.ext(turn, "codex", "error", "  ").unwrap();
+        assert_eq!(sink.with_dom(project)["messages"], json!([
+            {"id":failure.to_string(), "role":"system", "text":"Session error: Quota exceeded; try again tomorrow"}
+        ]));
+    }
 
     #[test]
     fn projects_journal_order_and_in_place_stream_updates() {
@@ -354,6 +428,66 @@ mod tests {
         let done = sink.with_dom(project);
         assert_eq!(done["messages"][0]["activity"], json!({"kind":"file","label":"Read 1 file","status":"done","durationMs":4}));
         assert_eq!(done["messages"][0]["text"], "read\n\nResult:\nError:\n[interrupted]");
+    }
+
+    #[test]
+    fn composer_activity_tracks_active_turn_signals_without_reusing_history() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let turn = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        w.insert(turn, ElementKind::Message, [(attr::ROLE, Role::Assistant)], "Retrying in 5s").unwrap();
+        let thought = w.insert(turn, ElementKind::Message, [
+            (attr::ROLE, Attr::from(Role::Assistant)), (attr::KIND, "thinking".into()), (attr::STATUS, MessageStatus::Streaming.into()),
+        ], "").unwrap();
+        w.insert(turn, ElementKind::Call, [(attr::TOOL, "bash"), (attr::STATUS, "pending")], "").unwrap();
+        let activity = || sink.with_dom(project)["composerActivity"].clone();
+        assert_eq!(activity(), json!({"kind":"thinking"}));
+
+        let tool = w.insert(turn, ElementKind::Call, [(attr::TOOL, "read"), (attr::STATUS, "running")], "").unwrap();
+        assert_eq!(activity(), json!({"kind":"tool", "detail":"read"}));
+
+        let retry = w.insert(turn, ElementKind::Message, [
+            (attr::ROLE, Attr::from(Role::System)), (attr::BY, "retry".into()), (attr::STATUS, MessageStatus::Streaming.into()),
+        ], "Retrying (2/3) in 1s: HTTP 503").unwrap();
+        assert_eq!(activity(), json!({"kind":"retry","detail":"(2/3) in 1s: HTTP 503"}));
+        w.set(retry, attr::STATUS, MessageStatus::Done).unwrap();
+        assert_eq!(activity(), json!({"kind":"tool", "detail":"read"}));
+        w.set(tool, attr::STATUS, CallStatus::Error).unwrap();
+        assert_eq!(activity(), json!({"kind":"thinking"}));
+
+        w.set(turn, attr::STATUS, TurnStatus::Cancelled).unwrap();
+        // An incomplete historical journal can leave a child's status open.
+        w.append(thought, "Unfinished thought").unwrap();
+        let next = w.insert(root, ElementKind::Turn, [(attr::STATUS, TurnStatus::Running)], "").unwrap();
+        assert!(activity().is_null());
+
+        let retry = w.ext(next, "codex", "retry", "Connection reset\nUnderlying diagnostics").unwrap();
+        assert_eq!(activity(), json!({"kind":"retry","detail":"Connection reset"}));
+        w.remove(retry).unwrap();
+        assert!(activity().is_null());
+    }
+
+    #[test]
+    fn root_retry_is_visible_until_the_harness_settles_it() {
+        let sink = MemorySink::new();
+        let w = DomWriter::new(&sink).at(1);
+        let root = w.insert(NodeId::DOCUMENT, ElementKind::Session, [
+            (attr::ID, Attr::from("local")), (attr::HARNESS, "omp".into()), (attr::NODE, "fixture".into()), (attr::CREATED, 1i64.into()),
+        ], "").unwrap();
+        let retry = w.insert(root, ElementKind::Message, [
+            (attr::ROLE, Attr::from(Role::System)), (attr::BY, "retry".into()), (attr::STATUS, MessageStatus::Streaming.into()),
+        ], "Retrying (1/3) in 1s: Unavailable").unwrap();
+        let view = sink.with_dom(project);
+        assert_eq!(view["working"], true);
+        assert_eq!(view["composerActivity"], json!({"kind":"retry","detail":"(1/3) in 1s: Unavailable"}));
+
+        w.set(retry, attr::STATUS, MessageStatus::Done).unwrap();
+        let view = sink.with_dom(project);
+        assert_eq!(view["working"], false);
+        assert!(view.get("composerActivity").is_none());
     }
 
     #[test]

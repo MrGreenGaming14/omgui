@@ -231,6 +231,17 @@ fn retry_compaction_and_notice_events_map_to_dom_rows() {
     }
 }
 
+#[test]
+fn settling_before_retry_end_clears_the_active_retry_notice() {
+    let (_, dom) = feed(Mapper::new, &[
+        json!({"type":"agent_start"}),
+        json!({"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1000,"errorMessage":"503"}),
+        json!({"type":"session_settled"}),
+    ]);
+    let retry = dom.iter().find(|row| row.str_attr(attr::BY) == Some("retry")).unwrap();
+    assert_eq!(retry.str_attr(attr::STATUS), Some("cancelled"));
+}
+
 fn todo_rows(dom: &Dom) -> Vec<(&str, Option<&str>, Option<&str>)> {
     dom.children_of_kind(dom.root().unwrap().id, ElementKind::Todo)
         .filter(|node| node.str_attr(attr::ORIGIN) == Some("harness"))

@@ -642,12 +642,13 @@ impl OmpAdapter {
         let reader = tokio::spawn(async move {
             let reason = loop {
                 let Some(incoming) = events.recv().await else { break "omp stopped sending events".to_owned() };
-                if let Incoming::Exited { status, stderr } = &incoming {
-                    break format!("omp exited ({status:?}): {stderr}");
+                if let Incoming::Exited { .. } = &incoming {
+                    break reader.client.upgrade().and_then(|client| client.disconnect_reason())
+                        .unwrap_or_else(|| "omp stopped sending events".to_owned());
                 }
                 if let Err(error) = reader.feed(Input::Frame(incoming)) {
                     if let Some(client) = reader.client.upgrade() { client.kill(); }
-                    break error.to_string();
+                    break format!("omp event handling failed: {error}");
                 }
             };
             drop(events);
@@ -1078,10 +1079,11 @@ impl OmpSession {
                 images.push(ImageContent { data, mime_type: mime.into() });
             }
         }
+        let streaming_behavior = (self.state() != SessionState::Idle).then_some("steer");
         let id = self.client.reserve_id();
         self.shared.feed(Input::Sent { id: id.clone(), prompt: prompt.clone() }).map_err(DeliveryError::Rejected)?;
         let message = prompt_message(prompt.text, &prompt.editor_files.files).into_owned();
-        let command = Command::Prompt { message, images, streaming_behavior: Some("steer") };
+        let command = Command::Prompt { message, images, streaming_behavior };
         let ack = match self.client.request_as::<PromptAck>(id.clone(), command).await {
             Ok(ack) => ack,
             Err(error) => {
@@ -1477,6 +1479,14 @@ impl HarnessSession for OmpSession {
 
     fn state(&self) -> SessionState {
         *self.shared.state.borrow()
+    }
+
+    fn disconnect_reason(&self) -> Option<String> {
+        self.shared.failure.locked().clone().or_else(|| self.client.disconnect_reason())
+    }
+
+    async fn wait_closed(&self) {
+        let _ = self.shared.state.subscribe().wait_for(|state| *state == SessionState::Closed).await;
     }
 
     async fn wait_idle(&self) -> Result<()> {

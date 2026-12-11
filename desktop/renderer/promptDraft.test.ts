@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {activeImages, changeDraftText, emptyDraft, pasteImages, removeImage, restoreDraft, type Draft} from './promptDraft';
+import {activeImages, changeDraftText, emptyDraft, pasteImages, removeImage, restoreDraft, sendDraft, type Draft} from './promptDraft';
 import {MAX_PROMPT_IMAGES, MAX_PROMPT_IMAGE_BYTES} from '../shared/promptImages';
 
 const file = (name: string) => new File([name], `${name}.png`, {type: 'image/png'});
@@ -80,4 +80,28 @@ test('only recent inactive files survive for undo and an evicted number never bi
   const undo = changeDraftText(cleared, '[Image #1] [Image #2]');
   assert.deepEqual(activeImages(undo), [two.images.find(image => image.number === 2)]);
   assert.equal(pasteImages(cleared, [file('next')], 0, 0).draft?.text, '[Image #3] ');
+});
+
+test('unreadable attachments fail before sending any portion of the draft', async () => {
+  class UnreadableFile extends File {
+    override async arrayBuffer(): Promise<ArrayBuffer> {
+      throw new Error('Source disappeared');
+    }
+  }
+  const draft = pasteImages(emptyDraft, [new UnreadableFile(['deleted'], 'deleted.png')], 0, 0).draft!;
+  const result = await sendDraft('session', draft, 'queue', () => assert.fail('Must not send text without the requested PNG'));
+  assert.equal(result.state, 'rejected');
+  assert.match(result.state === 'rejected' ? result.message : '', /attachment could not be read/i);
+});
+
+test('a lost acknowledgement is unconfirmed and never replays the prompt with another mode', async () => {
+  const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  const draft = pasteImages({...emptyDraft, text: 'Review this'}, [new File([png], 'diagram.png')], 11, 11).draft!;
+  const dispatches: unknown[][] = [];
+  const result = await sendDraft('session', draft, 'steer', async (...args) => {
+    dispatches.push(args);
+    throw new Error('Connection closed before a reply');
+  });
+  assert.deepEqual(result, {state: 'unconfirmed', message: 'Connection closed before a reply'});
+  assert.deepEqual(dispatches, [['session', draft.text, [png], 'steer']]);
 });
